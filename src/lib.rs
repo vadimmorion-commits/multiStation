@@ -12,6 +12,7 @@ pub mod extras;
 pub mod files;
 pub mod integrations;
 pub mod admin;
+pub mod plugins;
 pub mod security;
 pub mod sync;
 pub mod transport;

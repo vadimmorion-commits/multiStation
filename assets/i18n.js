@@ -29,6 +29,11 @@ const I18N = {
     language: 'Language', chooseLanguage: 'Choose language', continue: 'Continue',
     interfaceSettings: 'Interface settings',
     languageHint: 'Interface language on this device. Applies immediately; the choice is stored locally.',
+    pluginsTitle: 'Installed components',
+    pluginsHint: 'Codecs and players are installed on demand into data/plugins/. Files are verified by SHA-256; signed ones by the registry key.',
+    pluginInstalled: 'installed', pluginAvailable: 'available', pluginPlanned: 'planned',
+    pluginInstall: 'Install', pluginRemove: 'Remove', pluginEnable: 'Enable', pluginDisable: 'Disable',
+    pluginSoon: 'Coming soon', pluginInstalledToast: 'Component installed', pluginRemovedToast: 'Component removed',
   },
   ru: {
     brandSub: 'личная платформа',
@@ -55,6 +60,11 @@ const I18N = {
     language: 'Язык', chooseLanguage: 'Выберите язык', continue: 'Продолжить',
     interfaceSettings: 'Настройки интерфейса',
     languageHint: 'Язык интерфейса этого устройства. Применяется сразу, выбор хранится локально.',
+    pluginsTitle: 'Установленные компоненты',
+    pluginsHint: 'Кодеки и плееры ставятся по мере надобности в каталог data/plugins/. Файлы проверяются по SHA-256, подписанные — по ключу реестра.',
+    pluginInstalled: 'установлен', pluginAvailable: 'доступен', pluginPlanned: 'запланирован',
+    pluginInstall: 'Установить', pluginRemove: 'Удалить', pluginEnable: 'Включить', pluginDisable: 'Отключить',
+    pluginSoon: 'Скоро', pluginInstalledToast: 'Компонент установлен', pluginRemovedToast: 'Компонент удалён',
   },
 };
 

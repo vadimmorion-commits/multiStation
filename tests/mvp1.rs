@@ -1452,3 +1452,41 @@ async fn analytics_regions_families_and_ad_stats() {
     assert_eq!(an["families"]["groups"][0]["name"], "Семья");
     assert!(an["families"]["devices_total"].as_i64().unwrap() >= 1);
 }
+
+#[tokio::test]
+async fn plugin_registry_resolve_install_remove() {
+    let a = TestNode::start("Узел A").await;
+    create_network(&a).await;
+
+    // Каталог отдаёт костяк плагинов, все без опубликованного файла — «запланированы».
+    let list = a.get("/api/plugins").await;
+    let items = list["plugins"].as_array().unwrap();
+    assert!(items.len() >= 3);
+    let ffmpeg = items.iter().find(|p| p["id"] == "codec-ffmpeg").unwrap().clone();
+    assert_eq!(ffmpeg["status"], "planned");
+    assert!(ffmpeg["exts"].as_array().unwrap().iter().any(|x| x == "mkv"));
+
+    // Установка без опубликованного файла запрещена.
+    let (st, _) = a.post_status("/api/plugins/install", json!({ "id": "codec-ffmpeg" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // resolve: нативные форматы — без плагина, mkv/heic — указывают на компонент.
+    let native = a.get("/api/plugins/resolve?name=video.mp4").await;
+    assert_eq!(native["native"], true);
+    assert_eq!(native["plugin"], serde_json::Value::Null);
+    let mkv = a.get("/api/plugins/resolve?name=film.mkv").await;
+    assert_eq!(mkv["native"], false);
+    assert_eq!(mkv["plugin"]["id"], "codec-ffmpeg");
+    assert_eq!(mkv["plugin"]["status"], "planned");
+    let heic = a.get("/api/plugins/resolve?ext=heic").await;
+    assert_eq!(heic["plugin"]["id"], "photo-heic");
+
+    // Поддельный id и невалидный id отклоняются одинаково.
+    let (st, _) = a.post_status("/api/plugins/install", json!({ "id": "../etc" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = a.post_status("/api/plugins/install", json!({ "id": "no-such" })).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Удаление неустановленного компонента — ок (идемпотентно).
+    a.delete("/api/plugins/codec-ffmpeg").await;
+}

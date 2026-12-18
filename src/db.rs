@@ -410,6 +410,17 @@ CREATE TABLE IF NOT EXISTS entitlements (
     PRIMARY KEY(subject, kind)
 );
 
+CREATE TABLE IF NOT EXISTS installed_plugins (
+    plugin_id    TEXT PRIMARY KEY,
+    title        TEXT NOT NULL DEFAULT '',
+    kind         TEXT NOT NULL DEFAULT '',
+    version      TEXT NOT NULL DEFAULT '',
+    sha256       TEXT NOT NULL DEFAULT '',
+    path         TEXT NOT NULL DEFAULT '',
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    installed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
     entity_type UNINDEXED,
     entity_id UNINDEXED,
