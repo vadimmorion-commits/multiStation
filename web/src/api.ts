@@ -47,6 +47,8 @@ export interface Hydrated {
   myDeviceId: string | null;
   nodeName: string | null;
   networkName: string | null;
+  demo: boolean;
+  version: string | null;
   devices: any[];
   chats: any[];
   notes: any[];
@@ -115,6 +117,8 @@ export async function hydrate(): Promise<Hydrated> {
     myDeviceId: null,
     nodeName: null,
     networkName: null,
+    demo: false,
+    version: null,
     devices: [],
     chats: [],
     notes: [],
@@ -137,6 +141,8 @@ export async function hydrate(): Promise<Hydrated> {
   out.myDeviceId = status?.identity?.device_id ?? null;
   out.nodeName = status?.identity?.name ?? null;
   out.networkName = status?.network ? status.network[1] : null;
+  out.demo = Boolean(status?.node?.demo);
+  out.version = status?.node?.version ?? null;
   out.devices = (status?.devices || []).map((d: any) => mapDevice(d, out.myDeviceId || ''));
   out.chats = (chats?.chats || []).map(mapChat);
   out.notes = (notes?.notes || []).map((n: any) => ({
@@ -346,6 +352,48 @@ export async function fetchTransportSettings(): Promise<{ transport: string; ena
 export async function saveTransportSettings(enabled: string[]): Promise<{ transport: string; enabled: boolean }[]> {
   const data = await fetchJson('/api/transport/settings', 'POST', { enabled });
   return (data && data.transports) || [];
+}
+
+// ---------- Фоторамка ----------
+
+export async function fetchPhotoFolders(): Promise<string[]> {
+  const data = await fetchJson('/api/photos/folders');
+  return (data && data.folders) || [];
+}
+
+export async function savePhotoFolders(folders: string[]): Promise<string[]> {
+  const data = await fetchJson('/api/photos/folders', 'POST', { folders });
+  return (data && data.folders) || [];
+}
+
+export async function fetchFramePhotos(): Promise<{ path: string; name: string }[]> {
+  const data = await fetchJson('/api/photos/frame');
+  return (data && data.photos) || [];
+}
+
+export interface LanInfo {
+  lan_ip: string | null;
+  advertise_url: string;
+  advertised_on_lan: boolean;
+  peer_port: number;
+  discovery_port: number;
+  peers: {
+    device_id: string;
+    name: string;
+    peer_url: string;
+    network_id: string;
+    same_network: boolean;
+    last_seen_secs_ago: number;
+  }[];
+  firewall_command: string;
+}
+
+export async function fetchLanInfo(): Promise<LanInfo> {
+  return fetchJson('/api/network/lan-info');
+}
+
+export function photoRawUrl(path: string): string {
+  return `/api/photos/raw?path=${encodeURIComponent(path)}`;
 }
 
 // ---------- Обновление приложения ----------

@@ -85,6 +85,14 @@ pub fn spawn(node: Arc<Node>) {
     start_announcer(node);
 }
 
+/// Локальный IP машины в текущей сети (маршрут по умолчанию, пакеты не отправляются).
+pub fn local_ip() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip().to_string();
+    if ip == "0.0.0.0" || ip.is_empty() { None } else { Some(ip) }
+}
+
 /// Убирает устаревшие записи; вызывается перед отдачей списка.
 pub fn list(node: &Node) -> Vec<Value> {
     let now = crypto::now_unix();

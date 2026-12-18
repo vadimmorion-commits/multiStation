@@ -41,6 +41,7 @@ interface MediaSectionProps {
   onTogglePlugin: (id: string) => void;
   onUpdateMediaSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (msg: string) => void;
+  onOpenPhotoFrame: () => void;
   mediaPauseSignal?: number;
 }
 
@@ -79,6 +80,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   onTogglePlugin,
   onUpdateMediaSettings,
   onNotify,
+  onOpenPhotoFrame,
   mediaPauseSignal = 0,
 }) => {
   const { lang, showTechDetails } = settings;
@@ -392,6 +394,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onOpenPhotoFrame}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)]"
+              >
+                {lang === 'ru' ? 'Фоторамка' : 'Photo frame'}
+              </button>
               <button
                 type="button"
                 onClick={() => setAlbumFilter('all')}

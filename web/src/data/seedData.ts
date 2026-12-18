@@ -21,7 +21,7 @@ import {
   VideoItem,
 } from '../types';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   lang: 'ru',

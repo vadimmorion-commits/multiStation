@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use clap::{Parser, Subcommand};
 use dpp::api::{local_router, peer_router};
 use dpp::crypto;
@@ -32,6 +34,9 @@ enum Commands {
         /// URL other nodes should use to reach this node (default: auto-detected LAN IP)
         #[arg(long)]
         advertise_url: Option<String>,
+        /// Demo mode: show built-in sample data in the interface
+        #[arg(long)]
+        demo: bool,
     },
     /// Run the node and open its interface in a dedicated app window (desktop client)
     Ui {
@@ -53,6 +58,9 @@ enum Commands {
         /// Only print the UI address instead of opening the window
         #[arg(long)]
         no_window: bool,
+        /// Demo mode: show built-in sample data in the interface
+        #[arg(long)]
+        demo: bool,
     },
     /// Print identity and network summary for a data directory
     Info {
@@ -258,10 +266,16 @@ async fn main() {
     let _ = crypto::now_unix();
     let cli = Cli::parse();
     let result = match cli.command {
-        Commands::Serve { data_dir, port, peer_port, name, advertise_url } => {
+        Commands::Serve { data_dir, port, peer_port, name, advertise_url, demo } => {
+            if demo {
+                std::env::set_var("DPP_DEMO", "1");
+            }
             run_serve(data_dir, port, peer_port, name, advertise_url, false).await
         }
-        Commands::Ui { data_dir, port, peer_port, name, advertise_url, no_window } => {
+        Commands::Ui { data_dir, port, peer_port, name, advertise_url, no_window, demo } => {
+            if demo {
+                std::env::set_var("DPP_DEMO", "1");
+            }
             run_serve(data_dir, port, peer_port, name, advertise_url, !no_window).await
         }
         Commands::Info { data_dir } => run_info(&data_dir),
