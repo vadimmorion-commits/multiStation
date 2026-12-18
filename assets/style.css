@@ -427,3 +427,120 @@ pre.code {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
+
+/* ==========================================================================
+   Темы оформления (из прототипа docs/ui-redesign/prototype)
+   12 тем: 6 тёмных + 6 светлых; палитры перенесены на переменные текущей вёрстки.
+   ========================================================================== */
+[data-theme="dark-obsidian"] {
+  --bg: #0c1017; --bg-soft: #111620; --panel: #151c28; --panel-solid: #151c28;
+  --panel-2: #1c2535; --panel-3: #192130;
+  --line: rgba(148, 163, 184, 0.14); --line-strong: rgba(148, 163, 184, 0.26);
+  --text: #f1f5f9; --muted: #9fb0c7; --dim: #6e819a;
+  --accent: #38bdf8; --accent-2: #56cbfa; --accent-soft: rgba(56, 189, 248, 0.14);
+  --danger: #f87171; --warn: #fbbf24;
+}
+[data-theme="dark-forest"] {
+  --bg: #0b110d; --bg-soft: #101813; --panel: #141f18; --panel-solid: #141f18;
+  --panel-2: #1b2a20; --panel-3: #17241c;
+  --line: rgba(154, 199, 160, 0.15); --line-strong: rgba(154, 199, 160, 0.28);
+  --text: #eef6ef; --muted: #a1baa6; --dim: #6d8973;
+  --accent: #7ed957; --accent-2: #96e474; --accent-soft: rgba(126, 217, 87, 0.15);
+  --danger: #f87171; --warn: #f6c453;
+}
+[data-theme="dark-espresso"] {
+  --bg: #130f0c; --bg-soft: #191410; --panel: #201914; --panel-solid: #201914;
+  --panel-2: #2a211a; --panel-3: #251d17;
+  --line: rgba(214, 179, 148, 0.15); --line-strong: rgba(214, 179, 148, 0.28);
+  --text: #f7efe8; --muted: #c1ae9d; --dim: #8a7767;
+  --accent: #e58e42; --accent-2: #efa35e; --accent-soft: rgba(229, 142, 66, 0.16);
+  --danger: #f06e6e; --warn: #f4b740;
+}
+[data-theme="dark-nord"] {
+  --bg: #131822; --bg-soft: #181f2c; --panel: #1e2636; --panel-solid: #1e2636;
+  --panel-2: #252f42; --panel-3: #20293a;
+  --line: rgba(180, 204, 228, 0.14); --line-strong: rgba(180, 204, 228, 0.26);
+  --text: #eceff4; --muted: #aeb8ca; --dim: #7b889e;
+  --accent: #7dd3c8; --accent-2: #96e0d6; --accent-soft: rgba(125, 211, 200, 0.15);
+  --danger: #e07a84; --warn: #ebcb8b;
+}
+[data-theme="dark-amethyst"] {
+  --bg: #100d17; --bg-soft: #151120; --panel: #1c1629; --panel-solid: #1c1629;
+  --panel-2: #241d35; --panel-3: #1f182e;
+  --line: rgba(190, 170, 230, 0.15); --line-strong: rgba(190, 170, 230, 0.28);
+  --text: #f3effb; --muted: #b5a9cc; --dim: #82759c;
+  --accent: #b48eff; --accent-2: #c6a7ff; --accent-soft: rgba(180, 142, 255, 0.16);
+  --danger: #f2748b; --warn: #f4bf50;
+}
+[data-theme="dark-oled"] {
+  --bg: #050507; --bg-soft: #0a0a0e; --panel: #111116; --panel-solid: #111116;
+  --panel-2: #18181f; --panel-3: #14141a;
+  --line: rgba(255, 255, 255, 0.11); --line-strong: rgba(255, 255, 255, 0.22);
+  --text: #f4f4f6; --muted: #a6a6b2; --dim: #71717f;
+  --accent: #f46a6a; --accent-2: #f78484; --accent-soft: rgba(244, 106, 106, 0.15);
+  --danger: #ff5c6c; --warn: #f2b949;
+}
+[data-theme="light-meadow"] {
+  --bg: #f4f7f2; --bg-soft: #edf2ea; --panel: #ffffff; --panel-solid: #ffffff;
+  --panel-2: #f9fbf8; --panel-3: #e9f0e5;
+  --line: rgba(30, 58, 34, 0.12); --line-strong: rgba(30, 58, 34, 0.24);
+  --text: #142216; --muted: #425946; --dim: #677d6b;
+  --accent: #2f7d32; --accent-2: #256628; --accent-soft: rgba(47, 125, 50, 0.11);
+  --danger: #c62828; --warn: #b4690e;
+  --shadow: 0 18px 50px rgba(17, 36, 20, 0.14); --shadow-sm: 0 6px 18px rgba(17, 36, 20, 0.08);
+}
+[data-theme="light-sky"] {
+  --bg: #f2f6fa; --bg-soft: #e9f0f7; --panel: #ffffff; --panel-solid: #ffffff;
+  --panel-2: #f8fbfe; --panel-3: #e6eef6;
+  --line: rgba(15, 42, 68, 0.12); --line-strong: rgba(15, 42, 68, 0.24);
+  --text: #0f1c2e; --muted: #43576e; --dim: #697d94;
+  --accent: #0369a1; --accent-2: #075985; --accent-soft: rgba(3, 105, 161, 0.11);
+  --danger: #b91c1c; --warn: #b45309;
+  --shadow: 0 18px 50px rgba(15, 28, 46, 0.14); --shadow-sm: 0 6px 18px rgba(15, 28, 46, 0.08);
+}
+[data-theme="light-amber"] {
+  --bg: #f8f4ee; --bg-soft: #f1eae0; --panel: #ffffff; --panel-solid: #ffffff;
+  --panel-2: #fcf9f5; --panel-3: #ede4d8;
+  --line: rgba(74, 46, 26, 0.13); --line-strong: rgba(74, 46, 26, 0.25);
+  --text: #241811; --muted: #5c493c; --dim: #826d5e;
+  --accent: #a84e18; --accent-2: #8c3f11; --accent-soft: rgba(168, 78, 24, 0.11);
+  --danger: #be2626; --warn: #b45309;
+  --shadow: 0 18px 50px rgba(36, 24, 17, 0.14); --shadow-sm: 0 6px 18px rgba(36, 24, 17, 0.08);
+}
+[data-theme="light-paper"] {
+  --bg: #f6f3ec; --bg-soft: #efeae0; --panel: #fcfaf5; --panel-solid: #fcfaf5;
+  --panel-2: #f8f5ee; --panel-3: #eae4d8;
+  --line: rgba(54, 46, 36, 0.13); --line-strong: rgba(54, 46, 36, 0.25);
+  --text: #1d1b18; --muted: #524d46; --dim: #7b746a;
+  --accent: #2b4c7e; --accent-2: #223d66; --accent-soft: rgba(43, 76, 126, 0.11);
+  --danger: #b52a2a; --warn: #a6600a;
+  --shadow: 0 18px 50px rgba(45, 38, 28, 0.14); --shadow-sm: 0 6px 18px rgba(45, 38, 28, 0.08);
+}
+[data-theme="light-lavender"] {
+  --bg: #f4f3f9; --bg-soft: #eceaf4; --panel: #ffffff; --panel-solid: #ffffff;
+  --panel-2: #f9f8fd; --panel-3: #e7e4f2;
+  --line: rgba(48, 36, 86, 0.12); --line-strong: rgba(48, 36, 86, 0.24);
+  --text: #191627; --muted: #4c4763; --dim: #75708d;
+  --accent: #6344b5; --accent-2: #52369c; --accent-soft: rgba(99, 68, 181, 0.11);
+  --danger: #c02b43; --warn: #b0620c;
+  --shadow: 0 18px 50px rgba(25, 22, 39, 0.14); --shadow-sm: 0 6px 18px rgba(25, 22, 39, 0.08);
+}
+[data-theme="light-rose"] {
+  --bg: #faf4f4; --bg-soft: #f3e9e9; --panel: #ffffff; --panel-solid: #ffffff;
+  --panel-2: #fdf9f9; --panel-3: #efe3e3;
+  --line: rgba(88, 38, 52, 0.12); --line-strong: rgba(88, 38, 52, 0.24);
+  --text: #26171b; --muted: #624850; --dim: #8b7078;
+  --accent: #a93b5a; --accent-2: #8f2f4b; --accent-soft: rgba(169, 59, 90, 0.11);
+  --danger: #c22836; --warn: #b2610c;
+  --shadow: 0 18px 50px rgba(38, 23, 27, 0.14); --shadow-sm: 0 6px 18px rgba(38, 23, 27, 0.08);
+}
+html[data-theme="light-meadow"], html[data-theme="light-sky"], html[data-theme="light-amber"],
+html[data-theme="light-paper"], html[data-theme="light-lavender"], html[data-theme="light-rose"] {
+  color-scheme: light;
+}
+html[data-theme] body {
+  background:
+    radial-gradient(900px 520px at 88% -10%, var(--accent-soft), transparent 62%),
+    var(--bg);
+}
+html[data-theme] ::selection { background: var(--accent-soft); }

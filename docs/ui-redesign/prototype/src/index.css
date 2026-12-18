@@ -1,0 +1,601 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
+
+/* ==========================================================================
+   MultiStation (DPP) — Design Token Architecture
+   6 Curated Themes (3 Light, 3 Dark), Offline-Safe Typography & Scale Tokens
+   ========================================================================== */
+
+:root {
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI Variable', 'SF Pro Text', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: 'Charter', 'Georgia', 'Cambria', 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace;
+
+  --app-font-family: var(--font-sans);
+  --app-font-size: 15px;
+  --app-line-height: 1.55;
+  --scale-factor: 1;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  /* Default: Dark Obsidian Sky */
+  --bg-canvas: #0c1017;
+  --bg-sidebar: #111620;
+  --bg-surface: #151c28;
+  --bg-elevated: #1c2535;
+  --bg-subtle: #192130;
+  --bg-input: #0f141e;
+  --bg-hover: rgba(148, 163, 184, 0.08);
+  --bg-active: rgba(56, 189, 248, 0.13);
+
+  --border-hairline: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.26);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #9fb0c7;
+  --text-muted: #6e819a;
+
+  --accent: #38bdf8;
+  --accent-hover: #56cbfa;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --accent-ink: #071620;
+
+  --status-ok: #34d399;
+  --status-ok-soft: rgba(52, 211, 153, 0.14);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.14);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
+
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 18px 40px -12px rgba(0, 0, 0, 0.55);
+}
+
+/* --- Theme 2: Dark Forest Lime (Тёмная салатовая) --- */
+[data-theme="dark-forest"] {
+  --bg-canvas: #0b110d;
+  --bg-sidebar: #101813;
+  --bg-surface: #141f18;
+  --bg-elevated: #1b2a20;
+  --bg-subtle: #17241c;
+  --bg-input: #0d1510;
+  --bg-hover: rgba(163, 217, 165, 0.08);
+  --bg-active: rgba(126, 217, 87, 0.14);
+
+  --border-hairline: rgba(154, 199, 160, 0.15);
+  --border-strong: rgba(154, 199, 160, 0.28);
+
+  --text-primary: #eef6ef;
+  --text-secondary: #a1baa6;
+  --text-muted: #6d8973;
+
+  --accent: #7ed957;
+  --accent-hover: #96e474;
+  --accent-soft: rgba(126, 217, 87, 0.15);
+  --accent-ink: #0c1b09;
+
+  --status-ok: #6ee787;
+  --status-ok-soft: rgba(110, 231, 135, 0.14);
+  --status-warn: #f6c453;
+  --status-warn-soft: rgba(246, 196, 83, 0.14);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
+}
+
+/* --- Theme 3: Dark Espresso Amber (Тёмная оранжево-коричневая) --- */
+[data-theme="dark-espresso"] {
+  --bg-canvas: #130f0c;
+  --bg-sidebar: #191410;
+  --bg-surface: #201914;
+  --bg-elevated: #2a211a;
+  --bg-subtle: #251d17;
+  --bg-input: #16110e;
+  --bg-hover: rgba(232, 185, 140, 0.08);
+  --bg-active: rgba(226, 141, 67, 0.16);
+
+  --border-hairline: rgba(214, 179, 148, 0.15);
+  --border-strong: rgba(214, 179, 148, 0.28);
+
+  --text-primary: #f7efe8;
+  --text-secondary: #c1ae9d;
+  --text-muted: #8a7767;
+
+  --accent: #e58e42;
+  --accent-hover: #efa35e;
+  --accent-soft: rgba(229, 142, 66, 0.16);
+  --accent-ink: #1f1105;
+
+  --status-ok: #5ec287;
+  --status-ok-soft: rgba(94, 194, 135, 0.14);
+  --status-warn: #f4b740;
+  --status-warn-soft: rgba(244, 183, 64, 0.15);
+  --status-danger: #f06e6e;
+  --status-danger-soft: rgba(240, 110, 110, 0.15);
+}
+
+/* --- Theme 4: Light Meadow Lime (Светлая салатовая) --- */
+[data-theme="light-meadow"] {
+  --bg-canvas: #f4f7f2;
+  --bg-sidebar: #edf2ea;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f9fbf8;
+  --bg-subtle: #e9f0e5;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(34, 84, 42, 0.06);
+  --bg-active: rgba(54, 128, 45, 0.12);
+
+  --border-hairline: rgba(30, 58, 34, 0.12);
+  --border-strong: rgba(30, 58, 34, 0.24);
+
+  --text-primary: #142216;
+  --text-secondary: #425946;
+  --text-muted: #677d6b;
+
+  --accent: #2f7d32;
+  --accent-hover: #256628;
+  --accent-soft: rgba(47, 125, 50, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-ok: #1d7a3c;
+  --status-ok-soft: rgba(29, 122, 60, 0.11);
+  --status-warn: #b4690e;
+  --status-warn-soft: rgba(180, 105, 14, 0.12);
+  --status-danger: #c62828;
+  --status-danger-soft: rgba(198, 40, 40, 0.11);
+
+  --shadow-soft: 0 1px 2px rgba(17, 36, 20, 0.05);
+  --shadow-popover: 0 16px 36px -10px rgba(17, 36, 20, 0.14);
+}
+
+/* --- Theme 5: Light Nordic Sky (Светлая голубая) --- */
+[data-theme="light-sky"] {
+  --bg-canvas: #f2f6fa;
+  --bg-sidebar: #e9f0f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8fbfe;
+  --bg-subtle: #e6eef6;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(14, 77, 130, 0.06);
+  --bg-active: rgba(3, 105, 161, 0.11);
+
+  --border-hairline: rgba(15, 42, 68, 0.12);
+  --border-strong: rgba(15, 42, 68, 0.24);
+
+  --text-primary: #0f1c2e;
+  --text-secondary: #43576e;
+  --text-muted: #697d94;
+
+  --accent: #0369a1;
+  --accent-hover: #075985;
+  --accent-soft: rgba(3, 105, 161, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-ok: #15803d;
+  --status-ok-soft: rgba(21, 128, 61, 0.11);
+  --status-warn: #b45309;
+  --status-warn-soft: rgba(180, 83, 9, 0.11);
+  --status-danger: #b91c1c;
+  --status-danger-soft: rgba(185, 28, 28, 0.11);
+
+  --shadow-soft: 0 1px 2px rgba(15, 28, 46, 0.05);
+  --shadow-popover: 0 16px 36px -10px rgba(15, 28, 46, 0.14);
+}
+
+/* --- Theme 6: Light Cedar Amber (Светлая оранжево-коричневая) --- */
+[data-theme="light-amber"] {
+  --bg-canvas: #f8f4ee;
+  --bg-sidebar: #f1eae0;
+  --bg-surface: #ffffff;
+  --bg-elevated: #fcf9f5;
+  --bg-subtle: #ede4d8;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(122, 62, 24, 0.06);
+  --bg-active: rgba(168, 82, 26, 0.12);
+
+  --border-hairline: rgba(74, 46, 26, 0.13);
+  --border-strong: rgba(74, 46, 26, 0.25);
+
+  --text-primary: #241811;
+  --text-secondary: #5c493c;
+  --text-muted: #826d5e;
+
+  --accent: #a84e18;
+  --accent-hover: #8c3f11;
+  --accent-soft: rgba(168, 78, 24, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-ok: #257a42;
+  --status-ok-soft: rgba(37, 122, 66, 0.11);
+  --status-warn: #b45309;
+  --status-warn-soft: rgba(180, 83, 9, 0.12);
+  --status-danger: #be2626;
+  --status-danger-soft: rgba(190, 38, 38, 0.11);
+
+  --shadow-soft: 0 1px 2px rgba(36, 24, 17, 0.06);
+  --shadow-popover: 0 16px 36px -10px rgba(36, 24, 17, 0.15);
+}
+
+/* --- Theme 7: Dark Nordic Frost (Полярный сланец) --- */
+[data-theme="dark-nord"] {
+  --bg-canvas: #131822;
+  --bg-sidebar: #181f2c;
+  --bg-surface: #1e2636;
+  --bg-elevated: #252f42;
+  --bg-subtle: #20293a;
+  --bg-input: #141a25;
+  --bg-hover: rgba(186, 210, 232, 0.08);
+  --bg-active: rgba(125, 211, 200, 0.14);
+
+  --border-hairline: rgba(180, 204, 228, 0.14);
+  --border-strong: rgba(180, 204, 228, 0.26);
+
+  --text-primary: #eceff4;
+  --text-secondary: #aeb8ca;
+  --text-muted: #7b889e;
+
+  --accent: #7dd3c8;
+  --accent-hover: #96e0d6;
+  --accent-soft: rgba(125, 211, 200, 0.15);
+  --accent-ink: #081c1a;
+
+  --status-ok: #76d39c;
+  --status-ok-soft: rgba(118, 211, 156, 0.14);
+  --status-warn: #ebcb8b;
+  --status-warn-soft: rgba(235, 203, 139, 0.15);
+  --status-danger: #e07a84;
+  --status-danger-soft: rgba(224, 122, 132, 0.15);
+}
+
+/* --- Theme 8: Dark Midnight Amethyst (Ночной аметист) --- */
+[data-theme="dark-amethyst"] {
+  --bg-canvas: #100d17;
+  --bg-sidebar: #151120;
+  --bg-surface: #1c1629;
+  --bg-elevated: #241d35;
+  --bg-subtle: #1f182e;
+  --bg-input: #120e1b;
+  --bg-hover: rgba(196, 176, 238, 0.08);
+  --bg-active: rgba(180, 142, 255, 0.16);
+
+  --border-hairline: rgba(190, 170, 230, 0.15);
+  --border-strong: rgba(190, 170, 230, 0.28);
+
+  --text-primary: #f3effb;
+  --text-secondary: #b5a9cc;
+  --text-muted: #82759c;
+
+  --accent: #b48eff;
+  --accent-hover: #c6a7ff;
+  --accent-soft: rgba(180, 142, 255, 0.16);
+  --accent-ink: #140b29;
+
+  --status-ok: #4fd1a5;
+  --status-ok-soft: rgba(79, 209, 165, 0.14);
+  --status-warn: #f4bf50;
+  --status-warn-soft: rgba(244, 191, 80, 0.15);
+  --status-danger: #f2748b;
+  --status-danger-soft: rgba(242, 116, 139, 0.15);
+}
+
+/* --- Theme 9: Dark True OLED Ruby (Глубокий графит OLED) --- */
+[data-theme="dark-oled"] {
+  --bg-canvas: #050507;
+  --bg-sidebar: #0a0a0e;
+  --bg-surface: #111116;
+  --bg-elevated: #18181f;
+  --bg-subtle: #14141a;
+  --bg-input: #09090d;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(244, 106, 106, 0.15);
+
+  --border-hairline: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  --text-primary: #f4f4f6;
+  --text-secondary: #a6a6b2;
+  --text-muted: #71717f;
+
+  --accent: #f46a6a;
+  --accent-hover: #f78484;
+  --accent-soft: rgba(244, 106, 106, 0.15);
+  --accent-ink: #1c0505;
+
+  --status-ok: #3cd08b;
+  --status-ok-soft: rgba(60, 208, 139, 0.14);
+  --status-warn: #f2b949;
+  --status-warn-soft: rgba(242, 185, 73, 0.14);
+  --status-danger: #ff5c6c;
+  --status-danger-soft: rgba(255, 92, 108, 0.16);
+}
+
+/* --- Theme 10: Light Warm Paper (Тёплая бумага) --- */
+[data-theme="light-paper"] {
+  --bg-canvas: #f6f3ec;
+  --bg-sidebar: #efeae0;
+  --bg-surface: #fcfaf5;
+  --bg-elevated: #f8f5ee;
+  --bg-subtle: #eae4d8;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(45, 40, 32, 0.06);
+  --bg-active: rgba(43, 76, 126, 0.11);
+
+  --border-hairline: rgba(54, 46, 36, 0.13);
+  --border-strong: rgba(54, 46, 36, 0.25);
+
+  --text-primary: #1d1b18;
+  --text-secondary: #524d46;
+  --text-muted: #7b746a;
+
+  --accent: #2b4c7e;
+  --accent-hover: #223d66;
+  --accent-soft: rgba(43, 76, 126, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-ok: #256f42;
+  --status-ok-soft: rgba(37, 111, 66, 0.11);
+  --status-warn: #a6600a;
+  --status-warn-soft: rgba(166, 96, 10, 0.12);
+  --status-danger: #b52a2a;
+  --status-danger-soft: rgba(181, 42, 42, 0.11);
+
+  --shadow-soft: 0 1px 2px rgba(45, 38, 28, 0.05);
+  --shadow-popover: 0 16px 36px -10px rgba(45, 38, 28, 0.14);
+}
+
+/* --- Theme 11: Light Soft Lavender (Утренняя лаванда) --- */
+[data-theme="light-lavender"] {
+  --bg-canvas: #f4f3f9;
+  --bg-sidebar: #eceaf4;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f9f8fd;
+  --bg-subtle: #e7e4f2;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(70, 50, 130, 0.06);
+  --bg-active: rgba(99, 68, 181, 0.11);
+
+  --border-hairline: rgba(48, 36, 86, 0.12);
+  --border-strong: rgba(48, 36, 86, 0.24);
+
+  --text-primary: #191627;
+  --text-secondary: #4c4763;
+  --text-muted: #75708d;
+
+  --accent: #6344b5;
+  --accent-hover: #52369c;
+  --accent-soft: rgba(99, 68, 181, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-ok: #1b7a4c;
+  --status-ok-soft: rgba(27, 122, 76, 0.11);
+  --status-warn: #b0620c;
+  --status-warn-soft: rgba(176, 98, 12, 0.11);
+  --status-danger: #c02b43;
+  --status-danger-soft: rgba(192, 43, 67, 0.11);
+
+  --shadow-soft: 0 1px 2px rgba(25, 22, 39, 0.05);
+  --shadow-popover: 0 16px 36px -10px rgba(25, 22, 39, 0.14);
+}
+
+/* --- Theme 12: Light Dusty Rose (Пыльная роза) --- */
+[data-theme="light-rose"] {
+  --bg-canvas: #faf4f4;
+  --bg-sidebar: #f3e9e9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #fdf9f9;
+  --bg-subtle: #efe3e3;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(128, 45, 68, 0.06);
+  --bg-active: rgba(169, 59, 90, 0.11);
+
+  --border-hairline: rgba(88, 38, 52, 0.12);
+  --border-strong: rgba(88, 38, 52, 0.24);
+
+  --text-primary: #26171b;
+  --text-secondary: #624850;
+  --text-muted: #8b7078;
+
+  --accent: #a93b5a;
+  --accent-hover: #8f2f4b;
+  --accent-soft: rgba(169, 59, 90, 0.11);
+  --accent-ink: #ffffff;
+
+  --status-ok: #21784a;
+  --status-ok-soft: rgba(33, 120, 74, 0.11);
+  --status-warn: #b2610c;
+  --status-warn-soft: rgba(178, 97, 12, 0.11);
+  --status-danger: #c22836;
+  --status-danger-soft: rgba(194, 40, 54, 0.11);
+
+  --shadow-soft: 0 1px 2px rgba(38, 23, 27, 0.05);
+  --shadow-popover: 0 16px 36px -10px rgba(38, 23, 27, 0.14);
+}
+
+/* Font families */
+[data-font="sans"] { --app-font-family: var(--font-sans); }
+[data-font="serif"] { --app-font-family: var(--font-serif); }
+[data-font="mono"] { --app-font-family: var(--font-mono); }
+
+/* UI Scale modes */
+[data-scale="compact"] { --scale-factor: 0.9; }
+[data-scale="normal"] { --scale-factor: 1; }
+[data-scale="large"] { --scale-factor: 1.12; }
+
+html {
+  font-family: var(--app-font-family);
+  font-size: calc(var(--app-font-size) * var(--scale-factor));
+  line-height: var(--app-line-height);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  color-scheme: dark;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-mode="light"] {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow-x: hidden;
+}
+
+/* Tabular numerals for metrics, clocks, sizes, tables */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unified focus ring */
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Unified custom inputs, selects, date pickers — no jarring OS grey boxes */
+.ms-input,
+.ms-select,
+.ms-textarea {
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.75rem;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  width: 100%;
+}
+
+.ms-input::placeholder,
+.ms-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.ms-input:focus,
+.ms-select:focus,
+.ms-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+/* Clean hairline cards (single elevation) */
+.ms-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+}
+
+.ms-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ms-btn-primary:hover {
+  background-color: var(--accent-hover);
+}
+
+.ms-btn-primary:active {
+  transform: scale(0.985);
+}
+
+.ms-btn-secondary {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  padding: 0.48rem 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease;
+}
+
+.ms-btn-secondary:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.ms-btn-ghost {
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.7rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.ms-btn-ghost:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Custom range slider for EQ & media scrubbers */
+input[type="range"].ms-range {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Thin subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 99px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

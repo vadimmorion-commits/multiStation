@@ -5,7 +5,14 @@
 
 const I18N = {
   en: {
-    brandSub: 'personal platform',
+    brandSub: 'personal station',
+    navGroupMain: 'Main', navGroupMedia: 'Media', navGroupPersonal: 'Personal', navGroupSystem: 'System',
+    settings: 'Settings',
+    paletteTrigger: 'Go to section…', palettePlaceholder: 'Section or action…', paletteEmpty: 'Nothing found',
+    fontFamily: 'Font', fontSans: 'Sans-serif', fontSerif: 'Serif', fontMono: 'Monospace',
+    uiScale: 'Element scale', scaleCompact: 'Compact', scaleNormal: 'Normal', scaleLarge: 'Large',
+    appearanceHint: 'Font, scale and theme apply immediately and are stored on this device only.',
+    lightDark: 'Light / dark theme', themeLight: 'Light theme', themeDark: 'Dark theme',
     navLabel: 'Workspace',
     dashboard: 'Overview', chats: 'Chats', notes: 'Notes', tasks: 'Tasks',
     library: 'Library', files: 'Files', media: 'Media', devices: 'Devices & network',
@@ -34,9 +41,17 @@ const I18N = {
     pluginInstalled: 'installed', pluginAvailable: 'available', pluginPlanned: 'planned',
     pluginInstall: 'Install', pluginRemove: 'Remove', pluginEnable: 'Enable', pluginDisable: 'Disable',
     pluginSoon: 'Coming soon', pluginInstalledToast: 'Component installed', pluginRemovedToast: 'Component removed',
+    theme: 'Theme', themeHint: 'Dark or light palette for this device. Applies immediately and is stored locally.',
   },
   ru: {
-    brandSub: 'личная платформа',
+    brandSub: 'личная станция',
+    navGroupMain: 'Основное', navGroupMedia: 'Медиа', navGroupPersonal: 'Личное', navGroupSystem: 'Система',
+    settings: 'Настройки',
+    paletteTrigger: 'Перейти к разделу…', palettePlaceholder: 'Раздел или действие…', paletteEmpty: 'Ничего не найдено',
+    fontFamily: 'Шрифт', fontSans: 'Без засечек', fontSerif: 'С засечками', fontMono: 'Моноширинный',
+    uiScale: 'Масштаб элементов', scaleCompact: 'Компактно', scaleNormal: 'Обычно', scaleLarge: 'Крупно',
+    appearanceHint: 'Шрифт, масштаб и тема применяются сразу и хранятся только на этом устройстве.',
+    lightDark: 'Светлая / тёмная тема', themeLight: 'Светлая тема', themeDark: 'Тёмная тема',
     navLabel: 'Пространство',
     dashboard: 'Обзор', chats: 'Чаты', notes: 'Заметки', tasks: 'Задачи',
     library: 'Библиотека', files: 'Файлы', media: 'Медиа', devices: 'Устройства и сеть',
@@ -65,6 +80,7 @@ const I18N = {
     pluginInstalled: 'установлен', pluginAvailable: 'доступен', pluginPlanned: 'запланирован',
     pluginInstall: 'Установить', pluginRemove: 'Удалить', pluginEnable: 'Включить', pluginDisable: 'Отключить',
     pluginSoon: 'Скоро', pluginInstalledToast: 'Компонент установлен', pluginRemovedToast: 'Компонент удалён',
+    theme: 'Тема оформления', themeHint: 'Тёмная или светлая палитра этого устройства. Применяется сразу, выбор хранится локально.',
   },
 };
 
@@ -80,7 +96,7 @@ function applyStaticI18n() {
   document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
   const title = document.querySelector('title');
   if (title) title.textContent = LANG === 'en'
-    ? 'DPP — distributed personal platform' : 'DPP — распределённая персональная платформа';
+    ? 'MultiStation — personal station' : 'MultiStation — личная станция';
 }
 
 function initLang() {

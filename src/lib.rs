@@ -17,6 +17,7 @@ pub mod security;
 pub mod sync;
 pub mod transport;
 pub mod transport_api;
+pub mod update;
 
 pub use db::{Node, NodeConfig};
 pub use error::{AppError, AppResult};

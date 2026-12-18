@@ -1,5 +1,74 @@
 'use strict';
 
+// Темы оформления (палитры — в style.css, [data-theme="..."]).
+const THEMES = [
+  { id: 'dark-obsidian', ru: 'Тёмная: обсидиан', en: 'Dark: Obsidian' },
+  { id: 'dark-forest', ru: 'Тёмная: лесная', en: 'Dark: Forest' },
+  { id: 'dark-espresso', ru: 'Тёмная: эспрессо', en: 'Dark: Espresso' },
+  { id: 'dark-nord', ru: 'Тёмная: полярный сланец', en: 'Dark: Nordic Frost' },
+  { id: 'dark-amethyst', ru: 'Тёмная: ночной аметист', en: 'Dark: Midnight Amethyst' },
+  { id: 'dark-oled', ru: 'Тёмная: OLED-графит', en: 'Dark: True OLED Ruby' },
+  { id: 'light-meadow', ru: 'Светлая: луговая', en: 'Light: Meadow' },
+  { id: 'light-sky', ru: 'Светлая: небо', en: 'Light: Sky' },
+  { id: 'light-amber', ru: 'Светлая: янтарно-коричневая', en: 'Light: Warm Amber' },
+  { id: 'light-paper', ru: 'Светлая: тёплая бумага', en: 'Light: Warm Paper' },
+  { id: 'light-lavender', ru: 'Светлая: утренняя лаванда', en: 'Light: Soft Lavender' },
+  { id: 'light-rose', ru: 'Светлая: пыльная роза', en: 'Light: Dusty Rose' },
+];
+
+function getTheme() {
+  const saved = localStorage.getItem('dpp_theme');
+  return THEMES.some((th) => th.id === saved) ? saved : 'dark-obsidian';
+}
+
+function applyTheme(id) {
+  document.documentElement.dataset.theme = THEMES.some((th) => th.id === id) ? id : 'dark-obsidian';
+}
+
+function setTheme(id) {
+  const theme = THEMES.some((th) => th.id === id) ? id : 'dark-obsidian';
+  localStorage.setItem('dpp_theme', theme);
+  applyTheme(theme);
+}
+
+applyTheme(getTheme());
+
+const FONTS = ['sans', 'serif', 'mono'];
+const SCALES = ['compact', 'normal', 'large'];
+
+function getFont() {
+  const saved = localStorage.getItem('dpp_font');
+  return FONTS.includes(saved) ? saved : 'sans';
+}
+function applyFont(id) {
+  document.documentElement.dataset.font = FONTS.includes(id) ? id : 'sans';
+}
+function setFont(id) {
+  localStorage.setItem('dpp_font', FONTS.includes(id) ? id : 'sans');
+  applyFont(getFont());
+}
+function getScale() {
+  const saved = localStorage.getItem('dpp_scale');
+  return SCALES.includes(saved) ? saved : 'normal';
+}
+function applyScale(id) {
+  document.documentElement.dataset.scale = SCALES.includes(id) ? id : 'normal';
+}
+function setScale(id) {
+  localStorage.setItem('dpp_scale', SCALES.includes(id) ? id : 'normal');
+  applyScale(getScale());
+}
+applyFont(getFont());
+applyScale(getScale());
+
+function toggleLightDark() {
+  const current = getTheme();
+  setTheme(current.startsWith('dark-') ? 'light-paper' : 'dark-obsidian');
+  const btn = document.getElementById('theme-toggle');
+  if (btn) btn.querySelector('use')?.setAttribute('href', getTheme().startsWith('dark-') ? '#i-moon' : '#i-sun');
+  if (S.section === 'security') refreshCurrentSection(true);
+}
+
 const S = {
   status: null,
   section: 'dashboard',
@@ -29,7 +98,7 @@ const TITLES = {
   devices: ['devices', 'Приглашения, доверенные устройства, синхронизация|Invites, trusted devices, sync'],
   search: ['search', 'Полнотекстовый поиск по данным узла|Full-text search across node data'],
   backups: ['backups', 'Снимки базы, проверка и восстановление|Database snapshots, verify and restore'],
-  security: ['security', 'Пароль, двухфакторное подтверждение, коды восстановления|Password, 2FA, recovery codes'],
+  security: ['settings', 'Оформление, язык, пароль, двухфакторное подтверждение|Appearance, language, password, 2FA'],
   calendar: ['calendar', 'Напоминания и события|Reminders and events'],
   projects: ['projects', 'Проекты и документы|Projects and documents'],
   help: ['help', 'Как пользоваться приложением: по шагам и по разделам|How to use the app: step by step and by section'],
@@ -104,6 +173,7 @@ async function withBusy(btn, fn) {
 
 function navigate(section) {
   S.section = section;
+  toggleNav(false);
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.section === section));
   document.querySelectorAll('.section').forEach((s) => s.classList.toggle('active', s.id === 'section-' + section));
   const tt = sectionTitle(section);
@@ -121,9 +191,111 @@ function navigate(section) {
 function renderNavLabels() {
   document.querySelectorAll('#nav button').forEach((b) => {
     const span = b.querySelector('span');
-    if (span) span.textContent = t(b.dataset.section);
+    if (span) span.textContent = t(b.dataset.label || b.dataset.section);
   });
 }
+
+function toggleNav(force) {
+  const open = force === undefined ? !document.body.classList.contains('nav-open') : force;
+  document.body.classList.toggle('nav-open', open);
+}
+
+// ---------- Командная палитра (Ctrl+K) ----------
+
+const PALETTE_EXTRA = [
+  { icon: 'sync', labelRu: 'Синхронизировать', labelEn: 'Sync now', run: () => syncNow(document.querySelector('.sync-btn')) },
+  { icon: 'sun', labelRu: 'Переключить светлую / тёмную тему', labelEn: 'Toggle light / dark theme', run: () => toggleLightDark() },
+  { icon: 'help', labelRu: 'Справка', labelEn: 'Help', section: 'help' },
+];
+
+function paletteEntries() {
+  const entries = [];
+  document.querySelectorAll('#nav button').forEach((b) => {
+    const use = b.querySelector('use');
+    const group = b.closest('.nav-group')?.querySelector('.nav-label')?.textContent || '';
+    entries.push({
+      section: b.dataset.section,
+      icon: (use?.getAttribute('href') || '#i-home').replace('#i-', ''),
+      label: b.querySelector('span')?.textContent || b.dataset.section,
+      sub: group,
+    });
+  });
+  PALETTE_EXTRA.forEach((e) => entries.push({
+    ...e,
+    icon: e.icon,
+    label: LANG === 'en' ? e.labelEn : e.labelRu,
+    sub: LANG === 'en' ? 'Action' : 'Действие',
+  }));
+  return entries;
+}
+
+function openPalette() {
+  const ov = document.getElementById('palette-overlay');
+  if (!ov) return;
+  ov.classList.remove('hidden');
+  const input = document.getElementById('palette-input');
+  input.value = '';
+  renderPalette('');
+  setTimeout(() => input.focus(), 0);
+}
+
+function closePalette() {
+  const ov = document.getElementById('palette-overlay');
+  if (ov) ov.classList.add('hidden');
+}
+
+let paletteShown = [];
+
+function renderPalette(query) {
+  const q = String(query || '').trim().toLowerCase();
+  const list = document.getElementById('palette-list');
+  if (!list) return;
+  paletteShown = paletteEntries().filter((e) => !q || (e.label + ' ' + e.sub).toLowerCase().includes(q));
+  if (!paletteShown.length) {
+    list.innerHTML = '<div class="palette-empty">' + esc(t('paletteEmpty')) + '</div>';
+    return;
+  }
+  list.innerHTML = paletteShown.map((e, i) => `
+    <button class="palette-item" data-idx="${i}" onclick="runPalette(this.dataset.idx)">
+      <span class="pi-main">${icon(e.icon)}<span><span class="pi-label">${esc(e.label)}</span><br><span class="pi-sub">${esc(e.sub)}</span></span></span>
+      ${icon('chevron-right')}
+    </button>`).join('');
+}
+
+function runPalette(idx) {
+  const e = paletteShown[Number(idx)];
+  if (!e) return;
+  closePalette();
+  if (e.section) navigate(e.section);
+  else if (e.run) e.run();
+}
+
+function paletteKey(ev) {
+  if (ev.key === 'Escape') { closePalette(); return; }
+  if (ev.key === 'Enter') {
+    const first = document.querySelector('#palette-list .palette-item');
+    if (first) runPalette(first.dataset.idx);
+    return;
+  }
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    const items = [...document.querySelectorAll('#palette-list .palette-item')];
+    if (!items.length) return;
+    const cur = items.indexOf(document.activeElement);
+    const next = ev.key === 'ArrowDown' ? (cur + 1) % items.length : (cur - 1 + items.length) % items.length;
+    items[next].focus();
+  }
+}
+
+document.addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+    ev.preventDefault();
+    openPalette();
+  } else if (ev.key === 'Escape') {
+    closePalette();
+    toggleNav(false);
+  }
+});
 
 function refreshCurrentSection(rerender) {
   const tt = sectionTitle(S.section);
@@ -245,6 +417,30 @@ async function loadSecurity() {
         </span></span>
       </div>
       <div class="muted small" style="margin-top:8px">${t('languageHint')}</div>
+      <div class="info-row" style="margin-top:10px"><span class="k">${t('theme')}</span>
+        <span class="v"><select id="theme-select" onchange="setTheme(this.value)">
+          ${THEMES.map((th) => `<option value="${th.id}" ${th.id === getTheme() ? 'selected' : ''}>${LANG === 'en' ? th.en : th.ru}</option>`).join('')}
+        </select></span>
+      </div>
+      <div class="muted small" style="margin-top:8px">${t('themeHint')}</div>
+      <div class="info-row" style="margin-top:10px"><span class="k">${t('fontFamily')}</span>
+        <span class="v"><select id="font-select" onchange="setFont(this.value)">
+          <option value="sans" ${getFont() === 'sans' ? 'selected' : ''}>${t('fontSans')}</option>
+          <option value="serif" ${getFont() === 'serif' ? 'selected' : ''}>${t('fontSerif')}</option>
+          <option value="mono" ${getFont() === 'mono' ? 'selected' : ''}>${t('fontMono')}</option>
+        </select></span>
+      </div>
+      <div class="info-row" style="margin-top:10px"><span class="k">${t('uiScale')}</span>
+        <span class="v"><select id="scale-select" onchange="setScale(this.value)">
+          <option value="compact" ${getScale() === 'compact' ? 'selected' : ''}>${t('scaleCompact')}</option>
+          <option value="normal" ${getScale() === 'normal' ? 'selected' : ''}>${t('scaleNormal')}</option>
+          <option value="large" ${getScale() === 'large' ? 'selected' : ''}>${t('scaleLarge')}</option>
+        </select></span>
+      </div>
+      <div class="info-row" style="margin-top:10px"><span class="k">${t('lightDark')}</span>
+        <span class="v"><button class="btn small" onclick="toggleLightDark()">${icon(getTheme().startsWith('dark-') ? 'sun' : 'moon')}${getTheme().startsWith('dark-') ? t('themeLight') : t('themeDark')}</button></span>
+      </div>
+      <div class="muted small" style="margin-top:8px">${t('appearanceHint')}</div>
     </div>
     <div class="card">
       <h2>${icon('lock')}Вход на этом устройстве</h2>
@@ -1588,7 +1784,7 @@ function renderFiles() {
                 <span class="pill ${local ? 'ok' : 'warn'}">${local ? 'есть на узле' : 'нет на узле (' + f.local_chunks + '/' + f.chunks + ' чанков)'}</span>
               </div>
               <div class="row">
-                ${local && mediaKind(f.name) ? `<button class="btn small primary" data-id="${esc(f.file_id)}" data-name="${esc(f.name)}" onclick="openPlayer(this.dataset.id, this.dataset.name)" oncontextmenu="showMediaMenu(event, this.dataset.id, this.dataset.name, mediaKind(this.dataset.name))">${icon(mediaKind(f.name) === 'image' ? 'file' : 'play')}${mediaKind(f.name) === 'video' ? 'Смотреть' : mediaKind(f.name) === 'audio' ? 'Слушать' : 'Открыть'}</button>` : ''}
+                ${local && mediaKind(f.name) ? `<button class="btn small primary" data-id="${esc(f.file_id)}" data-name="${esc(f.name)}" onclick="openPlayer(this.dataset.id, this.dataset.name)" oncontextmenu="showMediaMenu(event, this.dataset.id, this.dataset.name, mediaKind(this.dataset.name))">${icon(mediaKind(f.name) === 'image' ? 'photo' : mediaKind(f.name) === 'video' ? 'film' : mediaKind(f.name) === 'audio' ? 'music' : 'file')}${mediaKind(f.name) === 'video' ? 'Смотреть' : mediaKind(f.name) === 'audio' ? 'Слушать' : 'Открыть'}</button>` : ''}
                 ${local ? `<a class="btn small" href="/api/files/${encodeURIComponent(f.file_id)}/download">${icon('download')}Скачать</a>` : ''}
                 <button class="btn small" data-id="${esc(f.file_id)}" data-mode="${f.share_mode === 'network_read' ? 'private' : 'network_read'}" onclick="toggleShare(this)">${icon(f.share_mode === 'network_read' ? 'lock' : 'share')}${f.share_mode === 'network_read' ? 'Закрыть доступ' : 'Открыть сети'}</button>
                 ${!local && peers.length ? `<button class="btn small primary" data-id="${esc(f.file_id)}" onclick="pullFile(this)">${icon('download')}Забрать с узла</button>` : ''}
@@ -1723,7 +1919,7 @@ async function loadDevices() {
                 <span class="title">${esc(aliasMap[d.device_id] || d.name)}</span>
                 ${aliasMap[d.device_id] ? `<span class="pill" title="Имя, которое устройство сообщает о себе">${esc(d.name)}</span>` : ''}
                 ${d.device_id !== myId ? `<button class="btn small" data-id="${esc(d.device_id)}" data-name="${esc(d.name)}" onclick="setAlias(this)" title="Локальный псевдоним">✎</button>` : ''}
-                ${d.device_id !== myId && d.status === 'active' ? `<button class="btn small" data-id="${esc(d.device_id)}" onclick="startCall(this.dataset.id)" title="Позвонить (видеосвязь WebRTC)">${icon('play')}Позвонить</button>` : ''}
+                ${d.device_id !== myId && d.status === 'active' ? `<button class="btn small" data-id="${esc(d.device_id)}" onclick="startCall(this.dataset.id)" title="Позвонить (видеосвязь WebRTC)">${icon('phone')}Позвонить</button>` : ''}
                 ${d.device_id === myId ? '<span class="pill ok">этот узел</span>' : ''}
                 ${d.device_id === S.status.network[2] ? '<span class="pill">владелец</span>' : ''}
                 <span class="pill ${d.status === 'active' ? 'ok' : d.status === 'pending' ? 'warn' : 'bad'}">${d.status === 'active' ? 'активно' : d.status === 'pending' ? 'ожидает подтверждения' : 'отозвано'}</span>
@@ -2134,6 +2330,8 @@ document.querySelectorAll('#nav button').forEach((b) => b.addEventListener('clic
 
 (async function boot() {
   try {
+    const tgl = document.getElementById('theme-toggle');
+    if (tgl) tgl.querySelector('use')?.setAttribute('href', getTheme().startsWith('dark-') ? '#i-moon' : '#i-sun');
     initLang();
     await refreshStatus();
     await loadDashboard();
