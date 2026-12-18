@@ -1106,17 +1106,35 @@ function showMediaMenu(ev, id, name, kind) {
 }
 
 function openPlayerUrl(src, name, kind) {
+  needPluginFor(name);
   const title = document.getElementById('player-title');
   title.textContent = name;
   const body = document.getElementById('player-body');
+  PLAYER.ctx?.close?.().catch(() => {});
+  PLAYER = { src, name, kind, ctx: null };
   if (kind === 'image') {
-    body.innerHTML = `<img alt="${esc(name)}" src="${esc(src)}" style="max-width:100%;max-height:70vh;border-radius:12px"
-      onerror="this.outerHTML='<div class=&quot;empty&quot;>Не удалось загрузить изображение: файл недоступен на этом узле или формат не поддерживается браузером.</div>'">`;
+    body.innerHTML = `<div id="photo-stage" style="position:relative;overflow:hidden;touch-action:none;display:flex;justify-content:center;align-items:center;max-height:70vh">
+      <img id="photo-img" alt="${esc(name)}" draggable="false" src="${esc(src)}" style="max-width:100%;max-height:70vh;border-radius:12px;transition:transform .12s;cursor:zoom-in"
+        onerror="this.outerHTML='<div class=&quot;empty&quot;>Не удалось загрузить изображение: файл недоступен на этом узле или формат не поддерживается браузером.</div>'">
+    </div>
+    <div class="row" style="justify-content:center;gap:6px;margin-top:8px">
+      <button class="btn small" onclick="photoZoom(-0.25)">−</button>
+      <button class="btn small" onclick="photoZoom(0.25)">+</button>
+      <button class="btn small" onclick="photoReset()">100%</button>
+      <span class="meta" id="photo-scale">100%</span>
+      <button class="btn small" onclick="photoStep(-1)">‹</button>
+      <button class="btn small" onclick="photoStep(1)">›</button>
+    </div>`;
+    bindPhotoGestures();
   } else if (kind === 'audio') {
     body.innerHTML = `<audio controls autoplay preload="metadata" src="${esc(src)}" style="width:100%"></audio>`;
+    body.insertAdjacentHTML('beforeend', playerSettingsHtml(false));
+    bindPlayerSettings(false);
   } else {
     body.innerHTML = `<video controls autoplay playsinline preload="metadata" src="${esc(src)}"
       onerror="this.insertAdjacentHTML('afterend','<div class=&quot;empty&quot;>Формат видео не поддерживается браузером (например, MKV/MOV) или файл недоступен. Скачайте файл и откройте в плеере.</div>')"></video>`;
+    body.insertAdjacentHTML('beforeend', playerSettingsHtml(true));
+    bindPlayerSettings(true);
   }
   const media = document.querySelector('#player-body video, #player-body audio');
   if (kind === 'hls' && media && !media.canPlayType('application/vnd.apple.mpegurl')) {
@@ -1137,6 +1155,172 @@ function openPlayerUrl(src, name, kind) {
     });
   }
   document.getElementById('player-overlay').classList.remove('hidden');
+}
+
+// ---------- Настройки плеера: субтитры, скорость, дорожки, качество, эквалайзер ----------
+let PLAYER = {};
+const EQ_PRESETS = {
+  flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  bass: [7, 6, 4, 2, 0, 0, 0, 0, 0, 0],
+  vocal: [-2, -1, 0, 2, 4, 4, 3, 2, 1, 0],
+  cinema: [4, 3, 1, 0, -1, 1, 2, 3, 4, 4],
+};
+const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+function playerSettingsHtml(isVideo) {
+  const p = mediaPrefs();
+  const eq = p.eq || { enabled: false, preset: 'flat', bands: EQ_PRESETS.flat.slice(), bass: 0 };
+  return `<div id="player-settings" style="margin-top:10px;border-top:1px solid var(--line,#2a3140);padding-top:8px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+    <label class="muted small">Скорость <select id="pl-speed">
+      ${[0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => `<option value="${s}" ${(p.speed || 1) == s ? 'selected' : ''}>${s}×</option>`).join('')}
+    </select></label>
+    ${isVideo ? `<label class="muted small">Качество <select id="pl-quality">
+      ${['auto', 'original', '1080', '720', '480'].map((q) => `<option value="${q}" ${(p.quality || 'auto') === q ? 'selected' : ''}>${q === 'original' ? 'оригинал' : q}</option>`).join('')}
+    </select></label>
+    <label class="muted small">Аудиодорожка <select id="pl-audio-track"><option value="auto">авто</option></select></label>` : ''}
+    <label class="muted small">Субтитры <input type="file" id="pl-subs" accept=".srt,.vtt" style="max-width:170px"></label>
+    <label class="muted small">Размер субтитров <select id="pl-sub-size">
+      ${['sm', 'md', 'lg'].map((s) => `<option value="${s}" ${(p.subSize || 'md') === s ? 'selected' : ''}>${s === 'sm' ? 'мелкий' : s === 'md' ? 'средний' : 'крупный'}</option>`).join('')}
+    </select></label>
+    <label class="muted small"><input type="checkbox" id="pl-eq-on" ${eq.enabled ? 'checked' : ''}> Эквалайзер</label>
+    <select id="pl-eq-preset" class="small">${Object.keys(EQ_PRESETS).map((k) => `<option value="${k}" ${eq.preset === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
+    <label class="muted small">Bass boost <input type="range" id="pl-bass" min="0" max="100" value="${eq.bass || 0}" style="width:90px"></label>
+  </div>`;
+}
+
+function bindPlayerSettings(isVideo) {
+  const media = document.querySelector('#player-body video, #player-body audio');
+  if (!media) return;
+  const p = mediaPrefs();
+  media.playbackRate = p.speed || 1;
+  document.getElementById('pl-speed').onchange = (e) => {
+    media.playbackRate = parseFloat(e.target.value);
+    const q = mediaPrefs(); q.speed = parseFloat(e.target.value); saveMediaPrefs(q);
+  };
+  const qEl = document.getElementById('pl-quality');
+  if (qEl) qEl.onchange = (e) => {
+    const q = mediaPrefs(); q.quality = e.target.value; saveMediaPrefs(q);
+    toast(e.target.value === 'auto' || e.target.value === 'original' ? 'Качество: ' + e.target.value : 'Качество сохранено; для HLS/DASH применится при следующем открытии');
+  };
+  if (isVideo && media.audioTracks && media.audioTracks.length > 1) {
+    const sel = document.getElementById('pl-audio-track');
+    for (let i = 0; i < media.audioTracks.length; i++) {
+      const o = document.createElement('option'); o.value = i; o.textContent = media.audioTracks[i].label || ('дорожка ' + (i + 1)); sel.appendChild(o);
+    }
+    sel.onchange = () => { for (let i = 0; i < media.audioTracks.length; i++) media.audioTracks[i].enabled = String(i) === sel.value; };
+  }
+  document.getElementById('pl-subs').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    let text = await f.text();
+    if (/\.srt$/i.test(f.name) || !/^WEBVTT/.test(text.trim())) text = srtToVtt(text);
+    media.querySelectorAll('track').forEach((tr) => tr.remove());
+    const track = document.createElement('track');
+    track.kind = 'subtitles'; track.label = f.name; track.srclang = 'ru'; track.default = true;
+    track.src = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+    media.appendChild(track);
+    track.addEventListener('load', () => { if (media.textTracks[0]) media.textTracks[0].mode = 'showing'; });
+    applySubSize();
+  };
+  document.getElementById('pl-sub-size').onchange = (e) => {
+    const q = mediaPrefs(); q.subSize = e.target.value; saveMediaPrefs(q); applySubSize();
+  };
+  applySubSize();
+  const eqOn = document.getElementById('pl-eq-on');
+  const eqPreset = document.getElementById('pl-eq-preset');
+  const bass = document.getElementById('pl-bass');
+  const setupEq = () => {
+    if (!eqOn.checked) { qSet('enabled', false); if (PLAYER.ctx) { PLAYER.ctx.close().catch(() => {}); PLAYER.ctx = null; } return; }
+    if (!PLAYER.ctx) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AC();
+        const srcNode = ctx.createMediaElementSource(media);
+        const filters = EQ_FREQS.map((f) => { const b = ctx.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = 1; return b; });
+        const bassFilter = ctx.createBiquadFilter(); bassFilter.type = 'lowshelf'; bassFilter.frequency.value = 120;
+        let node = srcNode;
+        filters.forEach((f) => { node.connect(f); node = f; });
+        node.connect(bassFilter); bassFilter.connect(ctx.destination);
+        PLAYER.ctx = ctx; PLAYER.filters = filters; PLAYER.bassFilter = bassFilter; PLAYER.srcNode = srcNode;
+      } catch (err) { toast('Эквалайзер недоступен: ' + err.message, true); return; }
+    }
+    PLAYER.ctx.resume?.();
+    applyEq();
+  };
+  const applyEq = () => {
+    const q = mediaPrefs();
+    const preset = eqPreset.value;
+    const bands = EQ_PRESETS[preset] || EQ_PRESETS.flat;
+    q.eq = { enabled: eqOn.checked, preset, bands, bass: parseInt(bass.value, 10) || 0 };
+    saveMediaPrefs(q);
+    if (!PLAYER.filters) return;
+    PLAYER.filters.forEach((f, i) => { f.gain.value = bands[i] || 0; });
+    PLAYER.bassFilter.gain.value = (q.eq.bass / 100) * 12;
+  };
+  eqOn.onchange = setupEq;
+  eqPreset.onchange = applyEq;
+  bass.oninput = applyEq;
+  if (eqOn.checked) setupEq();
+}
+
+function qSet(key, value) { const q = mediaPrefs(); q.eq = q.eq || {}; q.eq[key] = value; saveMediaPrefs(q); }
+function applySubSize() {
+  const size = { sm: '16px', md: '20px', lg: '26px' }[mediaPrefs().subSize || 'md'];
+  let st = document.getElementById('sub-style');
+  if (!st) { st = document.createElement('style'); st.id = 'sub-style'; document.head.appendChild(st); }
+  st.textContent = `video::cue { font-size: ${size}; background: rgba(0,0,0,.65); color: #fff; }`;
+}
+function srtToVtt(srt) {
+  return 'WEBVTT\n\n' + srt.replace(/\r/g, '').replace(/^\d+\s*$/gm, '')
+    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2').trim() + '\n';
+}
+
+// ---------- Фото: зум, панорамирование, свайпы, соседние фото ----------
+const PHOTO = { scale: 1, x: 0, y: 0, drag: null, touchX: null };
+function applyPhotoTransform() {
+  const img = document.getElementById('photo-img');
+  if (!img) return;
+  img.style.transform = `translate(${PHOTO.x}px, ${PHOTO.y}px) scale(${PHOTO.scale})`;
+  img.style.cursor = PHOTO.scale > 1 ? 'grab' : 'zoom-in';
+  const el = document.getElementById('photo-scale');
+  if (el) el.textContent = Math.round(PHOTO.scale * 100) + '%';
+}
+function photoZoom(delta) {
+  PHOTO.scale = Math.min(6, Math.max(1, Math.round((PHOTO.scale + delta) * 100) / 100));
+  if (PHOTO.scale === 1) { PHOTO.x = 0; PHOTO.y = 0; }
+  applyPhotoTransform();
+}
+function photoReset() { PHOTO.scale = 1; PHOTO.x = 0; PHOTO.y = 0; applyPhotoTransform(); }
+function bindPhotoGestures() {
+  const stage = document.getElementById('photo-stage');
+  if (!stage) return;
+  stage.onwheel = (e) => { e.preventDefault(); photoZoom(e.deltaY < 0 ? 0.25 : -0.25); };
+  stage.onpointerdown = (e) => {
+    if (PHOTO.scale <= 1) return;
+    PHOTO.drag = { x: e.clientX - PHOTO.x, y: e.clientY - PHOTO.y };
+    stage.setPointerCapture(e.pointerId);
+  };
+  stage.onpointermove = (e) => {
+    if (!PHOTO.drag) return;
+    PHOTO.x = e.clientX - PHOTO.drag.x; PHOTO.y = e.clientY - PHOTO.drag.y;
+    applyPhotoTransform();
+  };
+  stage.onpointerup = () => { PHOTO.drag = null; };
+  stage.ontouchstart = (e) => { PHOTO.touchX = e.touches[0].clientX; };
+  stage.ontouchend = (e) => {
+    if (PHOTO.scale > 1 || PHOTO.touchX === null) return;
+    const dx = e.changedTouches[0].clientX - PHOTO.touchX;
+    if (Math.abs(dx) > 50) photoStep(dx < 0 ? 1 : -1);
+    PHOTO.touchX = null;
+  };
+  photoReset();
+}
+function photoStep(dir) {
+  const imgs = (S.files || []).filter((f) => mediaKind(f.name) === 'image');
+  const cur = imgs.findIndex((f) => (PLAYER.src || '').includes(encodeURIComponent(f.file_id)));
+  if (cur < 0 || !imgs.length) return;
+  const next = imgs[(cur + dir + imgs.length) % imgs.length];
+  openPlayer(next.file_id, next.name);
 }
 
 async function loadMedia() {
@@ -1192,8 +1376,109 @@ function renderMedia() {
         <button class="btn small primary" onclick="createPlaylist(this)">${icon('plus')}Создать</button>
       </div>
       <div id="playlists-box" class="list"><div class="empty">загрузка…</div></div>
+    </div>
+    <div class="card">
+      <h2>${icon('plus')}${t('pluginsTitle')}</h2>
+      <div class="muted small" style="margin-bottom:8px">${t('pluginsHint')}</div>
+      <div id="plugins-box" class="list"><div class="empty">загрузка…</div></div>
     </div>`;
   loadPlaylistsUI();
+  loadPluginsUI();
+}
+
+async function loadPluginsUI() {
+  const box = document.getElementById('plugins-box');
+  if (!box) return;
+  try {
+    const res = await apiJson('/api/plugins');
+    const list = res.plugins || [];
+    box.innerHTML = list.length ? list.map((p) => {
+      const st = p.status === 'installed' ? `<span class="pill">${t('pluginInstalled')}</span>`
+        : p.status === 'available' ? `<span class="pill">${t('pluginAvailable')}</span>`
+        : `<span class="pill">${t('pluginPlanned')}</span>`;
+      const exts = (p.exts || []).slice(0, 8).join(', ');
+      const actions = p.status === 'installed'
+        ? `<button class="btn small" onclick="togglePlugin(this, ${p.installed && p.installed.enabled ? 'false' : 'true'})">${p.installed && p.installed.enabled ? t('pluginDisable') : t('pluginEnable')}</button>
+           <button class="btn small" onclick="removePlugin(this)">${icon('trash')}${t('pluginRemove')}</button>`
+        : p.status === 'available'
+          ? `<button class="btn small primary" onclick="installPlugin(this)">${icon('plus')}${t('pluginInstall')}</button>`
+          : `<button class="btn small" disabled title="Компонент ещё не опубликован в реестре">${t('pluginSoon')}</button>`;
+      return `<div class="item" data-id="${esc(p.id)}">
+        <div class="row between">
+          <div>
+            <span class="title">${esc(p.title || p.id)}</span> ${st}
+            <div class="meta">${esc(p.description || '')}</div>
+            <div class="meta">ID: <code>${esc(p.id)}</code> · v${esc(p.version || '?')}${exts ? ' · ' + esc(exts) : ''}</div>
+          </div>
+          <div class="row">${actions}</div>
+        </div>
+      </div>`;
+    }).join('') : '<div class="empty">Каталог пуст</div>';
+  } catch (e) {
+    box.innerHTML = `<div class="empty">${esc(e.message || 'ошибка загрузки')}</div>`;
+  }
+}
+
+async function installPlugin(btn) {
+  const id = btn.closest('.item')?.dataset.id;
+  if (!id) return;
+  btn.disabled = true;
+  const old = btn.innerHTML;
+  btn.textContent = 'Установка…';
+  try {
+    await apiJson('/api/plugins/install', 'POST', { id });
+    toast(t('pluginInstalledToast'));
+  } catch (e) {
+    toast(e.message || 'не удалось установить');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = old;
+    loadPluginsUI();
+  }
+}
+
+async function removePlugin(btn) {
+  const id = btn.closest('.item')?.dataset.id;
+  if (!id || !confirm('Удалить компонент ' + id + '?')) return;
+  try {
+    const res = await fetch('/api/plugins/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (!res.ok) { let d = null; try { d = await res.json(); } catch (_) {} throw new Error((d && d.error) || ('Ошибка ' + res.status)); }
+    toast(t('pluginRemovedToast'));
+  } catch (e) {
+    toast(e.message || 'не удалось удалить');
+  }
+  loadPluginsUI();
+}
+
+async function togglePlugin(btn, enabled) {
+  const id = btn.closest('.item')?.dataset.id;
+  if (!id) return;
+  try {
+    await apiJson('/api/plugins/' + encodeURIComponent(id) + '/toggle', 'POST', { enabled });
+  } catch (e) {
+    toast(e.message || 'ошибка');
+  }
+  loadPluginsUI();
+}
+
+// Если браузер формат не тянет — предлагаем поставить недостающий компонент.
+async function needPluginFor(name) {
+  const ext = (name || '').split('.').pop().toLowerCase();
+  try {
+    const r = await apiJson('/api/plugins/resolve?name=' + encodeURIComponent(name || ''));
+    if (r.native || !r.plugin) return;
+    const p = r.plugin;
+    if (p.status === 'installed') return;
+    if (p.status === 'planned') {
+      toast('Формат ' + ext.toUpperCase() + ' пока не поддерживается: компонент «' + p.title + '» ещё не опубликован');
+      return;
+    }
+    if (confirm('Формат ' + ext.toUpperCase() + ' браузер не проигрывает. Установить компонент «' + p.title + '»?')) {
+      await apiJson('/api/plugins/install', 'POST', { id: p.id });
+      toast('Компонент «' + p.title + '» установлен');
+      loadPluginsUI();
+    }
+  } catch (_) { /* проверка необязательна */ }
 }
 
 let S_PLAYLIST = null;
