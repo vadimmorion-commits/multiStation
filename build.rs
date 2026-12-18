@@ -60,3 +60,4 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     fs::write(out_dir.join("web_assets.rs"), src).expect("write web_assets.rs");
 }
+

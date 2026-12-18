@@ -462,6 +462,7 @@ pub struct Node {
     pub login_failures: Mutex<std::collections::HashMap<String, (u32, i64)>>,
     pub dos: crate::dos::DosGuard,
     pub discovered: Mutex<std::collections::HashMap<String, (String, String, String, i64)>>,
+    pub demo_mode: bool,
 }
 
 impl Node {
@@ -497,6 +498,7 @@ impl Node {
             login_failures: Mutex::new(std::collections::HashMap::new()),
             dos: crate::dos::DosGuard::new(),
             discovered: Mutex::new(std::collections::HashMap::new()),
+            demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
     }
 

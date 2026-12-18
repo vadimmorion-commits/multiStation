@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lang } from '../types';
 import { Icon } from './Icons';
+import { fetchLanInfo, LanInfo } from '../api';
 
 interface LanSetupAssistantProps {
   lang: Lang;
@@ -24,8 +25,67 @@ interface DiscoveredLanPeer {
   id: string;
   name: string;
   address: string;
-  pin: string;
   paired: boolean;
+}
+
+function buildChecks(info: LanInfo, lang: Lang, scanning: boolean): CheckStep[] {
+  const ip = info.lan_ip;
+  const subnet = ip ? `${ip.split('.').slice(0, 3).join('.')}.0/24` : '—';
+  const peers = info.peers || [];
+  const check = (id: string, base: CheckStep): CheckStep =>
+    scanning ? { ...base, id, status: 'checking' } : base;
+  const result: CheckStep[] = [
+    {
+      id: 'subnet',
+      titleRu: `1. Единая домашняя подсеть (${subnet})`,
+      titleEn: `1. Same Home Subnet (${subnet})`,
+      detailRu: info.advertised_on_lan
+        ? `Ваш узел объявлен в локальной сети как ${info.advertise_url}. Все устройства должны быть подключены к одному роутеру (не гостевой Wi-Fi и не 4G).`
+        : `Узел объявлен как ${info.advertise_url} — это не адрес локальной сети${ip ? ` (ваш LAN IP: ${ip})` : ''}. Другие устройства в сети не смогут к нему подключиться: запустите приложение с адресом http://${ip || '<LAN IP>'}:${info.peer_port} или без --advertise-url.`,
+      detailEn: info.advertised_on_lan
+        ? `Node is advertised on the LAN as ${info.advertise_url}. All devices must be on the same router (not Guest Wi-Fi or 4G).`
+        : `Node is advertised as ${info.advertise_url}, which is not a LAN address${ip ? ` (your LAN IP: ${ip})` : ''}. Other devices cannot reach it: start with http://${ip || '<LAN IP>'}:${info.peer_port} or without --advertise-url.`,
+      status: info.advertised_on_lan ? 'ok' : 'warn',
+    },
+    {
+      id: 'discovery',
+      titleRu: `2. Автообнаружение (UDP ${info.discovery_port})`,
+      titleEn: `2. Auto-Discovery (UDP ${info.discovery_port})`,
+      detailRu: peers.length
+        ? `Найдено устройств: ${peers.length}. Узлы сами находят друг друга по локальной сети без ввода IP-адресов.`
+        : 'Пока никто не отвечает. Запустите MultiStation на других устройствах той же сети — они появятся здесь автоматически.',
+      detailEn: peers.length
+        ? `Discovered devices: ${peers.length}. Nodes find each other on the LAN with no IP typing.`
+        : 'No peers yet. Start MultiStation on other devices on the same network — they will appear here automatically.',
+      status: 'ok',
+    },
+    {
+      id: 'firewall',
+      titleRu: `3. Брандмауэр ОС (входящие TCP ${info.peer_port} и UDP ${info.discovery_port})`,
+      titleEn: `3. OS Firewall Rules (Inbound TCP ${info.peer_port} & UDP ${info.discovery_port})`,
+      detailRu:
+        'В Windows профиль «Общедоступная сеть» блокирует входящие подключения. Скопируйте команду и выполните её в PowerShell от имени администратора.',
+      detailEn:
+        'On Windows the Public network profile blocks inbound connections. Copy the command and run it in an elevated PowerShell.',
+      status: 'warn',
+      autoFixLabelRu: 'Скопировать команду Firewall',
+      autoFixLabelEn: 'Copy Firewall Command',
+      commandHint: info.firewall_command,
+    },
+    {
+      id: 'isolation',
+      titleRu: '4. Изоляция клиентов роутера (AP Isolation)',
+      titleEn: '4. Router Client / AP Isolation Check',
+      detailRu: peers.length
+        ? 'Устройства в сети видят друг друга — изоляции клиентов нет.'
+        : 'Если устройства не видны друг другу даже в одной Wi-Fi сети — отключите «AP Isolation» в настройках роутера.',
+      detailEn: peers.length
+        ? 'Devices on the network see each other — no client isolation.'
+        : 'If devices cannot see each other even on the same Wi-Fi — disable "AP Isolation" in the router settings.',
+      status: peers.length ? 'ok' : 'idle',
+    },
+  ];
+  return scanning ? result.map((c) => (c.id === 'firewall' ? { ...c, status: 'checking' } : c)) : result;
 }
 
 export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
@@ -35,129 +95,80 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
 }) => {
   const [scanning, setScanning] = useState(false);
   const [autoRunning, setAutoRunning] = useState(false);
-  const [discoveredPeers, setDiscoveredPeers] = useState<DiscoveredLanPeer[]>([
-    {
-      id: 'disc-1',
-      name: 'ПК в детской (MultiStation v0.1.0)',
-      address: 'http://192.168.0.132:4000',
-      pin: '482-910',
-      paired: false,
-    },
-    {
-      id: 'disc-2',
-      name: 'Android TV — Гостиная (MultiStation)',
-      address: 'http://192.168.0.155:4000',
-      pin: '731-204',
-      paired: false,
-    },
-  ]);
+  const [info, setInfo] = useState<LanInfo | null>(null);
 
-  const [checks, setChecks] = useState<CheckStep[]>([
-    {
-      id: 'subnet',
-      titleRu: '1. Единая домашняя подсеть (192.168.0.0/24)',
-      titleEn: '1. Same Home Subnet (192.168.0.0/24)',
-      detailRu:
-        'Ваш узел слушает локальный интерфейс 192.168.0.245:4000. Все объединяемые ПК и телефоны должны быть подключены к одному роутеру (не гостевой Wi-Fi и не 4G).',
-      detailEn:
-        'Node listens on 192.168.0.245:4000. All devices to link must be on the same home router (not Guest Wi-Fi or 4G).',
-      status: 'ok',
-    },
-    {
-      id: 'discovery',
-      titleRu: '2. Автообнаружение установленных копий (UDP 43100 + mDNS)',
-      titleEn: '2. Auto-Discovery of Installed Copies (UDP 43100 + mDNS)',
-      detailRu:
-        'Если MultiStation уже установлен и запущен на других компьютерах дома, узлы сами находят друг друга по локальной сети без ввода IP-адресов.',
-      detailEn:
-        'When MultiStation is installed and running on other home devices, nodes discover each other automatically with no IP typing.',
-      status: 'ok',
-    },
-    {
-      id: 'firewall',
-      titleRu: '3. Брандмауэр ОС (входящие TCP 4000 и UDP 43100)',
-      titleEn: '3. OS Firewall Rules (Inbound TCP 4000 & UDP 43100)',
-      detailRu:
-        'В Windows/Linux профиль «Общедоступная сеть» блокирует прямые локальные запросы. Система может добавить разрешающее правило автоматически.',
-      detailEn:
-        'Windows/Linux "Public network" profiles often block peer-to-peer LAN traffic. Allow rule can be added automatically.',
-      status: 'warn',
-      autoFixLabelRu: 'Создать правило Firewall',
-      autoFixLabelEn: 'Add Firewall Rule',
-      commandHint:
-        'netsh advfirewall firewall add rule name="MultiStation LAN" dir=in action=allow protocol=TCP localport=4000',
-    },
-    {
-      id: 'isolation',
-      titleRu: '4. Изоляция клиентов роутера (AP Isolation)',
-      titleEn: '4. Router Client / AP Isolation Check',
-      detailRu:
-        'Если Wi-Fi на роутере изолирует устройства друг от друга — отключите «AP Isolation» в настройках роутера, либо включите авто-мост Yggdrasil в один клик.',
-      detailEn:
-        'If your router isolates Wi-Fi clients, disable AP Isolation in router settings or enable Yggdrasil auto-bridge in one click.',
-      status: 'idle',
-      autoFixLabelRu: 'Включить авто-мост Yggdrasil',
-      autoFixLabelEn: 'Enable Yggdrasil Auto-Bridge',
-    },
-  ]);
-
-  const handleAutoConfigureAll = () => {
-    setAutoRunning(true);
-    setChecks((prev) => prev.map((c) => ({ ...c, status: 'checking' })));
-    window.setTimeout(() => {
-      setAutoRunning(false);
-      setChecks((prev) => prev.map((c) => ({ ...c, status: 'ok' })));
-      onNotify(
-        lang === 'ru'
-          ? 'Автонастройка LAN выполнена: Firewall открыт, найдено 2 новых устройства с MultiStation в домашней сети'
-          : 'LAN Auto-Setup complete: Firewall opened, 2 nearby MultiStation devices discovered'
-      );
-    }, 750);
+  const load = async () => {
+    try {
+      setInfo(await fetchLanInfo());
+    } catch {
+      setInfo(null);
+    }
   };
 
-  const handleRunScanOnly = () => {
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const discoveredPeers: DiscoveredLanPeer[] = (info?.peers || []).map((p) => ({
+    id: p.device_id,
+    name: p.name,
+    address: p.peer_url,
+    paired: p.same_network,
+  }));
+
+  const checks: CheckStep[] = info ? buildChecks(info, lang, scanning) : [];
+
+  const reload = async (label: 'auto' | 'scan') => {
     setScanning(true);
-    setChecks((prev) => prev.map((c) => ({ ...c, status: 'checking' })));
-    window.setTimeout(() => {
+    await load();
+    await new Promise((r) => window.setTimeout(r, 400));
+    setScanning(false);
+    const fresh = await fetchLanInfo().catch(() => info);
+    const count = fresh?.peers?.length || 0;
+    onNotify(
+      label === 'auto'
+        ? lang === 'ru'
+          ? `Диагностика LAN выполнена. Найдено устройств в сети: ${count}`
+          : `LAN diagnostics complete. Devices found on the network: ${count}`
+        : lang === 'ru'
+          ? `Диагностика LAN завершена: найдено устройств: ${count}`
+          : `LAN diagnostics finished: devices found: ${count}`
+    );
+  };
+
+  const handleAutoConfigureAll = async () => {
+    setAutoRunning(true);
+    try {
+      await reload('auto');
+    } finally {
+      setAutoRunning(false);
+    }
+  };
+
+  const handleRunScanOnly = async () => {
+    try {
+      await reload('scan');
+    } finally {
       setScanning(false);
-      setChecks((prev) =>
-        prev.map((c) => ({
-          ...c,
-          status: c.id === 'firewall' ? 'warn' : 'ok',
-        }))
-      );
-      onNotify(
-        lang === 'ru'
-          ? 'Диагностика LAN завершена: найдены устройства в подсети 192.168.0.x'
-          : 'LAN diagnostics finished: devices found on 192.168.0.x'
-      );
-    }, 550);
+    }
   };
 
   const handleAutoFix = (id: string) => {
-    setChecks((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, status: 'ok' } : c))
-    );
+    if (id !== 'firewall' || !info) return;
+    navigator.clipboard?.writeText(info.firewall_command).catch(() => {});
     onNotify(
-      id === 'firewall'
-        ? lang === 'ru'
-          ? 'Правило брандмауэра для TCP 4000 / UDP 43100 применено'
-          : 'Firewall rule for TCP 4000 / UDP 43100 applied'
-        : lang === 'ru'
-          ? 'Авто-мост Yggdrasil активирован как резерв для изолированного Wi-Fi'
-          : 'Yggdrasil auto-bridge enabled for isolated Wi-Fi'
+      lang === 'ru'
+        ? 'Команда Firewall скопирована — выполните её в PowerShell от имени администратора'
+        : 'Firewall command copied — run it in an elevated PowerShell'
     );
   };
 
   const handlePairDiscovered = (peer: DiscoveredLanPeer) => {
-    setDiscoveredPeers((prev) =>
-      prev.map((p) => (p.id === peer.id ? { ...p, paired: true } : p))
-    );
     onPairLanDevice?.(peer.name, peer.address);
     onNotify(
       lang === 'ru'
-        ? `Узел «${peer.name}» связан по LAN (PIN ${peer.pin} подтверждён)`
-        : `Node "${peer.name}" paired over LAN (PIN ${peer.pin} verified)`
+        ? `Запрос на связывание с «${peer.name}» (${peer.address}) отправлен`
+        : `Pairing request to "${peer.name}" (${peer.address}) sent`
     );
   };
 
@@ -237,9 +248,9 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
               titleRu: 'Подтвердите PIN или QR-код',
               titleEn: 'Confirm 6-digit PIN or QR',
               descRu:
-                'Нажмите «Связать» рядом с найденным устройством или наведите камеру телефона на QR-код справа — связь готова.',
+                'Нажмите «Связать» рядом с найденным устройством или откройте LAN-адрес справа на телефоне в той же Wi-Fi сети.',
               descEn:
-                'Click Pair next to a discovered device or scan the QR code on a phone — zero cloud needed.',
+                'Click Pair next to a discovered device or open the LAN URL on the right on a phone on the same Wi-Fi.',
             },
           ].map((item) => (
             <div
@@ -277,36 +288,48 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {discoveredPeers.map((peer) => (
-            <div
-              key={peer.id}
-              className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-between gap-3"
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  {peer.name}
+        {discoveredPeers.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">
+            {info
+              ? lang === 'ru'
+                ? 'В локальной сети пока не найдено других запущенных копий MultiStation.'
+                : 'No other running MultiStation copies were found on the LAN yet.'
+              : lang === 'ru'
+                ? 'Проверка сети...'
+                : 'Checking the network...'}
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {discoveredPeers.map((peer) => (
+              <div
+                key={peer.id}
+                className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {peer.name}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] font-mono truncate">
+                    {peer.address}
+                  </div>
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)] font-mono truncate">
-                  {peer.address} · PIN {peer.pin}
-                </div>
+                {peer.paired ? (
+                  <span className="text-xs font-semibold text-[var(--status-ok)] shrink-0">
+                    ✓ {lang === 'ru' ? 'Объединён' : 'Paired'}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handlePairDiscovered(peer)}
+                    className="ms-btn-primary text-xs py-1.5 px-3 shrink-0"
+                  >
+                    {lang === 'ru' ? 'Связать' : 'Pair'}
+                  </button>
+                )}
               </div>
-              {peer.paired ? (
-                <span className="text-xs font-semibold text-[var(--status-ok)] shrink-0">
-                  ✓ {lang === 'ru' ? 'Объединён' : 'Paired'}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => handlePairDiscovered(peer)}
-                  className="ms-btn-primary text-xs py-1.5 px-3 shrink-0"
-                >
-                  {lang === 'ru' ? 'Связать' : 'Pair'}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Diagnostic Checklist + QR Pairing Card */}
@@ -401,42 +424,21 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
               : 'Scan with a phone on the same home Wi-Fi to open your local node directly with zero cloud.'}
           </p>
 
-          <div className="p-3 rounded-lg bg-white w-fit mx-auto border border-slate-200">
-            <svg
-              width="112"
-              height="112"
-              viewBox="0 0 21 21"
-              fill="#0f172a"
-              aria-label="Local LAN Pairing QR"
-            >
-              <path d="M0,0h7v7h-7z M1,1v5h5v-5z M2,2h3v3h-3z M14,0h7v7h-7z M15,1v5h5v-5z M16,2h3v3h-3z M0,14h7v7h-7z M1,15v5h5v-5z M2,16h3v3h-3z" />
-              <rect x="9" y="1" width="1" height="2" />
-              <rect x="11" y="2" width="2" height="1" />
-              <rect x="9" y="5" width="3" height="1" />
-              <rect x="8" y="8" width="2" height="2" />
-              <rect x="11" y="9" width="2" height="2" />
-              <rect x="15" y="9" width="2" height="1" />
-              <rect x="18" y="9" width="2" height="2" />
-              <rect x="9" y="12" width="1" height="3" />
-              <rect x="12" y="13" width="3" height="1" />
-              <rect x="16" y="13" width="2" height="2" />
-              <rect x="19" y="14" width="2" height="3" />
-              <rect x="9" y="17" width="3" height="2" />
-              <rect x="14" y="16" width="2" height="3" />
-              <rect x="17" y="18" width="3" height="2" />
-              <rect x="1" y="9" width="3" height="1" />
-              <rect x="5" y="10" width="2" height="2" />
-            </svg>
+          <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-hairline)] text-center font-mono text-xs text-[var(--accent)] break-all">
+            {info ? info.advertise_url : '…'}
           </div>
-
-          <div className="text-center font-mono text-xs text-[var(--accent)]">
-            http://192.168.0.245:4000
-          </div>
+          {info?.lan_ip && (
+            <div className="text-center text-[11px] text-[var(--text-muted)] font-mono">
+              {lang === 'ru' ? 'IP этого устройства в сети' : 'This device LAN IP'}: {info.lan_ip}:{info.peer_port}
+            </div>
+          )}
           <button
             type="button"
+            disabled={!info}
             onClick={() => {
+              if (!info) return;
               navigator.clipboard
-                ?.writeText('http://192.168.0.245:4000')
+                ?.writeText(info.advertise_url)
                 .catch(() => {});
               onNotify(
                 lang === 'ru'

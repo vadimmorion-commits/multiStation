@@ -27,6 +27,12 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 $exe = Join-Path $root 'target\release\dpp.exe'
 if (-not (Test-Path $exe)) { throw "Missing $exe" }
 
+if (-not (Test-Path (Join-Path $root 'icons\multistation.ico'))) {
+  & (Join-Path $root 'scripts\make_ico.ps1')
+}
+& (Join-Path $root 'scripts\embed_icon.ps1') -Exe $exe
+if ($LASTEXITCODE -ne 0) { throw 'icon embed failed' }
+
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist 'MultiStation'
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }

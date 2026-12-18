@@ -42,6 +42,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/network/create", post(network_create))
         .route("/api/network/invite", post(network_invite))
         .route("/api/network/join", post(network_join))
+        .route("/api/network/lan-info", get(network_lan_info))
         .route("/api/sync/run", post(sync_run))
         .route("/api/devices", get(devices))
         .route("/api/devices/{id}/approve", post(device_approve))
@@ -75,6 +76,12 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/entitlements", get(crate::integrations::entitlements_get).post(crate::integrations::entitlements_post))
         .route("/api/transport/plan", get(crate::transport_api::plan_route))
         .route("/api/transport/probe", get(crate::transport_api::probe_route))
+        .route(
+            "/api/photos/folders",
+            get(crate::photos::get_folders).post(crate::photos::set_folders),
+        )
+        .route("/api/photos/frame", get(crate::photos::frame_list))
+        .route("/api/photos/raw", get(crate::photos::raw))
         .route("/api/update/check", get(crate::update::check_update))
         .route("/api/update/apply", post(crate::update::apply_update))
         .route(
@@ -387,6 +394,7 @@ async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "peer_url": node.advertise_url,
             "data_dir": node.data_dir,
             "version": env!("CARGO_PKG_VERSION"),
+            "demo": node.demo_mode,
         },
         "network": network,
         "devices": devices,
@@ -478,6 +486,37 @@ fn default_network_name() -> String {
 async fn network_create(State(node): State<Arc<Node>>, Json(body): Json<NetworkCreateRequest>) -> AppResult<Json<Value>> {
     let result = create_network(&node, body.name.trim())?;
     Ok(Json(result))
+}
+
+async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let lan_ip = crate::discovery::local_ip();
+    let adv_host = node
+        .advertise_url
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let adv_host = if adv_host.starts_with('[') {
+        adv_host.split(']').next().unwrap_or(adv_host).trim_start_matches('[')
+    } else {
+        adv_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(adv_host)
+    };
+    let advertised_on_lan = is_private_host(adv_host);
+    let port = node.peer_port;
+    let dport = crate::discovery::DISCOVERY_PORT;
+    let firewall_command = format!(
+        "netsh advfirewall firewall add rule name=\"MultiStation LAN\" dir=in action=allow protocol=TCP localport={port} & netsh advfirewall firewall add rule name=\"MultiStation Discovery\" dir=in action=allow protocol=UDP localport={dport}"
+    );
+    Ok(Json(json!({
+        "lan_ip": lan_ip,
+        "advertise_url": node.advertise_url,
+        "advertised_on_lan": advertised_on_lan,
+        "peer_port": port,
+        "discovery_port": dport,
+        "peers": crate::discovery::list(&node),
+        "firewall_command": firewall_command,
+    })))
 }
 
 async fn network_invite(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {

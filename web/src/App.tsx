@@ -63,6 +63,7 @@ import { ChatsSection } from './components/ChatsSection';
 import { CallOverlay } from './components/CallOverlay';
 import { MediaSection } from './components/MediaSection';
 import { PhotoLightbox } from './components/PhotoLightbox';
+import { PhotoFrame } from './components/PhotoFrame';
 import { FilesSection } from './components/FilesSection';
 import { WorkspaceSection } from './components/WorkspaceSection';
 import { NetworkSection } from './components/NetworkSection';
@@ -209,6 +210,7 @@ export default function App() {
   const oscNodesRef = useRef<OscillatorNode[]>([]);
 
   const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
+  const [photoFrameOpen, setPhotoFrameOpen] = useState(false);
 
   // Гидрация реальных данных узла (при пустой базе остаются демо-данные).
   useEffect(() => {
@@ -217,17 +219,37 @@ export default function App() {
       .then((d) => {
         if (cancelled) return;
         setMyDeviceId(d.myDeviceId);
-        if (d.devices.length) setDevices(d.devices);
-        if (d.chats.length) {
+        if (d.demo) {
+          // Демо-режим: пустые разделы остаются на встроенных примерах.
+          if (d.devices.length) setDevices(d.devices);
+          if (d.chats.length) {
+            setChats(d.chats as ChatThread[]);
+            setActiveChatId(d.chats[0].id);
+          }
+          if (d.notes.length) setNotes(d.notes);
+          if (d.tasks.length) setTasks(d.tasks);
+          if (d.library.length) setLibrary(d.library);
+          if (d.files.length) setFiles(d.files);
+          if (d.backups.length) setBackups(d.backups);
+          if (d.events.length) setEvents(d.events);
+        } else {
+          // Рабочая версия: только реальные данные узла, без заглушек.
+          setDevices(d.devices);
           setChats(d.chats as ChatThread[]);
-          setActiveChatId(d.chats[0].id);
+          setActiveChatId(d.chats.length ? d.chats[0].id : '');
+          setNotes(d.notes);
+          setTasks(d.tasks);
+          setLibrary(d.library);
+          setFiles(d.files);
+          setBackups(d.backups);
+          setEvents(d.events);
+          setPhotos([]);
+          setStreams([]);
+          setAccessRequests([]);
+          setKnocks([]);
+          setBlacklist([]);
+          setDuplicates([]);
         }
-        if (d.notes.length) setNotes(d.notes);
-        if (d.tasks.length) setTasks(d.tasks);
-        if (d.library.length) setLibrary(d.library);
-        if (d.files.length) setFiles(d.files);
-        if (d.backups.length) setBackups(d.backups);
-        if (d.events.length) setEvents(d.events);
         return apiTransportSettings().then((list) => {
           const on = list.filter((t: any) => t.enabled).map((t: any) => t.transport);
           if (on.length) setEnabledTransports(on);
@@ -1419,6 +1441,7 @@ export default function App() {
           {section === 'media' && (
             <MediaSection
               settings={settings}
+              onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
               audioDevices={audioDevices}
               mediaPauseSignal={mediaPauseSignal}
               activeTab={mediaTab}
@@ -2146,6 +2169,10 @@ export default function App() {
       </div>
 
       {/* Overlays: Lightbox, WebRTC Call, Command Palette, Toast */}
+      {photoFrameOpen && (
+        <PhotoFrame lang={settings.lang} onClose={() => setPhotoFrameOpen(false)} />
+      )}
+
       <PhotoLightbox
         photos={photos}
         index={lightboxIdx}
