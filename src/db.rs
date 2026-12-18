@@ -375,6 +375,21 @@ CREATE TABLE IF NOT EXISTS analytics_events (
     PRIMARY KEY(event_day, module, kind)
 );
 
+CREATE TABLE IF NOT EXISTS device_regions (
+    device_id  TEXT PRIMARY KEY,
+    country    TEXT NOT NULL DEFAULT '',
+    region     TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS ad_stats (
+    event_day   TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    count       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(event_day, campaign_id, kind)
+);
+
 CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT PRIMARY KEY,
     label      TEXT NOT NULL DEFAULT '',

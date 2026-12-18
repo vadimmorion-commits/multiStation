@@ -1422,3 +1422,33 @@ async fn admin_panel_overview_ads_feedback_analytics_audit_and_roles() {
     a.post("/api/admin/feedback", json!({ "id": id, "status": "closed" })).await;
     assert_eq!(a.get("/api/admin/feedback").await["feedback"][0]["status"], "closed");
 }
+
+#[tokio::test]
+async fn analytics_regions_families_and_ad_stats() {
+    let a = TestNode::start("Узел A").await;
+    create_network(&a).await;
+
+    let r = a.post("/api/analytics/region", json!({ "country": "ru", "region": "Крым" })).await;
+    assert_eq!(r["country"], "RU");
+    assert_eq!(a.get("/api/analytics/region").await["region"], "Крым");
+    let (st, _) = a.post_status("/api/analytics/region", json!({ "country": "RUS" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let g = a.post("/api/admin/groups", json!({ "name": "Семья" })).await;
+    assert!(g["group_id"].as_str().unwrap().starts_with("grp_"));
+
+    a.post("/api/ads/events", json!({ "campaign_id": "cmp1", "kind": "impression" })).await;
+    a.post("/api/ads/events", json!({ "campaign_id": "cmp1", "kind": "impression" })).await;
+    a.post("/api/ads/events", json!({ "campaign_id": "cmp1", "kind": "click" })).await;
+    let (st, _) = a.post_status("/api/ads/events", json!({ "campaign_id": "cmp1", "kind": "other" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Порог приватности: при малом числе устройств срезы скрыты, группы видны.
+    let an = a.get("/api/admin/analytics").await;
+    assert_eq!(an["suppressed"], true);
+    assert_eq!(an["regions"].as_array().unwrap().len(), 0);
+    assert_eq!(an["ads"], serde_json::Value::Null);
+    assert_eq!(an["families"]["groups_total"], 1);
+    assert_eq!(an["families"]["groups"][0]["name"], "Семья");
+    assert!(an["families"]["devices_total"].as_i64().unwrap() >= 1);
+}

@@ -65,6 +65,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/feedback", post(crate::admin::feedback_create))
         .route("/api/admin/analytics", get(crate::admin::analytics_summary))
         .route("/api/analytics/events", post(crate::admin::analytics_ingest))
+        .route("/api/analytics/region", get(crate::admin::region_get).post(crate::admin::region_set))
+        .route("/api/ads/events", post(crate::admin::ad_event))
         .route("/api/admin/audit", get(crate::admin::audit_list))
         .route("/api/admin/settings", get(crate::admin::settings_get).post(crate::admin::settings_set))
         .route("/api/integrations", get(crate::integrations::integrations_get).post(crate::integrations::integrations_set))
