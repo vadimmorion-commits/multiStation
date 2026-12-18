@@ -52,6 +52,104 @@ fn current_transport(address: &str) -> Transport {
     transport::transport_for_host(&host_of(address))
 }
 
+const TRANSPORTS: [Transport; 5] = [
+    Transport::Lan,
+    Transport::Ygg,
+    Transport::Onion,
+    Transport::Https,
+    Transport::Bundle,
+];
+
+const ENABLED_KEY: &str = "enabled_transports";
+
+fn transport_name(t: Transport) -> &'static str {
+    match t {
+        Transport::Lan => "lan",
+        Transport::Ygg => "ygg",
+        Transport::Onion => "onion",
+        Transport::Https => "https",
+        Transport::Bundle => "bundle",
+    }
+}
+
+fn parse_transport(name: &str) -> Option<Transport> {
+    TRANSPORTS
+        .iter()
+        .copied()
+        .find(|t| transport_name(*t) == name.trim().to_lowercase())
+}
+
+/// Включённые пользователем транспорты (settings.enabled_transports, CSV).
+/// Пусто/нет записи — все разрешены.
+pub fn enabled_transports(node: &Node) -> Vec<Transport> {
+    let raw = node
+        .get_setting(ENABLED_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let names: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.is_empty() {
+        return TRANSPORTS.to_vec();
+    }
+    TRANSPORTS
+        .iter()
+        .copied()
+        .filter(|t| names.iter().any(|n| n == transport_name(*t)))
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct TransportSettingsBody {
+    enabled: Vec<String>,
+}
+
+/// Текущие переключатели сетей: какие технологии разрешены для связи.
+pub async fn transport_settings(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let enabled = enabled_transports(&node);
+    let list: Vec<Value> = TRANSPORTS
+        .iter()
+        .map(|t| {
+            json!({
+                "transport": transport_name(*t),
+                "enabled": enabled.contains(t),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "transports": list })))
+}
+
+/// Сохранить переключатели. Хотя бы один транспорт должен остаться включённым.
+pub async fn set_transport_settings(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<TransportSettingsBody>,
+) -> AppResult<Json<Value>> {
+    let mut chosen: Vec<Transport> = Vec::new();
+    for raw in &body.enabled {
+        let t = parse_transport(raw)
+            .ok_or_else(|| AppError::bad_request(format!("unknown transport: {raw}")))?;
+        if !chosen.contains(&t) {
+            chosen.push(t);
+        }
+    }
+    if chosen.is_empty() {
+        return Err(AppError::bad_request(
+            "at least one transport must stay enabled",
+        ));
+    }
+    let csv: Vec<&'static str> = TRANSPORTS
+        .iter()
+        .copied()
+        .filter(|t| chosen.contains(t))
+        .map(transport_name)
+        .collect();
+    node.set_setting(ENABLED_KEY, &csv.join(","))?;
+    transport_settings(State(node)).await
+}
+
 /// План подключения: упорядоченная цепочка транспортов для данного типа данных.
 pub async fn plan_route(
     State(node): State<Arc<Node>>,
@@ -60,7 +158,7 @@ pub async fn plan_route(
     let payload = parse_payload(q.payload.as_deref())?;
     let address = device_address(&node, &q.device_id)?;
     let current = current_transport(&address);
-    let mut available: Vec<Transport> = vec![Transport::Lan, Transport::Ygg, Transport::Onion, Transport::Https, Transport::Bundle];
+    let mut available: Vec<Transport> = enabled_transports(&node);
     if !available.contains(&current) {
         available.push(current);
     }
@@ -102,7 +200,10 @@ pub async fn probe_route(
         Err(_) => false,
     };
     let latency = started.elapsed().as_millis() as u64;
-    let available: Vec<Transport> = vec![Transport::Lan, Transport::Ygg, Transport::Onion, Transport::Https, Transport::Bundle];
+    let mut available: Vec<Transport> = enabled_transports(&node);
+    if !available.contains(&current) {
+        available.push(current);
+    }
     let attempts = transport::plan(payload, &available);
     let failed = [current];
     let next = transport::next_after(&attempts, &failed);

@@ -15,7 +15,7 @@ use crate::sync::{
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query as QueryExtractor, State};
 use axum::http::HeaderMap;
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -36,9 +36,6 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .allow_headers(tower_http::cors::Any);
     Router::new()
         .route("/", get(index))
-        .route("/app.js", get(app_js))
-        .route("/i18n.js", get(i18n_js))
-        .route("/style.css", get(style_css))
         .route("/favicon.svg", get(favicon))
         .route("/api/status", get(status))
         .route("/api/network", get(network_info))
@@ -78,6 +75,13 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/entitlements", get(crate::integrations::entitlements_get).post(crate::integrations::entitlements_post))
         .route("/api/transport/plan", get(crate::transport_api::plan_route))
         .route("/api/transport/probe", get(crate::transport_api::probe_route))
+        .route("/api/update/check", get(crate::update::check_update))
+        .route("/api/update/apply", post(crate::update::apply_update))
+        .route(
+            "/api/transport/settings",
+            get(crate::transport_api::transport_settings)
+                .post(crate::transport_api::set_transport_settings),
+        )
         .route("/api/proxy", get(crate::extras::proxy_get).post(crate::extras::proxy_set))
         .route("/api/bundle/export", get(crate::extras::bundle_export))
         .route("/api/bundle/import", post(crate::extras::bundle_import))
@@ -132,6 +136,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/security/totp/enable", post(security_totp_enable))
         .route("/api/security/totp/disable", post(security_totp_disable))
         .route("/api/security/recovery/regenerate", post(security_recovery_regenerate))
+        .fallback(web_static)
         .layer(cors)
         .layer(axum::middleware::from_fn(security_headers))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), local_auth))
@@ -272,10 +277,28 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .with_state(node)
 }
 
-const INDEX_HTML: &str = include_str!("../assets/index.html");
-const APP_JS: &str = include_str!("../assets/app.js");
-const I18N_JS: &str = include_str!("../assets/i18n.js");
-const STYLE_CSS: &str = include_str!("../assets/style.css");
+include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+
+fn web_index() -> Response {
+    match web_asset("index.html") {
+        Some((body, mime)) => ([(axum::http::header::CONTENT_TYPE, mime)], body).into_response(),
+        None => (axum::http::StatusCode::SERVICE_UNAVAILABLE, "frontend is not built").into_response(),
+    }
+}
+
+async fn web_static(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    if path.starts_with("api/") {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+    }
+    if let Some((body, mime)) = web_asset(path) {
+        return ([(axum::http::header::CONTENT_TYPE, mime)], body).into_response();
+    }
+    if path.contains('.') {
+        return (axum::http::StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    web_index()
+}
 const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
 
 async fn index(
@@ -302,16 +325,7 @@ async fn index(
         }
         return AppError::unauthorized("invalid access token").into_response();
     }
-    Html(INDEX_HTML).into_response()
-}
-async fn app_js() -> impl IntoResponse {
-    ([(axum::http::header::CONTENT_TYPE, "application/javascript")], APP_JS)
-}
-async fn i18n_js() -> impl IntoResponse {
-    ([(axum::http::header::CONTENT_TYPE, "application/javascript")], I18N_JS)
-}
-async fn style_css() -> impl IntoResponse {
-    ([(axum::http::header::CONTENT_TYPE, "text/css")], STYLE_CSS)
+    web_index()
 }
 async fn favicon() -> impl IntoResponse {
     ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
@@ -372,6 +386,7 @@ async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "local_url": format!("http://127.0.0.1:{}", node.local_port),
             "peer_url": node.advertise_url,
             "data_dir": node.data_dir,
+            "version": env!("CARGO_PKG_VERSION"),
         },
         "network": network,
         "devices": devices,

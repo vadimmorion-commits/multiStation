@@ -1,0 +1,398 @@
+export type Lang = 'ru' | 'en';
+
+export type ThemeId =
+  | 'dark-obsidian'
+  | 'dark-forest'
+  | 'dark-espresso'
+  | 'dark-nord'
+  | 'dark-amethyst'
+  | 'dark-oled'
+  | 'light-meadow'
+  | 'light-sky'
+  | 'light-amber'
+  | 'light-paper'
+  | 'light-lavender'
+  | 'light-rose';
+
+export type FontFamilyId = 'sans' | 'serif' | 'mono';
+export type ScaleMode = 'compact' | 'normal' | 'large';
+
+export type SectionId =
+  | 'overview'
+  | 'chats'
+  | 'media'
+  | 'files'
+  | 'workspace'
+  | 'network'
+  | 'backups'
+  | 'settings'
+  | 'help';
+
+export type MediaTab = 'photos' | 'video' | 'music' | 'streams' | 'plugins';
+
+export type NetworkCondition = 'normal' | 'restricted' | 'lan_only' | 'offline';
+export type PayloadType = 'text' | 'photo' | 'video' | 'call';
+
+export type TransportId =
+  | 'lan_http'
+  | 'webrtc_p2p'
+  | 'https_direct'
+  | 'yggdrasil'
+  | 'tor_onion'
+  | 'proxy_tunnel'
+  | 'local_mesh_ble'
+  | 'offline_bundle';
+
+export interface ThemeMeta {
+  id: ThemeId;
+  mode: 'light' | 'dark';
+  nameRu: string;
+  nameEn: string;
+  canvas: string;
+  surface: string;
+  accent: string;
+}
+
+export type AudioDeviceKind = 'audiooutput' | 'audioinput' | 'videoinput';
+
+export interface AudioDeviceOption {
+  id: string;
+  kind: AudioDeviceKind;
+  label: string;
+  category: 'default' | 'headphones' | 'headset' | 'speakers' | 'mic' | 'camera';
+  connection: string;
+  isSystemDetected?: boolean;
+}
+
+export interface AppSettings {
+  lang: Lang;
+  theme: ThemeId;
+  fontFamily: FontFamilyId;
+  fontSize: number; // 13..18
+  lineHeight: number; // 1.4 | 1.55 | 1.75
+  scale: ScaleMode;
+  mediaOpenMode: 'internal' | 'external' | 'ask';
+  speedLimitMbps: number; // 0 = unlimited
+  notificationsEnabled: boolean;
+  advancedMode: boolean;
+  showTechDetails: boolean;
+  hiddenSections: SectionId[];
+  proxyUrl: string;
+  passwordEnabled: boolean;
+  twoFactorEnabled: boolean;
+  backupIntervalHours: number;
+  // Audio & Communication Devices (shared across Calls, Video, and Music)
+  outputDeviceId: string;
+  separateCallOutput: boolean;
+  callOutputDeviceId: string;
+  inputDeviceId: string;
+  cameraDeviceId: string;
+  outputVolume: number; // 0..100
+  micGain: number; // 0..100
+  noiseSuppression: boolean;
+  echoCancellation: boolean;
+  autoGainControl: boolean;
+  // Smart Local Organizer & Duplicate Protection
+  organizerTemplate: 'by_year' | 'by_topic' | 'combined' | 'virtual_links';
+  organizerAutoMode: 'preview' | 'auto_new';
+  duplicatePolicy: 'notify_only' | 'suggest_action' | 'silent';
+  quarantineDays: number;
+  // Mobile Wi-Fi Media Sync & Server Thumbnail Cache
+  phoneWifiAutoBackup: boolean;
+  thumbnailCacheEnabled: boolean;
+  // User Activity / Presence Mode
+  presenceMode: PresenceMode;
+  autoAwayMinutes: number; // 0 = off, 1 | 5 | 15
+  // Security: Knock Rate Limit before auto-blacklist (1..10)
+  maxKnockAttempts: number;
+}
+
+export type PresenceMode =
+  | 'active_interrupt'
+  | 'notify_only'
+  | 'dnd'
+  | 'in_call'
+  | 'away';
+
+export type PeerPresenceStatus = 'online' | 'in_call' | 'away' | 'dnd' | 'offline';
+
+export interface IncomingCallEvent {
+  id: string;
+  chatId: string;
+  peerName: string;
+  peerDevice: string;
+  mode: 'video' | 'audio';
+  interruptMedia: boolean;
+}
+
+export interface IncomingMessageAlert {
+  id: string;
+  chatId: string;
+  senderName: string;
+  preview: string;
+  interruptMedia: boolean;
+  autoCloseMs?: number; // e.g., 5000ms in notify_only mode
+}
+
+export interface OrganizerPlanItem {
+  id: string;
+  domain: 'media' | 'documents';
+  fileName: string;
+  sizeLabel: string;
+  sourcePath: string;
+  deviceName: string;
+  year: string;
+  month: string;
+  topic: string;
+  sha256: string;
+  applied: boolean;
+  linkedOnly?: boolean;
+}
+
+export interface DuplicateGroup {
+  id: string;
+  domain: 'media' | 'documents';
+  fileName: string;
+  sizeLabel: string;
+  sha256: string;
+  copies: {
+    id: string;
+    deviceName: string;
+    path: string;
+    isPrimary: boolean;
+    status: 'active' | 'linked' | 'quarantined';
+  }[];
+}
+
+export interface ChatReaction {
+  label: string;
+  count: number;
+  reacted: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  isMe: boolean;
+  text: string;
+  time: string;
+  dateGroup: string;
+  status: 'queued' | 'sent' | 'delivered' | 'read';
+  replyTo?: { senderName: string; preview: string };
+  attachment?: {
+    type: 'photo' | 'file' | 'voice';
+    title: string;
+    meta: string;
+    imageSrc?: string;
+    duration?: string;
+  };
+  reactions: ChatReaction[];
+  transportUsed?: string;
+  isSystem?: boolean;
+  edited?: boolean;
+}
+
+export interface ChatThread {
+  id: string;
+  title: string;
+  kind: 'group' | 'direct';
+  deviceLabel: string;
+  online: boolean;
+  peerStatus: PeerPresenceStatus;
+  pinned: boolean;
+  pinnedMessageId?: string;
+  muted?: boolean;
+  unread: number;
+  missedCalls?: number;
+  lastTime: string;
+  members: string[];
+  messages: ChatMessage[];
+}
+
+export interface PhotoItem {
+  id: string;
+  title: string;
+  album: string;
+  date: string;
+  size: string;
+  dimensions: string;
+  camera: string;
+  src: string;
+  sharedWithFamily: boolean;
+  sha256: string;
+}
+
+export interface VideoItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  durationSec: number;
+  progressSec: number;
+  resolution: string;
+  codec: string;
+  size: string;
+  poster: string;
+  audioTracks: string[];
+  subtitleTracks: { id: string; label: string; sampleLine: string }[];
+  sourceDevice: string;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationSec: number;
+  format: string;
+  bitrate: string;
+  cover: string;
+  baseFreq: number;
+}
+
+export interface ExternalStream {
+  id: string;
+  title: string;
+  url: string;
+  format: string;
+}
+
+export interface CodecPlugin {
+  id: string;
+  title: string;
+  descriptionRu: string;
+  descriptionEn: string;
+  version: string;
+  formats: string;
+  size: string;
+  status: 'installed' | 'available';
+  sha256: string;
+}
+
+export interface SharedFileItem {
+  id: string;
+  name: string;
+  category: 'document' | 'archive' | 'project' | 'other';
+  projectFolder?: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  updatedAt: string;
+  ownerDevice: string;
+  storagePolicy: 'keep' | 'on_demand';
+  sharedScope: 'private' | 'family' | 'approved_guests';
+  chunksTotal: number;
+  chunksSynced: number;
+  sha256: string;
+}
+
+export interface AccessRequest {
+  id: string;
+  requesterName: string;
+  requesterFamily: string;
+  deviceId: string;
+  resourceName: string;
+  mode: 'stream' | 'download' | 'read_write';
+  requestedAt: string;
+  expiresIn: string;
+  status: 'pending' | 'approved' | 'denied';
+  transportHint: string;
+}
+
+export interface NoteItem {
+  id: string;
+  title: string;
+  body: string;
+  updatedAt: string;
+  authorDevice: string;
+  conflictVersion?: {
+    authorDevice: string;
+    updatedAt: string;
+    body: string;
+  };
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  dueDate: string;
+  priority: 'high' | 'normal' | 'low';
+  done: boolean;
+  note: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  day: number; // day of current month (1..31)
+  time: string;
+  reminderMin: number;
+  note: string;
+  done: boolean;
+}
+
+export interface LibraryEntry {
+  id: string;
+  title: string;
+  kind: 'book' | 'film' | 'article' | 'course';
+  status: 'want' | 'in_progress' | 'done';
+  rating: number;
+  note: string;
+}
+
+export interface NetworkDevice {
+  id: string;
+  name: string;
+  alias: string;
+  role: 'owner' | 'family' | 'guest_hub';
+  online: boolean;
+  activeTransport: TransportId;
+  latencyMs?: number;
+  address: string;
+  lastSync: string;
+  scopes: ('messenger' | 'media' | 'disks' | 'remote_control')[];
+  isCurrent?: boolean;
+}
+
+export interface ConnectionKnock {
+  id: string;
+  peerId: string;
+  displayName: string;
+  relationHint: string;
+  requestedAccess: string;
+  transportHint: string;
+  knockCount: number;
+  lastKnockAt: string;
+  status: 'pending' | 'approved' | 'rejected' | 'blocked';
+}
+
+export interface BlacklistEntry {
+  id: string;
+  peerId: string;
+  displayName: string;
+  reason: string;
+  blockedAt: string;
+  knocksBeforeBlock: number;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  createdAt: string;
+  size: string;
+  encrypted: boolean;
+  eventsCount: number;
+  verified: boolean;
+  kind: 'snapshot' | 'bundle';
+}
+
+export interface ActiveCallState {
+  active: boolean;
+  peerName: string;
+  peerDevice: string;
+  mode: 'video' | 'audio';
+  status: 'ringing' | 'connected';
+  muted: boolean;
+  camOff: boolean;
+  screenSharing: boolean;
+  durationSec: number;
+  transport: string;
+}

@@ -6,3 +6,7 @@
 /admin/tmp/
 /admin/
 /ads-kit/target/
+/web/node_modules/
+/web/dist/
+/dist/
+
