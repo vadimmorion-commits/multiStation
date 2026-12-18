@@ -96,3 +96,34 @@ impl AdProvider for SkeletonProvider {
             .record(day, kind);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_record_and_ctr() {
+        let mut s = AdStats::default();
+        s.record("2026-12-18", AdEventKind::Impression);
+        s.record("2026-12-18", AdEventKind::Click);
+        assert_eq!(s.impressions, 1);
+        assert_eq!(s.clicks, 1);
+        assert_eq!(s.daily.get("2026-12-18"), Some(&(1, 1)));
+        assert_eq!(s.ctr(), 1.0);
+        assert_eq!(AdStats::default().ctr(), 0.0);
+    }
+
+    #[test]
+    fn skeleton_provider_picks_active_matching_slot() {
+        let p = SkeletonProvider::default();
+        p.campaigns.lock().unwrap().push(Campaign {
+            id: "c1".into(), title: "t".into(), slot: "banner".into(),
+            country: Some("RU".into()), active: true, weight: 1,
+        });
+        assert!(p.pick("banner", Some("RU")).is_some());
+        assert!(p.pick("banner", Some("US")).is_none());
+        assert!(p.pick("feed", Some("RU")).is_none());
+        p.record("c1", "2026-12-18", AdEventKind::Click);
+        assert_eq!(p.stats.lock().unwrap()["c1"].clicks, 1);
+    }
+}
