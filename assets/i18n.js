@@ -1,0 +1,100 @@
+'use strict';
+
+// Двуязычность RU/EN. Язык выбирается при первом запуске, хранится локально,
+// переключается в шапке. Ключи добавляются в I18N.en / I18N.ru по мере перевода разделов.
+
+const I18N = {
+  en: {
+    brandSub: 'personal platform',
+    navLabel: 'Workspace',
+    dashboard: 'Overview', chats: 'Chats', notes: 'Notes', tasks: 'Tasks',
+    library: 'Library', files: 'Files', media: 'Media', devices: 'Devices & network',
+    search: 'Search', backups: 'Backups', security: 'Security', help: 'Guide', calendar: 'Calendar', projects: 'Projects', admin: 'Admin',
+    loading: 'loading…', sync: 'Sync now', noNetwork: 'no network', localNode: 'Local node',
+    close: 'Close',
+    nodeLocked: 'Node locked',
+    lockedHint: 'Enter the password and confirmation code to continue.',
+    password: 'Password', totpCode: 'Code from the app (or a recovery code)',
+    totpPlaceholder: '123456 or XXXX-XXXX', unlock: 'Unlock',
+    watch: 'Watch', listen: 'Listen', delete: 'Delete', add: 'Add', save: 'Save', cancel: 'Cancel',
+    addExternalSource: 'Add external source',
+    titleOptional: 'Title (optional)',
+    urlPlaceholder: 'https://example.com/stream/video.mp4',
+    externalHint: 'Direct stream link (MP4, WebM, MP3, M4A, OGG). For HLS (.m3u8) the browser must support it natively. Links are stored locally on this node.',
+    sources: 'Sources', noSources: 'No external sources yet.',
+    sourceAdded: 'Source added', sourceDeleted: 'Source deleted',
+    enterUrl: 'Enter a stream URL',
+    hlsHint: 'HLS stream: the browser may not support m3u8 natively. Try MP4/WebM or install an HLS extension.',
+    kindVideo: 'video', kindAudio: 'audio',
+    language: 'Language', chooseLanguage: 'Choose language', continue: 'Continue',
+    interfaceSettings: 'Interface settings',
+    languageHint: 'Interface language on this device. Applies immediately; the choice is stored locally.',
+  },
+  ru: {
+    brandSub: 'личная платформа',
+    navLabel: 'Пространство',
+    dashboard: 'Обзор', chats: 'Чаты', notes: 'Заметки', tasks: 'Задачи',
+    library: 'Библиотека', files: 'Файлы', media: 'Медиа', devices: 'Устройства и сеть',
+    search: 'Поиск', backups: 'Резервные копии', security: 'Безопасность', help: 'Справка', calendar: 'Календарь', projects: 'Проекты', admin: 'Админка',
+    loading: 'загрузка…', sync: 'Синхронизировать', noNetwork: 'нет сети', localNode: 'Локальный узел',
+    close: 'Закрыть',
+    nodeLocked: 'Узел заблокирован',
+    lockedHint: 'Введите пароль и код подтверждения, чтобы продолжить.',
+    password: 'Пароль', totpCode: 'Код из приложения (или код восстановления)',
+    totpPlaceholder: '123456 или XXXX-XXXX', unlock: 'Разблокировать',
+    watch: 'Смотреть', listen: 'Слушать', delete: 'Удалить', add: 'Добавить', save: 'Сохранить', cancel: 'Отмена',
+    addExternalSource: 'Добавить внешний источник',
+    titleOptional: 'Название (необязательно)',
+    urlPlaceholder: 'https://example.com/stream/video.mp4',
+    externalHint: 'Прямая ссылка на поток (MP4, WebM, MP3, M4A, OGG). Для HLS (.m3u8) нужно встроенное воспроизведение в браузере. Ссылки хранятся локально на этом узле.',
+    sources: 'Источники', noSources: 'Внешних источников пока нет.',
+    sourceAdded: 'Источник добавлен', sourceDeleted: 'Источник удалён',
+    enterUrl: 'Укажите ссылку на поток',
+    hlsHint: 'HLS-поток: браузер может не поддерживать m3u8 напрямую. Попробуйте MP4/WebM или установите расширение HLS.',
+    kindVideo: 'видео', kindAudio: 'аудио',
+    language: 'Язык', chooseLanguage: 'Выберите язык', continue: 'Продолжить',
+    interfaceSettings: 'Настройки интерфейса',
+    languageHint: 'Язык интерфейса этого устройства. Применяется сразу, выбор хранится локально.',
+  },
+};
+
+let LANG = 'ru';
+
+function t(key) {
+  return (I18N[LANG] && I18N[LANG][key]) || I18N.ru[key] || key;
+}
+
+function applyStaticI18n() {
+  document.documentElement.lang = LANG;
+  document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  const title = document.querySelector('title');
+  if (title) title.textContent = LANG === 'en'
+    ? 'DPP — distributed personal platform' : 'DPP — распределённая персональная платформа';
+}
+
+function initLang() {
+  const saved = localStorage.getItem('dpp_lang');
+  if (saved === 'ru' || saved === 'en') {
+    LANG = saved;
+    applyStaticI18n();
+    return;
+  }
+  // Первый запуск: сначала выбор языка в оверлее, затем автоопределение в подсказке.
+  const guessed = (navigator.language || 'en').toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  setLang(guessed);
+  const overlay = document.getElementById('lang-overlay');
+  if (overlay) overlay.classList.remove('hidden');
+}
+
+function setLang(lang) {
+  if (lang !== 'ru' && lang !== 'en') return;
+  LANG = lang;
+  localStorage.setItem('dpp_lang', lang);
+  applyStaticI18n();
+  document.querySelectorAll('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
+  const overlay = document.getElementById('lang-overlay');
+  if (overlay) overlay.classList.add('hidden');
+  if (typeof renderNavLabels === 'function') renderNavLabels();
+  if (typeof S !== 'undefined' && typeof refreshCurrentSection === 'function') refreshCurrentSection(true);
+}

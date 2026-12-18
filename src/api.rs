@@ -1,0 +1,2444 @@
+use crate::access;
+use crate::backup;
+use crate::crypto;
+use crate::db::{state_vector, Node};
+use crate::error::{AppError, AppResult};
+use std::net::IpAddr;
+use crate::events::{create_local_event, event_from_row, EVENT_COLUMNS};
+use crate::files;
+use crate::security;
+use crate::sync::{
+    self, create_invite, create_network, encode_invite, missing_events_for_pull,
+    sync_all, sync_peer, verify_peer_request, InvitePayload, PeerInfo, PullRequest,
+    PushRequest,
+};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query as QueryExtractor, State};
+use axum::http::HeaderMap;
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const DEFAULT_EVENT_LIMIT: i64 = 100;
+
+pub fn local_router(node: Arc<Node>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/app.js", get(app_js))
+        .route("/i18n.js", get(i18n_js))
+        .route("/style.css", get(style_css))
+        .route("/favicon.svg", get(favicon))
+        .route("/api/status", get(status))
+        .route("/api/network", get(network_info))
+        .route("/api/network/create", post(network_create))
+        .route("/api/network/invite", post(network_invite))
+        .route("/api/network/join", post(network_join))
+        .route("/api/sync/run", post(sync_run))
+        .route("/api/devices", get(devices))
+        .route("/api/devices/{id}/approve", post(device_approve))
+        .route("/api/devices/{id}/reject", post(device_reject))
+        .route("/api/devices/{id}/revoke", post(device_revoke))
+        .route("/api/devices/{id}/address", post(device_set_address))
+        .route("/api/aliases", get(aliases_list).post(alias_set))
+        .route("/api/grants", get(grants_list).post(grant_create_route))
+        .route("/api/grants/{id}/revoke", post(grant_revoke_route))
+        .route("/api/calls/signal", post(call_signal))
+        .route("/api/calls/signals", get(call_signals))
+        .route("/api/admin/overview", get(crate::admin::overview))
+        .route("/api/admin/users", get(crate::admin::users))
+        .route("/api/admin/groups", get(crate::admin::groups).post(crate::admin::create_group))
+        .route("/api/admin/ads/global", post(crate::admin::ads_global))
+        .route("/api/admin/ads/exempt", post(crate::admin::ads_exempt))
+        .route("/api/admin/feedback", get(crate::admin::feedback_list).post(crate::admin::feedback_update))
+        .route("/api/feedback", post(crate::admin::feedback_create))
+        .route("/api/admin/analytics", get(crate::admin::analytics_summary))
+        .route("/api/analytics/events", post(crate::admin::analytics_ingest))
+        .route("/api/admin/audit", get(crate::admin::audit_list))
+        .route("/api/admin/settings", get(crate::admin::settings_get).post(crate::admin::settings_set))
+        .route("/api/integrations", get(crate::integrations::integrations_get).post(crate::integrations::integrations_set))
+        .route("/api/entitlements", get(crate::integrations::entitlements_get).post(crate::integrations::entitlements_post))
+        .route("/api/transport/plan", get(crate::transport_api::plan_route))
+        .route("/api/transport/probe", get(crate::transport_api::probe_route))
+        .route("/api/proxy", get(crate::extras::proxy_get).post(crate::extras::proxy_set))
+        .route("/api/bundle/export", get(crate::extras::bundle_export))
+        .route("/api/bundle/import", post(crate::extras::bundle_import))
+        .route("/api/chats/search", get(crate::extras::chat_search))
+        .route("/api/media/{id}/position", get(crate::extras::media_position_get).post(crate::extras::media_position_set))
+        .route("/api/playlists", get(crate::extras::playlists_list).post(crate::extras::playlist_create))
+        .route("/api/playlists/{id}", get(crate::extras::playlist_get))
+        .route("/api/playlists/{id}/items", post(crate::extras::playlist_add_item))
+        .route("/api/playlists/{pid}/items/{mid}", delete(crate::extras::playlist_remove_item))
+        .route("/api/calendar", get(crate::extras::calendar_list).post(crate::extras::calendar_create))
+        .route("/api/calendar/{id}", axum::routing::patch(crate::extras::calendar_update).delete(crate::extras::calendar_delete))
+        .route("/api/projects", get(crate::extras::projects_list).post(crate::extras::project_create))
+        .route("/api/projects/{id}/docs", get(crate::extras::project_docs_list).post(crate::extras::project_doc_create))
+        .route("/api/backups/schedule", get(crate::extras::backup_schedule_get).post(crate::extras::backup_schedule_set))
+        .route("/api/discovery", get(discovery_list))
+        .route("/api/media", get(media_list).post(media_add))
+        .route("/api/media/{id}", delete(media_delete))
+        .route("/api/notes", get(notes_list).post(notes_create))
+        .route("/api/notes/{id}", axum::routing::patch(note_update).delete(note_delete))
+        .route("/api/note-conflicts", get(note_conflicts))
+        .route("/api/tasks", get(tasks_list).post(task_create))
+        .route("/api/tasks/{id}", axum::routing::patch(task_update).delete(task_delete))
+        .route("/api/library", get(library_list).post(library_create))
+        .route("/api/library/{id}", axum::routing::patch(library_update).delete(library_delete))
+        .route("/api/chats", get(chats_list).post(chat_create))
+        .route("/api/chats/{id}/messages", get(chat_messages).post(chat_message_create))
+        .route("/api/messages/{id}/reactions", post(message_reaction))
+        .route("/api/chats/{id}/read", post(chat_mark_read))
+        .route("/api/files", get(files_list).post(file_upload))
+        .route("/api/files/{id}/download", get(file_download))
+        .route("/api/files/{id}/stream", get(file_stream))
+        .route("/api/files/{id}/share", post(file_share))
+        .route("/api/files/{id}/pull", post(file_pull))
+        .route("/api/files/{id}/swarm", post(file_swarm_pull))
+        .route("/api/files/{id}/meta", post(file_meta_set))
+        .route("/api/files/{id}/policy", post(file_policy_set))
+        .route("/api/transfer/settings", get(transfer_settings_get).post(transfer_settings_set))
+        .route("/api/notifications", get(notifications_list))
+        .route("/api/notifications/read-all", post(notifications_read_all))
+        .route("/api/notifications/{id}/read", post(notification_read))
+        .route("/api/search", get(search))
+        .route("/api/events", get(events_list))
+        .route("/api/backups", get(backups_list).post(backups_create))
+        .route("/api/backups/{id}/verify", post(backup_verify))
+        .route("/api/backups/{id}/restore", post(backup_restore))
+        .route("/api/security/status", get(security_status))
+        .route("/api/security/unlock", post(security_unlock))
+        .route("/api/security/attempts", get(security_attempts))
+        .route("/api/security/password", post(security_set_password))
+        .route("/api/security/password/disable", post(security_disable_password))
+        .route("/api/security/totp/setup", post(security_totp_setup))
+        .route("/api/security/totp/enable", post(security_totp_enable))
+        .route("/api/security/totp/disable", post(security_totp_disable))
+        .route("/api/security/recovery/regenerate", post(security_recovery_regenerate))
+        .layer(axum::middleware::from_fn(security_headers))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), local_auth))
+        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), local_dos))
+        .with_state(node)
+}
+
+/// Ограничитель запросов и авто-блокировка IP; таймаут обработки 300 с.
+async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip())
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    if node.dos.allow(ip, peer).is_err() {
+        let mut res = AppError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many requests, slow down").into_response();
+        res.headers_mut().insert("retry-after", "5".parse().expect("header"));
+        return res;
+    }
+    let res = match tokio::time::timeout(std::time::Duration::from_secs(300), next.run(req)).await {
+        Ok(r) => r,
+        Err(_) => return AppError::new(axum::http::StatusCode::GATEWAY_TIMEOUT, "request timed out").into_response(),
+    };
+    if matches!(res.status(), axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN) {
+        node.dos.record_auth_failure(ip, peer);
+    }
+    res
+}
+
+async fn local_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    dos_guard_impl(&node, false, req, next).await
+}
+
+async fn peer_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    dos_guard_impl(&node, true, req, next).await
+}
+
+/// Заголовки безопасности для локального UI и peer API.
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert("x-content-type-options", "nosniff".parse().expect("header"));
+    h.insert("x-frame-options", "DENY".parse().expect("header"));
+    h.insert("referrer-policy", "no-referrer".parse().expect("header"));
+    h.insert("permissions-policy", "camera=(), microphone=(), geolocation=()".parse().expect("header"));
+    h.insert(
+        "content-security-policy",
+        "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: https:; \
+         style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https: http://*:*; \
+         frame-ancestors 'none'; base-uri 'none'"
+            .parse()
+            .expect("header"),
+    );
+    res
+}
+
+async fn local_auth(
+    State(node): State<Arc<Node>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    if !path.starts_with("/api/") {
+        return next.run(req).await;
+    }
+    if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
+        let host = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if origin != format!("http://{host}") {
+            return AppError::forbidden("cross-origin request rejected").into_response();
+        }
+    }
+    let header_token = header_str(req.headers(), "x-dpp-token").or_else(|| {
+        req.headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string)
+    });
+    if let Some(t) = header_token {
+        if crypto::constant_time_eq(t.as_bytes(), node.local_token.as_bytes()) {
+            return next.run(req).await;
+        }
+        return AppError::unauthorized("local API token required").into_response();
+    }
+    let Some(session) = session_cookie(req.headers()) else {
+        return AppError::unauthorized("local API token required").into_response();
+    };
+    if crypto::constant_time_eq(session.as_bytes(), node.local_token.as_bytes()) {
+        return next.run(req).await;
+    }
+    match security::session_unlocked(&node, &session) {
+        Ok(Some(true)) => next.run(req).await,
+        Ok(Some(false)) => {
+            if path == "/api/security/status" || path == "/api/security/unlock" {
+                next.run(req).await
+            } else {
+                (
+                    axum::http::StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "session locked", "locked": true })),
+                )
+                    .into_response()
+            }
+        }
+        _ => AppError::unauthorized("local API token required").into_response(),
+    }
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|cookies| {
+            cookies
+                .split(';')
+                .filter_map(|c| c.trim().split_once('='))
+                .find(|(k, _)| *k == "dpp_session")
+                .map(|(_, v)| v.to_string())
+        })
+}
+
+pub fn peer_router(node: Arc<Node>) -> Router {
+    Router::new()
+        .route("/api/peer/health", get(peer_health))
+        .route("/api/peer/join", post(peer_join))
+        .route("/api/peer/sync/pull", post(peer_pull))
+        .route("/api/peer/sync/push", post(peer_push))
+        .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
+        .layer(axum::middleware::from_fn(security_headers))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), peer_dos))
+        .with_state(node)
+}
+
+const INDEX_HTML: &str = include_str!("../assets/index.html");
+const APP_JS: &str = include_str!("../assets/app.js");
+const I18N_JS: &str = include_str!("../assets/i18n.js");
+const STYLE_CSS: &str = include_str!("../assets/style.css");
+const FAVICON_SVG: &str = include_str!("../assets/favicon.svg");
+
+async fn index(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if let Some(token) = params.get("t") {
+        if crypto::constant_time_eq(token.as_bytes(), node.local_token.as_bytes()) {
+            let session_id = match security::create_session(&node) {
+                Ok(id) => id,
+                Err(e) => return e.into_response(),
+            };
+            let cookie = format!(
+                "dpp_session={session_id}; HttpOnly; SameSite=Strict; Path=/"
+            );
+            return (
+                axum::http::StatusCode::SEE_OTHER,
+                [
+                    (axum::http::header::SET_COOKIE, cookie),
+                    (axum::http::header::LOCATION, "/".to_string()),
+                ],
+            )
+                .into_response();
+        }
+        return AppError::unauthorized("invalid access token").into_response();
+    }
+    Html(INDEX_HTML).into_response()
+}
+async fn app_js() -> impl IntoResponse {
+    ([(axum::http::header::CONTENT_TYPE, "application/javascript")], APP_JS)
+}
+async fn i18n_js() -> impl IntoResponse {
+    ([(axum::http::header::CONTENT_TYPE, "application/javascript")], I18N_JS)
+}
+async fn style_css() -> impl IntoResponse {
+    ([(axum::http::header::CONTENT_TYPE, "text/css")], STYLE_CSS)
+}
+async fn favicon() -> impl IntoResponse {
+    ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
+}
+
+async fn peer_health(State(node): State<Arc<Node>>) -> Json<Value> {
+    let identity = node.identity();
+    Json(json!({
+        "ok": true,
+        "service": "dpp-peer",
+        "device_id": identity.device_id,
+        "name": identity.name,
+        "network_id": node.network_id(),
+    }))
+}
+
+fn conn_lock(node: &Node) -> std::sync::MutexGuard<'_, Connection> {
+    node.db.lock().expect("db lock")
+}
+
+fn require_network(node: &Node) -> AppResult<(String, String, String)> {
+    let network_id = node
+        .network_id()
+        .ok_or_else(|| AppError::bad_request("node is not joined to a network"))?;
+    let conn = conn_lock(node);
+    let (name, owner_device_id): (String, String) = conn.query_row(
+        "SELECT name, owner_device_id FROM networks WHERE network_id=?1",
+        params![network_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((network_id, name, owner_device_id))
+}
+
+async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let network_id = node.network_id().unwrap_or_default();
+    let conn = conn_lock(&node);
+    let network: Option<(String, String, String)> = if network_id.is_empty() {
+        None
+    } else {
+        conn.query_row(
+            "SELECT network_id, name, owner_device_id FROM networks WHERE network_id=?1",
+            params![network_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+    };
+    drop(conn);
+    let counts = stats(&node)?;
+    let devices = device_rows(&node)?;
+    Ok(Json(json!({
+        "identity": {
+            "device_id": identity.device_id,
+            "name": identity.name,
+            "public_key": identity.public_key,
+        },
+        "node": {
+            "local_url": format!("http://127.0.0.1:{}", node.local_port),
+            "peer_url": node.advertise_url,
+            "data_dir": node.data_dir,
+        },
+        "network": network,
+        "devices": devices,
+        "stats": counts,
+    })))
+}
+
+fn stats(node: &Node) -> AppResult<Value> {
+    let conn = conn_lock(node);
+    let count = |table: &str| -> AppResult<i64> {
+        Ok(conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
+    };
+    Ok(json!({
+        "events": count("events")?,
+        "notes": count("notes")?,
+        "tasks": count("tasks")?,
+        "library_items": count("library_items")?,
+        "conversations": count("conversations")?,
+        "messages": count("messages")?,
+        "files": count("files")?,
+        "conflicts": count("note_conflicts")?,
+    }))
+}
+
+fn device_rows(node: &Node) -> AppResult<Vec<Value>> {
+    let conn = conn_lock(node);
+    let mut stmt = conn.prepare(
+        "SELECT d.device_id, d.name, d.status, d.address, d.joined_at, d.public_key, d.transport, d.lan_ip,
+                s.last_success_at, s.last_error
+         FROM devices d LEFT JOIN peer_sync s ON s.peer_device_id=d.device_id
+         ORDER BY d.joined_at",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let transport: String = r.get(6)?;
+        let lan_ip: Option<String> = r.get(7)?;
+        let in_lan = transport == "lan" && lan_ip.is_some();
+        // Возможности канала: в LAN (WiFi/кабель) доступно всё, удалённо — мессенджинг и передача файлов частями.
+        let capabilities = if in_lan {
+            json!(["messaging", "file_transfer", "streaming", "calls"])
+        } else if transport == "lan" {
+            json!(["messaging", "file_transfer", "streaming"])
+        } else {
+            json!(["messaging", "file_transfer"])
+        };
+        Ok(json!({
+            "device_id": r.get::<_, String>(0)?,
+            "name": r.get::<_, String>(1)?,
+            "status": r.get::<_, String>(2)?,
+            "address": r.get::<_, Option<String>>(3)?,
+            "joined_at": r.get::<_, String>(4)?,
+            "public_key": r.get::<_, String>(5)?,
+            "transport": transport,
+            "lan_ip": lan_ip,
+            "capabilities": capabilities,
+            "last_sync_at": r.get::<_, Option<String>>(8)?,
+            "last_sync_error": r.get::<_, Option<String>>(9)?,
+        }))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+async fn network_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let (network_id, name, owner_device_id) = require_network(&node)?;
+    let invite = if owner_device_id == node.identity().device_id {
+        let secret: String = {
+            let conn = conn_lock(&node);
+            conn.query_row(
+                "SELECT invite_secret FROM networks WHERE network_id=?1",
+                params![network_id],
+                |r| r.get(0),
+            )?
+        };
+        encode_invite(&sync::build_invite(&node, network_id.clone(), name.clone(), secret)?)
+    } else {
+        String::new()
+    };
+    Ok(Json(json!({ "network_id": network_id, "name": name, "owner_device_id": owner_device_id, "invite_code": invite })))
+}
+
+#[derive(Deserialize)]
+struct NetworkCreateRequest {
+    #[serde(default = "default_network_name")]
+    name: String,
+}
+fn default_network_name() -> String {
+    "Personal network".to_string()
+}
+
+async fn network_create(State(node): State<Arc<Node>>, Json(body): Json<NetworkCreateRequest>) -> AppResult<Json<Value>> {
+    let result = create_network(&node, body.name.trim())?;
+    Ok(Json(result))
+}
+
+async fn network_invite(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(create_invite(&node)?))
+}
+
+#[derive(Deserialize)]
+struct JoinRequest {
+    invite_code: String,
+}
+
+async fn network_join(State(node): State<Arc<Node>>, Json(body): Json<JoinRequest>) -> AppResult<Json<Value>> {
+    let result = sync::join_network(Arc::clone(&node), &body.invite_code).await?;
+    if result.get("pending").and_then(Value::as_bool) == Some(true) {
+        return Ok(Json(json!({ "join": result, "sync": json!([]) })));
+    }
+    let sync_result = match sync_all(&node).await {
+        Ok(results) => json!(results),
+        Err(e) => json!([{ "success": false, "error": e.message }]),
+    };
+    Ok(Json(json!({ "join": result, "sync": sync_result })))
+}
+
+#[derive(Deserialize)]
+struct SyncRunRequest {
+    #[serde(default)]
+    peer_id: Option<String>,
+}
+
+async fn sync_run(State(node): State<Arc<Node>>, body: Option<Json<SyncRunRequest>>) -> AppResult<Json<Value>> {
+    let (network_id, _, _) = require_network(&node)?;
+    let result = match body.and_then(|Json(v)| v.peer_id) {
+        Some(peer_id) => {
+            let address = {
+                let conn = conn_lock(&node);
+                conn.query_row(
+                    "SELECT address FROM devices WHERE device_id=?1 AND status='active'",
+                    params![peer_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .ok_or_else(|| AppError::not_found("peer not found or has no address"))?
+            };
+            vec![sync_peer(&node, &network_id, &peer_id, &address).await]
+        }
+        None => sync_all(&node).await?,
+    };
+    Ok(Json(json!({ "results": result })))
+}
+
+async fn devices(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let rows = device_rows(&node)?;
+    Ok(Json(json!({ "devices": rows })))
+}
+
+async fn device_revoke(
+    State(node): State<Arc<Node>>,
+    Path(device_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let (network_id, _, owner_device_id) = require_network(&node)?;
+    let identity = node.identity();
+    if identity.device_id != owner_device_id {
+        return Err(AppError::forbidden("only the network owner can revoke devices"));
+    }
+    if device_id == owner_device_id {
+        return Err(AppError::forbidden("the owner device cannot be revoked"));
+    }
+    {
+        let conn = conn_lock(&node);
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM devices WHERE device_id=?1 AND network_id=?2 AND device_id<>?3",
+                params![device_id, network_id, owner_device_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(AppError::not_found("device not found"));
+        }
+    }
+    let event = create_local_event(
+        &node,
+        "device",
+        "revoke",
+        &device_id,
+        json!({
+            "device_id": device_id,
+            "revoked_at": crypto::now_rfc3339(),
+            "reason": "revoked by owner",
+        }),
+    )?;
+    Ok(Json(json!({ "revoked": true, "event_id": event.event_id })))
+}
+
+async fn device_approve(
+    State(node): State<Arc<Node>>,
+    Path(device_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let (network_id, _, owner_device_id) = require_network(&node)?;
+    if node.identity().device_id != owner_device_id {
+        return Err(AppError::forbidden("only the network owner can approve devices"));
+    }
+    let (name, public_key, address, transport, lan_ip): (String, String, Option<String>, String, Option<String>) = {
+        let conn = conn_lock(&node);
+        conn.query_row(
+            "SELECT name, public_key, address, transport, lan_ip FROM devices WHERE device_id=?1 AND network_id=?2 AND status='pending'",
+            params![device_id, network_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("pending device not found"))?
+    };
+    let joined_at = crypto::now_rfc3339();
+    {
+        let mut conn = node.db.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE devices SET status='active' WHERE device_id=?1",
+            params![device_id],
+        )?;
+        let event = crate::events::create_local_event_tx(
+            &node,
+            &tx,
+            "device",
+            "add",
+            &device_id,
+            json!({
+                "device_id": device_id,
+                "name": name,
+                "public_key": public_key,
+                "address": address.unwrap_or_default(),
+                "joined_at": joined_at,
+                "transport": transport,
+                "lan_ip": lan_ip,
+            }),
+        );
+        if let Err(e) = event {
+            tx.rollback()?;
+            return Err(e);
+        }
+        tx.commit()?;
+    }
+    Ok(Json(json!({ "approved": true, "device_id": device_id })))
+}
+
+async fn device_reject(
+    State(node): State<Arc<Node>>,
+    Path(device_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let (network_id, _, owner_device_id) = require_network(&node)?;
+    if node.identity().device_id != owner_device_id {
+        return Err(AppError::forbidden("only the network owner can reject join requests"));
+    }
+    let conn = conn_lock(&node);
+    let removed = conn.execute(
+        "DELETE FROM devices WHERE device_id=?1 AND network_id=?2 AND status='pending'",
+        params![device_id, network_id],
+    )?;
+    if removed == 0 {
+        return Err(AppError::not_found("pending device not found"));
+    }
+    Ok(Json(json!({ "rejected": true, "device_id": device_id })))
+}
+
+async fn discovery_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(json!({ "peers": crate::discovery::list(&node) })))
+}
+
+/// Приватные диапазоны (RFC 1918/4193, .local, localhost) считаем локальной сетью.
+fn is_private_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        Ok(IpAddr::V6(v6)) => v6.is_loopback() || (v6.segments()[0] & 0xffc0) == 0xfc00,
+        Err(_) => false,
+    }
+}
+
+/// Yggdrasil-адрес: диапазон 200::/7 (200-3ff).
+fn is_ygg_host(host: &str) -> bool {
+    host.trim_matches(|c| c == '[' || c == ']')
+        .parse::<IpAddr>()
+        .ok()
+        .and_then(|ip| match ip {
+            IpAddr::V6(v6) => Some(v6.segments()[0] & 0xfe00 == 0x0200),
+            IpAddr::V4(_) => None,
+        })
+        .unwrap_or(false)
+}
+
+fn classify_host(host: &str) -> &'static str {
+    if host.ends_with(".onion") {
+        "onion"
+    } else if is_ygg_host(host) {
+        "ygg"
+    } else if is_private_host(host) {
+        "lan"
+    } else {
+        "remote"
+    }
+}
+
+/// Возможности канала по классу транспорта.
+fn device_capabilities(transport: &str, lan_confirmed: bool) -> Value {
+    match (transport, lan_confirmed) {
+        ("lan", true) => json!(["messaging", "file_transfer", "streaming", "calls"]),
+        ("lan", false) => json!(["messaging", "file_transfer", "streaming"]),
+        // Через Yggdrasil/Tor стриминг и звонки пока недоступны: канал узкий.
+        ("ygg", _) | ("onion", _) => json!(["messaging", "file_transfer"]),
+        _ => json!(["messaging", "file_transfer"]),
+    }
+}
+
+async fn device_set_address(
+    State(node): State<Arc<Node>>,
+    Path(device_id): Path<String>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    let address = body_str(&parsed, "address")
+        .map(|a| a.trim().trim_end_matches('/').to_string())
+        .filter(|a| a.starts_with("http://") || a.starts_with("https://"))
+        .ok_or_else(|| AppError::bad_request("address must start with http:// or https://"))?;
+    let my_id = node.identity().device_id;
+    if device_id == my_id {
+        return Err(AppError::bad_request("cannot change the address of this node"));
+    }
+    {
+        let conn = conn_lock(&node);
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM devices WHERE device_id=?1 AND status='active'",
+                params![device_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(AppError::not_found("active device not found"));
+        }
+    }
+    crate::discovery::probe(Arc::clone(&node), &device_id, &address)
+        .await
+        .map_err(AppError::bad_request)?;
+    let host = reqwest::Url::parse(&address)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default();
+    let transport = match body_str(&parsed, "transport").as_deref() {
+        Some("lan") => "lan",
+        Some("remote") => "remote",
+        _ => classify_host(&host),
+    };
+    let lan_ip = if transport == "lan" { Some(host.clone()) } else { None };
+    let (device_name, public_key): (String, String) = {
+        let conn = conn_lock(&node);
+        conn.query_row(
+            "SELECT name, public_key FROM devices WHERE device_id=?1",
+            params![device_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+    };
+    {
+        let conn = conn_lock(&node);
+        conn.execute(
+            "UPDATE devices SET address=?2, transport=?3, lan_ip=?4 WHERE device_id=?1",
+            params![device_id, address, transport, lan_ip],
+        )?;
+    }
+    // Пересылаем обновлённые transport/lan_ip другим узлам через событие device/add (идемпотентный upsert).
+    let _ = create_local_event(
+        &node,
+        "device",
+        "add",
+        &device_id,
+        json!({
+            "device_id": device_id,
+            "name": device_name,
+            "public_key": public_key,
+            "address": address,
+            "joined_at": crypto::now_rfc3339(),
+            "transport": transport,
+            "lan_ip": lan_ip,
+        }),
+    )?;
+    Ok(Json(json!({
+        "device_id": device_id,
+        "address": address,
+        "transport": transport,
+        "lan_ip": lan_ip,
+        "capabilities": device_capabilities(transport, lan_ip.is_some()),
+        "updated": true,
+    })))
+}
+
+// External media sources: direct stream URLs (MP4/WebM/MP3/…, HLS where browser supports it)
+
+fn media_kind(url: &str) -> &'static str {
+    let path = reqwest::Url::parse(url)
+        .map(|u| u.path().to_lowercase())
+        .unwrap_or_default();
+    let ext = path.rsplit('.').next().unwrap_or("");
+    match ext {
+        "mp3" | "wav" | "ogg" | "oga" | "m4a" | "flac" | "aac" | "opus" => "audio",
+        "m3u8" => "hls",
+        _ => "video",
+    }
+}
+
+async fn media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT source_id, title, url, kind, created_at FROM media_sources ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "source_id": r.get::<_, String>(0)?,
+            "title": r.get::<_, String>(1)?,
+            "url": r.get::<_, String>(2)?,
+            "kind": r.get::<_, String>(3)?,
+            "created_at": r.get::<_, String>(4)?,
+        }))
+    })?;
+    let out = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "sources": out })))
+}
+
+async fn media_add(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    let url = body_str(&parsed, "url")
+        .map(|u| u.trim().to_string())
+        .unwrap_or_default();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(AppError::bad_request("stream URL must start with http:// or https://"));
+    }
+    let parsed_url = reqwest::Url::parse(&url).map_err(|_| AppError::bad_request("invalid URL"))?;
+    let derived_title = parsed_url
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| parsed_url.host_str().unwrap_or("Поток"))
+        .to_string();
+    let title = body_str(&parsed, "title")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(derived_title);
+    let kind = media_kind(&url);
+    let source_id = uuid::Uuid::new_v4().to_string();
+    let now = crypto::now_rfc3339();
+    {
+        let conn = conn_lock(&node);
+        conn.execute(
+            "INSERT INTO media_sources(source_id, title, url, kind, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![source_id, title, url, kind, now],
+        )?;
+    }
+    Ok(Json(json!({
+        "source_id": source_id,
+        "title": title,
+        "url": url,
+        "kind": kind,
+        "created_at": now,
+    })))
+}
+
+async fn media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let removed = conn.execute("DELETE FROM media_sources WHERE source_id=?1", params![id])?;
+    if removed == 0 {
+        return Err(AppError::not_found("media source not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+fn now_str() -> String {
+    crypto::now_rfc3339()
+}
+
+// Notes
+
+async fn notes_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT note_id, title, body, updated_at, updated_by, last_device_id, last_seq
+         FROM notes ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "note_id": r.get::<_, String>(0)?,
+            "title": r.get::<_, String>(1)?,
+            "body": r.get::<_, String>(2)?,
+            "updated_at": r.get::<_, String>(3)?,
+            "updated_by": r.get::<_, String>(4)?,
+            "last_device_id": r.get::<_, String>(5)?,
+            "last_seq": r.get::<_, i64>(6)?,
+        }))
+    })?;
+    Ok(Json(json!({ "notes": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+#[derive(Deserialize)]
+struct NoteWriteRequest {
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+async fn notes_create(State(node): State<Arc<Node>>, Json(body): Json<NoteWriteRequest>) -> AppResult<Json<Value>> {
+    let note_id = uuid::Uuid::new_v4().to_string();
+    let identity = node.identity();
+    let event = create_local_event(
+        &node,
+        "note",
+        "upsert",
+        &note_id,
+        json!({
+            "note_id": note_id,
+            "title": body.title,
+            "body": body.body,
+            "updated_at": now_str(),
+            "updated_by": identity.name,
+        }),
+    )?;
+    Ok(Json(json!({ "note_id": note_id, "event_id": event.event_id })))
+}
+
+async fn note_update(
+    State(node): State<Arc<Node>>,
+    Path(note_id): Path<String>,
+    Json(body): Json<NoteWriteRequest>,
+) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let event = create_local_event(
+        &node,
+        "note",
+        "upsert",
+        &note_id,
+        json!({
+            "note_id": note_id,
+            "title": body.title,
+            "body": body.body,
+            "updated_at": now_str(),
+            "updated_by": identity.name,
+        }),
+    )?;
+    Ok(Json(json!({ "note_id": note_id, "event_id": event.event_id })))
+}
+
+async fn note_delete(State(node): State<Arc<Node>>, Path(note_id): Path<String>) -> AppResult<Json<Value>> {
+    let event = create_local_event(&node, "note", "delete", &note_id, json!({}))?;
+    Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
+}
+
+async fn note_conflicts(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT id, note_id, event_id, incoming_device_id, incoming_title, incoming_body,
+                incoming_updated_at, kept_device_id, kept_title, kept_body, kept_updated_at,
+                detected_at
+         FROM note_conflicts ORDER BY detected_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "note_id": r.get::<_, String>(1)?,
+            "event_id": r.get::<_, String>(2)?,
+            "incoming_device_id": r.get::<_, String>(3)?,
+            "incoming_title": r.get::<_, String>(4)?,
+            "incoming_body": r.get::<_, String>(5)?,
+            "incoming_updated_at": r.get::<_, String>(6)?,
+            "kept_device_id": r.get::<_, String>(7)?,
+            "kept_title": r.get::<_, String>(8)?,
+            "kept_body": r.get::<_, String>(9)?,
+            "kept_updated_at": r.get::<_, String>(10)?,
+            "detected_at": r.get::<_, String>(11)?,
+        }))
+    })?;
+    Ok(Json(json!({ "conflicts": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+// Tasks
+
+#[derive(Deserialize)]
+struct TaskWriteRequest {
+    title: String,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    due_date: Option<String>,
+    #[serde(default)]
+    notes: String,
+}
+
+fn task_payload(task_id: &str, body: &TaskWriteRequest, updated_by: &str) -> Value {
+    json!({
+        "task_id": task_id,
+        "title": body.title,
+        "done": body.done,
+        "due_date": body.due_date,
+        "notes": body.notes,
+        "updated_at": now_str(),
+        "updated_by": updated_by,
+    })
+}
+
+async fn tasks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT task_id, title, done, due_date, notes, updated_at, updated_by
+         FROM tasks ORDER BY done, updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "task_id": r.get::<_, String>(0)?,
+            "title": r.get::<_, String>(1)?,
+            "done": r.get::<_, i64>(2)? != 0,
+            "due_date": r.get::<_, Option<String>>(3)?,
+            "notes": r.get::<_, String>(4)?,
+            "updated_at": r.get::<_, String>(5)?,
+            "updated_by": r.get::<_, String>(6)?,
+        }))
+    })?;
+    Ok(Json(json!({ "tasks": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+async fn task_create(State(node): State<Arc<Node>>, Json(body): Json<TaskWriteRequest>) -> AppResult<Json<Value>> {
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let identity = node.identity();
+    let payload = task_payload(&task_id, &body, &identity.name);
+    let event = create_local_event(&node, "task", "upsert", &task_id, payload)?;
+    Ok(Json(json!({ "task_id": task_id, "event_id": event.event_id })))
+}
+
+async fn task_update(
+    State(node): State<Arc<Node>>,
+    Path(task_id): Path<String>,
+    Json(body): Json<TaskWriteRequest>,
+) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let payload = task_payload(&task_id, &body, &identity.name);
+    let event = create_local_event(&node, "task", "upsert", &task_id, payload)?;
+    Ok(Json(json!({ "task_id": task_id, "event_id": event.event_id })))
+}
+
+async fn task_delete(State(node): State<Arc<Node>>, Path(task_id): Path<String>) -> AppResult<Json<Value>> {
+    let event = create_local_event(&node, "task", "delete", &task_id, json!({}))?;
+    Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
+}
+
+// Library
+
+#[derive(Deserialize)]
+struct LibraryWriteRequest {
+    title: String,
+    #[serde(default = "default_library_kind")]
+    kind: String,
+    #[serde(default = "default_library_status")]
+    status: String,
+    #[serde(default = "default_library_priority")]
+    priority: String,
+    #[serde(default)]
+    rating: Option<i64>,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    cover_url: Option<String>,
+}
+fn default_library_kind() -> String { "book".to_string() }
+fn default_library_status() -> String { "wishlist".to_string() }
+fn default_library_priority() -> String { "normal".to_string() }
+
+fn library_payload(item_id: &str, body: &LibraryWriteRequest, updated_by: &str) -> Value {
+    json!({
+        "item_id": item_id,
+        "title": body.title,
+        "kind": body.kind,
+        "status": body.status,
+        "priority": body.priority,
+        "rating": body.rating,
+        "notes": body.notes,
+        "cover_url": body.cover_url,
+        "updated_at": now_str(),
+        "updated_by": updated_by,
+    })
+}
+
+async fn library_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT item_id, title, kind, status, priority, rating, notes, cover_url, updated_at, updated_by
+         FROM library_items ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "item_id": r.get::<_, String>(0)?,
+            "title": r.get::<_, String>(1)?,
+            "kind": r.get::<_, String>(2)?,
+            "status": r.get::<_, String>(3)?,
+            "priority": r.get::<_, String>(4)?,
+            "rating": r.get::<_, Option<i64>>(5)?,
+            "notes": r.get::<_, String>(6)?,
+            "cover_url": r.get::<_, Option<String>>(7)?,
+            "updated_at": r.get::<_, String>(8)?,
+            "updated_by": r.get::<_, String>(9)?,
+        }))
+    })?;
+    Ok(Json(json!({ "items": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+async fn library_create(State(node): State<Arc<Node>>, Json(body): Json<LibraryWriteRequest>) -> AppResult<Json<Value>> {
+    let item_id = uuid::Uuid::new_v4().to_string();
+    let identity = node.identity();
+    let payload = library_payload(&item_id, &body, &identity.name);
+    let event = create_local_event(&node, "library", "upsert", &item_id, payload)?;
+    Ok(Json(json!({ "item_id": item_id, "event_id": event.event_id })))
+}
+
+async fn library_update(
+    State(node): State<Arc<Node>>,
+    Path(item_id): Path<String>,
+    Json(body): Json<LibraryWriteRequest>,
+) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let payload = library_payload(&item_id, &body, &identity.name);
+    let event = create_local_event(&node, "library", "upsert", &item_id, payload)?;
+    Ok(Json(json!({ "item_id": item_id, "event_id": event.event_id })))
+}
+
+async fn library_delete(State(node): State<Arc<Node>>, Path(item_id): Path<String>) -> AppResult<Json<Value>> {
+    let event = create_local_event(&node, "library", "delete", &item_id, json!({}))?;
+    Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
+}
+
+// Chats and messages
+
+#[derive(Deserialize)]
+struct ChatCreateRequest {
+    title: String,
+    #[serde(default = "default_chat_kind")]
+    kind: String,
+    #[serde(default)]
+    members: Vec<String>,
+}
+fn default_chat_kind() -> String { "group".to_string() }
+
+async fn chats_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT c.conversation_id, c.title, c.kind, c.members, c.created_at,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.conversation_id) as message_count,
+                (SELECT m.body FROM messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.created_at DESC LIMIT 1) as last_body,
+                (SELECT m.created_at FROM messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.created_at DESC LIMIT 1) as last_at
+         FROM conversations c ORDER BY c.created_at",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "conversation_id": r.get::<_, String>(0)?,
+            "title": r.get::<_, String>(1)?,
+            "kind": r.get::<_, String>(2)?,
+            "members": r.get::<_, String>(3)?,
+            "created_at": r.get::<_, String>(4)?,
+            "message_count": r.get::<_, i64>(5)?,
+            "last_body": r.get::<_, Option<String>>(6)?,
+            "last_at": r.get::<_, Option<String>>(7)?,
+        }))
+    })?;
+    Ok(Json(json!({ "chats": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+async fn chat_create(State(node): State<Arc<Node>>, Json(body): Json<ChatCreateRequest>) -> AppResult<Json<Value>> {
+    let conversation_id = uuid::Uuid::new_v4().to_string();
+    let event = create_local_event(
+        &node,
+        "conversation",
+        "upsert",
+        &conversation_id,
+        json!({
+            "conversation_id": conversation_id,
+            "title": body.title,
+            "kind": body.kind,
+            "members": body.members,
+            "created_at": now_str(),
+        }),
+    )?;
+    Ok(Json(json!({ "conversation_id": conversation_id, "event_id": event.event_id })))
+}
+
+#[derive(Deserialize)]
+struct MessageCreateRequest {
+    body: String,
+    #[serde(default)]
+    reply_to: Option<String>,
+    #[serde(default)]
+    attachment_hash: Option<String>,
+    #[serde(default)]
+    attachment_kind: Option<String>,
+    #[serde(default)]
+    forwarded_from: Option<String>,
+}
+
+async fn chat_messages(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT m.message_id, m.conversation_id, m.sender_device_id, m.sender_name, m.body,
+                m.created_at, m.reply_to, m.forwarded_from, m.attachment_hash, m.attachment_kind,
+                (SELECT GROUP_CONCAT(r.device_id || ':' || r.emoji, ',') FROM message_reactions r WHERE r.message_id=m.message_id),
+                e.seq,
+                (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id=?1 AND ms.read_at IS NOT NULL),
+                (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id<>?1 AND ms.read_at IS NOT NULL)
+         FROM messages m LEFT JOIN events e ON e.entity_id=m.message_id AND e.device_id=m.sender_device_id
+         WHERE m.conversation_id=?2 ORDER BY m.created_at",
+    )?;
+    let peers: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(ph.max_seq, 0) FROM devices d
+             LEFT JOIN peer_have ph ON ph.peer_device_id=d.device_id AND ph.device_id=?1
+             WHERE d.status='active' AND d.device_id<>?1",
+        )?;
+        let rows = stmt.query_map(params![identity.device_id], |r| r.get::<_, i64>(0))?;
+        rows.collect::<Result<Vec<i64>, _>>()?
+    };
+    let rows = stmt.query_map(params![identity.device_id, conversation_id], |r| {
+        let message_id: String = r.get(0)?;
+        let sender_device_id: String = r.get(2)?;
+        let created_at: String = r.get(5)?;
+        let seq: Option<i64> = r.get(11).ok().flatten();
+        let is_mine = sender_device_id == identity.device_id;
+        let delivered = !is_mine
+            || seq
+                .map(|seq| !peers.is_empty() && peers.iter().all(|p| *p >= seq))
+                .unwrap_or(false);
+        let own_read = r.get::<_, i64>(12)? > 0;
+        let other_read = r.get::<_, i64>(13)? > 0;
+        let read = if is_mine { other_read } else { own_read };
+        Ok(json!({
+            "message_id": message_id,
+            "conversation_id": r.get::<_, String>(1)?,
+            "sender_device_id": sender_device_id,
+            "sender_name": r.get::<_, String>(3)?,
+            "body": r.get::<_, String>(4)?,
+            "created_at": created_at,
+            "reply_to": r.get::<_, Option<String>>(6)?,
+            "forwarded_from": r.get::<_, Option<String>>(7)?,
+            "attachment_hash": r.get::<_, Option<String>>(8)?,
+            "attachment_kind": r.get::<_, Option<String>>(9)?,
+            "reactions": r.get::<_, Option<String>>(10)?,
+            "delivery_status": if delivered { "delivered" } else { "queued" },
+            "read": read,
+        }))
+    })?;
+    Ok(Json(json!({ "messages": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+async fn chat_mark_read(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let now = now_str();
+    let ids: Vec<String> = {
+        let conn = conn_lock(&node);
+        let mut stmt = conn.prepare("SELECT message_id FROM messages WHERE conversation_id=?1")?;
+        let rows = stmt.query_map(params![conversation_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut marked = 0usize;
+    for message_id in ids {
+        let event = create_local_event(
+            &node,
+            "message_status",
+            "read",
+            &format!("{message_id}:{}", identity.device_id),
+            json!({
+                "message_id": message_id,
+                "device_id": identity.device_id,
+                "read_at": now,
+            }),
+        );
+        if event.is_ok() {
+            marked += 1;
+        }
+    }
+    Ok(Json(json!({ "conversation_id": conversation_id, "marked": marked })))
+}
+
+async fn chat_message_create(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+    Json(body): Json<MessageCreateRequest>,
+) -> AppResult<Json<Value>> {
+    let message_id = uuid::Uuid::new_v4().to_string();
+    let identity = node.identity();
+    let event = create_local_event(
+        &node,
+        "message",
+        "create",
+        &message_id,
+        json!({
+            "message_id": message_id,
+            "conversation_id": conversation_id,
+            "sender_device_id": identity.device_id,
+            "sender_name": identity.name,
+            "body": body.body,
+            "created_at": now_str(),
+            "reply_to": body.reply_to,
+            "forwarded_from": body.forwarded_from,
+            "attachment_hash": body.attachment_hash,
+            "attachment_kind": body.attachment_kind,
+        }),
+    )?;
+    Ok(Json(json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": "queued" })))
+}
+
+#[derive(Deserialize)]
+struct ReactionRequest {
+    emoji: String,
+}
+
+async fn message_reaction(
+    State(node): State<Arc<Node>>,
+    Path(message_id): Path<String>,
+    Json(body): Json<ReactionRequest>,
+) -> AppResult<Json<Value>> {
+    let event = create_local_event(
+        &node,
+        "reaction",
+        "add",
+        &message_id,
+        json!({ "message_id": message_id, "emoji": body.emoji }),
+    )?;
+    Ok(Json(json!({ "event_id": event.event_id })))
+}
+
+// Files
+
+#[derive(Deserialize)]
+struct FileUploadQuery {
+    name: String,
+    #[serde(default)]
+    mime: Option<String>,
+    #[serde(default)]
+    share: bool,
+}
+
+async fn file_upload(
+    State(node): State<Arc<Node>>,
+    QueryExtractor(query): QueryExtractor<FileUploadQuery>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let _slot = node
+        .dos
+        .try_upload_slot()
+        .ok_or_else(|| AppError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "too many concurrent uploads, try again later"))?;
+    let result = files::store_file(
+        &node,
+        query.name.trim(),
+        query.mime.as_deref().unwrap_or("application/octet-stream"),
+        &body,
+        query.share,
+    )?;
+    Ok(Json(json!(result)))
+}
+
+#[derive(Deserialize)]
+struct FileShareRequest {
+    share_mode: String,
+}
+
+async fn file_share(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    Json(body): Json<FileShareRequest>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(files::set_share(&node, &file_id, &body.share_mode)?))
+}
+
+#[derive(Deserialize)]
+struct FilePullRequest {
+    peer_device_id: String,
+    #[serde(default)]
+    max_chunks: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct FileSwarmRequest {
+    #[serde(default)]
+    peer_device_ids: Option<Vec<String>>,
+    #[serde(default)]
+    max_chunks: Option<u64>,
+    #[serde(default)]
+    concurrency: Option<usize>,
+}
+
+async fn file_swarm_pull(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    Json(body): Json<FileSwarmRequest>,
+) -> AppResult<Json<Value>> {
+    let result = files::swarm_pull_file(
+        &node,
+        &file_id,
+        body.peer_device_ids,
+        body.max_chunks,
+        body.concurrency.unwrap_or(4),
+    )
+    .await?;
+    Ok(Json(result))
+}
+
+async fn file_pull(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    Json(body): Json<FilePullRequest>,
+) -> AppResult<Json<Value>> {
+    let result = files::pull_file(&node, &file_id, &body.peer_device_id, body.max_chunks).await?;
+    Ok(Json(result))
+}
+
+async fn file_download(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve_file(&node, &file_id, false, &headers).await
+}
+
+async fn file_stream(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve_file(&node, &file_id, true, &headers).await
+}
+
+enum RangeResult {
+    Full,
+    Partial(u64, u64),
+    Unsatisfiable,
+}
+
+fn parse_range(header: Option<&str>, len: u64) -> RangeResult {
+    let Some(h) = header else {
+        return RangeResult::Full;
+    };
+    let Some(spec) = h.trim().strip_prefix("bytes=") else {
+        return RangeResult::Full;
+    };
+    if spec.contains(',') {
+        return RangeResult::Full;
+    }
+    let Some((a, b)) = spec.split_once('-') else {
+        return RangeResult::Full;
+    };
+    if len == 0 {
+        return RangeResult::Unsatisfiable;
+    }
+    let (start, end) = if a.trim().is_empty() {
+        let Ok(suffix) = b.trim().parse::<u64>() else {
+            return RangeResult::Full;
+        };
+        if suffix == 0 {
+            return RangeResult::Unsatisfiable;
+        }
+        (len.saturating_sub(suffix), len - 1)
+    } else {
+        let Ok(start) = a.trim().parse::<u64>() else {
+            return RangeResult::Full;
+        };
+        let end = if b.trim().is_empty() {
+            len - 1
+        } else {
+            match b.trim().parse::<u64>() {
+                Ok(e) => e.min(len - 1),
+                Err(_) => return RangeResult::Full,
+            }
+        };
+        (start, end)
+    };
+    if start >= len || start > end {
+        return RangeResult::Unsatisfiable;
+    }
+    RangeResult::Partial(start, end)
+}
+
+fn guess_mime(name: &str) -> String {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "opus" => "audio/opus",
+        _ => "application/octet-stream",
+    };
+    mime.to_string()
+}
+
+async fn serve_file(node: &Node, file_id: &str, inline: bool, headers: &HeaderMap) -> AppResult<Response> {
+    let (bytes, name, _hash) = files::read_file_bytes(node, file_id)?;
+    let total = bytes.len() as u64;
+    let range_header = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let mut out_headers = HeaderMap::new();
+    let mime = if inline { guess_mime(&name) } else { "application/octet-stream".to_string() };
+    out_headers.insert(axum::http::header::ACCEPT_RANGES, "bytes".parse().unwrap());
+    out_headers.insert(axum::http::header::CONTENT_TYPE, mime.parse().unwrap());
+    out_headers.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        content_disposition(&name, inline).parse().unwrap(),
+    );
+    match parse_range(range_header, total) {
+        RangeResult::Full => {
+            out_headers.insert(axum::http::header::CONTENT_LENGTH, total.to_string().parse().unwrap());
+            Ok((axum::http::StatusCode::OK, out_headers, bytes).into_response())
+        }
+        RangeResult::Partial(start, end) => {
+            let part = bytes[start as usize..=end as usize].to_vec();
+            out_headers.insert(
+                axum::http::header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{total}").parse().unwrap(),
+            );
+            out_headers.insert(axum::http::header::CONTENT_LENGTH, part.len().to_string().parse().unwrap());
+            Ok((axum::http::StatusCode::PARTIAL_CONTENT, out_headers, part).into_response())
+        }
+        RangeResult::Unsatisfiable => {
+            out_headers.insert(
+                axum::http::header::CONTENT_RANGE,
+                format!("bytes */{total}").parse().unwrap(),
+            );
+            Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, out_headers, Vec::new()).into_response())
+        }
+    }
+}
+
+fn content_disposition(name: &str, inline: bool) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' })
+        .collect();
+    let mut encoded = String::new();
+    for byte in name.as_bytes() {
+        if byte.is_ascii_alphanumeric() || b".-_~".contains(byte) {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    let kind = if inline { "inline" } else { "attachment" };
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+async fn files_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT f.file_id, f.hash, f.name, f.mime, f.size, f.owner_device_id, f.share_mode,
+                f.chunks, f.created_at, f.tags, f.subtitles_url, f.poster_url, f.storage,
+                (SELECT COUNT(*) FROM file_chunks fc WHERE fc.hash=f.hash) as local_chunks,
+                (SELECT GROUP_CONCAT(fl.device_id, ',') FROM file_locations fl WHERE fl.hash=f.hash AND fl.verified=1) as locations
+         FROM files f ORDER BY f.created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "file_id": r.get::<_, String>(0)?,
+            "hash": r.get::<_, String>(1)?,
+            "name": r.get::<_, String>(2)?,
+            "mime": r.get::<_, String>(3)?,
+            "size": r.get::<_, i64>(4)?,
+            "owner_device_id": r.get::<_, String>(5)?,
+            "share_mode": r.get::<_, String>(6)?,
+            "chunks": r.get::<_, i64>(7)?,
+            "created_at": r.get::<_, String>(8)?,
+            "tags": r.get::<_, Option<String>>(9)?,
+            "subtitles_url": r.get::<_, Option<String>>(10)?,
+            "poster_url": r.get::<_, Option<String>>(11)?,
+            "storage": r.get::<_, String>(12)?,
+            "local_chunks": r.get::<_, i64>(13)?,
+            "locations": r.get::<_, Option<String>>(14)?,
+        }))
+    })?;
+    Ok(Json(json!({ "files": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+#[derive(Deserialize)]
+struct FileMetaRequest {
+    #[serde(default)]
+    tags: Option<String>,
+    #[serde(default)]
+    subtitles_url: Option<String>,
+    #[serde(default)]
+    poster_url: Option<String>,
+}
+
+async fn file_meta_set(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    Json(body): Json<FileMetaRequest>,
+) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let changed = conn.execute(
+        "UPDATE files SET
+            tags = COALESCE(?1, tags),
+            subtitles_url = COALESCE(?2, subtitles_url),
+            poster_url = COALESCE(?3, poster_url)
+         WHERE file_id = ?4",
+        params![body.tags, body.subtitles_url, body.poster_url, file_id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::not_found("file not found"));
+    }
+    Ok(Json(json!({ "file_id": file_id, "updated": true })))
+}
+
+#[derive(Deserialize)]
+struct FilePolicyRequest {
+    storage: String,
+}
+
+async fn file_policy_set(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+    Json(body): Json<FilePolicyRequest>,
+) -> AppResult<Json<Value>> {
+    if body.storage != "keep" && body.storage != "on_demand" {
+        return Err(AppError::bad_request("storage must be keep or on_demand"));
+    }
+    let hash: String = {
+        let conn = conn_lock(&node);
+        let hash: Option<String> = conn
+            .query_row("SELECT hash FROM files WHERE file_id=?1", params![file_id], |r| r.get(0))
+            .optional()?;
+        let Some(hash) = hash else {
+            return Err(AppError::not_found("file not found"));
+        };
+        conn.execute("UPDATE files SET storage=?1 WHERE file_id=?2", params![body.storage, file_id])?;
+        hash
+    };
+    let mut dropped = 0u64;
+    if body.storage == "on_demand" {
+        dropped = crate::files::drop_local_chunks(&node, &hash)?;
+        let conn = conn_lock(&node);
+        let identity = node.identity();
+        let _ = conn.execute(
+            "DELETE FROM file_locations WHERE hash=?1 AND device_id=?2",
+            params![hash, identity.device_id],
+        );
+    }
+    Ok(Json(json!({ "file_id": file_id, "storage": body.storage, "dropped_chunks": dropped })))
+}
+
+#[derive(Deserialize)]
+struct TransferSettingsRequest {
+    rate_limit_kbps: u64,
+}
+
+async fn transfer_settings_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let kbps: u64 = conn
+        .query_row("SELECT value FROM settings WHERE key='rate_limit_kbps'", [], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    Ok(Json(json!({ "rate_limit_kbps": kbps })))
+}
+
+async fn transfer_settings_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<TransferSettingsRequest>,
+) -> AppResult<Json<Value>> {
+    if body.rate_limit_kbps > 10_000_000 {
+        return Err(AppError::bad_request("rate_limit_kbps is too large"));
+    }
+    let conn = conn_lock(&node);
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('rate_limit_kbps', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![body.rate_limit_kbps.to_string()],
+    )?;
+    Ok(Json(json!({ "rate_limit_kbps": body.rate_limit_kbps })))
+}
+
+async fn notifications_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT notification_id, kind, title, body, entity_id, created_at, read_at
+         FROM notifications ORDER BY created_at DESC LIMIT 100",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "notification_id": r.get::<_, String>(0)?,
+            "kind": r.get::<_, String>(1)?,
+            "title": r.get::<_, String>(2)?,
+            "body": r.get::<_, String>(3)?,
+            "entity_id": r.get::<_, Option<String>>(4)?,
+            "created_at": r.get::<_, String>(5)?,
+            "read_at": r.get::<_, Option<String>>(6)?,
+        }))
+    })?;
+    let items = rows.collect::<Result<Vec<_>, _>>()?;
+    let unread: i64 = conn.query_row("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL", [], |r| r.get(0))?;
+    Ok(Json(json!({ "notifications": items, "unread": unread })))
+}
+
+async fn notification_read(
+    State(node): State<Arc<Node>>,
+    Path(notification_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let changed = conn.execute(
+        "UPDATE notifications SET read_at=?1 WHERE notification_id=?2 AND read_at IS NULL",
+        params![now_str(), notification_id],
+    )?;
+    Ok(Json(json!({ "notification_id": notification_id, "marked": changed })))
+}
+
+async fn notifications_read_all(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let changed = conn.execute("UPDATE notifications SET read_at=?1 WHERE read_at IS NULL", params![now_str()])?;
+    Ok(Json(json!({ "marked": changed })))
+}
+
+async fn search(State(node): State<Arc<Node>>, QueryExtractor(q): QueryExtractor<SearchQuery>) -> AppResult<Json<Value>> {
+    let query_text = q.q.trim().to_string();
+    if query_text.is_empty() {
+        return Ok(Json(json!({ "results": [] })));
+    }
+    let mut match_expr = String::new();
+    for (i, token) in query_text.split_whitespace().enumerate() {
+        let clean: String = token.chars().filter(|c| c.is_alphanumeric()).collect();
+        if clean.is_empty() {
+            continue;
+        }
+        if i > 0 && !match_expr.is_empty() {
+            match_expr.push_str(" AND ");
+        }
+        match_expr.push_str(&format!("\"{}\"*", clean.to_lowercase()));
+    }
+    if match_expr.is_empty() {
+        return Ok(Json(json!({ "results": [] })));
+    }
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(
+        "SELECT entity_type, entity_id, title, snippet(search_fts, 2, '', '', '…', 12)
+         FROM search_fts WHERE search_fts MATCH ?1 ORDER BY rank LIMIT 50",
+    )?;
+    let rows = stmt.query_map(params![match_expr], |r| {
+        Ok(json!({
+            "entity_type": r.get::<_, String>(0)?,
+            "entity_id": r.get::<_, String>(1)?,
+            "title": r.get::<_, String>(2)?,
+            "snippet": r.get::<_, String>(3)?,
+        }))
+    })?;
+    Ok(Json(json!({ "results": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+async fn events_list(
+    State(node): State<Arc<Node>>,
+    QueryExtractor(q): QueryExtractor<EventsQuery>,
+) -> AppResult<Json<Value>> {
+    let limit = q.limit.unwrap_or(DEFAULT_EVENT_LIMIT).clamp(1, 500);
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {EVENT_COLUMNS} FROM events ORDER BY rowid DESC LIMIT ?1"
+    ))?;
+    let rows = stmt.query_map(params![limit], event_to_json)?;
+    Ok(Json(json!({ "events": rows.collect::<Result<Vec<_>, _>>()? })))
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    limit: Option<i64>,
+}
+
+fn event_to_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let event = event_from_row(row)?;
+    Ok(json!({
+        "event_id": event.event_id,
+        "network_id": event.network_id,
+        "device_id": event.device_id,
+        "seq": event.seq,
+        "entity_type": event.entity_type,
+        "op": event.op,
+        "entity_id": event.entity_id,
+        "payload": event.payload,
+        "created_at": event.created_at,
+        "deps": event.deps,
+        "signature": event.signature,
+    }))
+}
+
+// Backups
+
+fn body_passphrase(body: &Bytes) -> Option<String> {
+    let parsed: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+    parsed
+        .get("passphrase")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+async fn backups_create(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let passphrase = body_passphrase(&body);
+    Ok(Json(backup::create_backup(&node, "manual", passphrase.as_deref())?))
+}
+
+async fn backups_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(json!({ "backups": backup::list_backups(&node)? })))
+}
+
+async fn backup_verify(
+    State(node): State<Arc<Node>>,
+    Path(backup_id): Path<String>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let passphrase = body_passphrase(&body);
+    Ok(Json(backup::verify_backup(&node, &backup_id, passphrase.as_deref())?))
+}
+
+async fn backup_restore(
+    State(node): State<Arc<Node>>,
+    Path(backup_id): Path<String>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let passphrase = body_passphrase(&body);
+    Ok(Json(backup::restore_backup(&node, &backup_id, passphrase.as_deref())?))
+}
+
+// Security: password, optional TOTP two-factor authentication, recovery codes
+
+fn body_json(body: &Bytes) -> Value {
+    serde_json::from_slice(body).unwrap_or_else(|_| json!({}))
+}
+
+fn body_str(parsed: &Value, key: &str) -> Option<String> {
+    parsed.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn require_session(node: &Node, headers: &HeaderMap) -> AppResult<String> {
+    if let Some(t) = header_str(headers, "x-dpp-token") {
+        if crypto::constant_time_eq(t.as_bytes(), node.local_token.as_bytes()) {
+            return Ok("token".to_string());
+        }
+    }
+    session_cookie(headers).ok_or_else(|| AppError::unauthorized("session cookie required"))
+}
+
+async fn security_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(security::status(&node)?))
+}
+
+async fn security_attempts(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(json!({ "attempts": security::login_attempts_log(&node)? })))
+}
+
+async fn security_unlock(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let session = require_session(&node, &headers)?;
+    let parsed = body_json(&body);
+    Ok(Json(security::unlock(
+        &node,
+        &session,
+        body_str(&parsed, "password").as_deref(),
+        body_str(&parsed, "totp_code").as_deref(),
+        body_str(&parsed, "recovery_code").as_deref(),
+    )?))
+}
+
+async fn security_set_password(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let session = require_session(&node, &headers)?;
+    let parsed = body_json(&body);
+    security::set_password(
+        &node,
+        &session,
+        body_str(&parsed, "current_password").as_deref(),
+        &body_str(&parsed, "new_password").unwrap_or_default(),
+    )?;
+    Ok(Json(security::status(&node)?))
+}
+
+async fn security_disable_password(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    security::disable_password(&node, body_str(&parsed, "password").as_deref())?;
+    Ok(Json(security::status(&node)?))
+}
+
+async fn security_totp_setup(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    Ok(Json(security::totp_setup(
+        &node,
+        body_str(&parsed, "password").as_deref(),
+    )?))
+}
+
+async fn security_totp_enable(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    Ok(Json(security::totp_enable(
+        &node,
+        &body_str(&parsed, "code").unwrap_or_default(),
+    )?))
+}
+
+async fn security_totp_disable(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    security::totp_disable(&node, body_str(&parsed, "password").as_deref())?;
+    Ok(Json(security::status(&node)?))
+}
+
+async fn security_recovery_regenerate(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    let mut res = security::regenerate_recovery_codes(&node, body_str(&parsed, "password").as_deref())?;
+    if let Some(obj) = res.as_object_mut() {
+        if let Ok(status) = security::status(&node) {
+            if let Some(s) = status.as_object() {
+                for (k, v) in s {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    Ok(Json(res))
+}
+
+// Peer API
+
+async fn peer_join(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let parsed: Value = serde_json::from_slice(&body)?;
+    let device_id = parsed
+        .get("device_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("missing device_id"))?
+        .to_string();
+    let device_name = parsed
+        .get("device_name")
+        .and_then(Value::as_str)
+        .unwrap_or("device")
+        .to_string();
+    let public_key = parsed
+        .get("public_key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("missing public_key"))?
+        .to_string();
+    let network_id = parsed
+        .get("network_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("missing network_id"))?
+        .to_string();
+    let invite_secret = parsed
+        .get("invite_secret")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("missing invite_secret"))?
+        .to_string();
+    let listen_url = parsed
+        .get("listen_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let timestamp = header_str(&headers, sync::HEADER_TIMESTAMP)
+        .ok_or_else(|| AppError::unauthorized("missing timestamp header"))?
+        .parse::<i64>()
+        .map_err(|_| AppError::unauthorized("invalid timestamp"))?;
+    let nonce = header_str(&headers, sync::HEADER_NONCE)
+        .ok_or_else(|| AppError::unauthorized("missing nonce header"))?;
+    let signature = header_str(&headers, sync::HEADER_SIGNATURE)
+        .ok_or_else(|| AppError::unauthorized("missing signature header"))?;
+    let now = crypto::now_unix();
+    if (now - timestamp).abs() > 300 {
+        return Err(AppError::unauthorized("join timestamp is outside the allowed window"));
+    }
+    sync::consume_nonce(&node, &nonce, now)?;
+    let signing_input =
+        crypto::request_signing_input("POST", "/api/peer/join", timestamp, &nonce, &body);
+    if !crypto::verify(&public_key, signing_input.as_bytes(), &signature) {
+        return Err(AppError::unauthorized("invalid join signature"));
+    }
+
+    let identity = node.identity();
+    if node.network_id().is_none() {
+        return Err(AppError::conflict("this node has no network yet"));
+    }
+    let (existing_network_id, network_name, invite_secret_expected, owner_device_id, owner_pk): (String, String, String, String, Option<String>) = {
+        let conn = conn_lock(&node);
+        let (network_id_db, name_db, secret_db, owner_db): (String, String, String, String) = conn.query_row(
+            "SELECT network_id, name, invite_secret, owner_device_id FROM networks LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let owner_pk = conn
+            .query_row(
+                "SELECT public_key FROM devices WHERE device_id=?1 AND network_id=?2 AND status='active'",
+                params![owner_db, network_id_db],
+                |r| r.get(0),
+            )
+            .optional()?;
+        (network_id_db, name_db, secret_db, owner_db, owner_pk)
+    };
+    if network_id != existing_network_id
+        || !crypto::constant_time_eq(invite_secret.as_bytes(), invite_secret_expected.as_bytes())
+    {
+        return Err(AppError::forbidden("invalid network or invite secret"));
+    }
+    let expires_at = parsed.get("expires_at").and_then(Value::as_i64).unwrap_or(0);
+    let invite_url = parsed.get("invite_url").and_then(Value::as_str).unwrap_or("").to_string();
+    let invite_signature = parsed
+        .get("invite_signature")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if expires_at <= now {
+        return Err(AppError::forbidden("invite has expired"));
+    }
+    let invite = InvitePayload {
+        network_id: existing_network_id.clone(),
+        network_name: network_name.clone(),
+        invite_secret: invite_secret.clone(),
+        url: invite_url,
+        expires_at,
+        invite_signature,
+    };
+    match owner_pk {
+        Some(pk) if sync::verify_invite_signature(&invite, &pk) => {}
+        _ => return Err(AppError::forbidden("invite signature is invalid")),
+    }
+    if device_id == owner_device_id || device_id == identity.device_id {
+        return Err(AppError::forbidden("invalid device id"));
+    }
+
+    {
+        let mut conn = node.db.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT public_key, status FROM devices WHERE device_id=?1",
+                params![device_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((existing_key, status)) = existing {
+            if existing_key != public_key {
+                return Err(AppError::forbidden("device id is already used with another key"));
+            }
+            if status == "revoked" {
+                return Err(AppError::forbidden("device was revoked by the network owner"));
+            }
+            if status == "pending" {
+                tx.execute(
+                    "UPDATE devices SET address=NULLIF(?2, ''), name=?3 WHERE device_id=?1",
+                    params![device_id, listen_url, device_name],
+                )?;
+                tx.commit()?;
+                return Ok(Json(json!({
+                    "status": "pending",
+                    "network_id": existing_network_id,
+                    "name": network_name,
+                    "owner_device_id": owner_device_id,
+                })));
+            }
+            tx.execute(
+                "UPDATE devices SET address=NULLIF(?2, '') WHERE device_id=?1",
+                params![device_id, listen_url],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO devices(device_id, network_id, name, public_key, status, address, joined_at)
+                 VALUES(?1, ?2, ?3, ?4, 'pending', NULLIF(?5, ''), ?6)",
+                params![device_id, existing_network_id, device_name, public_key, listen_url, crypto::now_rfc3339()],
+            )?;
+            tx.commit()?;
+            return Ok(Json(json!({
+                "status": "pending",
+                "network_id": existing_network_id,
+                "name": network_name,
+                "owner_device_id": owner_device_id,
+            })));
+        }
+        let event = crate::events::create_local_event_tx(
+            &node,
+            &tx,
+            "device",
+            "add",
+            &device_id,
+            json!({
+                "device_id": device_id,
+                "name": device_name,
+                "public_key": public_key,
+                "address": listen_url,
+                "joined_at": crypto::now_rfc3339(),
+            }),
+        );
+        if let Err(e) = event {
+            tx.rollback()?;
+            return Err(e);
+        }
+        tx.commit()?;
+    }
+
+    let peers: Vec<PeerInfo> = {
+        let conn = conn_lock(&node);
+        let mut stmt = conn.prepare(
+            "SELECT device_id, name, public_key, COALESCE(address, '') FROM devices
+             WHERE network_id=?1 AND status='active' AND device_id<>?2",
+        )?;
+        let rows = stmt.query_map(params![existing_network_id, device_id], |r| {
+            Ok(PeerInfo {
+                device_id: r.get(0)?,
+                name: r.get(1)?,
+                public_key: r.get(2)?,
+                address: r.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let proof = crypto::invite_proof(&invite_secret_expected, &existing_network_id, &device_id);
+    Ok(Json(json!({
+        "network_id": existing_network_id,
+        "name": network_name,
+        "owner_device_id": owner_device_id,
+        "proof": proof,
+        "peers": peers,
+    })))
+}
+
+fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+}
+
+async fn peer_pull(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/sync/pull", &body)?;
+    let request: PullRequest = serde_json::from_slice(&body)?;
+    if request.network_id != auth.network_id {
+        return Err(AppError::forbidden("network mismatch"));
+    }
+    if !request.listen_url.is_empty() {
+        let conn = conn_lock(&node);
+        conn.execute(
+            "UPDATE devices SET address=?2 WHERE device_id=?1",
+            params![auth.device_id, request.listen_url],
+        )?;
+    }
+    let (events, more, have, peers) = {
+        let conn = conn_lock(&node);
+        let (events, more) = missing_events_for_pull(&conn, &auth.network_id, &request.have, request.limit.clamp(1, 1000))?;
+        let have = state_vector(&conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT device_id, name, public_key, COALESCE(address, '') FROM devices
+             WHERE network_id=?1 AND status='active' AND device_id<>?2",
+        )?;
+        let peer_rows = stmt.query_map(params![auth.network_id, auth.device_id], |r| {
+            Ok(PeerInfo {
+                device_id: r.get(0)?,
+                name: r.get(1)?,
+                public_key: r.get(2)?,
+                address: r.get(3)?,
+            })
+        })?;
+        let peers = peer_rows.collect::<Result<Vec<_>, _>>()?;
+        (events, more, have, peers)
+    };
+    Ok(Json(json!({
+        "events": events.iter().map(crate::events::json_event).collect::<Vec<_>>(),
+        "more": more,
+        "have": have,
+        "peers": peers,
+    })))
+}
+
+async fn peer_push(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/sync/push", &body)?;
+    let request: PushRequest = serde_json::from_slice(&body)?;
+    if request.network_id != auth.network_id {
+        return Err(AppError::forbidden("network mismatch"));
+    }
+    let mut accepted = 0u64;
+    let mut duplicates = 0u64;
+    let mut errors = Vec::new();
+    for event in &request.events {
+        if event.device_id != auth.device_id {
+            errors.push(format!("event {} origin does not match caller", event.event_id));
+            break;
+        }
+        if event.network_id != auth.network_id {
+            errors.push(format!("event {} belongs to another network", event.event_id));
+            break;
+        }
+        let mut conn = node.db.lock().expect("db lock");
+        let tx = match conn.transaction() {
+            Ok(tx) => tx,
+            Err(e) => {
+                errors.push(e.to_string());
+                break;
+            }
+        };
+        let local_device_id = node.identity().device_id;
+        let key: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+            .optional()
+            .unwrap_or(None);
+        match crate::events::apply_remote_event_tx(&tx, event, &local_device_id, key.as_deref()) {
+            Ok(accepted_event) => {
+                if let Err(commit_err) = tx.commit() {
+                    errors.push(commit_err.to_string());
+                    break;
+                }
+                match accepted_event {
+                    crate::events::ApplyOutcome::Applied => accepted += 1,
+                    crate::events::ApplyOutcome::Duplicate => duplicates += 1,
+                }
+            }
+            Err(e) => {
+                let _ = tx.rollback();
+                errors.push(format!("{}: {}", event.event_id, e.message));
+                break;
+            }
+        }
+    }
+    Ok(Json(json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors })))
+}
+
+async fn peer_file_chunk(
+    State(node): State<Arc<Node>>,
+    Path((file_id, idx)): Path<(String, u64)>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let auth = verify_peer_request(&node, &headers, "GET", &format!("/api/peer/files/{file_id}/chunks/{idx}"), &[])?;
+    let hash = {
+        let conn = conn_lock(&node);
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT hash, share_mode FROM files WHERE file_id=?1",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((hash, share_mode)) = row else {
+            return Err(AppError::not_found("file not found"));
+        };
+        if share_mode != "network_read" {
+            return Err(AppError::forbidden("file is not shared with the network"));
+        }
+        hash
+    };
+    {
+        let conn = conn_lock(&node);
+        let network_id: Option<String> = conn
+            .query_row("SELECT network_id FROM networks LIMIT 1", [], |r| r.get(0))
+            .optional()?;
+        if let Some(net_id) = network_id {
+            access::require_grant(&conn, &net_id, &auth.device_id, "disks", "read")?;
+        }
+    }
+    let bytes = files::local_chunk(&node, &hash, idx)?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/octet-stream".to_string())],
+        bytes,
+    )
+        .into_response())
+}
+
+// Access model: local aliases, group membership and cross-family grants.
+
+#[derive(Deserialize)]
+struct AliasRequest {
+    device_id: String,
+    alias: String,
+}
+
+async fn aliases_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let conn = conn_lock(&node);
+    let items: Vec<Value> = access::list_aliases(&conn, &identity.device_id)?
+        .into_iter()
+        .map(|(device_id, alias)| json!({ "device_id": device_id, "alias": alias }))
+        .collect();
+    Ok(Json(json!({ "aliases": items })))
+}
+
+async fn alias_set(State(node): State<Arc<Node>>, Json(body): Json<AliasRequest>) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let alias = body.alias.trim().to_string();
+    if alias.chars().count() > 80 {
+        return Err(AppError::bad_request("alias is too long"));
+    }
+    let conn = conn_lock(&node);
+    access::set_alias(&conn, &identity.device_id, &body.device_id, &alias)?;
+    Ok(Json(json!({ "device_id": body.device_id, "alias": alias })))
+}
+
+#[derive(Deserialize)]
+struct GrantRequest {
+    grantee_device: Option<String>,
+    grantee_group: Option<String>,
+    scope: String,
+    #[serde(default)]
+    perms: Option<String>,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+fn default_perms(scope: &str) -> &'static str {
+    match scope {
+        "messenger" => "send,read",
+        "media" => "read",
+        "disks" => "list,read",
+        "remote_control" => "control",
+        _ => "read",
+    }
+}
+
+async fn grants_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let (network_id, _, _) = require_network(&node)?;
+    let conn = conn_lock(&node);
+    Ok(Json(json!({ "grants": access::list_grants(&conn, &network_id)? })))
+}
+
+async fn grant_create_route(State(node): State<Arc<Node>>, Json(body): Json<GrantRequest>) -> AppResult<Json<Value>> {
+    let (network_id, _, owner_device_id) = require_network(&node)?;
+    let identity = node.identity();
+    if identity.device_id != owner_device_id {
+        return Err(AppError::forbidden("only the group owner can grant access"));
+    }
+    let perms = body
+        .perms
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| default_perms(&body.scope))
+        .to_string();
+    let conn = conn_lock(&node);
+    let created = access::create_grant(
+        &conn,
+        &network_id,
+        &identity.device_id,
+        body.grantee_device.as_deref(),
+        body.grantee_group.as_deref(),
+        &body.scope,
+        &perms,
+        body.expires_at.as_deref(),
+    )?;
+    Ok(Json(created))
+}
+
+async fn grant_revoke_route(State(node): State<Arc<Node>>, Path(grant_id): Path<String>) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let conn = conn_lock(&node);
+    access::revoke_grant(&conn, &grant_id, &identity.device_id)?;
+    Ok(Json(json!({ "revoked": true, "grant_id": grant_id })))
+}
+
+// WebRTC call signaling over the synchronized event log.
+
+#[derive(Deserialize)]
+struct CallSignalRequest {
+    to_device: String,
+    #[serde(default)]
+    call_id: Option<String>,
+    kind: String,
+    #[serde(default)]
+    data: Value,
+}
+
+fn valid_call_kind(kind: &str) -> bool {
+    matches!(kind, "ring" | "offer" | "answer" | "ice" | "hangup" | "decline" | "busy")
+}
+
+async fn call_signal(State(node): State<Arc<Node>>, Json(body): Json<CallSignalRequest>) -> AppResult<Json<Value>> {
+    if !valid_call_kind(&body.kind) {
+        return Err(AppError::bad_request("unknown call signal kind"));
+    }
+    let identity = node.identity();
+    if body.to_device == identity.device_id {
+        return Err(AppError::bad_request("cannot call this node itself"));
+    }
+    {
+        let conn = conn_lock(&node);
+        let known: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM devices WHERE device_id=?1 AND status='active'",
+                params![body.to_device],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if known.is_none() {
+            return Err(AppError::not_found("target device is not an active member of the group"));
+        }
+    }
+    let call_id = body
+        .call_id
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or_else(|| format!("call_{}", crypto::random_token()));
+    let payload = json!({
+        "to_device": body.to_device,
+        "data": body.data,
+    });
+    let event = crate::events::create_local_event(&node, "call", &body.kind, &call_id, payload)?;
+    let _ = event;
+    Ok(Json(json!({ "call_id": call_id, "kind": body.kind })))
+}
+
+async fn call_signals(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let identity = node.identity();
+    let conn = conn_lock(&node);
+    let rows: Vec<Value> = {
+        let mut stmt = conn.prepare(
+            "SELECT signal_id, call_id, from_device, to_device, kind, data, created_at FROM call_signals \
+             WHERE from_device=?1 OR to_device=?1 ORDER BY created_at DESC LIMIT 200",
+        )?;
+        let mapped = stmt.query_map(params![identity.device_id], |r| {
+            Ok(json!({
+                "signal_id": r.get::<_, String>(0)?,
+                "call_id": r.get::<_, String>(1)?,
+                "from_device": r.get::<_, String>(2)?,
+                "to_device": r.get::<_, String>(3)?,
+                "kind": r.get::<_, String>(4)?,
+                "data": serde_json::from_str::<Value>(&r.get::<_, String>(5)?).unwrap_or(Value::Null),
+                "created_at": r.get::<_, String>(6)?,
+            }))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(Json(json!({ "signals": rows })))
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_lan_ygg_onion_and_remote() {
+        assert_eq!(classify_host("192.168.0.10"), "lan");
+        assert_eq!(classify_host("localhost"), "lan");
+        assert_eq!(classify_host("mypc.local"), "lan");
+        assert_eq!(classify_host("200::5"), "ygg");
+        assert_eq!(classify_host("[200:dead::1]"), "ygg");
+        assert_eq!(classify_host("3ff:abcd::1"), "ygg");
+        assert_eq!(classify_host("abc123def456.onion"), "onion");
+        assert_eq!(classify_host("93.184.216.34"), "remote");
+        assert_eq!(classify_host("example.com"), "remote");
+        assert_eq!(classify_host("::1"), "lan");
+    }
+
+    #[test]
+    fn capabilities_for_narrow_transports_exclude_streaming() {
+        assert_eq!(device_capabilities("ygg", false), json!(["messaging", "file_transfer"]));
+        assert_eq!(device_capabilities("onion", false), json!(["messaging", "file_transfer"]));
+        assert_eq!(device_capabilities("lan", true).as_array().unwrap().len(), 4);
+    }
+}

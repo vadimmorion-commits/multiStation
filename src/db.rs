@@ -1,0 +1,631 @@
+use crate::crypto;
+use crate::error::{AppError, AppResult};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+pub const SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS networks (
+    network_id      TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    invite_secret   TEXT NOT NULL,
+    owner_device_id TEXT NOT NULL,
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    device_id  TEXT PRIMARY KEY,
+    network_id TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'active',
+    address    TEXT,
+    joined_at  TEXT NOT NULL,
+    revoked_at TEXT,
+    transport  TEXT NOT NULL DEFAULT 'remote',
+    lan_ip     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_devices_network ON devices(network_id, status);
+
+CREATE TABLE IF NOT EXISTS events (
+    event_id    TEXT PRIMARY KEY,
+    network_id  TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    entity_type TEXT NOT NULL,
+    op          TEXT NOT NULL,
+    entity_id   TEXT NOT NULL,
+    payload     TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    deps        TEXT NOT NULL,
+    signature   TEXT NOT NULL,
+    UNIQUE(device_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_events_seq ON events(network_id, device_id, seq);
+
+CREATE TABLE IF NOT EXISTS sync_state (
+    device_id TEXT PRIMARY KEY,
+    max_seq   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS peer_sync (
+    peer_device_id  TEXT PRIMARY KEY,
+    last_attempt_at TEXT,
+    last_success_at TEXT,
+    last_error      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS peer_have (
+    peer_device_id TEXT NOT NULL,
+    device_id      TEXT NOT NULL,
+    max_seq        INTEGER NOT NULL,
+    PRIMARY KEY(peer_device_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS tombstones (
+    entity_type TEXT NOT NULL,
+    entity_id   TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    deleted_at  TEXT NOT NULL,
+    PRIMARY KEY(entity_type, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+    note_id        TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    body           TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL,
+    updated_by     TEXT NOT NULL,
+    last_device_id TEXT NOT NULL,
+    last_seq       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS note_conflicts (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    note_id          TEXT NOT NULL,
+    event_id         TEXT NOT NULL UNIQUE,
+    incoming_device_id TEXT NOT NULL,
+    incoming_title   TEXT NOT NULL,
+    incoming_body    TEXT NOT NULL,
+    incoming_updated_at TEXT NOT NULL,
+    kept_device_id   TEXT NOT NULL,
+    kept_title       TEXT NOT NULL,
+    kept_body        TEXT NOT NULL,
+    kept_updated_at  TEXT NOT NULL,
+    detected_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id        TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    done           INTEGER NOT NULL DEFAULT 0,
+    due_date       TEXT,
+    notes          TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL,
+    updated_by     TEXT NOT NULL,
+    last_device_id TEXT NOT NULL,
+    last_seq       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS library_items (
+    item_id        TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'wishlist',
+    priority       TEXT NOT NULL DEFAULT 'normal',
+    rating         INTEGER,
+    notes          TEXT NOT NULL DEFAULT '',
+    cover_url      TEXT,
+    updated_at     TEXT NOT NULL,
+    updated_by     TEXT NOT NULL,
+    last_device_id TEXT NOT NULL,
+    last_seq       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    conversation_id TEXT PRIMARY KEY,
+    title           TEXT NOT NULL,
+    kind            TEXT NOT NULL DEFAULT 'group',
+    members         TEXT NOT NULL DEFAULT '[]',
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    message_id       TEXT PRIMARY KEY,
+    conversation_id  TEXT NOT NULL,
+    sender_device_id TEXT NOT NULL,
+    sender_name      TEXT NOT NULL,
+    body             TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    reply_to         TEXT,
+    forwarded_from   TEXT,
+    attachment_hash  TEXT,
+    attachment_kind  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    notification_id TEXT PRIMARY KEY,
+    kind            TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    body            TEXT NOT NULL DEFAULT '',
+    entity_id       TEXT,
+    created_at      TEXT NOT NULL,
+    read_at         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS message_status (
+    message_id  TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    delivered_at TEXT,
+    read_at     TEXT,
+    PRIMARY KEY (message_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS message_reactions (
+    message_id TEXT NOT NULL,
+    device_id  TEXT NOT NULL,
+    emoji      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(message_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS file_objects (
+    hash       TEXT PRIMARY KEY,
+    size       INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS files (
+    file_id         TEXT PRIMARY KEY,
+    hash            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    mime            TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size            INTEGER NOT NULL,
+    owner_device_id TEXT NOT NULL,
+    share_mode      TEXT NOT NULL DEFAULT 'private',
+    chunks          INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS file_locations (
+    hash      TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    verified  INTEGER NOT NULL DEFAULT 1,
+    added_at  TEXT NOT NULL,
+    PRIMARY KEY(hash, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS file_chunks (
+    hash TEXT NOT NULL,
+    idx  INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY(hash, idx)
+);
+
+CREATE TABLE IF NOT EXISTS transfers (
+    hash           TEXT NOT NULL,
+    peer_device_id TEXT NOT NULL,
+    next_chunk     INTEGER NOT NULL,
+    total_chunks   INTEGER NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY(hash, peer_device_id)
+);
+
+CREATE TABLE IF NOT EXISTS backups (
+    backup_id   TEXT PRIMARY KEY,
+    file_name   TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    sha256      TEXT NOT NULL,
+    verified_at TEXT,
+    note        TEXT NOT NULL DEFAULT '',
+    encrypted   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS used_nonces (
+    nonce      TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    attempt_id  TEXT PRIMARY KEY,
+    session_id  TEXT,
+    success     INTEGER NOT NULL,
+    reason      TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    unlocked   INTEGER NOT NULL DEFAULT 1,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    code_hash  TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_sources (
+    source_id  TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id  TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    role      TEXT NOT NULL DEFAULT 'member',
+    status    TEXT NOT NULL DEFAULT 'active',
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY(group_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS device_aliases (
+    owner_device_id TEXT NOT NULL,
+    device_id       TEXT NOT NULL,
+    alias           TEXT NOT NULL,
+    PRIMARY KEY(owner_device_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS media_positions (
+    media_id   TEXT PRIMARY KEY,
+    position   REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlists (
+    playlist_id TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlist_items (
+    playlist_id TEXT NOT NULL,
+    media_id    TEXT NOT NULL,
+    position    INTEGER NOT NULL,
+    PRIMARY KEY(playlist_id, media_id)
+);
+CREATE TABLE IF NOT EXISTS calendar_events (
+    event_id       TEXT PRIMARY KEY,
+    title          TEXT NOT NULL,
+    starts_at      TEXT NOT NULL,
+    remind_minutes INTEGER NOT NULL DEFAULT 15,
+    notes          TEXT NOT NULL DEFAULT '',
+    done           INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+    project_id  TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_docs (
+    doc_id     TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    body       TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS call_signals (
+    signal_id   TEXT PRIMARY KEY,
+    call_id     TEXT NOT NULL,
+    from_device TEXT NOT NULL,
+    to_device   TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    data        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_call_signals_call ON call_signals(call_id, created_at);
+
+CREATE TABLE IF NOT EXISTS grants (
+    grant_id       TEXT PRIMARY KEY,
+    network_id     TEXT NOT NULL,
+    granted_by     TEXT NOT NULL,
+    grantee_device TEXT,
+    grantee_group  TEXT,
+    scope          TEXT NOT NULL,
+    perms          TEXT NOT NULL,
+    expires_at     TEXT,
+    status         TEXT NOT NULL DEFAULT 'active',
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_grants_grantee ON grants(grantee_device, scope, status);
+
+CREATE TABLE IF NOT EXISTS admin_audit (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor      TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    details    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS feedback (
+    id         TEXT PRIMARY KEY,
+    category   TEXT NOT NULL DEFAULT 'other',
+    body       TEXT NOT NULL,
+    contact    TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'new',
+    reply      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS analytics_events (
+    event_day  TEXT NOT NULL,
+    module     TEXT NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'open',
+    count      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(event_day, module, kind)
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id TEXT PRIMARY KEY,
+    label      TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+    group_id   TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS entitlements (
+    subject    TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'local',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(subject, kind)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    entity_type UNINDEXED,
+    entity_id UNINDEXED,
+    title,
+    body,
+    tokenize='unicode61'
+);
+"#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Identity {
+    pub device_id: String,
+    pub name: String,
+    pub public_key: String,
+    #[serde(rename = "private_key")]
+    pub private_key_b64: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    pub data_dir: PathBuf,
+    pub node_name: String,
+    pub local_port: u16,
+    pub peer_port: u16,
+    pub advertise_url: Option<String>,
+}
+
+pub struct Node {
+    pub db: Mutex<Connection>,
+    pub identity: RwLock<Identity>,
+    pub data_dir: PathBuf,
+    pub node_name: String,
+    pub local_port: u16,
+    pub peer_port: u16,
+    pub advertise_url: String,
+    pub http: reqwest::Client,
+    pub local_token: String,
+    pub login_failures: Mutex<std::collections::HashMap<String, (u32, i64)>>,
+    pub dos: crate::dos::DosGuard,
+    pub discovered: Mutex<std::collections::HashMap<String, (String, String, String, i64)>>,
+}
+
+impl Node {
+    pub fn open(config: NodeConfig) -> AppResult<Arc<Node>> {
+        std::fs::create_dir_all(&config.data_dir)?;
+        std::fs::create_dir_all(config.data_dir.join("blobs"))?;
+        std::fs::create_dir_all(config.data_dir.join("backups"))?;
+        let conn = Connection::open(config.data_dir.join("platform.db"))?;
+        conn.execute_batch(SCHEMA)?;
+        let _ = conn.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'", []);
+        let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
+        let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
+        let _ = conn.execute("ALTER TABLE files ADD COLUMN tags TEXT", []);
+        let _ = conn.execute("ALTER TABLE files ADD COLUMN subtitles_url TEXT", []);
+        let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);
+        let _ = conn.execute("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'", []);
+        let identity = load_or_create_identity(&conn, &config.node_name)?;
+        Ok(Arc::new(Node {
+            db: Mutex::new(conn),
+            identity: RwLock::new(identity),
+            data_dir: config.data_dir,
+            node_name: config.node_name,
+            local_port: config.local_port,
+            peer_port: config.peer_port,
+            advertise_url: config
+                .advertise_url
+                .unwrap_or_else(|| format!("http://127.0.0.1:{}", config.peer_port)),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()?,
+            local_token: crate::crypto::random_token(),
+            login_failures: Mutex::new(std::collections::HashMap::new()),
+            dos: crate::dos::DosGuard::new(),
+            discovered: Mutex::new(std::collections::HashMap::new()),
+        }))
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.identity.read().expect("identity lock").clone()
+    }
+
+    pub fn reload_identity(&self) -> AppResult<()> {
+        let conn = self.db.lock().expect("db lock");
+        let identity = load_or_create_identity(&conn, &self.node_name)?;
+        *self.identity.write().expect("identity lock") = identity;
+        Ok(())
+    }
+
+    pub fn network_id(&self) -> Option<String> {
+        let conn = self.db.lock().expect("db lock");
+        conn.query_row("SELECT value FROM settings WHERE key='network_id'", [], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> AppResult<()> {
+        let conn = self.db.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> AppResult<Option<String>> {
+        let conn = self.db.lock().expect("db lock");
+        Ok(conn
+            .query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn blob_path(&self, hash: &str, idx: u64) -> PathBuf {
+        self.data_dir.join("blobs").join(hash).join(format!("{idx}.chunk"))
+    }
+}
+
+pub fn load_or_create_identity(conn: &Connection, node_name: &str) -> AppResult<Identity> {
+    let existing: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key='identity'", [], |r| r.get(0))
+        .optional()?;
+    if let Some(json) = existing {
+        let identity: Identity = serde_json::from_str(&json)?;
+        if !identity.name.is_empty() && !identity.device_id.is_empty() {
+            return Ok(identity);
+        }
+    }
+    let sk = crypto::generate_signing_key();
+    let identity = Identity {
+        device_id: uuid::Uuid::new_v4().to_string(),
+        name: node_name.to_string(),
+        public_key: crypto::public_key_b64(&sk),
+        private_key_b64: crypto::b64_encode(&sk.to_bytes()),
+        created_at: crypto::now_rfc3339(),
+    };
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('identity', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![serde_json::to_string(&identity)?],
+    )?;
+    Ok(identity)
+}
+
+pub fn signing_key(identity: &Identity) -> AppResult<ed25519_dalek::SigningKey> {
+    let bytes = crypto::b64_decode(&identity.private_key_b64)?;
+    let arr = <[u8; 32]>::try_from(bytes.as_slice())
+        .map_err(|_| AppError::internal("invalid private key length"))?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&arr))
+}
+
+pub fn state_vector(conn: &Connection) -> AppResult<BTreeMap<String, u64>> {
+    let mut stmt = conn.prepare("SELECT device_id, max_seq FROM sync_state")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (device_id, seq) = row?;
+        map.insert(device_id, seq);
+    }
+    Ok(map)
+}
+
+pub fn tombstone_of(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: &str,
+) -> AppResult<Option<(String, u64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT device_id, seq, deleted_at FROM tombstones WHERE entity_type=?1 AND entity_id=?2",
+            params![entity_type, entity_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
+/// A row exists and the tombstone is the current state.
+pub fn tombstone_blocks(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: &str,
+    event: &crate::events::Event,
+) -> AppResult<bool> {
+    match tombstone_of(conn, entity_type, entity_id)? {
+        Some((device_id, seq, _)) => {
+            Ok(event.deps.get(&device_id).copied().unwrap_or(0) >= seq)
+        }
+        None => Ok(false),
+    }
+}
+
+pub fn upsert_tombstone(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: &str,
+    event: &crate::events::Event,
+    deleted_at: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO tombstones(entity_type, entity_id, device_id, seq, deleted_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![entity_type, entity_id, event.device_id, event.seq, deleted_at],
+    )?;
+    Ok(())
+}
+
+pub fn remove_from_search(conn: &Connection, entity_type: &str, entity_id: &str) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM search_fts WHERE entity_type=?1 AND entity_id=?2",
+        params![entity_type, entity_id],
+    )?;
+    Ok(())
+}
+
+pub fn index_for_search(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: &str,
+    title: &str,
+    body: &str,
+) -> AppResult<()> {
+    remove_from_search(conn, entity_type, entity_id)?;
+    conn.execute(
+        "INSERT INTO search_fts(entity_type, entity_id, title, body) VALUES(?1, ?2, ?3, ?4)",
+        params![entity_type, entity_id, title, body],
+    )?;
+    Ok(())
+}
+
+pub fn db_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("platform.db")
+}
