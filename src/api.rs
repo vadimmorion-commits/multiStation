@@ -26,6 +26,14 @@ use std::sync::Arc;
 const DEFAULT_EVENT_LIMIT: i64 = 100;
 
 pub fn local_router(node: Arc<Node>) -> Router {
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers(tower_http::cors::Any);
     Router::new()
         .route("/", get(index))
         .route("/app.js", get(app_js))
@@ -117,6 +125,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/security/totp/enable", post(security_totp_enable))
         .route("/api/security/totp/disable", post(security_totp_disable))
         .route("/api/security/recovery/regenerate", post(security_recovery_regenerate))
+        .layer(cors)
         .layer(axum::middleware::from_fn(security_headers))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), local_auth))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
@@ -184,7 +193,13 @@ async fn local_auth(
     }
     if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if origin != format!("http://{host}") {
+        let allowed = node
+            .get_setting("admin.allowed_origin")
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_empty());
+        let ok = origin == format!("http://{host}") || allowed.as_deref() == Some(origin);
+        if !ok {
             return AppError::forbidden("cross-origin request rejected").into_response();
         }
     }
