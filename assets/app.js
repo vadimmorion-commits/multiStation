@@ -1046,7 +1046,63 @@ function mediaKind(name) {
 function openPlayer(id, name) {
   const kind = mediaKind(name);
   if (!kind) return;
+  const mode = mediaMode(kind);
+  if (mode === 'external') return openExternal(id, name, kind);
+  if (mode === 'ask') return showMediaMenu({ preventDefault() {}, clientX: innerWidth / 2, clientY: innerHeight / 2 }, id, name, kind);
   openPlayerUrl('/api/files/' + encodeURIComponent(id) + '/stream', name, kind);
+}
+
+// Настройки плеера: как открывать медиа (внутренний/внешний/спрашивать).
+function mediaPrefs() {
+  try { return JSON.parse(localStorage.getItem('dpp-player') || '{}'); } catch (_) { return {}; }
+}
+function saveMediaPrefs(p) { localStorage.setItem('dpp-player', JSON.stringify(p)); }
+function mediaMode(kind) {
+  const p = mediaPrefs();
+  return (p.byType && p.byType[kind]) || p.mode || 'internal';
+}
+function openExternal(id, name, kind) {
+  const url = id && !/^[a-z]+:\/\//i.test(id)
+    ? location.origin + '/api/files/' + encodeURIComponent(id) + '/stream'
+    : id;
+  window.open(url, '_blank', 'noopener');
+  rememberMode(kind, 'external');
+}
+function rememberMode(kind, mode) {
+  const p = mediaPrefs();
+  p.byType = p.byType || {};
+  p.byType[kind] = mode;
+  saveMediaPrefs(p);
+}
+
+// Контекстное меню (правый клик) для файла/источника.
+function showMediaMenu(ev, id, name, kind) {
+  ev.preventDefault();
+  document.getElementById('media-menu')?.remove();
+  const isStream = /^[a-z]+:\/\//i.test(id || '');
+  const src = isStream ? id : location.origin + '/api/files/' + encodeURIComponent(id) + '/stream';
+  const menu = document.createElement('div');
+  menu.id = 'media-menu';
+  menu.style.cssText = 'position:fixed;z-index:1000;background:var(--panel,#181d27);border:1px solid var(--line,#2a3140);border-radius:8px;padding:4px;box-shadow:0 4px 16px rgba(0,0,0,.4);min-width:190px';
+  const item = (label, fn) => {
+    const b = document.createElement('button');
+    b.className = 'btn small';
+    b.style.cssText = 'display:block;width:100%;text-align:left;border:none;background:none;color:inherit';
+    b.textContent = label;
+    b.onclick = () => { menu.remove(); fn(); };
+    menu.appendChild(b);
+  };
+  const playInternal = () => (isStream ? openPlayerUrl(src, name, kind) : openPlayerUrl('/api/files/' + encodeURIComponent(id) + '/stream', name, kind));
+  item('▶ ' + (kind === 'audio' ? 'Слушать' : 'Смотреть') + ' (внутри)', playInternal);
+  item('⧉ Открыть во внешнем плеере', () => { window.open(src, '_blank', 'noopener'); rememberMode(kind, 'external'); });
+  item('⧉ Всегда во внешнем для ' + (kind === 'audio' ? 'аудио' : kind === 'video' ? 'видео' : 'фото'), () => { rememberMode(kind, 'external'); window.open(src, '_blank', 'noopener'); });
+  if (!isStream) item('⤓ Скачать', () => { location.href = '/api/files/' + encodeURIComponent(id) + '/download'; });
+  item('🔗 Копировать ссылку', () => { navigator.clipboard?.writeText(src); toast('Ссылка скопирована'); });
+  document.body.appendChild(menu);
+  const w = 220, h = menu.offsetHeight || 160;
+  menu.style.left = Math.min(ev.clientX, innerWidth - w - 8) + 'px';
+  menu.style.top = Math.min(ev.clientY, innerHeight - h - 8) + 'px';
+  setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }), 0);
 }
 
 function openPlayerUrl(src, name, kind) {
@@ -1102,6 +1158,13 @@ function renderMedia() {
     </div>
     <div class="card">
       <h2>${icon('play')}${t('sources')} <span class="pill">${S.media.length}</span></h2>
+      <div class="row between" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <label class="muted small">Открывать медиа:
+          <select onchange="(p=>{p.mode=this.value;saveMediaPrefs(p)})(mediaPrefs());toast('Сохранено')">
+            ${['internal', 'external', 'ask'].map((m) => `<option value="${m}" ${mediaPrefs().mode === m || (!mediaPrefs().mode && m === 'internal') ? 'selected' : ''}>${m === 'internal' ? 'внутренним плеером' : m === 'external' ? 'внешним плеером' : 'спрашивать (правый клик)'}</option>`).join('')}
+          </select>
+        </label>
+      </div>
       <div class="list">
         ${S.media.length ? S.media.map((m) => {
           const label = m.kind === 'audio' ? t('listen') : t('watch');
@@ -1113,7 +1176,7 @@ function renderMedia() {
                 <span class="pill">${esc(kindLabel)}</span>
               </div>
               <div class="row">
-                <button class="btn small primary" data-url="${esc(m.url)}" data-name="${esc(m.title)}" data-kind="${esc(m.kind)}" data-mid="${esc(m.source_id)}" onclick="openPlayerUrl(this.dataset.url, this.dataset.name, this.dataset.kind, this.dataset.mid)">${icon('play')}${label}</button>
+                <button class="btn small primary" data-url="${esc(m.url)}" data-name="${esc(m.title)}" data-kind="${esc(m.kind)}" data-mid="${esc(m.source_id)}" onclick="openPlayerUrl(this.dataset.url, this.dataset.name, this.dataset.kind, this.dataset.mid)" oncontextmenu="showMediaMenu(event, this.dataset.url, this.dataset.name, this.dataset.kind)">${icon('play')}${label}</button>
                 <button class="btn small" data-id="${esc(m.source_id)}" onclick="deleteMedia(this)">${icon('trash')}${t('delete')}</button>
               </div>
             </div>
@@ -1240,7 +1303,7 @@ function renderFiles() {
                 <span class="pill ${local ? 'ok' : 'warn'}">${local ? 'есть на узле' : 'нет на узле (' + f.local_chunks + '/' + f.chunks + ' чанков)'}</span>
               </div>
               <div class="row">
-                ${local && mediaKind(f.name) ? `<button class="btn small primary" data-id="${esc(f.file_id)}" data-name="${esc(f.name)}" onclick="openPlayer(this.dataset.id, this.dataset.name)">${icon(mediaKind(f.name) === 'image' ? 'file' : 'play')}${mediaKind(f.name) === 'video' ? 'Смотреть' : mediaKind(f.name) === 'audio' ? 'Слушать' : 'Открыть'}</button>` : ''}
+                ${local && mediaKind(f.name) ? `<button class="btn small primary" data-id="${esc(f.file_id)}" data-name="${esc(f.name)}" onclick="openPlayer(this.dataset.id, this.dataset.name)" oncontextmenu="showMediaMenu(event, this.dataset.id, this.dataset.name, mediaKind(this.dataset.name))">${icon(mediaKind(f.name) === 'image' ? 'file' : 'play')}${mediaKind(f.name) === 'video' ? 'Смотреть' : mediaKind(f.name) === 'audio' ? 'Слушать' : 'Открыть'}</button>` : ''}
                 ${local ? `<a class="btn small" href="/api/files/${encodeURIComponent(f.file_id)}/download">${icon('download')}Скачать</a>` : ''}
                 <button class="btn small" data-id="${esc(f.file_id)}" data-mode="${f.share_mode === 'network_read' ? 'private' : 'network_read'}" onclick="toggleShare(this)">${icon(f.share_mode === 'network_read' ? 'lock' : 'share')}${f.share_mode === 'network_read' ? 'Закрыть доступ' : 'Открыть сети'}</button>
                 ${!local && peers.length ? `<button class="btn small primary" data-id="${esc(f.file_id)}" onclick="pullFile(this)">${icon('download')}Забрать с узла</button>` : ''}
