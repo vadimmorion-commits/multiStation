@@ -451,6 +451,7 @@ pub async fn settings_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         "maintenance_message": node.get_setting("public.maintenance_message").ok().flatten().unwrap_or_default(),
         "min_client_version": node.get_setting("public.min_client_version").ok().flatten().unwrap_or_default(),
         "analytics_enabled": flag(&node, "integrations.analytics"),
+        "allowed_origin": node.get_setting("admin.allowed_origin").ok().flatten().unwrap_or_default(),
     })))
 }
 
@@ -467,6 +468,13 @@ pub async fn settings_set(
     }
     if let Some(v) = body.get("analytics_enabled").and_then(Value::as_bool) {
         node.set_setting("integrations.analytics", if v { "on" } else { "off" })?;
+    }
+    if let Some(v) = body.get("allowed_origin").and_then(Value::as_str) {
+        let v = v.trim();
+        if !v.is_empty() && !v.starts_with("http://") && !v.starts_with("https://") {
+            return Err(AppError::bad_request("allowed_origin должен начинаться с http:// или https://"));
+        }
+        node.set_setting("admin.allowed_origin", v)?;
     }
     if let Some(role) = body.get("role").and_then(Value::as_str) {
         if !["owner", "support"].contains(&role) {

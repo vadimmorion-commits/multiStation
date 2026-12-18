@@ -32,7 +32,6 @@ const TITLES = {
   security: ['security', 'Пароль, двухфакторное подтверждение, коды восстановления|Password, 2FA, recovery codes'],
   calendar: ['calendar', 'Напоминания и события|Reminders and events'],
   projects: ['projects', 'Проекты и документы|Projects and documents'],
-  admin: ['admin', 'Административная панель: обзор, пользователи, реклама, обратная связь, аналитика|Admin panel: overview, users, ads, feedback, analytics'],
   help: ['help', 'Как пользоваться приложением: по шагам и по разделам|How to use the app: step by step and by section'],
 };
 
@@ -114,7 +113,6 @@ function navigate(section) {
     dashboard: loadDashboard, chats: loadChats, notes: loadNotes, tasks: loadTasks,
     library: loadLibrary, files: loadFiles, media: loadMedia, devices: loadDevices, backups: loadBackups,
     security: loadSecurity, help: renderHelp, calendar: loadCalendar, projects: loadProjects,
-    admin: loadAdmin,
   };
   if (loaders[section]) loaders[section]().catch((e) => toast(e.message, true));
   if (section === 'search') renderSearch();
@@ -134,7 +132,7 @@ function refreshCurrentSection(rerender) {
   const loaders = {
     dashboard: loadDashboard, chats: loadChats, notes: loadNotes, tasks: loadTasks,
     library: loadLibrary, files: loadFiles, media: loadMedia, devices: loadDevices, backups: loadBackups,
-    security: loadSecurity, calendar: loadCalendar, projects: loadProjects, admin: loadAdmin,
+    security: loadSecurity, calendar: loadCalendar, projects: loadProjects,
   };
   if (rerender && loaders[S.section]) loaders[S.section]().catch(() => {});
   else if (S.section === 'search') renderSearch();
@@ -2034,193 +2032,3 @@ async function endCall() {
   if (box) box.remove();
 }
 
-// ---------- Админка (веб-интерфейс) ----------
-let ADMIN_TAB = 'overview';
-
-async function loadAdmin() {
-  const el = document.getElementById('section-admin');
-  const tabs = [
-    ['overview', 'Обзор'], ['users', 'Пользователи'], ['groups', 'Группы'],
-    ['ads', 'Реклама'], ['feedback', 'Обратная связь'], ['analytics', 'Аналитика'],
-    ['audit', 'Журнал'], ['settings', 'Настройки'],
-  ];
-  let body = '';
-  try {
-    if (ADMIN_TAB === 'overview') body = await adminOverview();
-    else if (ADMIN_TAB === 'users') body = await adminUsers();
-    else if (ADMIN_TAB === 'groups') body = await adminGroups();
-    else if (ADMIN_TAB === 'ads') body = await adminAds();
-    else if (ADMIN_TAB === 'feedback') body = await adminFeedback();
-    else if (ADMIN_TAB === 'analytics') body = await adminAnalytics();
-    else if (ADMIN_TAB === 'audit') body = await adminAudit();
-    else body = await adminSettings();
-  } catch (e) {
-    body = `<div class="empty">${esc(e.message)}</div>`;
-  }
-  el.innerHTML = `
-    <div class="card">
-      <h2>${icon('shield')}Админка</h2>
-      <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:12px">
-        ${tabs.map(([id, label]) => `<button class="btn small ${ADMIN_TAB === id ? 'primary' : ''}" onclick="ADMIN_TAB='${id}';loadAdmin()">${label}</button>`).join('')}
-      </div>
-    </div>
-    <div id="admin-body" style="margin-top:12px">${body}</div>`;
-}
-
-async function adminOverview() {
-  const d = await apiJson('/api/admin/overview');
-  const c = d.counts || {};
-  const cards = [
-    ['Устройства', c.devices], ['Активные', c.active_devices], ['Аккаунты', c.accounts],
-    ['Группы', c.groups], ['Чаты', c.chats], ['Сообщения', c.messages],
-    ['Файлы', c.files], ['Новые обращения', c.feedback_new],
-  ];
-  const modules = (d.modules || []).map((m) => `<span class="pill">${esc(m.module)}: ${m.count}</span>`).join(' ') || '<span class="muted small">нет данных</span>';
-  return `<div class="card">
-    <h3>Состояние узла</h3>
-    <div class="meta">${esc(d.service.node_name)} · версия ${esc(d.service.version)} · роль: ${esc(d.role)}</div>
-    ${d.service.maintenance_message ? `<div class="pill" style="margin-top:8px">${esc(d.service.maintenance_message)}</div>` : ''}
-    <div class="grid cols-4" style="margin-top:12px">
-      ${cards.map(([k, v]) => `<div class="item"><div class="meta">${k}</div><span class="title">${v ?? 0}</span></div>`).join('')}
-    </div>
-    <h3 style="margin-top:14px">Использование разделов (обезличенно)</h3>
-    <div class="row" style="flex-wrap:wrap;gap:6px">${modules}</div>
-    <div class="meta" style="margin-top:10px">Реклама: ${d.ads.global_enabled ? 'включена' : 'выключена'}, исключений: ${d.ads.exemptions}</div>
-  </div>`;
-}
-
-async function adminUsers(query) {
-  const q = query !== undefined ? query : (document.getElementById('admin-user-q')?.value || '');
-  const d = await apiJson('/api/admin/users?q=' + encodeURIComponent(q));
-  const rows = (d.users || []).map((u) => `<div class="item">
-    <span class="title">${esc(u.name)}</span> <span class="pill">${esc(u.status)}</span>
-    ${u.ads_disabled ? '<span class="pill">без рекламы</span>' : ''}
-    <div class="meta">${esc(u.device_id)} · сеть ${esc(u.network_id || '—')}</div>
-    <button class="btn small" onclick="adminAdsExempt('${escAttr(u.device_id)}', ${!u.ads_disabled})">${u.ads_disabled ? 'Вернуть рекламу' : 'Отключить рекламу'}</button>
-  </div>`).join('');
-  return `<div class="card"><h3>Пользователи</h3>
-    <div class="row" style="margin-bottom:10px"><input id="admin-user-q" value="${escAttr(q)}" placeholder="Поиск устройства или имени" style="flex:1" oninput="adminUsers(this.value)">
-    </div><div class="list">${rows || '<div class="empty">Ничего не найдено.</div>'}</div></div>`;
-}
-
-async function adminGroups() {
-  const d = await apiJson('/api/admin/groups');
-  const rows = (d.groups || []).map((g) => `<div class="item">
-    <span class="title">${esc(g.name)}</span> <span class="pill">${g.members} уч.</span>
-    ${g.ads_disabled ? '<span class="pill">без рекламы</span>' : ''}
-    <div class="meta">${esc(g.group_id)}</div>
-    <button class="btn small" onclick="adminAdsExempt('${escAttr(g.group_id)}', ${!g.ads_disabled})">${g.ads_disabled ? 'Вернуть рекламу' : 'Отключить рекламу'}</button>
-  </div>`).join('');
-  return `<div class="card"><h3>Семейные группы</h3>
-    <div class="row" style="margin-bottom:10px"><input id="admin-group-name" placeholder="Название группы" style="flex:1"><button class="btn small primary" onclick="adminCreateGroup()">Создать</button></div>
-    <div class="list">${rows || '<div class="empty">Групп пока нет.</div>'}</div></div>`;
-}
-
-async function adminAds() {
-  const d = await apiJson('/api/admin/overview');
-  const on = !!d.ads.global_enabled;
-  return `<div class="card"><h3>Управление рекламой</h3>
-    <p class="meta">Реклама в ядро не встроена и по умолчанию выключена. Переключатель хранит серверный флаг для будущего внешнего модуля.</p>
-    <div class="item"><span class="title">Показ рекламы в продукте</span>
-      <button class="btn small ${on ? '' : 'primary'}" onclick="adminAdsGlobal(${!on})">${on ? 'Выключить' : 'Включить'}</button>
-    </div>
-    <div class="meta" style="margin-top:8px">Исключений (аккаунтов и групп без рекламы): ${d.ads.exemptions}</div>
-    <div class="meta">Управлять исключениями — во вкладках «Пользователи» и «Группы».</div>
-  </div>`;
-}
-
-async function adminFeedback() {
-  const d = await apiJson('/api/admin/feedback');
-  const rows = (d.feedback || []).map((f) => `<div class="item">
-    <span class="title">${esc(f.category)}</span> <span class="pill">${esc(f.status)}</span>
-    <div>${esc(f.body)}</div>
-    ${f.contact ? `<div class="meta">Контакт: ${esc(f.contact)}</div>` : ''}
-    ${f.reply ? `<div class="meta">Ответ: ${esc(f.reply)}</div>` : ''}
-    <div class="row" style="margin-top:6px;flex-wrap:wrap"><input id="fb-reply-${escAttr(f.id)}" placeholder="Ответ (черновик)" style="flex:1;min-width:140px">
-      <button class="btn small primary" onclick="adminFeedbackReply('${escAttr(f.id)}')">Ответить</button>
-      <button class="btn small" onclick="adminFeedbackStatus('${escAttr(f.id)}','closed')">Закрыть</button></div>
-    <div class="meta">${esc(f.created_at)} · ${esc(f.id)}</div>
-  </div>`).join('');
-  return `<div class="card"><h3>Обратная связь</h3>
-    <p class="meta">Обращения пользователей из формы «Обратная связь». Ответ доставляется только локально.</p>
-    <div class="list">${rows || '<div class="empty">Обращений нет.</div>'}</div></div>`;
-}
-
-async function adminAnalytics() {
-  const d = await apiJson('/api/admin/analytics');
-  if (d.suppressed) {
-    return `<div class="card"><h3>Аналитика</h3><div class="empty">Агрегаты скрыты: порог приватности — ${d.threshold} устройств, сейчас меньше. Собираются только обезличенные счётчики.</div></div>`;
-  }
-  const daily = (d.daily || []).map((r) => `<div class="item"><span class="title">${esc(r.day)}</span><span class="pill">${r.total}</span></div>`).join('');
-  const mods = (d.modules || []).map((m) => `<div class="item"><span class="title">${esc(m.module)}</span><span class="pill">${m.count}</span></div>`).join('');
-  return `<div class="card"><h3>Аналитика (обезличенная)</h3>
-    <p class="meta">Только открытия разделов и счётчики модулей; без содержимого данных и привязки к семьям.</p>
-    <h4>По дням</h4><div class="list">${daily || '<div class="empty">Нет данных.</div>'}</div>
-    <h4 style="margin-top:10px">По модулям</h4><div class="list">${mods || '<div class="empty">Нет данных.</div>'}</div></div>`;
-}
-
-async function adminAudit() {
-  const d = await apiJson('/api/admin/audit');
-  const rows = (d.audit || []).map((a) => `<div class="item"><span class="title">${esc(a.action)}</span> <span class="pill">${esc(a.actor)}</span>
-    <div class="meta">${esc(a.details)}</div><div class="meta">${esc(a.created_at)}</div></div>`).join('');
-  return `<div class="card"><h3>Журнал действий администраторов</h3><div class="list">${rows || '<div class="empty">Записей нет.</div>'}</div></div>`;
-}
-
-async function adminSettings() {
-  const d = await apiJson('/api/admin/settings');
-  return `<div class="card"><h3>Настройки сервиса</h3>
-    <label class="meta">Сообщение о техработах</label>
-    <input id="admin-maint" value="${escAttr(d.maintenance_message || '')}" placeholder="Например: плановые работы в 02:00" style="width:100%;margin-bottom:8px">
-    <label class="meta">Минимальная версия клиента</label>
-    <input id="admin-minver" value="${escAttr(d.min_client_version || '')}" placeholder="0.1.0" style="width:100%;margin-bottom:8px">
-    <label class="row" style="gap:6px"><input type="checkbox" id="admin-analytics" ${d.analytics_enabled ? 'checked' : ''}> Собирать обезличенную аналитику</label>
-    <label class="meta" style="display:block;margin-top:8px">Роль текущего администратора</label>
-    <select id="admin-role" style="margin-bottom:10px"><option value="owner" ${d.role === 'owner' ? 'selected' : ''}>Owner</option><option value="support" ${d.role === 'support' ? 'selected' : ''}>Support</option></select>
-    <div><button class="btn small primary" onclick="adminSaveSettings()">Сохранить</button></div>
-    <div class="meta" style="margin-top:8px">Owner: полный доступ. Support: только просмотр и ответы на обращения, без рекламы и настроек.</div>
-  </div>`;
-}
-
-async function adminAdsGlobal(enabled) {
-  try { await apiJson('/api/admin/ads/global', 'POST', { enabled }); toast(enabled ? 'Реклама включена' : 'Реклама выключена'); loadAdmin(); }
-  catch (e) { toast(e.message, true); }
-}
-
-async function adminAdsExempt(subject, disabled) {
-  try { await apiJson('/api/admin/ads/exempt', 'POST', { subject, disabled }); toast(disabled ? 'Реклама отключена' : 'Реклама возвращена'); loadAdmin(); }
-  catch (e) { toast(e.message, true); }
-}
-
-async function adminCreateGroup() {
-  const name = document.getElementById('admin-group-name')?.value?.trim();
-  if (!name) { toast('Укажите название', true); return; }
-  try { await apiJson('/api/admin/groups', 'POST', { name }); toast('Группа создана'); loadAdmin(); }
-  catch (e) { toast(e.message, true); }
-}
-
-async function adminFeedbackReply(id) {
-  const reply = document.getElementById('fb-reply-' + id)?.value?.trim();
-  if (!reply) { toast('Введите ответ', true); return; }
-  try { await apiJson('/api/admin/feedback', 'POST', { id, reply }); toast('Ответ сохранён'); loadAdmin(); }
-  catch (e) { toast(e.message, true); }
-}
-
-async function adminFeedbackStatus(id, status) {
-  try { await apiJson('/api/admin/feedback', 'POST', { id, status }); loadAdmin(); }
-  catch (e) { toast(e.message, true); }
-}
-
-async function adminSaveSettings() {
-  const body = {
-    maintenance_message: document.getElementById('admin-maint')?.value || '',
-    min_client_version: document.getElementById('admin-minver')?.value || '',
-    analytics_enabled: !!document.getElementById('admin-analytics')?.checked,
-    role: document.getElementById('admin-role')?.value || 'owner',
-  };
-  try { await apiJson('/api/admin/settings', 'POST', body); toast('Сохранено'); loadAdmin(); }
-  catch (e) { toast(e.message, true); }
-}
-
-function escAttr(v) {
-  return String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
