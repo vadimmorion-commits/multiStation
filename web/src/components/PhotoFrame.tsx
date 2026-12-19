@@ -41,7 +41,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [scanning, setScanning] = useState(false);
-  const [suggestions, setSuggestions] = useState<{ path: string; count: number }[]>([]);
+  const [suggestions, setSuggestions] = useState<{ path: string; count: number; videos?: number; audio?: number }[]>([]);
   const idleTimer = useRef<number | null>(null);
 
   useEffect(() => {
