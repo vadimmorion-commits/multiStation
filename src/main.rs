@@ -202,6 +202,14 @@ async fn run_serve(
         .await
     });
     let peer_task = tokio::spawn(async move {
+        // При включённом TLS (POST /api/security/tls {"enabled": true}) peer-порт
+        // поднимает TLS-рукопожатие на каждое входящее соединение.
+        if dpp::tls::is_enabled(&peer_node) {
+            if let Ok(config) = dpp::tls::server_config(&peer_node) {
+                let listener = dpp::tls::TlsListener::new(peer_listener, config);
+                return axum::serve(listener, peer_router(peer_node).into_make_service()).await;
+            }
+        }
         axum::serve(
             peer_listener,
             peer_router(peer_node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -224,6 +232,22 @@ async fn run_serve(
             tick.tick().await;
             if let Err(e) = dpp::extras::maybe_scheduled_backup(&backup_node) {
                 eprintln!("scheduled backup failed: {}", e.message);
+            }
+        }
+    });
+    // Обезличенная статистика: при первом запуске в месяце (если задан адрес
+    // сервера админки и отправка не отключена).
+    let analytics_node = Arc::clone(&node);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+        loop {
+            tick.tick().await;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if dpp::analytics::should_send(&analytics_node, now) {
+                let _ = dpp::analytics::send_monthly(&analytics_node, false).await;
             }
         }
     });

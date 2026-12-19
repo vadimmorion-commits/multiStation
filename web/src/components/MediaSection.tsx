@@ -9,6 +9,7 @@ import {
   PhotoItem,
   VideoItem,
 } from '../types';
+import { LocalMediaPanel } from './LocalMediaPanel';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 
@@ -38,6 +39,7 @@ interface MediaSectionProps {
   onOpenAudioSettings: () => void;
   onOpenOrganizer: (domain: 'media' | 'documents') => void;
   onAddStream: (title: string, url: string) => void;
+  onDeleteStream: (id: string) => void;
   onTogglePlugin: (id: string) => void;
   onUpdateMediaSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (msg: string) => void;
@@ -77,6 +79,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   onOpenAudioSettings,
   onOpenOrganizer,
   onAddStream,
+  onDeleteStream,
   onTogglePlugin,
   onUpdateMediaSettings,
   onNotify,
@@ -196,14 +199,6 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         <div className="flex flex-wrap items-center gap-2 self-start">
           <button
             type="button"
-            onClick={() => onOpenOrganizer('media')}
-            className="ms-btn-secondary text-xs"
-          >
-            <Icon name="folder" size={15} />
-            <span>{tr(lang, 'organizeBtn')}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setShowLocalSettings((v) => !v)}
             className="ms-btn-secondary text-xs"
           >
@@ -212,6 +207,20 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           </button>
         </div>
       </div>
+
+      {(activeTab === 'video' || activeTab === 'music') && (
+        <div className="space-y-4">
+          <LocalMediaPanel kind={activeTab === 'video' ? 'video' : 'audio'} lang={lang} />
+          {((activeTab === 'video' && !activeVideo) ||
+            (activeTab === 'music' && !activeTrack)) && (
+            <div className="py-8 text-center text-sm text-[var(--text-muted)] border border-dashed border-[var(--border-hairline)] rounded-xl">
+              {lang === 'ru'
+                ? 'Демо-медиатека отключена. Найденные на этом компьютере файлы доступны в панели локальных медиа выше.'
+                : 'Demo library is disabled. Files found on this computer are available in the local media panel above.'}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Per-section Media Settings Panel (synced with global Audio Output settings) */}
       {showLocalSettings && (
@@ -446,6 +455,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {filteredPhotos.length === 0 && (
+              <div className="sm:col-span-2 lg:col-span-3 py-10 text-center text-sm text-[var(--text-muted)] border border-dashed border-[var(--border-hairline)] rounded-xl">
+                {lang === 'ru'
+                  ? 'Фотографий пока нет. Настройте папки фоторамки — снимки появятся здесь автоматически.'
+                  : 'No photos yet. Configure photo-frame folders and pictures will appear here automatically.'}
+              </div>
+            )}
             {filteredPhotos.map((photo) => {
               const globalIdx = photos.findIndex((p) => p.id === photo.id);
               return (
@@ -1135,6 +1151,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           </form>
 
           <div className="ms-card divide-y divide-[var(--border-hairline)]">
+            {streams.length === 0 && (
+              <div className="p-6 text-center text-sm text-[var(--text-muted)]">
+                {lang === 'ru'
+                  ? 'Внешних потоков пока нет — добавьте ссылку выше.'
+                  : 'No external streams yet — add a link above.'}
+              </div>
+            )}
             {streams.map((st) => (
               <div
                 key={st.id}
@@ -1148,20 +1171,30 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                     {st.url} · {st.format}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onNotify(
-                      lang === 'ru'
-                        ? `Запуск потока: ${st.title}`
-                        : `Opening stream: ${st.title}`
-                    )
-                  }
-                  className="ms-btn-secondary text-xs self-start sm:self-auto"
-                >
-                  <Icon name="play" size={14} />
-                  <span>{tr(lang, 'stream')}</span>
-                </button>
+                <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onNotify(
+                        lang === 'ru'
+                          ? `Запуск потока: ${st.title}`
+                          : `Opening stream: ${st.title}`
+                      )
+                    }
+                    className="ms-btn-secondary text-xs"
+                  >
+                    <Icon name="play" size={14} />
+                    <span>{tr(lang, 'stream')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteStream(st.id)}
+                    className="ms-btn-ghost text-xs text-[var(--status-warn)] hover:text-[var(--status-danger)]"
+                    aria-label={lang === 'ru' ? 'Удалить поток' : 'Delete stream'}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1171,6 +1204,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       {/* TAB 5: ON-DEMAND CODEC PLUGINS */}
       {activeTab === 'plugins' && (
         <div className="ms-card divide-y divide-[var(--border-hairline)]">
+          {plugins.length === 0 && (
+            <div className="p-6 text-center text-sm text-[var(--text-muted)]">
+              {lang === 'ru'
+                ? 'Каталог кодеков пуст: компоненты ещё не опубликованы для этой сборки.'
+                : 'No codec components published for this build yet.'}
+            </div>
+          )}
           {plugins.map((pl) => (
             <div
               key={pl.id}

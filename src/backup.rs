@@ -244,6 +244,7 @@ pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str
             backup.run_to_completion(64, std::time::Duration::from_millis(10), None)?;
         }
         let _ = dest.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
+        let _ = dest.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
         dest.execute_batch(
             "CREATE TABLE IF NOT EXISTS used_nonces (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS login_attempts (
@@ -268,6 +269,15 @@ pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str
                  title      TEXT NOT NULL,
                  url        TEXT NOT NULL,
                  kind       TEXT NOT NULL,
+                 created_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS local_media (
+                 id         TEXT PRIMARY KEY,
+                 title      TEXT NOT NULL,
+                 path       TEXT NOT NULL UNIQUE,
+                 kind       TEXT NOT NULL,
+                 size       INTEGER NOT NULL DEFAULT 0,
+                 mtime      INTEGER NOT NULL DEFAULT 0,
                  created_at TEXT NOT NULL
              );",
         )?;
@@ -329,4 +339,133 @@ pub fn backup_exists(node: &Node, backup_id: &str) -> AppResult<bool> {
         .query_row("SELECT 1 FROM backups WHERE backup_id=?1", params![backup_id], |r| r.get::<_, i64>(0))
         .optional()?
         .is_some())
+}
+
+/// Создаёт резервную копию и сразу проверяет её чтением; при сбое удаляет файл.
+pub fn create_verified_backup(node: &Arc<Node>, note: &str, passphrase: Option<&str>) -> AppResult<Value> {
+    let created = create_backup(node, note, passphrase)?;
+    let backup_id = created["backup_id"].as_str().unwrap_or_default().to_string();
+    match verify_backup(node, &backup_id, passphrase) {
+        Ok(verified) => {
+            let conn = node.db.lock().expect("db lock");
+            let now = crypto::now_rfc3339();
+            conn.execute(
+                "UPDATE backups SET verified_at=?1 WHERE backup_id=?2",
+                params![now, backup_id],
+            )?;
+            let mut out = created;
+            out["verified"] = json!(true);
+            out["verify"] = verified;
+            Ok(out)
+        }
+        Err(e) => {
+            let _ = delete_backup_file(node, &backup_id);
+            Err(AppError::internal(format!("backup verification failed: {}", e.message)))
+        }
+    }
+}
+
+fn delete_backup_file(node: &Node, backup_id: &str) -> AppResult<()> {
+    let conn = node.db.lock().expect("db lock");
+    let file_name: Option<String> = conn
+        .query_row(
+            "SELECT file_name FROM backups WHERE backup_id=?1",
+            params![backup_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(name) = file_name {
+        let _ = std::fs::remove_file(node.data_dir.join("backups").join(name));
+        conn.execute("DELETE FROM backups WHERE backup_id=?1", params![backup_id])?;
+    }
+    Ok(())
+}
+
+/// Диагностика при запуске: целостность базы, наличие файлов и резервных копий.
+pub fn diagnostics(node: &Arc<Node>) -> AppResult<Value> {
+    let (integrity, files, blobs, messages) = {
+        let conn = node.db.lock().expect("db lock");
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap_or_else(|_| "error".to_string());
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        (
+            integrity,
+            count("files"),
+            count("blobs"),
+            count("messages"),
+        )
+    };
+    let backups = list_backups(node)?;
+    let healthy = integrity.eq_ignore_ascii_case("ok");
+    let latest = backups.first().cloned().unwrap_or(Value::Null);
+    let issues = if healthy { Vec::<String>::new() } else { vec!["database integrity check failed".to_string()] };
+    let report = json!({
+        "healthy": healthy,
+        "integrity": integrity,
+        "files": files,
+        "blobs": blobs,
+        "messages": messages,
+        "backups": backups.len(),
+        "latest_backup": latest,
+        "issues": issues,
+        "checked_at": crypto::now_rfc3339(),
+    });
+    node.set_setting("diagnostics_report", &report.to_string())?;
+    Ok(report)
+}
+
+/// Ремонт на месте: при повреждённой базе восстанавливает последнюю проверенную копию.
+pub fn repair(node: &Arc<Node>) -> AppResult<Value> {
+    let report = diagnostics(node)?;
+    if report["healthy"] == true {
+        return Ok(json!({ "repaired": false, "healthy": true, "report": report }));
+    }
+    let backups = list_backups(node)?;
+    let mut restored_from = Value::Null;
+    for b in &backups {
+        let id = b["backup_id"].as_str().unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        if verify_backup(node, id, None).is_ok() {
+            restore_backup(node, id, None)?;
+            restored_from = json!(id);
+            break;
+        }
+    }
+    if restored_from.is_null() {
+        return Err(AppError::internal("no verified backup available to repair the database"));
+    }
+    Ok(json!({
+        "repaired": true,
+        "restored_from": restored_from,
+        "healthy": diagnostics(node)?["healthy"],
+    }))
+}
+
+/// Шаги мастера переноса узла на другой компьютер (с экспортом проверенной копии).
+pub fn transfer_guide(node: &Arc<Node>) -> AppResult<Value> {
+    let export = create_verified_backup(node, "transfer", None)?;
+    Ok(json!({
+        "backup": export,
+        "steps": [
+            "export",
+            "copy_to_new_pc",
+            "install_and_start",
+            "restore_backup",
+            "verify",
+        ],
+        "notes": {
+            "export": "Создана проверенная резервная копия узла.",
+            "copy_to_new_pc": "Скопируйте файл копии из папки data/backups на новый компьютер.",
+            "install_and_start": "Установите приложение и запустите узел на новом компьютере.",
+            "restore_backup": "В разделе «Резервные копии» восстановите копию по её идентификатору.",
+            "verify": "Проверьте целостность: диагностика должна вернуть healthy=true.",
+        },
+        "backup_id": export["backup_id"],
+    }))
 }

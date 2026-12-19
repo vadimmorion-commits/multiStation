@@ -17,7 +17,15 @@ pub mod security;
 pub mod sync;
 pub mod transport;
 pub mod transport_api;
+pub mod knocks;
+pub mod location;
+pub mod syshelp;
+pub mod analytics;
+pub mod notifications;
 pub mod photos;
+pub mod platform;
+pub mod roles;
+pub mod tls;
 pub mod update;
 
 pub use db::{Node, NodeConfig};

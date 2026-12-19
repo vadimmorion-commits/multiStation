@@ -334,13 +334,13 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
 
       {/* Diagnostic Checklist + QR Pairing Card */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        <div className="xl:col-span-8 ms-card divide-y divide-[var(--border-hairline)]">
+        <div className="xl:col-span-8 min-w-0 ms-card divide-y divide-[var(--border-hairline)]">
           {checks.map((step) => (
             <div
               key={step.id}
-              className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+              className="p-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-start justify-between gap-3"
             >
-              <div className="space-y-1 max-w-2xl">
+              <div className="space-y-1 max-w-2xl min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
                   <span>{lang === 'ru' ? step.titleRu : step.titleEn}</span>
                   <span
@@ -399,7 +399,7 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                 <button
                   type="button"
                   onClick={() => handleAutoFix(step.id)}
-                  className="ms-btn-secondary text-xs shrink-0 self-start"
+                  className="ms-btn-secondary text-xs self-start max-w-full whitespace-normal text-left"
                 >
                   <Icon name="check" size={14} />
                   <span>

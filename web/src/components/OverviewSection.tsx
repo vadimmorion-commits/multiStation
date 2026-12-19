@@ -30,6 +30,7 @@ interface OverviewSectionProps {
   onResolveRequest: (id: string, decision: 'approved' | 'denied') => void;
   onPlayTrack: (trackId: string) => void;
   onOpenVideo: (videoId: string) => void;
+  nodeInfo?: { name?: string | null; deviceId?: string | null; host?: string | null };
 }
 
 export const OverviewSection: React.FC<OverviewSectionProps> = ({
@@ -48,7 +49,15 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   onResolveRequest,
   onPlayTrack,
   onOpenVideo,
+  nodeInfo,
 }) => {
+  const localNode = nodeInfo || {};
+  const nodeName = localNode.name || (settings.lang === 'ru' ? 'Этот компьютер' : 'This computer');
+  const nodeHost =
+    localNode.host ||
+    (typeof window !== 'undefined' ? window.location.host : '');
+  const primaryChat = chats[0];
+  const primaryDevice = devices.find((d) => d.online && !d.isCurrent) || devices.find((d) => !d.isCurrent);
   const { lang, showTechDetails } = settings;
   const unreadTotal = chats.reduce((acc, c) => acc + c.unread, 0);
   const pendingRequests = accessRequests.filter((r) => r.status === 'pending');
@@ -76,16 +85,34 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
           <div className="space-y-2 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="font-medium text-[var(--accent)]">
-                {lang === 'ru' ? 'Станция «Моя сеть»' : 'Station "My Network"'}
+                {lang === 'ru'
+                  ? `Станция «${nodeName}»`
+                  : `Station "${nodeName}"`}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{lang === 'ru' ? 'Узел: Мой ПК' : 'Node: My PC'}</span>
+              <span>
+                {lang === 'ru'
+                  ? `Узел: ${localNode.name || nodeName}`
+                  : `Node: ${localNode.name || nodeName}`}
+              </span>
               {showTechDetails && (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">62bde837...fbad33</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">192.168.0.245:4000</span>
+                  {localNode.deviceId && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {localNode.deviceId.length > 16
+                          ? `${localNode.deviceId.slice(0, 8)}...${localNode.deviceId.slice(-6)}`
+                          : localNode.deviceId}
+                      </span>
+                    </>
+                  )}
+                  {nodeHost && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">{nodeHost}</span>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -116,8 +143,16 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onStartCall('Семья — Главный чат', '4 устройства · LAN', 'video')}
-              className="ms-btn-secondary text-sm"
+              disabled={!primaryChat}
+              onClick={() =>
+                primaryChat &&
+                onStartCall(
+                  primaryChat.title,
+                  primaryDevice ? primaryDevice.name : 'LAN',
+                  'video'
+                )
+              }
+              className="ms-btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Icon name="video" size={16} />
               <span>{tr(lang, 'ovQuickCall')}</span>
@@ -336,6 +371,14 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                 <Icon name="music" size={14} />
                 <span>{tr(lang, 'ovPlayMusic')}</span>
               </button>
+            </div>
+          )}
+
+          {!featuredVideo && !featuredTrack && (
+            <div className="py-8 text-center text-sm text-[var(--text-muted)] border border-dashed border-[var(--border-hairline)] rounded-xl">
+              {lang === 'ru'
+                ? 'Недавних видео и музыки пока нет. Откройте «Медиатеку» и просканируйте этот компьютер.'
+                : 'No recent videos or music yet. Open the Media hub and scan this computer.'}
             </div>
           )}
         </section>

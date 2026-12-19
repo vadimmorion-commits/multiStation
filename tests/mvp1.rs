@@ -121,6 +121,20 @@ impl TestNode {
         value
     }
 
+    async fn put(&self, path: &str, body: Value) -> Value {
+        let resp = self
+            .client
+            .put(format!("{}{}", self.local, path))
+            .json(&body)
+            .send()
+            .await
+            .expect("PUT send");
+        let status = resp.status();
+        let value: Value = resp.json().await.unwrap_or(Value::Null);
+        assert!(status.is_success(), "PUT {path} failed: {status} {value}");
+        value
+    }
+
     async fn delete(&self, path: &str) -> Value {
         let resp = self
             .client
@@ -1490,3 +1504,828 @@ async fn plugin_registry_resolve_install_remove() {
     // Удаление неустановленного компонента — ок (идемпотентно).
     a.delete("/api/plugins/codec-ffmpeg").await;
 }
+
+#[tokio::test]
+async fn local_media_without_absolute_paths_supports_range_and_cleanup() {
+    let a = TestNode::start("A").await;
+    let media_dir = tempfile::tempdir().unwrap();
+    let clip = media_dir.path().join("Клип 01.mp4");
+    let bytes: Vec<u8> = (0..3000usize).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&clip, &bytes).unwrap();
+    let missing = media_dir.path().join("gone.mp3");
+
+    let clip_path = clip.to_string_lossy().to_string();
+    let missing_path = missing.to_string_lossy().to_string();
+    let clip_id = format!("lm-{}", &crypto::sha256_hex(clip_path.as_bytes())[..16]);
+    let missing_id = format!("lm-{}", &crypto::sha256_hex(missing_path.as_bytes())[..16]);
+    {
+        let conn = a.node.db.lock().unwrap();
+        for (id, title, path, kind) in [
+            (&clip_id, "Клип 01.mp4", &clip_path, "video"),
+            (&missing_id, "gone.mp3", &missing_path, "audio"),
+        ] {
+            conn.execute(
+                "INSERT INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, ?4, ?5, 0, '2026-12-19T00:00:00Z')",
+                rusqlite::params![id, title, path, kind, bytes.len() as i64],
+            )
+            .unwrap();
+        }
+    }
+
+    // Список не раскрывает абсолютные пути, но отдаёт ссылки на поток и скачивание.
+    let list = a.get("/api/media/local").await;
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.get("path").is_none()));
+    assert!(items.iter().all(|i| i["stream_url"].as_str().unwrap().starts_with("/api/media/local/lm-")));
+
+    // Фоновый скан по умолчанию не запущен.
+    let status = a.get("/api/media/local/scan/status").await;
+    assert_eq!(status["running"], false);
+    assert_eq!(status["phase"], "idle");
+
+    // Поток с Range: 206, длина куска и Content-Disposition в UTF-8 без падений парсинга заголовка.
+    let stream_url = format!("{}/api/media/local/{clip_id}/stream", a.local);
+    let full = a.client.get(&stream_url).send().await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(full.headers()["content-type"], "video/mp4");
+    assert_eq!(full.headers()["accept-ranges"], "bytes");
+    let disposition = full.headers()["content-disposition"].to_str().unwrap().to_string();
+    assert!(disposition.contains("filename*=UTF-8''%D0%9A%D0%BB%D0%B8%D0%BF%2001.mp4"), "{disposition}");
+    assert_eq!(full.bytes().await.unwrap().len(), 3000);
+
+    let part = a
+        .client
+        .get(&stream_url)
+        .header("range", "bytes=100-109")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.headers()["content-range"], "bytes 100-109/3000");
+    assert_eq!(part.bytes().await.unwrap().as_ref(), &bytes[100..110]);
+
+    let bad = a
+        .client
+        .get(&stream_url)
+        .header("range", "bytes=9000-9100")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(bad.headers()["content-range"], "bytes */3000");
+
+    // Запись без файла на диске — 404.
+    let dead = a
+        .client
+        .get(format!("{}/api/media/local/{missing_id}/stream", a.local))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dead.status(), StatusCode::NOT_FOUND);
+
+    // «Очистить недоступные» удаляет только мёртвую запись.
+    let cleaned = a.post("/api/media/local/cleanup", json!({})).await;
+    assert_eq!(cleaned["checked"], 2);
+    assert_eq!(cleaned["removed"], 1);
+    let left = a.get("/api/media/local").await;
+    let left_items = left["items"].as_array().unwrap();
+    assert_eq!(left_items.len(), 1);
+    assert_eq!(left_items[0]["id"], clip_id);
+}
+
+#[tokio::test]
+async fn platform_endpoint_reports_capabilities() {
+    let a = TestNode::start("A").await;
+    let info = a.get("/api/platform").await;
+    assert!(info["os"].is_string());
+    assert!(info["arch"].is_string());
+    assert_eq!(info["capabilities"]["fs_provider"], true);
+    assert_eq!(info["capabilities"]["media_index"], true);
+    assert_eq!(info["capabilities"]["local_media_stream"], true);
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn role_policy_signed_and_block_log() {
+    let a = TestNode::start("A").await;
+    // Пока политики нет — режим «политика не получена» с ограничениями по умолчанию.
+    let initial = a.get("/api/roles/policy").await;
+    assert_eq!(initial["state"], "policy_not_received");
+    assert_eq!(initial["configured"], false);
+
+    let saved = a
+        .put(
+            "/api/roles/policy",
+            json!({"role": "child", "restrictions": {"allow_settings": false, "blocked_paths": ["D:/Games"]}}),
+        )
+        .await;
+    assert_eq!(saved["state"], "policy_ok");
+    assert_eq!(saved["policy"]["role"], "child");
+    assert_eq!(saved["policy"]["restrictions"]["allow_settings"], false);
+    assert!(!saved["signature"].as_str().unwrap().is_empty());
+
+    let loaded = a.get("/api/roles/policy").await;
+    assert_eq!(loaded["configured"], true);
+    assert_eq!(loaded["valid"], true);
+
+    let bad = a
+        .client
+        .put(format!("{}/api/roles/policy", a.local))
+        .header("x-dpp-token", &a.token)
+        .json(&json!({"role": "admin"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Блокировка по пути уважает канонизацию и симлинки на уровне модуля roles.
+    let logged = a
+        .post("/api/roles/blocks", json!({"actor": "child", "action": "open", "target": "D:/Games", "reason": "policy"}))
+        .await;
+    assert_eq!(logged["logged"], true);
+    let blocks = a.get("/api/roles/blocks").await;
+    let items = blocks["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["actor"], "child");
+    assert_eq!(items[0]["action"], "open");
+
+    // Подмена подписи в базе переводит узел в режим «политика не получена».
+    a.node
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE role_policy SET signature = 'tampered' WHERE id = 1", [])
+        .unwrap();
+    let tampered = a.get("/api/roles/policy").await;
+    assert_eq!(tampered["valid"], false);
+    assert_eq!(tampered["state"], "policy_not_received");
+    assert_eq!(tampered["policy"]["role"], "child");
+}
+
+#[tokio::test]
+async fn backup_diagnostics_verified_backup_and_transfer_guide() {
+    let a = TestNode::start("A").await;
+    let diag = a.get("/api/backups/diagnostics").await;
+    assert_eq!(diag["healthy"], true);
+    assert_eq!(diag["integrity"], "ok");
+    assert!(diag["files"].is_number());
+
+    // Ручная копия создаётся и сразу проверяется.
+    let created = a
+        .client
+        .post(format!("{}/api/backups", a.local))
+        .header("x-dpp-token", &a.token)
+        .body("")
+        .send()
+        .await
+        .unwrap();
+    assert!(created.status().is_success());
+    let created: Value = created.json().await.unwrap();
+    let backup_id = created["backup_id"].as_str().unwrap().to_string();
+    let verified = a.post(&format!("/api/backups/{backup_id}/verify"), json!({})).await;
+    assert!(verified["ok"].as_bool().unwrap_or(true));
+
+    // Здоровая база: ремонт не требуется.
+    let repair = a.post("/api/backups/repair", json!({})).await;
+    assert_eq!(repair["repaired"], false);
+    assert_eq!(repair["healthy"], true);
+
+    // Мастер переноса экспортирует проверенную копию и отдаёт шаги.
+    let guide = a.post("/api/transfer/guide", json!({})).await;
+    let steps = guide["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5);
+    assert_eq!(steps[0], "export");
+    assert_eq!(steps[4], "verify");
+    let export_id = guide["backup_id"].as_str().unwrap().to_string();
+    let after = a.get("/api/backups/diagnostics").await;
+    assert!(after["backups"].as_i64().unwrap() >= 2);
+    assert_eq!(after["latest_backup"]["note"], "transfer");
+    assert!(!export_id.is_empty());
+}
+
+#[tokio::test]
+async fn notification_rules_and_dashboard_layouts() {
+    let a = TestNode::start("A").await;
+    let rules = a.get("/api/notifications/rules").await;
+    assert_eq!(rules["mode"], "all");
+
+    // Режим «без звука» подавляет доставку.
+    let saved = a
+        .put("/api/notifications/rules", json!({"mode": "silent"}))
+        .await;
+    assert_eq!(saved["mode"], "silent");
+    let suppressed = a
+        .post("/api/notifications/emit", json!({"kind": "messages", "title": "Привет"}))
+        .await;
+    assert_eq!(suppressed["delivered"], false);
+
+    // В режиме «важные» сообщения доставляются, файлы — нет.
+    a.put("/api/notifications/rules", json!({"mode": "important"})).await;
+    let msg = a
+        .post("/api/notifications/emit", json!({"kind": "messages", "title": "Привет", "body": "Текст"}))
+        .await;
+    assert_eq!(msg["delivered"], true);
+    let file = a
+        .post("/api/notifications/emit", json!({"kind": "files", "title": "Файл"}))
+        .await;
+    assert_eq!(file["delivered"], false);
+    let list = a.get("/api/notifications").await;
+    assert_eq!(list["unread"], 1);
+    assert_eq!(list["notifications"][0]["title"], "Привет");
+
+    // Неверный режим — 400.
+    let bad = a
+        .client
+        .put(format!("{}/api/notifications/rules", a.local))
+        .header("x-dpp-token", &a.token)
+        .json(&json!({"mode": "loud"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Каталог виджетов и раскладка по устройству/роли.
+    let layouts = a.get("/api/dashboard/layouts").await;
+    assert!(!layouts["catalog"].as_array().unwrap().is_empty());
+    assert_eq!(layouts["layouts"].as_array().unwrap().len(), 0);
+    let saved = a
+        .put(
+            "/api/dashboard/layouts",
+            json!({"scope": "device-xyz", "role": "child", "widgets": [{"id": "messages", "col": 0, "row": 0, "w": 6, "h": 3}]}),
+        )
+        .await;
+    assert_eq!(saved["scope"], "device-xyz");
+    let after = a.get("/api/dashboard/layouts").await;
+    assert_eq!(after["layouts"].as_array().unwrap().len(), 1);
+    assert_eq!(after["layouts"][0]["layout"]["widgets"][0]["w"], 6);
+
+    let bad_layout = a
+        .client
+        .put(format!("{}/api/dashboard/layouts", a.local))
+        .header("x-dpp-token", &a.token)
+        .json(&json!({"widgets": [{"id": "messages", "w": 1, "h": 1}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_layout.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn knock_limit_autoblocks_and_manual_unblock() {
+    let a = TestNode::start("A").await;
+    let limit = a.get("/api/security/knock-limit").await;
+    assert_eq!(limit["max_knock_attempts"], 5);
+    let saved = a.put("/api/security/knock-limit", json!({"max_knock_attempts": 3})).await;
+    assert_eq!(saved["max_knock_attempts"], 3);
+    let bad_limit = a
+        .client
+        .put(format!("{}/api/security/knock-limit", a.local))
+        .header("x-dpp-token", &a.token)
+        .json(&json!({"max_knock_attempts": 0}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_limit.status(), StatusCode::BAD_REQUEST);
+
+    // Первые две попытки разрешены, третья блокирует источник.
+    for expected_attempt in 1..=2 {
+        let r = a.post("/api/security/knocks", json!({"source": "192.168.0.50", "action": "connect"})).await;
+        assert_eq!(r["blocked"], false);
+        assert_eq!(r["attempts"], expected_attempt);
+    }
+    let third = a.post("/api/security/knocks", json!({"source": "192.168.0.50", "action": "connect"})).await;
+    assert_eq!(third["blocked"], true);
+    let fourth = a.post("/api/security/knocks", json!({"source": "192.168.0.50", "action": "connect"})).await;
+    assert_eq!(fourth["blacklisted"], true);
+
+    let list = a.get("/api/security/blacklist").await;
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["source"], "192.168.0.50");
+    assert!(items[0]["reason"].as_str().unwrap().contains("knock limit"));
+    let knocks = a.get("/api/security/knocks").await;
+    assert_eq!(knocks["items"].as_array().unwrap().len(), 3);
+
+    // Ручное снятие блока.
+    let removed = a.delete("/api/security/blacklist/192.168.0.50").await;
+    assert_eq!(removed["removed"], true);
+    let after = a.get("/api/security/blacklist").await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+
+    // Ручное добавление с причиной и отказ на пустой источник.
+    a.post("/api/security/blacklist", json!({"source": "spammer", "reason": "Отклонить запрос"})).await;
+    let manual = a.get("/api/security/blacklist").await;
+    assert_eq!(manual["items"][0]["source"], "spammer");
+    assert_eq!(manual["items"][0]["reason"], "Отклонить запрос");
+    let empty = a
+        .client
+        .post(format!("{}/api/security/knocks", a.local))
+        .header("x-dpp-token", &a.token)
+        .json(&json!({"source": "  "}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn tls_self_signed_cert_persists_and_handshake_works() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let a = TestNode::start("A").await;
+    let status = a.get("/api/security/tls").await;
+    assert_eq!(status["enabled"], false);
+    let fingerprint = status["fingerprint"].as_str().unwrap().to_string();
+    assert!(fingerprint.len() >= 32);
+    assert!(status["cert_pem"].as_str().unwrap().contains("BEGIN CERTIFICATE"));
+    assert!(!status.to_string().contains("PRIVATE KEY"));
+
+    // Включение сохраняет тот же сертификат (ключи на диске переиспользуются).
+    let enabled = a.post("/api/security/tls", json!({"enabled": true})).await;
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(enabled["fingerprint"], fingerprint);
+    let again = a.get("/api/security/tls").await;
+    assert_eq!(again["fingerprint"], fingerprint);
+
+    // Реальное TLS-рукопожатие: сервер узла и клиентский конфиг приложения.
+    let server_cfg = dpp::tls::server_config(&a.node).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+        let mut tls = acceptor.accept(stream).await.unwrap();
+        let mut buf = [0u8; 5];
+        tls.read_exact(&mut buf).await.unwrap();
+        tls.write_all(b"pong!").await.unwrap();
+        tls.flush().await.unwrap();
+    });
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let connector = tokio_rustls::TlsConnector::from(dpp::tls::client_config().unwrap());
+    let server_name = rustls::pki_types::ServerName::try_from("multistation.test".to_string()).unwrap();
+    let mut client = connector.connect(server_name, stream).await.unwrap();
+    client.write_all(b"ping!").await.unwrap();
+    let mut reply = [0u8; 5];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"pong!");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn location_sharing_consent_history_places_and_find() {
+    let a = TestNode::start("A").await;
+    let device_id = a.node.identity().device_id.clone();
+
+    // Свежий узел без политики — детский: нужен родительский согласие и просмотр закрыт.
+    let status = a.get("/api/location/share").await;
+    assert_eq!(status["role"], "child");
+    assert_eq!(status["enabled"], false);
+    let (code, _) = a.post_status("/api/location/share", json!({"enabled": true, "consent": true})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "child needs guardian consent");
+    let child_list = a.client.get(format!("{}/api/location", a.local)).send().await.unwrap();
+    assert_eq!(child_list.status(), StatusCode::FORBIDDEN, "child cannot view location");
+
+    // Взрослая роль: без TLS включить передачу нельзя.
+    a.put("/api/roles/policy", json!({"role": "adult"})).await;
+    let (code, _) = a.post_status("/api/location/share", json!({"enabled": true, "consent": true})).await;
+    assert_eq!(code, StatusCode::CONFLICT, "TLS is required before sharing");
+    a.post("/api/security/tls", json!({"enabled": true})).await;
+    let (code, _) = a.post_status("/api/location/share", json!({"enabled": true})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "owner consent is required");
+
+    let share = a.post("/api/location/share", json!({"enabled": true, "consent": true})).await;
+    assert_eq!(share["enabled"], true);
+    assert_eq!(share["consent_by"], "owner");
+
+    // История по умолчанию выключена: хранится только последняя точка.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let first = a
+        .post("/api/location/report", json!({"lat": 50.4547, "lon": 30.5234, "accuracy_m": 12.0, "recorded_at": now - 4000}))
+        .await;
+    assert_eq!(first["stored"], true);
+    assert_eq!(first["cell"], "50.45,30.52");
+    assert_eq!(first["history"], "off");
+    let second = a.post("/api/location/report", json!({"lat": 50.4549, "lon": 30.5236})).await;
+    assert_eq!(second["stored"], true);
+    let hist = a.get(&format!("/api/location/history?device_id={device_id}")).await;
+    assert_eq!(hist["history"], "off");
+    assert!(hist["items"].as_array().unwrap().is_empty(), "history is off");
+
+    // Включаем историю за неделю: две точки, возврат в ту же ячейку — второе посещение.
+    let set = a.put("/api/location/settings", json!({"history": "week"})).await;
+    assert_eq!(set["history"], "week");
+    a.post("/api/location/report", json!({"lat": 50.4547, "lon": 30.5234, "recorded_at": now - 4000})).await;
+    a.post("/api/location/report", json!({"lat": 50.4549, "lon": 30.5236})).await;
+    let hist = a.get(&format!("/api/location/history?device_id={device_id}")).await;
+    assert_eq!(hist["history"], "week");
+    assert_eq!(hist["items"].as_array().unwrap().len(), 3, "latest kept while history was off plus two new");
+    let places = a.get(&format!("/api/location/places?device_id={device_id}")).await;
+    let items = places["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["visits"], 2, "second visit after gap");
+
+    // Найти устройство: запрос отмечается, приходит последняя точка, следующий отчёт снимает запрос.
+    let found = a.post("/api/location/find", json!({"device_id": device_id})).await;
+    assert_eq!(found["requested"], true);
+    assert_eq!(found["point"]["lat"], 50.4549);
+    let latest = a.get("/api/location").await;
+    assert_eq!(latest["items"][0]["device_id"], device_id);
+    assert_eq!(latest["items"][0]["find_requested"], true);
+    a.post("/api/location/report", json!({"lat": 50.4548, "lon": 30.5235})).await;
+    let latest = a.get("/api/location").await;
+    assert_eq!(latest["items"][0]["find_requested"], false);
+
+    // Координаты не попадают в журнал событий.
+    let events = a.get("/api/events").await;
+    let events_text = events.to_string();
+    assert!(!events_text.contains("50.45"), "coordinates must not be written to events");
+
+    // Выключение передачи удаляет точки.
+    let off = a.post("/api/location/share", json!({"enabled": false})).await;
+    assert_eq!(off["enabled"], false);
+    let latest = a.get("/api/location").await;
+    assert!(latest["items"].as_array().unwrap().is_empty());
+    let hist = a.get(&format!("/api/location/history?device_id={device_id}")).await;
+    assert!(hist["items"].as_array().unwrap().is_empty());
+
+    // Ошибки валидации.
+    a.post("/api/location/share", json!({"enabled": true, "consent": true})).await;
+    let (code, _) = a.post_status("/api/location/report", json!({"lat": 120.0, "lon": 30.0})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let (code, _) = a.post_status("/api/location/find", json!({"device_id": "unknown"})).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = a.post_status("/api/location/settings", json!({})).await;
+    assert_eq!(code, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+fn urlencode(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
+            _ => format!("%{:02X}", c as u32),
+        })
+        .collect()
+}
+
+struct FakeOps {
+    regs: std::sync::Mutex<std::collections::HashMap<(String, String, String), String>>,
+    cmds: std::sync::Mutex<Vec<String>>,
+    power: std::sync::Mutex<dpp::syshelp::PowerReading>,
+}
+
+impl FakeOps {
+    fn new(power: dpp::syshelp::PowerReading) -> Self {
+        Self {
+            regs: std::sync::Mutex::new(std::collections::HashMap::new()),
+            cmds: std::sync::Mutex::new(Vec::new()),
+            power: std::sync::Mutex::new(power),
+        }
+    }
+    fn set_reg(&self, hive: &str, path: &str, name: &str, value: &str) {
+        self.regs
+            .lock()
+            .unwrap()
+            .insert((hive.to_string(), path.to_string(), name.to_string()), value.to_string());
+    }
+    fn reg(&self, hive: &str, path: &str, name: &str) -> Option<String> {
+        self.regs
+            .lock()
+            .unwrap()
+            .get(&(hive.to_string(), path.to_string(), name.to_string()))
+            .cloned()
+    }
+}
+
+impl dpp::syshelp::SystemOps for FakeOps {
+    fn is_windows(&self) -> bool {
+        true
+    }
+    fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<String>, String> {
+        Ok(self.reg(hive, path, name))
+    }
+    fn write_registry(
+        &self,
+        hive: &str,
+        path: &str,
+        name: &str,
+        _kind: dpp::syshelp::RegKind,
+        value: Option<&str>,
+    ) -> Result<(), String> {
+        let key = (hive.to_string(), path.to_string(), name.to_string());
+        let mut regs = self.regs.lock().unwrap();
+        match value {
+            Some(v) => {
+                regs.insert(key, v.to_string());
+            }
+            None => {
+                regs.remove(&key);
+            }
+        }
+        Ok(())
+    }
+    fn run_command(&self, argv: &[&str]) -> Result<(), String> {
+        self.cmds.lock().unwrap().push(argv.join(" "));
+        Ok(())
+    }
+    fn battery(&self) -> dpp::syshelp::PowerReading {
+        self.power.lock().unwrap().clone()
+    }
+    fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String> {
+        Ok(vec![("Видеоадаптер".to_string(), "PCI\\VEN_1234".to_string(), "Error".to_string())])
+    }
+}
+
+#[tokio::test]
+async fn syshelp_tweaks_power_journal_rollback_and_disk() {
+    use dpp::syshelp::{self, PowerReading, Risk};
+
+    let a = TestNode::start("A").await;
+    // Раздел закрыт в детском профиле (свежий узел без политики).
+    let resp = a.client.get(format!("{}/api/syshelp/catalog", a.local)).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    a.put("/api/roles/policy", json!({"role": "adult"})).await;
+
+    let catalog = a.get("/api/syshelp/catalog").await;
+    let tweaks = catalog["tweaks"].as_array().unwrap();
+    assert!(tweaks.len() >= 8);
+    assert!(tweaks.iter().all(|t| t["reversible"] == true && t["risk_note"].as_str().unwrap().len() > 5));
+    assert!(!catalog["package_weak_pc"].as_array().unwrap().is_empty());
+
+    // Произвольная команда вместо id каталога отклоняется.
+    let (code, _) = a.post_status("/api/syshelp/tweaks/apply", json!({"id": "del /f /q C:\\"})).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+
+    let ac = PowerReading { source: "ac".to_string(), percent: Some(80.0), health_percent: Some(100.0), ..Default::default() };
+    let ops = FakeOps::new(ac);
+    ops.set_reg("HKCU", r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "ContentDeliveryAllowed", "1");
+
+    // Применение сохраняет прежнее значение в журнале, откат его возвращает.
+    let applied = syshelp::apply_tweak(&a.node, &ops, "disable_consumer_features", false, None).unwrap();
+    assert_eq!(applied["applied"], true);
+    assert_eq!(
+        ops.reg("HKCU", r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "ContentDeliveryAllowed").as_deref(),
+        Some("0")
+    );
+    let journal = a.get("/api/syshelp/journal").await;
+    assert_eq!(journal["items"][0]["action"], "apply");
+    assert_eq!(journal["items"][0]["before_value"], "1");
+    assert_eq!(journal["applied"].as_array().unwrap().len(), 1);
+
+    let rolled = syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap();
+    assert_eq!(rolled["rolled_back"], true);
+    assert_eq!(
+        ops.reg("HKCU", r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "ContentDeliveryAllowed").as_deref(),
+        Some("1")
+    );
+    // Повторный откат неприменённого твика — ошибка 400.
+    let err = syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+    // Значения не было до применения — откат удаляет его.
+    let _ = syshelp::apply_tweak(&a.node, &ops, "disable_ads_id", false, None).unwrap();
+    let _ = syshelp::rollback_tweak(&a.node, &ops, "disable_ads_id", false).unwrap();
+    assert_eq!(ops.reg("HKCU", r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled"), None);
+
+    // Высокий риск на батарее: блок, пока нет подтверждения.
+    *ops.power.lock().unwrap() = PowerReading { source: "battery".to_string(), percent: Some(95.0), health_percent: Some(100.0), ..Default::default() };
+    let err = syshelp::apply_tweak(&a.node, &ops, "disable_hibernation", false, None).unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert!(ops.cmds.lock().unwrap().is_empty(), "command must not run when blocked");
+    let ok = syshelp::apply_tweak(&a.node, &ops, "disable_hibernation", true, None).unwrap();
+    assert_eq!(ok["applied"], true);
+    assert!(ops.cmds.lock().unwrap().iter().any(|c| c.contains("powercfg.exe /h off")));
+    let _ = syshelp::rollback_tweak(&a.node, &ops, "disable_hibernation", true).unwrap();
+    assert!(ops.cmds.lock().unwrap().iter().any(|c| c.contains("powercfg.exe /h on")));
+
+    // Изношенная батарея (>40%): даже средний риск блокируется без подтверждения.
+    *ops.power.lock().unwrap() = PowerReading { source: "battery".to_string(), percent: Some(90.0), health_percent: Some(50.0), ..Default::default() };
+    let err = syshelp::apply_tweak(&a.node, &ops, "disable_telemetry_policy", false, None).unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    let ok = syshelp::apply_tweak(&a.node, &ops, "disable_telemetry_policy", true, None).unwrap();
+    assert_eq!(ok["applied"], true);
+    let _ = syshelp::rollback_tweak(&a.node, &ops, "disable_telemetry_policy", true).unwrap();
+
+    // Пакет «слабый ПК» на батарее требует подтверждения; на сети применяется и откатывается одной сессией.
+    let err = syshelp::apply_package(&a.node, &ops, false).unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    *ops.power.lock().unwrap() = PowerReading { source: "ac".to_string(), percent: Some(80.0), health_percent: Some(100.0), ..Default::default() };
+    let pkg = syshelp::apply_package(&a.node, &ops, false).unwrap();
+    let session = pkg["session_id"].as_str().unwrap().to_string();
+    assert_eq!(pkg["applied"].as_array().unwrap().len(), syshelp::weak_pc_package().len());
+    let back = syshelp::rollback_session(&a.node, &ops, &session, false).unwrap();
+    assert_eq!(back["rolled_back"].as_array().unwrap().len(), syshelp::weak_pc_package().len());
+    assert_eq!(
+        ops.reg("HKCU", r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "ContentDeliveryAllowed").as_deref(),
+        Some("1"),
+        "rollback restores original values after package"
+    );
+
+    // Правила фоновых задач и предупреждение на батарее.
+    let low = PowerReading { source: "battery".to_string(), percent: Some(28.0), health_percent: Some(100.0), ..Default::default() };
+    assert!(!syshelp::background_allowed(&low, 30));
+    assert!(syshelp::background_allowed(&low, 20));
+    assert!(matches!(syshelp::check_power(Risk::Medium, 60, &low, false), syshelp::PowerDecision::Warn(_)));
+
+    // Настройки порога батареи через API.
+    let s = a.put("/api/syshelp/settings", json!({"battery_threshold": 45})).await;
+    assert_eq!(s["battery_threshold"], 45);
+    let (code, _) = a.post_status("/api/syshelp/settings", json!({})).await;
+    assert_eq!(code, StatusCode::METHOD_NOT_ALLOWED);
+
+    // Снимок на батарее ниже порога не запускается без force.
+    *ops.power.lock().unwrap() = low.clone();
+    let tmp = std::env::temp_dir().join(format!("dpp-syshelp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let err = syshelp::snapshot_with_battery_check(&a.node, &ops, &tmp, false).unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    let snap = syshelp::snapshot_with_battery_check(&a.node, &ops, &tmp, true).unwrap();
+    assert_eq!(snap["files"], 0);
+
+    // Анализ диска: крупные файлы и дубли (только карточки, файлы не трогаются).
+    std::fs::write(tmp.join("big.bin"), vec![7u8; 4096]).unwrap();
+    std::fs::write(tmp.join("dup1.bin"), vec![1u8; 2048]).unwrap();
+    std::fs::write(tmp.join("dup2.bin"), vec![1u8; 2048]).unwrap();
+    std::fs::write(tmp.join("small.txt"), b"hi").unwrap();
+    let entries = syshelp::scan_disk(&tmp, 100).unwrap();
+    assert_eq!(entries.len(), 4);
+    let dups = syshelp::duplicates(&entries, 1024, 10);
+    assert_eq!(dups.len(), 1);
+    assert_eq!(dups[0]["wasted"], 2048);
+    assert_eq!(dups[0]["files"].as_array().unwrap().len(), 2);
+    let recs = syshelp::recommendations(&entries, 1024, 10);
+    assert!(recs.iter().any(|r| r["action"] == "deduplicate"));
+    assert!(recs.iter().any(|r| r["action"] == "move_or_delete"));
+
+    // Вкладки «Новые» и «Выросли»: старый снимок неделю назад, новый сейчас.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let old_dir = tmp.join("old");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::write(old_dir.join("grown.bin"), vec![1u8; 100]).unwrap();
+    std::fs::write(old_dir.join("gone.bin"), vec![1u8; 50]).unwrap();
+    syshelp::save_snapshot_at(&a.node, &tmp, now - 8 * 86400).unwrap();
+    std::fs::write(old_dir.join("grown.bin"), vec![1u8; 400]).unwrap();
+    std::fs::remove_file(old_dir.join("gone.bin")).unwrap();
+    std::fs::write(tmp.join("newfile.bin"), vec![2u8; 3000]).unwrap();
+    syshelp::save_snapshot_at(&a.node, &tmp, now).unwrap();
+    let root = urlencode(&tmp.to_string_lossy());
+    let changes = a.get(&format!("/api/syshelp/disk/changes?root={root}&period=week")).await;
+    let fresh: Vec<&str> = changes["new"].as_array().unwrap().iter().filter_map(|v| v["path"].as_str()).collect();
+    assert_eq!(fresh.len(), 1, "only the file added after the old snapshot is new: {changes}");
+    assert!(fresh[0].ends_with("newfile.bin"));
+    let grown = changes["grown"].as_array().unwrap();
+    assert_eq!(grown.len(), 1);
+    assert_eq!(grown[0]["delta"], 300);
+    assert_eq!(changes["removed_count"], 1);
+    let bad_period = a
+        .client
+        .get(format!("{}/api/syshelp/disk/changes?root={root}&period=day", a.local))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_period.status(), StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // Драйверы: только рекомендации, без установки.
+    let drivers = syshelp::driver_recommendations(&ops).unwrap();
+    assert_eq!(drivers["items"].as_array().unwrap().len(), 1);
+    assert!(drivers["items"][0]["recommendation"].as_str().unwrap().contains("не устанавливаются"));
+
+    // «Состояние компьютера».
+    let status = syshelp::computer_status(&a.node, &ops).unwrap();
+    assert_eq!(status["is_windows"], true);
+    assert_eq!(status["tweaks_applied"], 0);
+    assert!(status["journal_entries"].as_i64().unwrap() >= 4);
+    assert_eq!(status["snapshots"], 3);
+}
+
+#[tokio::test]
+async fn analytics_monthly_rotation_consent_and_aggregates() {
+    use dpp::analytics;
+
+    let a = TestNode::start("Admin").await;
+    let b = TestNode::start("Client").await;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let month = analytics::current_month(now);
+
+    // Первый запуск: уведомление обязательно, отправка включена по умолчанию.
+    let st = b.get("/api/analytics/telemetry").await;
+    assert_eq!(st["enabled"], true);
+    assert_eq!(st["notice_required"], true);
+    assert!(!st["notice_text"].as_str().unwrap().is_empty());
+    assert_eq!(st["month"], month);
+    let install_id = st["install_id"].as_str().unwrap().to_string();
+    assert_eq!(install_id.len(), 32);
+    assert_eq!(st["family_id"].as_str().unwrap().len(), 32);
+    assert_eq!(install_id, analytics::install_id(&b.node, &month).unwrap());
+    let marked = b.post("/api/analytics/telemetry/notice", json!({})).await;
+    assert_eq!(marked["notice_required"], false);
+
+    // Вращение: в следующем месяце идентификаторы другие.
+    let next_month = analytics::current_month(now + 31 * 86400);
+    assert_ne!(next_month, month);
+    let payload_now = analytics::build_payload(&b.node, now).unwrap();
+    let payload_next = analytics::build_payload(&b.node, now + 31 * 86400).unwrap();
+    assert_ne!(payload_now["install_id"], payload_next["install_id"]);
+    assert_ne!(payload_now["family_id"], payload_next["family_id"]);
+    assert_ne!(payload_now["install_id"], payload_now["family_id"]);
+
+    // В пакете только разрешённые поля (нет имён, текстов, путей, координат).
+    let mut keys: Vec<&str> = payload_now.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, vec!["country", "devices", "family_id", "install_id", "members", "month", "os", "version"]);
+    assert_eq!(payload_now["devices"], 1);
+    assert_eq!(payload_now["members"], 1);
+    assert_eq!(payload_now["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(payload_now["month"], month);
+
+    // Переключатель: выключено — ничего не отправляется.
+    let off = b.post("/api/analytics/telemetry", json!({"enabled": false})).await;
+    assert_eq!(off["enabled"], false);
+    assert_eq!(analytics::send_monthly(&b.node, false).await.unwrap()["reason"], "disabled");
+    b.post("/api/analytics/telemetry", json!({"enabled": true})).await;
+
+    // Без адреса сервера отправки нет.
+    assert_eq!(analytics::send_monthly(&b.node, false).await.unwrap()["reason"], "no_endpoint");
+
+    // Адрес принимающей стороны — peer-порт узла A.
+    let endpoint = format!("{}/api/analytics/monthly", a.peer);
+    let ep = b.post("/api/analytics/telemetry/endpoint", json!({"endpoint": endpoint})).await;
+    assert_eq!(ep["endpoint_configured"], true);
+    let (code, _) = b.post_status("/api/analytics/telemetry/endpoint", json!({"endpoint": "ftp://bad"})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // Отправка раз в месяц: первая проходит, повторная в том же месяце — нет.
+    let sent = b.post("/api/analytics/telemetry/send", json!({})).await;
+    assert_eq!(sent["sent"], true, "send result: {sent}");
+    assert_eq!(sent["month"], month);
+    let again = analytics::send_monthly(&b.node, false).await.unwrap();
+    assert_eq!(again["sent"], false);
+    assert_eq!(again["reason"], "already_sent_this_month");
+
+    // Админка: одна установка — меньше порога, срезы скрыты.
+    let summary = a.get("/api/admin/analytics").await;
+    assert_eq!(summary["monthly"]["installations"], 1);
+    assert_eq!(summary["monthly"]["suppressed"], true);
+    assert!(summary["monthly"]["by_region"].as_array().unwrap().is_empty());
+
+    // Приём: заведомо неверные пакеты отклоняются.
+    let post_monthly = |body: Value, country: Option<&'static str>| {
+        let client = a.client.clone();
+        let url = format!("{}/api/analytics/monthly", a.local);
+        async move {
+            let mut req = client.post(url).json(&body);
+            if let Some(c) = country {
+                req = req.header("x-country-code", c);
+            }
+            req.send().await.unwrap()
+        }
+    };
+    let fake = |i: u32, family: &str| {
+        json!({
+            "month": month, "install_id": format!("{:032x}", 1000 + i), "family_id": family,
+            "devices": 1, "members": 1, "version": env!("CARGO_PKG_VERSION"), "os": "windows", "country": "ua"
+        })
+    };
+    assert_eq!(post_monthly(json!({"month": "1999-01"}), None).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(post_monthly(json!({"month": month, "install_id": "x", "family_id": "y", "devices": 1, "members": 1, "version": "1", "os": "windows"}), None).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(post_monthly(json!({"month": month, "install_id": format!("{:032x}", 9), "family_id": format!("{:032x}", 9), "devices": 0, "members": 1, "version": "1", "os": "windows"}), None).await.status(), StatusCode::BAD_REQUEST);
+
+    // Четыре установки страны UA (из подсказки клиента) + пять из PL (страна по заголовку сервера).
+    for i in 0..4u32 {
+        assert_eq!(post_monthly(fake(i, &format!("{:032x}", 2000 + i)), None).await.status(), StatusCode::OK);
+    }
+    for i in 10..15u32 {
+        let r = post_monthly(fake(i, &format!("{:032x}", 3000 + i)), Some("PL")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    // Повторная отправка той же установки не удваивает счётчики.
+    assert_eq!(post_monthly(fake(10, &format!("{:032x}", 3010)), Some("PL")).await.status(), StatusCode::OK);
+
+    let summary = a.get("/api/admin/analytics").await;
+    let monthly = &summary["monthly"];
+    assert_eq!(monthly["installations"], 10);
+    assert_eq!(monthly["families"], 10);
+    assert_eq!(monthly["suppressed"], false);
+    let regions = monthly["by_region"].as_array().unwrap();
+    let pl = regions.iter().find(|r| r["country"] == "PL").expect("PL region visible (5 installs)");
+    assert_eq!(pl["installs"], 5);
+    let other = regions.iter().find(|r| r["country"] == "other").expect("small regions combined");
+    assert_eq!(other["installs"], 5);
+    assert_eq!(other["combined"], true);
+    assert!(regions.iter().all(|r| r["country"] != "UA"), "UA has 4 installs, below threshold");
+    assert_eq!(monthly["by_version"][0]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(monthly["by_os"].as_array().unwrap().iter().any(|o| o["os"] == "windows"));
+
+    // Страна из заголовка сохранена как серверная; IP-колонки в таблице нет.
+    let conn = a.node.db.lock().unwrap();
+    let source: String = conn
+        .query_row("SELECT region_source FROM analytics_monthly WHERE country = 'PL' LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(source, "server");
+    let mut stmt = conn.prepare("PRAGMA table_info(analytics_monthly)").unwrap();
+    let cols: Vec<String> = stmt.query_map([], |r| r.get::<_, String>(1)).unwrap().map(|r| r.unwrap()).collect();
+    assert!(cols.iter().all(|c| !c.to_lowercase().contains("ip")), "no IP stored: {cols:?}");
+}
+

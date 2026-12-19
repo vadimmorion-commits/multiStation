@@ -499,7 +499,7 @@ pub fn maybe_scheduled_backup(node: &Arc<Node>) -> AppResult<bool> {
     if now_ts - last_ts < hours * 3600 {
         return Ok(false);
     }
-    crate::backup::create_backup(node, "scheduled", None)?;
+    crate::backup::create_verified_backup(node, "scheduled", None)?;
     node.set_setting("backup_last_at", &now_ts.to_string())?;
     Ok(true)
 }
