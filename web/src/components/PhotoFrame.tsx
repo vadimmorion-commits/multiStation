@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchFramePhotos, fetchPhotoFolders, photoRawUrl, savePhotoFolders } from '../api';
+import { fetchFramePhotos, fetchPhotoFolders, fetchScanSuggestions, photoRawUrl, savePhotoFolders } from '../api';
 import { Icon } from './Icons';
 
 type FrameEffect = 'fade' | 'zoom' | 'slide' | 'kenburns';
@@ -40,6 +40,8 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
   const [showSettings, setShowSettings] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [suggestions, setSuggestions] = useState<{ path: string; count: number }[]>([]);
   const idleTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -237,6 +239,51 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
             <button type="button" onClick={applyFolders} className="ms-btn-secondary text-xs w-full">
               {ru ? 'Сохранить и обновить' : 'Save and refresh'}
             </button>
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={async () => {
+                setScanning(true);
+                try {
+                  const cands = await fetchScanSuggestions();
+                  setSuggestions(cands);
+                } catch {
+                  setSuggestions([]);
+                } finally {
+                  setScanning(false);
+                }
+              }}
+              className="ms-btn-secondary text-xs w-full"
+            >
+              {scanning
+                ? ru ? 'Сканирование…' : 'Scanning…'
+                : ru ? 'Найти папки автоматически (весь ПК)' : 'Find folders automatically (whole PC)'}
+            </button>
+            {suggestions.length > 0 && (
+              <div className="space-y-1">
+                {suggestions.map((s) => (
+                  <button
+                    key={s.path}
+                    type="button"
+                    onClick={() =>
+                      setFoldersText((t) => {
+                        const lines = t.split('\n').map((x) => x.trim()).filter(Boolean);
+                        if (lines.includes(s.path)) return lines.join('\n');
+                        return [...lines, s.path].join('\n');
+                      })
+                    }
+                    className="ms-btn-secondary text-[11px] w-full justify-between"
+                  >
+                    <span className="truncate font-mono">{s.path}</span>
+                    <span className="shrink-0 text-[var(--text-muted)]">
+                      {ru
+                        ? `фото ${s.count} · видео ${s.videos ?? 0} · аудио ${s.audio ?? 0}`
+                        : `photo ${s.count} · video ${s.videos ?? 0} · audio ${s.audio ?? 0}`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">

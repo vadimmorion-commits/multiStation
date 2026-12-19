@@ -21,7 +21,7 @@ import {
   VideoItem,
 } from '../types';
 
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.2.3';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   lang: 'ru',
@@ -917,10 +917,42 @@ export const HELP_CHAPTERS = [
     bodyRu: [
       'Встроенный медиасервер объединяет фотогалерею с зумом, киноплеер (субтитры, выбор аудиодорожки, качество, скорость) и музыкальный плеер с 10-полосным эквалайзером и мини-плеером.',
       'Если браузер не поддерживает редкий формат (например, MKV/HEVC или RAW/HEIC), плагин кодека ставится по нажатию с проверкой SHA-256.',
+      'Видео и музыку, найденные на этом компьютере, можно проигрывать прямо в разделе «Медиа»: блок «Видео/Музыка с этого компьютера» → «Сканировать весь ПК». Найденные файлы открываются встроенным плеером, скачиваются по ссылке «Скачать» и доступны с других устройств в сети; «Убрать» удаляет запись из библиотеки, не трогая файл на диске.',
+      'При запуске без флага --demo приложение стартует с чистыми данными; демонстрационные данные включаются только с --demo (или DPP_DEMO=1).',
     ],
     bodyEn: [
       'The local media server combines a zoomable photo gallery, video player (subtitles, audio tracks, quality, speed), and music player with a 10-band EQ and persistent mini-player.',
       'If a format needs extra codecs (MKV/HEVC, RAW/HEIC), signed on-demand plugins install with SHA-256 verification.',
+      'Video and music found on this computer can be played right inside Media: use the "Video/Music on this computer" block → "Scan whole PC". Found files open in the built-in player, can be downloaded via the Download link, and are reachable from other devices on the network; Remove only drops the library entry and keeps the file on disk.',
+      'Without --demo the app starts with clean data; demo data is enabled only with --demo (or DPP_DEMO=1).',
+    ],
+  },
+  {
+    id: 'photoframe',
+    titleRu: 'Фоторамка и сканирование папок',
+    titleEn: 'Photo Frame & Folder Scan',
+    bodyRu: [
+      'Раздел «Медиа → Фото → Фоторамка» превращает устройство в фоторамку: папки с фото можно добавить вручную (по одной в строке) или кнопкой «Найти папки автоматически (весь ПК)».',
+      'Автопоиск обходит стандартные папки (Изображения, Загрузки, Рабочий стол, OneDrive\\Pictures) и все локальные диски, пропуская служебные каталоги (Windows, Program Files, AppData и т.п.), и для каждой папки показывает число фото, видео и аудио.',
+      'В настройках фоторамки задаются интервал смены, эффекты (Ken Burns, плавное появление, зум, сдвиг) и перемешивание; сменой кадров можно управлять стрелками.',
+    ],
+    bodyEn: [
+      'Media → Photos → Photo Frame turns the device into a photo frame: folders can be added manually (one per line) or with "Find folders automatically (whole PC)".',
+      'Auto-scan walks the standard folders (Pictures, Downloads, Desktop, OneDrive\\Pictures) and every local drive, skips system directories (Windows, Program Files, AppData, etc.), and shows photo, video, and audio counts per folder.',
+      'Frame settings include the change interval, effects (Ken Burns, fade, zoom, pan), and shuffle; arrow keys move between slides.',
+    ],
+  },
+  {
+    id: 'updates',
+    titleRu: 'Установка, версии и обновления',
+    titleEn: 'Install, Versions & Updates',
+    bodyRu: [
+      'Установка: скачайте архив релиза с GitHub Releases, распакуйте и запустите install.cmd — приложение установится в папку пользователя и создаст ярлыки. Удаление — uninstall.cmd.',
+      'Текущая версия показана в разделе «Настройки → О программе». Кнопка «Проверить обновления» сверяет версию с последним релизом GitHub, «Обновить» скачивает новый файл, проверяет SHA-256, подменяет программу и перезапускает её.',
+    ],
+    bodyEn: [
+      'Install: download the release archive from GitHub Releases, unpack it, and run install.cmd — the app installs into your user folder and creates shortcuts. Uninstall with uninstall.cmd.',
+      'The current version is shown in Settings → About. "Check for updates" compares it with the latest GitHub release; "Update" downloads the new binary, verifies SHA-256, replaces the app, and restarts it.',
     ],
   },
   {
@@ -943,10 +975,14 @@ export const HELP_CHAPTERS = [
     bodyRu: [
       'Платформа автоматически выбирает лучший доступный транспорт: сначала гигабитный LAN (UDP 43100), затем WebRTC/HTTPS, при блокировках — Yggdrasil IPv6, прокси SOCKS5h/obfs4 и Tor Onion v3.',
       'При полном отсутствии интернета доступны локальный Wi-Fi Direct / BLE Mesh и гарантированный пакетный перенос .dpp-bundle на флешке.',
+      'В расширенных настройках сети можно выбрать, какие технологии связи разрешены: например, оставить только локальную сеть и отключить интернет-каналы для чатов.',
+      'Помощник настройки локальной сети показывает реальные IP-адреса, адрес и порты узла, найденные устройства и готовую команду правила брандмауэра.',
     ],
     bodyEn: [
       'MultiStation automatically ranks available transports: Gigabit LAN first, then WebRTC/HTTPS, failing over to Yggdrasil IPv6, SOCKS5h/obfs4 proxies, and Tor Onion v3 under censorship.',
       'During complete blackouts, near-field mesh and air-gapped USB .dpp-bundle transfers keep your family synced.',
+      'Advanced network settings let you choose which transport technologies are allowed: for example, keep only the local network and turn off internet channels for chats.',
+      'The LAN setup assistant shows real IP addresses, the node address and ports, discovered devices, and a ready-to-paste firewall rule command.',
     ],
   },
   {

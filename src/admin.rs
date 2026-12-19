@@ -428,6 +428,13 @@ pub async fn analytics_summary(State(node): State<Arc<Node>>) -> AppResult<Json<
         "ads": if suppressed { json!(null) } else { ads },
         "suppressed": suppressed,
         "threshold": 10,
+        "monthly": crate::analytics::monthly_summary(
+            &node,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        ),
     })))
 }
 

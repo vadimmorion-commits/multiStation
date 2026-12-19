@@ -64,6 +64,11 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/admin/analytics", get(crate::admin::analytics_summary))
         .route("/api/analytics/events", post(crate::admin::analytics_ingest))
         .route("/api/analytics/region", get(crate::admin::region_get).post(crate::admin::region_set))
+        .route("/api/analytics/telemetry", get(analytics_telemetry_get).post(analytics_telemetry_set))
+        .route("/api/analytics/telemetry/notice", post(analytics_telemetry_notice))
+        .route("/api/analytics/telemetry/endpoint", post(analytics_telemetry_endpoint))
+        .route("/api/analytics/telemetry/send", post(analytics_telemetry_send))
+        .route("/api/analytics/monthly", post(analytics_monthly_ingest))
         .route("/api/ads/events", post(crate::admin::ad_event))
         .route("/api/admin/audit", get(crate::admin::audit_list))
         .route("/api/admin/settings", get(crate::admin::settings_get).post(crate::admin::settings_set))
@@ -80,6 +85,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/photos/folders",
             get(crate::photos::get_folders).post(crate::photos::set_folders),
         )
+        .route("/api/photos/scan-suggest", get(crate::photos::scan_suggest))
         .route("/api/photos/frame", get(crate::photos::frame_list))
         .route("/api/photos/raw", get(crate::photos::raw))
         .route("/api/update/check", get(crate::update::check_update))
@@ -104,7 +110,18 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/projects/{id}/docs", get(crate::extras::project_docs_list).post(crate::extras::project_doc_create))
         .route("/api/backups/schedule", get(crate::extras::backup_schedule_get).post(crate::extras::backup_schedule_set))
         .route("/api/discovery", get(discovery_list))
+        .route("/api/platform", get(platform_info))
+        .route("/api/roles/policy", get(roles_policy_get).put(roles_policy_put))
+        .route("/api/roles/blocks", get(roles_blocks_list).post(roles_block_add))
         .route("/api/media", get(media_list).post(media_add))
+        .route("/api/media/local", get(local_media_list))
+        .route("/api/media/local/scan", post(local_media_scan))
+        .route("/api/media/local/scan/status", get(local_media_scan_status))
+        .route("/api/media/local/scan/cancel", post(local_media_scan_cancel))
+        .route("/api/media/local/cleanup", post(local_media_cleanup))
+        .route("/api/media/local/{id}", delete(local_media_delete))
+        .route("/api/media/local/{id}/stream", get(local_media_stream))
+        .route("/api/media/local/{id}/download", get(local_media_download))
         .route("/api/media/{id}", delete(media_delete))
         .route("/api/notes", get(notes_list).post(notes_create))
         .route("/api/notes/{id}", axum::routing::patch(note_update).delete(note_delete))
@@ -127,6 +144,33 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/files/{id}/policy", post(file_policy_set))
         .route("/api/transfer/settings", get(transfer_settings_get).post(transfer_settings_set))
         .route("/api/notifications", get(notifications_list))
+        .route("/api/security/blacklist", get(blacklist_list).post(blacklist_add))
+        .route("/api/security/blacklist/{source}", delete(blacklist_remove))
+        .route("/api/security/knocks", get(knocks_list).post(knock_record))
+        .route("/api/security/knock-limit", get(knock_limit_get).put(knock_limit_put))
+        .route("/api/security/tls", get(tls_status).post(tls_set))
+        .route("/api/location", get(location_latest))
+        .route("/api/location/share", get(location_share_get).post(location_share_set))
+        .route("/api/location/report", post(location_report))
+        .route("/api/location/history", get(location_history))
+        .route("/api/location/places", get(location_places))
+        .route("/api/location/find", post(location_find))
+        .route("/api/location/settings", get(location_settings_get).put(location_settings_put))
+        .route("/api/syshelp/status", get(syshelp_status))
+        .route("/api/syshelp/catalog", get(syshelp_catalog))
+        .route("/api/syshelp/journal", get(syshelp_journal))
+        .route("/api/syshelp/settings", get(syshelp_settings_get).put(syshelp_settings_put))
+        .route("/api/syshelp/tweaks/apply", post(syshelp_tweak_apply))
+        .route("/api/syshelp/tweaks/rollback", post(syshelp_tweak_rollback))
+        .route("/api/syshelp/tweaks/package/apply", post(syshelp_package_apply))
+        .route("/api/syshelp/tweaks/session/rollback", post(syshelp_session_rollback))
+        .route("/api/syshelp/disk/scan", post(syshelp_disk_scan))
+        .route("/api/syshelp/disk/snapshot", post(syshelp_disk_snapshot))
+        .route("/api/syshelp/disk/changes", get(syshelp_disk_changes))
+        .route("/api/syshelp/drivers", get(syshelp_drivers))
+        .route("/api/notifications/rules", get(notifications_rules_get).put(notifications_rules_put))
+        .route("/api/notifications/emit", post(notifications_emit))
+        .route("/api/dashboard/layouts", get(dashboard_layouts_get).put(dashboard_layouts_put))
         .route("/api/notifications/read-all", post(notifications_read_all))
         .route("/api/notifications/{id}/read", post(notification_read))
         .route("/api/search", get(search))
@@ -134,6 +178,9 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/backups", get(backups_list).post(backups_create))
         .route("/api/backups/{id}/verify", post(backup_verify))
         .route("/api/backups/{id}/restore", post(backup_restore))
+        .route("/api/backups/diagnostics", get(backups_diagnostics))
+        .route("/api/backups/repair", post(backups_repair))
+        .route("/api/transfer/guide", post(transfer_guide))
         .route("/api/security/status", get(security_status))
         .route("/api/security/unlock", post(security_unlock))
         .route("/api/security/attempts", get(security_attempts))
@@ -274,6 +321,7 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
 pub fn peer_router(node: Arc<Node>) -> Router {
     Router::new()
         .route("/api/peer/health", get(peer_health))
+        .route("/api/analytics/monthly", post(analytics_monthly_ingest))
         .route("/api/peer/join", post(peer_join))
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
@@ -682,6 +730,112 @@ async fn device_reject(
     Ok(Json(json!({ "rejected": true, "device_id": device_id })))
 }
 
+async fn platform_info() -> Json<Value> {
+    Json(crate::platform::info())
+}
+
+async fn roles_policy_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let key = node.identity().private_key_b64;
+    let stored: Option<(String, String)> = {
+        let conn = conn_lock(&node);
+        let mut stmt = conn.prepare("SELECT policy, signature FROM role_policy WHERE id = 1")?;
+        let mut rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        match rows.next() {
+            Some(row) => Some(row?),
+            None => None,
+        }
+    };
+    match stored {
+        Some((policy, signature)) if crate::roles::verify_policy(&key, &policy, &signature) => {
+            let parsed: Value = serde_json::from_str(&policy).unwrap_or_else(|_| json!({}));
+            Ok(Json(json!({
+                "configured": true,
+                "valid": true,
+                "state": "policy_ok",
+                "policy": parsed,
+            })))
+        }
+        Some(_) => Ok(Json(json!({
+            "configured": true,
+            "valid": false,
+            "state": "policy_not_received",
+            "policy": crate::roles::default_policy(),
+        }))),
+        None => Ok(Json(json!({
+            "configured": false,
+            "valid": false,
+            "state": "policy_not_received",
+            "policy": crate::roles::default_policy(),
+        }))),
+    }
+}
+
+async fn roles_policy_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let role = crate::roles::parse_role(&body)?;
+    let canonical = crate::roles::build_policy(&role, &body);
+    let key = node.identity().private_key_b64;
+    let signature = crate::roles::sign_policy(&key, &canonical);
+    let now = now_str();
+    {
+        let conn = conn_lock(&node);
+        conn.execute(
+            "INSERT INTO role_policy(id, policy, signature, updated_at) VALUES(1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET policy = excluded.policy, signature = excluded.signature, updated_at = excluded.updated_at",
+            params![canonical, signature, now],
+        )?;
+    }
+    let parsed: Value = serde_json::from_str(&canonical).unwrap_or_else(|_| json!({}));
+    Ok(Json(json!({
+        "configured": true,
+        "valid": true,
+        "state": "policy_ok",
+        "policy": parsed,
+        "signature": signature,
+    })))
+}
+
+async fn roles_blocks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let mut stmt = conn.prepare("SELECT id, actor, action, target, reason, created_at FROM role_blocks ORDER BY id DESC LIMIT 200")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "actor": r.get::<_, String>(1)?,
+            "action": r.get::<_, String>(2)?,
+            "target": r.get::<_, String>(3)?,
+            "reason": r.get::<_, String>(4)?,
+            "created_at": r.get::<_, String>(5)?,
+        }))
+    })?;
+    let items = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn roles_block_add(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let actor = body.get("actor").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let action = body
+        .get("action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("action is required"))?
+        .to_string();
+    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let now = now_str();
+    let conn = conn_lock(&node);
+    conn.execute(
+        "INSERT INTO role_blocks(actor, action, target, reason, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![actor, action, target, reason, now],
+    )?;
+    Ok(Json(json!({ "logged": true })))
+}
+
 async fn discovery_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     Ok(Json(json!({ "peers": crate::discovery::list(&node) })))
 }
@@ -892,6 +1046,260 @@ async fn media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> 
         return Err(AppError::not_found("media source not found"));
     }
     Ok(Json(json!({ "deleted": true })))
+}
+
+// Local media library: video/audio files indexed from the disk, streamed with Range support.
+
+async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    // Полный путь файла наружу не отдаём: он остаётся только в базе узла.
+    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at FROM local_media ORDER BY kind, title")?;
+    let rows = stmt.query_map([], |r| {
+        let id: String = r.get(0)?;
+        Ok(json!({
+            "id": id,
+            "title": r.get::<_, String>(1)?,
+            "kind": r.get::<_, String>(2)?,
+            "size": r.get::<_, i64>(3)?,
+            "created_at": r.get::<_, String>(4)?,
+            "stream_url": format!("/api/media/local/{id}/stream"),
+            "download_url": format!("/api/media/local/{id}/download"),
+        }))
+    })?;
+    let items = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// Запускает скан в фоне и сразу отвечает; прогресс — в `/api/media/local/scan/status`.
+async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    if !node.media_scan.begin() {
+        return Ok(Json(json!({ "started": false, "running": true })));
+    }
+    let worker = Arc::clone(&node);
+    tokio::spawn(async move {
+        let scan_node = Arc::clone(&worker);
+        let progress_node = Arc::clone(&scan_node);
+        let scan = tokio::task::spawn_blocking(move || {
+            crate::photos::collect_media_files_with(4000, scan_node.media_scan.cancel_flag(), |n| {
+                progress_node.media_scan.set_found(n);
+            })
+        })
+        .await;
+        let scan = match scan {
+            Ok(s) => s,
+            Err(e) => {
+                worker.media_scan.fail(format!("scan task: {e}"));
+                return;
+            }
+        };
+        if scan.cancelled {
+            worker.media_scan.finish(scan.truncated, true);
+            return;
+        }
+        worker.media_scan.start_indexing(scan.files.len());
+        let now = now_str();
+        let result = (|| -> AppResult<()> {
+            let conn = conn_lock(&worker);
+            for (path, kind) in &scan.files {
+                if worker.media_scan.cancel_flag().load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(meta) = std::fs::metadata(path) else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let path_str = path.to_string_lossy().to_string();
+                let id = format!("lm-{}", &crypto::sha256_hex(path_str.as_bytes())[..16]);
+                let title = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&path_str)
+                    .to_string();
+                let size = meta.len() as i64;
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let inserted = conn.execute(
+                    "INSERT OR IGNORE INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, title, path_str, kind, size, mtime, now],
+                )?;
+                if inserted == 0 {
+                    // Пересканирование обновляет только изменившиеся файлы.
+                    conn.execute(
+                        "UPDATE local_media SET title=?2, kind=?3, size=?4, mtime=?5 WHERE path=?1 AND (mtime<>?5 OR size<>?4 OR title<>?2 OR kind<>?3)",
+                        params![path_str, title, kind, size, mtime],
+                    )?;
+                }
+                worker.media_scan.add_indexed();
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let cancelled = worker
+                    .media_scan
+                    .cancel_flag()
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                worker.media_scan.finish(scan.truncated, cancelled);
+            }
+            Err(e) => worker.media_scan.fail(e.message),
+        }
+    });
+    Ok(Json(json!({ "started": true, "running": true })))
+}
+
+async fn local_media_scan_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let total: i64 = conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
+    Ok(Json(node.media_scan.status(total)))
+}
+
+async fn local_media_scan_cancel(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    node.media_scan.request_cancel();
+    let total: i64 = conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
+    Ok(Json(node.media_scan.status(total)))
+}
+
+/// Удаляет записи, чьих файлов больше нет на диске.
+async fn local_media_cleanup(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let entries: Vec<(String, String)> = {
+        let conn = conn_lock(&node);
+        let mut stmt = conn.prepare("SELECT id, path FROM local_media")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut removed = 0usize;
+    let conn = conn_lock(&node);
+    for (id, path) in &entries {
+        if !std::path::Path::new(path).is_file() {
+            removed += conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
+        }
+    }
+    Ok(Json(json!({ "checked": entries.len(), "removed": removed })))
+}
+
+async fn local_media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let removed = conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
+    if removed == 0 {
+        return Err(AppError::not_found("local media not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+fn local_media_lookup(node: &Node, id: &str) -> AppResult<(String, String)> {
+    let conn = conn_lock(node);
+    conn.query_row(
+        "SELECT title, path FROM local_media WHERE id=?1",
+        params![id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("local media not found"))
+}
+
+async fn local_media_stream(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve_local_media(&node, &id, true, &headers).await
+}
+
+async fn local_media_download(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    serve_local_media(&node, &id, false, &headers).await
+}
+
+/// Значение HTTP-заголовка из строки; ошибка кодировки не должна ронять обработчик.
+fn header_value(text: &str) -> AppResult<axum::http::HeaderValue> {
+    axum::http::HeaderValue::from_str(text)
+        .map_err(|e| AppError::internal(format!("invalid header value: {e}")))
+}
+
+fn header_value_or(text: &str, fallback: &'static str) -> axum::http::HeaderValue {
+    axum::http::HeaderValue::from_str(text).unwrap_or_else(|_| axum::http::HeaderValue::from_static(fallback))
+}
+
+async fn serve_local_media(
+    node: &Node,
+    id: &str,
+    inline: bool,
+    headers: &HeaderMap,
+) -> AppResult<Response> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let (name, path) = local_media_lookup(node, id)?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+    if !meta.is_file() {
+        return Err(AppError::not_found("media file is no longer on disk"));
+    }
+    let total = meta.len();
+    let range_header = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let mut out_headers = HeaderMap::new();
+    let mime = if inline { guess_mime(&name) } else { "application/octet-stream".to_string() };
+    out_headers.insert(axum::http::header::ACCEPT_RANGES, axum::http::HeaderValue::from_static("bytes"));
+    out_headers.insert(axum::http::header::CONTENT_TYPE, header_value_or(&mime, "application/octet-stream"));
+    out_headers.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        header_value(&content_disposition(&name, inline))?,
+    );
+    let (status, start, end) = match parse_range(range_header, total) {
+        RangeResult::Full => (axum::http::StatusCode::OK, 0u64, total.saturating_sub(1)),
+        RangeResult::Partial(start, end) => {
+            out_headers.insert(
+                axum::http::header::CONTENT_RANGE,
+                header_value(&format!("bytes {start}-{end}/{total}"))?,
+            );
+            (axum::http::StatusCode::PARTIAL_CONTENT, start, end)
+        }
+        RangeResult::Unsatisfiable => {
+            out_headers.insert(
+                axum::http::header::CONTENT_RANGE,
+                header_value(&format!("bytes */{total}"))?,
+            );
+            return Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, out_headers, Vec::new()).into_response());
+        }
+    };
+    let len = if total == 0 { 0 } else { end - start + 1 };
+    out_headers.insert(axum::http::header::CONTENT_LENGTH, header_value(&len.to_string())?);
+    if len == 0 {
+        return Ok((status, out_headers, Vec::new()).into_response());
+    }
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+    file.seek(std::io::SeekFrom::Start(start))
+        .await
+        .map_err(|e| AppError::internal(format!("seek media: {e}")))?;
+    let stream = futures_util::stream::unfold((file, len), |(mut file, remaining)| async move {
+        if remaining == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; remaining.min(64 * 1024) as usize];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
+                    (file, remaining - n as u64),
+                ))
+            }
+            Err(e) => Some((Err(e), (file, 0))),
+        }
+    });
+    Ok((status, out_headers, axum::body::Body::from_stream(stream)).into_response())
 }
 
 fn now_str() -> String {
@@ -1516,6 +1924,13 @@ fn guess_mime(name: &str) -> String {
         "mov" => "video/quicktime",
         "ogv" => "video/ogg",
         "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "mpg" | "mpeg" => "video/mpeg",
+        "ts" => "video/mp2t",
+        "3gp" => "video/3gpp",
+        "wma" => "audio/x-ms-wma",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" | "oga" => "audio/ogg",
@@ -1536,30 +1951,30 @@ async fn serve_file(node: &Node, file_id: &str, inline: bool, headers: &HeaderMa
         .and_then(|v| v.to_str().ok());
     let mut out_headers = HeaderMap::new();
     let mime = if inline { guess_mime(&name) } else { "application/octet-stream".to_string() };
-    out_headers.insert(axum::http::header::ACCEPT_RANGES, "bytes".parse().unwrap());
-    out_headers.insert(axum::http::header::CONTENT_TYPE, mime.parse().unwrap());
+    out_headers.insert(axum::http::header::ACCEPT_RANGES, axum::http::HeaderValue::from_static("bytes"));
+    out_headers.insert(axum::http::header::CONTENT_TYPE, header_value_or(&mime, "application/octet-stream"));
     out_headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
-        content_disposition(&name, inline).parse().unwrap(),
+        header_value(&content_disposition(&name, inline))?,
     );
     match parse_range(range_header, total) {
         RangeResult::Full => {
-            out_headers.insert(axum::http::header::CONTENT_LENGTH, total.to_string().parse().unwrap());
+            out_headers.insert(axum::http::header::CONTENT_LENGTH, header_value(&total.to_string())?);
             Ok((axum::http::StatusCode::OK, out_headers, bytes).into_response())
         }
         RangeResult::Partial(start, end) => {
             let part = bytes[start as usize..=end as usize].to_vec();
             out_headers.insert(
                 axum::http::header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{total}").parse().unwrap(),
+                header_value(&format!("bytes {start}-{end}/{total}"))?,
             );
-            out_headers.insert(axum::http::header::CONTENT_LENGTH, part.len().to_string().parse().unwrap());
+            out_headers.insert(axum::http::header::CONTENT_LENGTH, header_value(&part.len().to_string())?);
             Ok((axum::http::StatusCode::PARTIAL_CONTENT, out_headers, part).into_response())
         }
         RangeResult::Unsatisfiable => {
             out_headers.insert(
                 axum::http::header::CONTENT_RANGE,
-                format!("bytes */{total}").parse().unwrap(),
+                header_value(&format!("bytes */{total}"))?,
             );
             Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, out_headers, Vec::new()).into_response())
         }
@@ -1712,6 +2127,372 @@ async fn transfer_settings_set(
     Ok(Json(json!({ "rate_limit_kbps": body.rate_limit_kbps })))
 }
 
+async fn tls_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::tls::status(&node)?))
+}
+
+async fn tls_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let enabled = body
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| AppError::bad_request("enabled must be true or false"))?;
+    Ok(Json(crate::tls::set_enabled(&node, enabled)?))
+}
+
+async fn location_latest(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let items = crate::location::latest_positions(&node)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn location_share_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::location::share_status(&node)?))
+}
+
+async fn location_share_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let enabled = body
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| AppError::bad_request("enabled must be true or false"))?;
+    let consent = body.get("consent").and_then(|v| v.as_bool()).unwrap_or(false);
+    let guardian_consent = body.get("guardian_consent").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(Json(crate::location::set_share(&node, enabled, consent, guardian_consent)?))
+}
+
+async fn location_report(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let lat = body
+        .get("lat")
+        .and_then(|v| v.as_f64())
+        .ok_or_else(|| AppError::bad_request("lat is required"))?;
+    let lon = body
+        .get("lon")
+        .and_then(|v| v.as_f64())
+        .ok_or_else(|| AppError::bad_request("lon is required"))?;
+    let accuracy_m = body.get("accuracy_m").and_then(|v| v.as_f64());
+    let recorded_at = body.get("recorded_at").and_then(|v| v.as_i64());
+    Ok(Json(crate::location::report(&node, lat, lon, accuracy_m, recorded_at)?))
+}
+
+async fn location_history(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let device_id = params.get("device_id").cloned().unwrap_or_default();
+    let limit = params.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(200);
+    Ok(Json(crate::location::history(&node, &device_id, limit)?))
+}
+
+async fn location_places(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let device_id = params.get("device_id").cloned().unwrap_or_default();
+    Ok(Json(crate::location::places(&node, &device_id)?))
+}
+
+async fn location_find(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let device_id = body
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("device_id is required"))?;
+    Ok(Json(crate::location::find_device(&node, device_id)?))
+}
+
+async fn location_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::location::settings(&node))
+}
+
+async fn location_settings_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let history = body.get("history").and_then(|v| v.as_str());
+    let retention = body.get("retention_hours").and_then(|v| v.as_i64());
+    if history.is_none() && retention.is_none() {
+        return Err(AppError::bad_request("history or retention_hours is required"));
+    }
+    Ok(Json(crate::location::set_settings(&node, history, retention)?))
+}
+
+async fn analytics_telemetry_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::analytics::status(&node)?))
+}
+
+async fn analytics_telemetry_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let on = body
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| AppError::bad_request("enabled must be true or false"))?;
+    Ok(Json(crate::analytics::set_enabled(&node, on)?))
+}
+
+async fn analytics_telemetry_notice(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::analytics::mark_notice_seen(&node)?))
+}
+
+async fn analytics_telemetry_endpoint(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let endpoint = body
+        .get("endpoint")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("endpoint is required"))?;
+    Ok(Json(crate::analytics::set_endpoint(&node, endpoint)?))
+}
+
+async fn analytics_telemetry_send(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::analytics::send_monthly(&node, false).await?))
+}
+
+async fn analytics_monthly_ingest(
+    State(node): State<Arc<Node>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let geo_country = header("cf-ipcountry").or_else(|| header("x-country-code"));
+    let geo_region = header("cf-region-code").or_else(|| header("x-region-code"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(Json(crate::analytics::ingest_monthly(
+        &node,
+        &body,
+        geo_country.as_deref(),
+        geo_region.as_deref(),
+        now,
+    )?))
+}
+
+fn syshelp_require_adult(node: &Arc<Node>) -> AppResult<()> {
+    if crate::location::current_role(node) != "adult" {
+        return Err(AppError::forbidden("section is closed in the child profile"));
+    }
+    Ok(())
+}
+
+async fn syshelp_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::syshelp::computer_status(&node, crate::syshelp::real_ops())?))
+}
+
+async fn syshelp_catalog(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let tweaks: Vec<Value> = crate::syshelp::catalog().iter().map(crate::syshelp::tweak_json).collect();
+    Ok(Json(json!({
+        "is_windows": cfg!(windows),
+        "system_changes_available": cfg!(windows),
+        "tweaks": tweaks,
+        "package_weak_pc": crate::syshelp::weak_pc_package(),
+        "note": "применяются только твики из этого каталога; произвольные команды не принимаются",
+    })))
+}
+
+async fn syshelp_journal(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::syshelp::journal(&node, 200)?))
+}
+
+async fn syshelp_settings_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::syshelp::settings(&node)?))
+}
+
+async fn syshelp_settings_put(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let threshold = body.get("battery_threshold").and_then(|v| v.as_i64());
+    if threshold.is_none() {
+        return Err(AppError::bad_request("battery_threshold is required"));
+    }
+    Ok(Json(crate::syshelp::set_settings(&node, threshold)?))
+}
+
+async fn syshelp_tweak_apply(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?;
+    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
+    let session = body.get("session_id").and_then(|v| v.as_str());
+    Ok(Json(crate::syshelp::apply_tweak(&node, crate::syshelp::real_ops(), id, confirm, session)?))
+}
+
+async fn syshelp_tweak_rollback(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?;
+    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(Json(crate::syshelp::rollback_tweak(&node, crate::syshelp::real_ops(), id, confirm)?))
+}
+
+async fn syshelp_package_apply(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(Json(crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm)?))
+}
+
+async fn syshelp_session_rollback(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let session = body
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("session_id is required"))?;
+    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(Json(crate::syshelp::rollback_session(&node, crate::syshelp::real_ops(), session, confirm)?))
+}
+
+async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let reading = crate::syshelp::current_power(crate::syshelp::real_ops());
+    let threshold = crate::syshelp::battery_threshold(&node);
+    if !force && !crate::syshelp::background_allowed(&reading, threshold) {
+        return Err(AppError::conflict(format!(
+            "скан диска не запускается на батарее (порог {threshold}% или изношенная батарея); подключите зарядку или передайте force=true"
+        )));
+    }
+    let root = crate::syshelp::resolve_root(body.get("root").and_then(|v| v.as_str()));
+    let entries = crate::syshelp::scan_disk(&root, crate::syshelp::MAX_SCAN_ENTRIES)?;
+    let min_size = body.get("min_size").and_then(|v| v.as_u64()).unwrap_or(10 * 1024 * 1024);
+    let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+    Ok(Json(json!({
+        "root": root.to_string_lossy(),
+        "files": entries.len(),
+        "largest": crate::syshelp::largest(&entries, limit),
+        "duplicates": crate::syshelp::duplicates(&entries, min_size.max(crate::syshelp::MIN_DUP_SIZE), limit),
+        "recommendations": crate::syshelp::recommendations(&entries, min_size, limit),
+        "note": "только анализ: файлы не удаляются и не переносятся",
+    })))
+}
+
+async fn syshelp_disk_snapshot(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let root = crate::syshelp::resolve_root(body.get("root").and_then(|v| v.as_str()));
+    Ok(Json(crate::syshelp::snapshot_with_battery_check(&node, crate::syshelp::real_ops(), &root, force)?))
+}
+
+async fn syshelp_disk_changes(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let root = params.get("root").cloned().unwrap_or_default();
+    let period = params.get("period").map(|s| s.as_str()).unwrap_or("week");
+    Ok(Json(crate::syshelp::disk_changes(&node, &root, period)?))
+}
+
+async fn syshelp_drivers(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(crate::syshelp::driver_recommendations(crate::syshelp::real_ops())?))
+}
+
+async fn blacklist_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let items = crate::knocks::list_blacklist(&node)?;
+    Ok(Json(json!({ "items": items, "max_knock_attempts": crate::knocks::max_attempts(&node) })))
+}
+
+async fn blacklist_add(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let source = body
+        .get("source")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("source is required"))?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("manual");
+    crate::knocks::blacklist(&node, source, reason)?;
+    Ok(Json(json!({ "blocked": true, "source": source, "reason": reason })))
+}
+
+async fn blacklist_remove(
+    State(node): State<Arc<Node>>,
+    axum::extract::Path(source): axum::extract::Path<String>,
+) -> AppResult<Json<Value>> {
+    let removed = crate::knocks::unblacklist(&node, &source)?;
+    Ok(Json(json!({ "removed": removed, "source": source })))
+}
+
+async fn knocks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let limit = 200;
+    let items = crate::knocks::list_knocks(&node, limit)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn knock_record(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let source = body
+        .get("source")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("source is required"))?;
+    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("connect");
+    Ok(Json(crate::knocks::record_knock(&node, source, action)?))
+}
+
+async fn knock_limit_get(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(json!({ "max_knock_attempts": crate::knocks::max_attempts(&node) }))
+}
+
+async fn knock_limit_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let limit = body
+        .get("max_knock_attempts")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| AppError::bad_request("max_knock_attempts is required"))?;
+    let saved = crate::knocks::set_max_attempts(&node, limit)?;
+    Ok(Json(json!({ "max_knock_attempts": saved })))
+}
+
+async fn notifications_rules_get(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::notifications::get_rules(&node))
+}
+
+async fn notifications_rules_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::notifications::set_rules(&node, &body)?))
+}
+
+async fn notifications_emit(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("messages");
+    let title = body
+        .get("title")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("title is required"))?;
+    let text = body.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let entity = body.get("entity_id").and_then(|v| v.as_str());
+    let delivered = crate::notifications::emit(&node, kind, title, text, entity)?;
+    Ok(Json(json!({ "delivered": delivered })))
+}
+
+async fn dashboard_layouts_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::notifications::list_layouts(&node)?))
+}
+
+async fn dashboard_layouts_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::notifications::save_layout(&node, &body)?))
+}
+
 async fn notifications_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     let mut stmt = conn.prepare(
@@ -1835,6 +2616,18 @@ fn body_passphrase(body: &Bytes) -> Option<String> {
         .get("passphrase")
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+async fn backups_diagnostics(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(backup::diagnostics(&node)?))
+}
+
+async fn backups_repair(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(backup::repair(&node)?))
+}
+
+async fn transfer_guide(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(backup::transfer_guide(&node)?))
 }
 
 async fn backups_create(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {

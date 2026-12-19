@@ -200,6 +200,13 @@ export const AudioDevicesPanel: React.FC<AudioDevicesPanelProps> = ({
 
         {/* Visual Output Device Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {outputs.length === 0 && (
+            <div className="text-xs text-[var(--text-muted)] py-2">
+              {lang === 'ru'
+                ? 'Устройства появятся после первого воспроизведения или разрешения доступа к ним'
+                : 'Devices will appear after the first playback or granting access'}
+            </div>
+          )}
           {outputs.map((dev) => {
             const active = settings.outputDeviceId === dev.id;
             return (

@@ -36,26 +36,7 @@ import {
 import { THEMES, tr } from './i18n';
 import {
   APP_VERSION,
-  DEFAULT_AUDIO_DEVICES,
   DEFAULT_SETTINGS,
-  INITIAL_ACCESS_REQUESTS,
-  INITIAL_BACKUPS,
-  INITIAL_BLACKLIST,
-  INITIAL_CHATS,
-  INITIAL_DEVICES,
-  INITIAL_DUPLICATES,
-  INITIAL_EVENTS,
-  INITIAL_FILES,
-  INITIAL_KNOCKS,
-  INITIAL_LIBRARY,
-  INITIAL_NOTES,
-  INITIAL_ORGANIZER_PLAN,
-  INITIAL_PHOTOS,
-  INITIAL_PLUGINS,
-  INITIAL_STREAMS,
-  INITIAL_TASKS,
-  INITIAL_TRACKS,
-  INITIAL_VIDEOS,
 } from './data/seedData';
 import { BrandMark, Icon, IconName } from './components/Icons';
 import { OverviewSection } from './components/OverviewSection';
@@ -101,9 +82,58 @@ import {
   joinNetwork as apiJoinNetwork,
   fetchTransportSettings as apiTransportSettings,
   saveTransportSettings as apiSaveTransportSettings,
+  fetchFramePhotos,
+  photoRawUrl,
+  fetchMediaSources,
+  addMediaSource,
+  deleteMediaSource,
+  fetchPlugins,
+  installPlugin,
+  removePlugin,
+  PluginCatalogItem,
 } from './api';
 
 const SETTINGS_STORAGE_KEY = 'multistation_dpp_settings_v1';
+
+function mapFramePhoto(p: any): PhotoItem {
+  const path = String(p?.path || '');
+  return {
+    id: path,
+    title: p?.name || path.split(/[\\/]/).pop() || '',
+    album: '',
+    date: '',
+    size: '',
+    dimensions: '',
+    camera: '',
+    src: photoRawUrl(path),
+    sharedWithFamily: false,
+    sha256: '',
+  };
+}
+
+function mapStream(s: any): ExternalStream {
+  return {
+    id: s.source_id,
+    title: s.title || s.url,
+    url: s.url,
+    format: (s.kind || 'stream').toString().toUpperCase(),
+  };
+}
+
+function mapPlugin(p: PluginCatalogItem): CodecPlugin {
+  const installed = p.status === 'installed';
+  return {
+    id: p.id,
+    title: p.title,
+    descriptionRu: p.description || '',
+    descriptionEn: p.description || '',
+    version: p.version || '—',
+    formats: [...(p.exts || []), ...(p.codecs || [])].join(', ') || '—',
+    size: p.size || '—',
+    status: installed ? 'installed' : 'available',
+    sha256: (p.installed && p.installed.sha256) || '',
+  };
+}
 
 const EQ_PRESETS: Record<string, number[]> = {
   Flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -134,20 +164,20 @@ export default function App() {
 
   // Domain state (rich working states out-of-the-box)
   const [networkCondition, setNetworkCondition] = useState<NetworkCondition>('normal');
-  const [chats, setChats] = useState<ChatThread[]>(INITIAL_CHATS);
-  const [photos, setPhotos] = useState<PhotoItem[]>(INITIAL_PHOTOS);
-  const [videos] = useState<VideoItem[]>(INITIAL_VIDEOS);
-  const [activeVideoId, setActiveVideoId] = useState<string>(INITIAL_VIDEOS[0].id);
-  const [tracks] = useState<MusicTrack[]>(INITIAL_TRACKS);
-  const [streams, setStreams] = useState<ExternalStream[]>(INITIAL_STREAMS);
-  const [plugins, setPlugins] = useState<CodecPlugin[]>(INITIAL_PLUGINS);
-  const [files, setFiles] = useState<SharedFileItem[]>(INITIAL_FILES);
-  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>(INITIAL_ACCESS_REQUESTS);
-  const [notes, setNotes] = useState<NoteItem[]>(INITIAL_NOTES);
-  const [tasks, setTasks] = useState<TaskItem[]>(INITIAL_TASKS);
-  const [events, setEvents] = useState<CalendarEvent[]>(INITIAL_EVENTS);
-  const [library, setLibrary] = useState<LibraryEntry[]>(INITIAL_LIBRARY);
-  const [devices, setDevices] = useState<NetworkDevice[]>(INITIAL_DEVICES);
+  const [chats, setChats] = useState<ChatThread[]>([]);
+  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [activeVideoId, setActiveVideoId] = useState<string>('');
+  const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [streams, setStreams] = useState<ExternalStream[]>([]);
+  const [plugins, setPlugins] = useState<CodecPlugin[]>([]);
+  const [files, setFiles] = useState<SharedFileItem[]>([]);
+  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [library, setLibrary] = useState<LibraryEntry[]>([]);
+  const [devices, setDevices] = useState<NetworkDevice[]>([]);
   const [enabledTransports, setEnabledTransports] = useState<string[]>([
     'lan',
     'ygg',
@@ -155,23 +185,57 @@ export default function App() {
     'https',
     'bundle',
   ]);
-  const [knocks, setKnocks] = useState<ConnectionKnock[]>(INITIAL_KNOCKS);
-  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>(INITIAL_BLACKLIST);
-  const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>(
-    DEFAULT_AUDIO_DEVICES
-  );
-  const [backups, setBackups] = useState<BackupSnapshot[]>(INITIAL_BACKUPS);
+  const [knocks, setKnocks] = useState<ConnectionKnock[]>([]);
+  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>([]);
+  const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>([]);
+
+  // Реальные аудио/видео устройства из браузера; подписи появляются после первого доступа.
+  useEffect(() => {
+    const refresh = async () => {
+      try {
+        if (!navigator.mediaDevices?.enumerateDevices) return;
+        const found = await navigator.mediaDevices.enumerateDevices();
+        setAudioDevices(
+          found
+            .filter(
+              (d) =>
+                (d.kind === 'audiooutput' || d.kind === 'audioinput' || d.kind === 'videoinput') &&
+                Boolean(d.label),
+            )
+            .map((d) => ({
+              id: `os-${d.kind}-${d.deviceId}`,
+              kind: d.kind as AudioDeviceOption['kind'],
+              label: d.label,
+              category:
+                d.kind === 'videoinput'
+                  ? 'camera'
+                  : d.kind === 'audioinput'
+                    ? 'mic'
+                    : d.label.toLowerCase().includes('head')
+                      ? 'headphones'
+                      : 'speakers',
+              connection: 'OS Hardware',
+              isSystemDetected: true,
+            })),
+        );
+      } catch {
+        // список устройств недоступен до первого воспроизведения
+      }
+    };
+    refresh();
+    navigator.mediaDevices?.addEventListener?.('devicechange', refresh);
+    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', refresh);
+  }, []);
+  const [backups, setBackups] = useState<BackupSnapshot[]>([]);
 
   // Local Smart Organizer & Unified LAN Catalog / Duplicates
   const [organizerOpen, setOrganizerOpen] = useState(false);
   const [organizerDomain, setOrganizerDomain] = useState<'media' | 'documents'>('media');
-  const [organizerPlan, setOrganizerPlan] = useState<OrganizerPlanItem[]>(
-    INITIAL_ORGANIZER_PLAN
-  );
-  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>(INITIAL_DUPLICATES);
+  const [organizerPlan, setOrganizerPlan] = useState<OrganizerPlanItem[]>([]);
+  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
 
   // Presence / Activity Mode, Auto-Away, Media Interrupt & Incoming Alerts
-  const [activeChatId, setActiveChatId] = useState<string>(INITIAL_CHATS[0].id);
+  const [activeChatId, setActiveChatId] = useState<string>('');
   const [isAutoAway, setIsAutoAway] = useState<boolean>(false);
   const [mediaPauseSignal, setMediaPauseSignal] = useState<number>(0);
   const [incomingCall, setIncomingCall] = useState<IncomingCallEvent | null>(null);
@@ -181,7 +245,7 @@ export default function App() {
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
   // Persistent Music Player & Equalizer State
-  const [currentTrackId, setCurrentTrackId] = useState<string>(INITIAL_TRACKS[0].id);
+  const [currentTrackId, setCurrentTrackId] = useState<string>('');
   const [isMusicPlaying, setIsMusicPlaying] = useState<boolean>(false);
   const [musicProgressSec, setMusicProgressSec] = useState<number>(64);
   const [eqBands, setEqBands] = useState<number[]>(EQ_PRESETS.Cinema);
@@ -210,6 +274,8 @@ export default function App() {
   const oscNodesRef = useRef<OscillatorNode[]>([]);
 
   const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
+  const [nodeName, setNodeName] = useState<string | null>(null);
+  const [networkName, setNetworkName] = useState<string | null>(null);
   const [photoFrameOpen, setPhotoFrameOpen] = useState(false);
 
   // Гидрация реальных данных узла (при пустой базе остаются демо-данные).
@@ -219,6 +285,8 @@ export default function App() {
       .then((d) => {
         if (cancelled) return;
         setMyDeviceId(d.myDeviceId);
+        setNodeName(d.nodeName);
+        setNetworkName(d.networkName);
         if (d.demo) {
           // Демо-режим: пустые разделы остаются на встроенных примерах.
           if (d.devices.length) setDevices(d.devices);
@@ -245,10 +313,28 @@ export default function App() {
           setEvents(d.events);
           setPhotos([]);
           setStreams([]);
+          setVideos([]);
+          setTracks([]);
+          setPlugins([]);
           setAccessRequests([]);
           setKnocks([]);
           setBlacklist([]);
           setDuplicates([]);
+          fetchFramePhotos()
+            .then((items) => {
+              if (cancelled) return;
+              setPhotos((items && items.length ? items.map(mapFramePhoto) : []));
+            })
+            .catch(() => {});
+          Promise.all([fetchMediaSources(), fetchPlugins()])
+            .then(([sources, catalog]) => {
+              if (cancelled) return;
+              setStreams((sources || []).map(mapStream));
+              setPlugins(
+                (catalog || []).filter((p) => p.status !== 'planned').map(mapPlugin)
+              );
+            })
+            .catch(() => {});
         }
         return apiTransportSettings().then((list) => {
           const on = list.filter((t: any) => t.enabled).map((t: any) => t.transport);
@@ -331,7 +417,7 @@ export default function App() {
   const currentTrack = tracks.find((t) => t.id === currentTrackId) ?? tracks[0];
 
   useEffect(() => {
-    if (!isMusicPlaying) {
+    if (!currentTrack || !isMusicPlaying) {
       oscNodesRef.current.forEach((o) => {
         try {
           o.stop();
@@ -397,7 +483,7 @@ export default function App() {
       });
       oscNodesRef.current = [];
     };
-  }, [isMusicPlaying, currentTrack.id, currentTrack.baseFreq, currentTrack.durationSec, bassBoost, settings.outputVolume, tracks]);
+  }, [isMusicPlaying, currentTrack?.id, currentTrack?.baseFreq, currentTrack?.durationSec, bassBoost, settings.outputVolume, tracks]);
 
   const handleScanAudioDevices = async () => {
     try {
@@ -1175,6 +1261,7 @@ export default function App() {
               accessRequests={accessRequests}
               videos={videos}
               tracks={tracks}
+              nodeInfo={{ name: nodeName, deviceId: myDeviceId, host: networkName }}
               photosCount={photos.length}
               filesCount={files.length}
               networkCondition={networkCondition}
@@ -1482,11 +1569,13 @@ export default function App() {
               }}
               onSeekMusic={setMusicProgressSec}
               onNextTrack={() => {
+                if (!tracks.length) return;
                 const idx = tracks.findIndex((t) => t.id === currentTrackId);
                 setCurrentTrackId(tracks[(idx + 1) % tracks.length].id);
                 setMusicProgressSec(0);
               }}
               onPrevTrack={() => {
+                if (!tracks.length) return;
                 const idx = tracks.findIndex((t) => t.id === currentTrackId);
                 setCurrentTrackId(tracks[(idx - 1 + tracks.length) % tracks.length].id);
                 setMusicProgressSec(0);
@@ -1497,32 +1586,61 @@ export default function App() {
                 setOrganizerOpen(true);
               }}
               onAddStream={(title, url) => {
-                setStreams((prev) => [
-                  { id: `st-${Date.now()}`, title, url, format: 'HLS / HTTP' },
-                  ...prev,
-                ]);
-                showToast(
-                  settings.lang === 'ru'
-                    ? `Поток «${title}» добавлен`
-                    : `Stream "${title}" added`
-                );
+                addMediaSource(title, url)
+                  .then((src) => {
+                    setStreams((prev) => [mapStream(src), ...prev]);
+                    showToast(
+                      settings.lang === 'ru'
+                        ? `Поток «${title}» добавлен`
+                        : `Stream "${title}" added`
+                    );
+                  })
+                  .catch((err) =>
+                    showToast(
+                      settings.lang === 'ru'
+                        ? `Не удалось добавить поток: ${err && err.message ? err.message : err}`
+                        : `Failed to add stream: ${err && err.message ? err.message : err}`
+                    )
+                  );
+              }}
+              onDeleteStream={(id) => {
+                deleteMediaSource(id)
+                  .then(() => setStreams((prev) => prev.filter((s) => s.id !== id)))
+                  .catch(() =>
+                    showToast(
+                      settings.lang === 'ru'
+                        ? 'Не удалось удалить поток'
+                        : 'Failed to delete stream'
+                    )
+                  );
               }}
               onTogglePlugin={(id) => {
-                setPlugins((prev) =>
-                  prev.map((pl) =>
-                    pl.id === id
-                      ? {
-                          ...pl,
-                          status: pl.status === 'installed' ? 'available' : 'installed',
-                        }
-                      : pl
-                  )
-                );
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Компонент кодека обновлён (SHA-256 проверен)'
-                    : 'Codec plugin state updated (SHA-256 verified)'
-                );
+                const target = plugins.find((pl) => pl.id === id);
+                if (!target) return;
+                const installing = target.status !== 'installed';
+                (installing ? installPlugin(id) : removePlugin(id))
+                  .then(() => fetchPlugins())
+                  .then((catalog) => {
+                    setPlugins(
+                      (catalog || []).filter((p) => p.status !== 'planned').map(mapPlugin)
+                    );
+                    showToast(
+                      settings.lang === 'ru'
+                        ? installing
+                          ? 'Компонент кодека установлен'
+                          : 'Компонент кодека удалён'
+                        : installing
+                          ? 'Codec plugin installed'
+                          : 'Codec plugin removed'
+                    );
+                  })
+                  .catch((err) =>
+                    showToast(
+                      settings.lang === 'ru'
+                        ? `Ошибка плагина: ${err && err.message ? err.message : err}`
+                        : `Plugin error: ${err && err.message ? err.message : err}`
+                    )
+                  );
               }}
               onUpdateMediaSettings={updateSettings}
               onNotify={showToast}
@@ -2086,7 +2204,7 @@ export default function App() {
         </main>
 
         {/* Persistent Floating Mini-Player when music plays outside Music tab */}
-        {isMusicPlaying && !(section === 'media' && mediaTab === 'music') && (
+        {isMusicPlaying && currentTrack && !(section === 'media' && mediaTab === 'music') && (
           <div className="fixed bottom-16 lg:bottom-4 right-4 left-4 lg:left-72 z-30 ms-card px-4 py-2.5 flex items-center justify-between gap-4 shadow-2xl">
             <button
               type="button"
@@ -2220,7 +2338,7 @@ export default function App() {
       />
 
       <SmartOrganizerModal
-        open={organizerOpen}
+        open={false}
         initialDomain={organizerDomain}
         settings={settings}
         planItems={organizerPlan}

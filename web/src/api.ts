@@ -371,6 +371,72 @@ export async function fetchFramePhotos(): Promise<{ path: string; name: string }
   return (data && data.photos) || [];
 }
 
+export interface ScanCandidate {
+  path: string;
+  count: number;
+  videos?: number;
+  audio?: number;
+  total?: number;
+}
+
+export async function fetchScanSuggestions(): Promise<ScanCandidate[]> {
+  const data = await fetchJson('/api/photos/scan-suggest');
+  return (data && data.candidates) || [];
+}
+
+export interface LocalMediaItem {
+  id: string;
+  title: string;
+  kind: string;
+  size: number;
+  created_at: string;
+  stream_url: string;
+  download_url: string;
+}
+
+export interface LocalMediaScanStatus {
+  running: boolean;
+  phase: 'idle' | 'scanning' | 'indexing' | 'done' | 'cancelled' | 'error';
+  found: number;
+  indexed: number;
+  total: number;
+  in_library: number;
+  truncated: boolean;
+  cancelled: boolean;
+  cancelling: boolean;
+  error: string | null;
+}
+
+export interface LocalMediaCleanupResult {
+  checked: number;
+  removed: number;
+}
+
+export async function fetchLocalMedia(): Promise<LocalMediaItem[]> {
+  const data = await fetchJson('/api/media/local');
+  return (data && data.items) || [];
+}
+
+export async function scanLocalMedia(): Promise<{ started: boolean; running: boolean }> {
+  return fetchJson('/api/media/local/scan', 'POST', {});
+}
+
+export async function fetchLocalMediaScanStatus(): Promise<LocalMediaScanStatus> {
+  return fetchJson('/api/media/local/scan/status');
+}
+
+export async function cancelLocalMediaScan(): Promise<LocalMediaScanStatus> {
+  return fetchJson('/api/media/local/scan/cancel', 'POST', {});
+}
+
+export async function cleanupLocalMedia(): Promise<LocalMediaCleanupResult> {
+  return fetchJson('/api/media/local/cleanup', 'POST', {});
+}
+
+export async function deleteLocalMedia(id: string): Promise<void> {
+  await fetchJson(`/api/media/local/${id}`, 'DELETE');
+}
+
 export interface LanInfo {
   lan_ip: string | null;
   advertise_url: string;
@@ -394,6 +460,56 @@ export async function fetchLanInfo(): Promise<LanInfo> {
 
 export function photoRawUrl(path: string): string {
   return `/api/photos/raw?path=${encodeURIComponent(path)}`;
+}
+
+// ---------- Внешние потоки и плагины ----------
+
+export interface MediaSource {
+  source_id: string;
+  title: string;
+  url: string;
+  kind: string;
+  created_at: string;
+}
+
+export async function fetchMediaSources(): Promise<MediaSource[]> {
+  const data = await fetchJson('/api/media');
+  return (data && data.sources) || [];
+}
+
+export async function addMediaSource(title: string, url: string): Promise<MediaSource> {
+  return fetchJson('/api/media', 'POST', { title, url });
+}
+
+export async function deleteMediaSource(id: string): Promise<void> {
+  await fetchJson(`/api/media/${encodeURIComponent(id)}`, 'DELETE');
+}
+
+export interface PluginCatalogItem {
+  id: string;
+  title: string;
+  kind: string;
+  description: string;
+  exts: string[];
+  codecs: string[];
+  os: string[];
+  version: string;
+  size: string;
+  status: 'installed' | 'available' | 'planned';
+  installed: any | null;
+}
+
+export async function fetchPlugins(): Promise<PluginCatalogItem[]> {
+  const data = await fetchJson('/api/plugins');
+  return (data && data.plugins) || [];
+}
+
+export async function installPlugin(id: string): Promise<void> {
+  await fetchJson('/api/plugins/install', 'POST', { id });
+}
+
+export async function removePlugin(id: string): Promise<void> {
+  await fetchJson(`/api/plugins/${encodeURIComponent(id)}`, 'DELETE');
 }
 
 // ---------- Обновление приложения ----------

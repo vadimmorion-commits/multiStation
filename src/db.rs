@@ -166,6 +166,25 @@ CREATE TABLE IF NOT EXISTS notifications (
     read_at         TEXT
 );
 
+CREATE TABLE IF NOT EXISTS knock_attempts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    source     TEXT NOT NULL,
+    action     TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS peer_blacklist (
+    source     TEXT PRIMARY KEY,
+    reason     TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dashboard_layouts (
+    scope      TEXT PRIMARY KEY,
+    layout     TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS message_status (
     message_id  TEXT NOT NULL,
     device_id   TEXT NOT NULL,
@@ -284,6 +303,15 @@ CREATE TABLE IF NOT EXISTS device_aliases (
     PRIMARY KEY(owner_device_id, device_id)
 );
 
+CREATE TABLE IF NOT EXISTS local_media (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    path       TEXT NOT NULL UNIQUE,
+    kind       TEXT NOT NULL,
+    size       INTEGER NOT NULL DEFAULT 0,
+    mtime      INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS media_positions (
     media_id   TEXT PRIMARY KEY,
     position   REAL NOT NULL DEFAULT 0,
@@ -421,6 +449,103 @@ CREATE TABLE IF NOT EXISTS installed_plugins (
     installed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS role_policy (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    policy     TEXT NOT NULL,
+    signature  TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS role_blocks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor      TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    target     TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS location_shares (
+    device_id          TEXT PRIMARY KEY,
+    enabled            INTEGER NOT NULL DEFAULT 0,
+    consent_by         TEXT NOT NULL DEFAULT '',
+    updated_at         INTEGER NOT NULL DEFAULT 0,
+    find_requested_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS location_points (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    TEXT NOT NULL,
+    lat          REAL NOT NULL,
+    lon          REAL NOT NULL,
+    accuracy_m   REAL,
+    recorded_at  INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_location_points_device ON location_points(device_id, recorded_at);
+
+CREATE TABLE IF NOT EXISTS location_places (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   TEXT NOT NULL,
+    cell        TEXT NOT NULL,
+    lat         REAL NOT NULL,
+    lon         REAL NOT NULL,
+    visits      INTEGER NOT NULL DEFAULT 0,
+    first_seen  INTEGER NOT NULL,
+    last_seen   INTEGER NOT NULL,
+    UNIQUE(device_id, cell)
+);
+
+CREATE TABLE IF NOT EXISTS syshelp_journal (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    tweak_id      TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    action        TEXT NOT NULL,
+    risk          TEXT NOT NULL,
+    before_value  TEXT,
+    after_value   TEXT,
+    applied_at    INTEGER NOT NULL,
+    rolled_back   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS syshelp_tweaks_state (
+    tweak_id    TEXT PRIMARY KEY,
+    enabled     INTEGER NOT NULL DEFAULT 0,
+    journal_id  INTEGER,
+    updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS syshelp_snapshots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    root        TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS syshelp_snapshot_items (
+    snapshot_id  INTEGER NOT NULL,
+    path         TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    mtime        INTEGER NOT NULL,
+    PRIMARY KEY(snapshot_id, path)
+);
+
+CREATE TABLE IF NOT EXISTS analytics_monthly (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    month          TEXT NOT NULL,
+    install_hash   TEXT NOT NULL,
+    family_hash    TEXT NOT NULL,
+    devices        INTEGER NOT NULL,
+    members        INTEGER NOT NULL,
+    version        TEXT NOT NULL,
+    os             TEXT NOT NULL,
+    country        TEXT NOT NULL DEFAULT '',
+    region         TEXT NOT NULL DEFAULT '',
+    region_source  TEXT NOT NULL DEFAULT '',
+    received_at    INTEGER NOT NULL,
+    UNIQUE(month, install_hash)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
     entity_type UNINDEXED,
     entity_id UNINDEXED,
@@ -462,6 +587,7 @@ pub struct Node {
     pub login_failures: Mutex<std::collections::HashMap<String, (u32, i64)>>,
     pub dos: crate::dos::DosGuard,
     pub discovered: Mutex<std::collections::HashMap<String, (String, String, String, i64)>>,
+    pub media_scan: crate::photos::MediaScanState,
     pub demo_mode: bool,
 }
 
@@ -480,6 +606,7 @@ impl Node {
         let _ = conn.execute("ALTER TABLE files ADD COLUMN subtitles_url TEXT", []);
         let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);
         let _ = conn.execute("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'", []);
+        let _ = conn.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
         let identity = load_or_create_identity(&conn, &config.node_name)?;
         Ok(Arc::new(Node {
             db: Mutex::new(conn),
@@ -498,6 +625,7 @@ impl Node {
             login_failures: Mutex::new(std::collections::HashMap::new()),
             dos: crate::dos::DosGuard::new(),
             discovered: Mutex::new(std::collections::HashMap::new()),
+            media_scan: crate::photos::MediaScanState::new(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
     }
