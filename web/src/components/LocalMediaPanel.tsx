@@ -11,6 +11,7 @@ import {
   scanLocalMedia,
 } from '../api';
 import { Icon } from './Icons';
+import { VideoThumb } from './VideoThumb';
 
 interface LocalMediaPanelProps {
   kind: 'video' | 'audio';
@@ -45,8 +46,8 @@ function MediaTile({ item, mode, onPlay, onReveal, onRemove, ru }: {
     <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--bg-elevated)] flex flex-col" data-testid="media-tile">
       <button type="button" onClick={onPlay} className={`relative w-full ${h} bg-black/40 flex items-center justify-center`} title={item.title}>
         {item.kind === 'video' ? (
-          // Первый кадр берётся из самого файла браузером: отдельных обложек на диске нет.
-          <video src={`${item.stream_url}#t=1`} preload="metadata" muted className="w-full h-full object-cover" />
+          // Кадр берётся из самого файла лениво и по очереди: отдельных обложек на диске нет.
+          <VideoThumb id={item.id} src={item.stream_url} />
         ) : (
           <Icon name="music" size={mode === 'small' ? 28 : mode === 'medium' ? 40 : 56} />
         )}

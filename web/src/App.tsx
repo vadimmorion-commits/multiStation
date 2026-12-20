@@ -398,6 +398,7 @@ export default function App() {
     html.style.setProperty('--app-font-size', `${settings.fontSize}px`);
     html.style.setProperty('--app-line-height', String(settings.lineHeight));
     html.lang = settings.lang;
+    document.title = settings.lang === 'ru' ? 'MultiStation — Распределённая персональная платформа' : 'MultiStation — Distributed Personal Platform';
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
     } catch {

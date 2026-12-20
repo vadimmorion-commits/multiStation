@@ -280,3 +280,23 @@ test('локальные медиа: режимы просмотра и поис
   await page.getByLabel('media-search').fill('нет-такого-файла');
   await expect(page.getByLabel('media-search')).toHaveValue('нет-такого-файла');
 });
+
+test('заголовок окна меняется с языком, значок страницы отдаётся без входа, версия берётся из программы', async ({ page, playwright }) => {
+  const anon = await playwright.request.newContext();
+  for (const p of ['/icon-256.png', '/favicon.ico']) {
+    const r = await anon.get(process.env.DPP_URL!.split('?')[0].replace(/\/$/, '') + p);
+    expect(r.status(), p).toBe(200);
+  }
+  await page.goto(process.env.DPP_URL!);
+  const before = await page.title();
+  const toggle = page.getByRole('button', { name: /^(ru|en)$/i });
+  await toggle.click();
+  await expect.poll(() => page.title()).not.toBe(before);
+  const after = await page.title();
+  expect(/Distributed|Распределённая/.test(after)).toBe(true);
+  await toggle.click();
+  await expect.poll(() => page.title()).toBe(before);
+  // версия в подвале совпадает с версией программы
+  const status = (await api(page, '/api/release/status')).json;
+  await expect(page.getByText(`DPP v${status.current_version}`)).toBeVisible();
+});
