@@ -90,6 +90,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/photos/raw", get(crate::photos::raw))
         .route("/api/update/check", get(crate::update::check_update))
         .route("/api/update/apply", post(crate::update::apply_update))
+        .route("/api/update/stage", post(crate::update::stage_file))
+        .route("/api/update/verify-staged", post(crate::update::verify_staged))
+        .route("/api/update/install-staged", post(crate::update::install_staged))
+        .route("/api/update/staged", axum::routing::delete(crate::update::clear_staged))
         .route(
             "/api/transport/settings",
             get(crate::transport_api::transport_settings)
@@ -261,6 +265,16 @@ async fn peer_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, ne
 }
 
 /// Заголовки безопасности для локального UI и peer API.
+/// На Android peer API отвечает только в разрешённых пользователем сетях
+/// (по умолчанию — Wi‑Fi; мобильная сеть отключается, пока не разрешена).
+async fn peer_network_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    #[cfg(target_os = "android")]
+    if !crate::android::peer_allowed() {
+        return AppError::forbidden("peer api is disabled on metered networks (enable it in settings)").into_response();
+    }
+    next.run(req).await
+}
+
 async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -367,6 +381,7 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .layer(axum::middleware::from_fn(security_headers))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), peer_dos))
+        .layer(axum::middleware::from_fn(peer_network_guard))
         .with_state(node)
 }
 
