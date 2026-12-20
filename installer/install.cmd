@@ -15,9 +15,10 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-set "VER=0.2.0"
+set "VER=0"
+for /f "tokens=2" %%v in ('"%DEST%\dpp.exe" --version') do set "VER=%%v"
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\MultiStation.lnk'); $lnk.TargetPath = '%DEST%\dpp.exe'; $lnk.Arguments = 'ui'; $lnk.WorkingDirectory = '%DEST%'; $lnk.Description = 'MultiStation'; $lnk.Save(); $start = [Environment]::GetFolderPath('Programs') + '\MultiStation'; New-Item -ItemType Directory -Force -Path $start | Out-Null; $lnk2 = $ws.CreateShortcut($start + '\MultiStation.lnk'); $lnk2.TargetPath = '%DEST%\dpp.exe'; $lnk2.Arguments = 'ui'; $lnk2.WorkingDirectory = '%DEST%'; $lnk2.Save()"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\MultiStation.lnk'); $lnk.TargetPath = '%DEST%\dpp.exe'; $lnk.Arguments = 'ui'; $lnk.WorkingDirectory = '%DEST%'; $lnk.IconLocation = '%DEST%\dpp.exe,0'; $lnk.Description = 'MultiStation'; $lnk.Save(); $start = [Environment]::GetFolderPath('Programs') + '\MultiStation'; New-Item -ItemType Directory -Force -Path $start | Out-Null; $lnk2 = $ws.CreateShortcut($start + '\MultiStation.lnk'); $lnk2.TargetPath = '%DEST%\dpp.exe'; $lnk2.Arguments = 'ui'; $lnk2.WorkingDirectory = '%DEST%'; $lnk2.IconLocation = '%DEST%\dpp.exe,0'; $lnk2.Save()"
 
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiStation" /v DisplayName /t REG_SZ /d "MultiStation" /f >nul
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiStation" /v DisplayVersion /t REG_SZ /d "%VER%" /f >nul

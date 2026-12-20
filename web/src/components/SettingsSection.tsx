@@ -2,6 +2,7 @@ import { AnalyticsPanel } from './AnalyticsPanel';
 import { AppLogPanel } from './AppLogPanel';
 import { ReleaseBadge } from './ReleaseBadge';
 import { OfflineUpdate } from './OfflineUpdate';
+import { AppControls } from './AppControls';
 import { ParentPanel } from './ParentPanel';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
@@ -680,6 +681,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               Cargo.toml · v{APP_VERSION}
             </span>
           </div>
+
+          <AppControls lang={lang} />
 
           <OfflineUpdate lang={lang} onNotify={onNotify} />
 

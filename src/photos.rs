@@ -94,7 +94,7 @@ fn is_audio(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase())
             .as_deref(),
-        Some("mp3" | "wav" | "ogg" | "oga" | "m4a" | "flac" | "aac" | "opus" | "wma")
+        Some("mp3" | "wav" | "ogg" | "oga" | "m4a" | "flac" | "aac" | "opus" | "wma" | "ape" | "wv" | "aiff" | "aif" | "mka" | "mpc" | "dsf")
     )
 }
 
@@ -538,7 +538,8 @@ pub fn collect_media_files_with(
             cancelled = true;
             break;
         }
-        let seconds = if drives.contains(&d) { 3 } else { 2 };
+        // Большая библиотека на диске обходится долго: скан идёт в фоне, виден прогресс, его можно отменить.
+        let seconds = if drives.contains(&d) { 1800 } else { 600 };
         let budget = ScanBudget::new_inner(seconds, 16, max_results - out.len(), Some(cancel));
         walk_media_files(&d, &mut out, 0, &budget, &mut on_progress);
         truncated |= budget.hit_limit.get();

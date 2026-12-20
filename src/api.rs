@@ -124,6 +124,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/discovery", get(discovery_list))
         .route("/api/platform", get(platform_info))
         .route("/api/release/status", get(release_status))
+        .route("/api/app/quit", post(crate::desktop::quit))
+        .route("/api/media/local/{id}/reveal", post(local_media_reveal))
         .route("/api/parent", get(parent_status))
         .route("/api/parent/password", post(parent_password))
         .route("/api/parent/unlock", post(parent_unlock))
@@ -1163,10 +1165,18 @@ async fn media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> 
 async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     // Полный путь файла наружу не отдаём: он остаётся только в базе узла.
-    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at FROM local_media ORDER BY kind, title")?;
+    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at, path FROM local_media ORDER BY kind, title")?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
+        // Папка нужна для показа и открытия в проводнике; имя файла уже есть в названии.
+        let path: String = r.get(5)?;
+        let folder = if path.starts_with("content:") {
+            String::new()
+        } else {
+            std::path::Path::new(&path).parent().map(|p| p.display().to_string()).unwrap_or_default()
+        };
         Ok(json!({
+            "folder": folder,
             "id": id,
             "title": r.get::<_, String>(1)?,
             "kind": r.get::<_, String>(2)?,
@@ -1180,6 +1190,34 @@ async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     Ok(Json(json!({ "items": items })))
 }
 
+/// Показывает файл в проводнике (Windows) или открывает его папку: копировать файл «себе» не нужно, он уже на этом компьютере.
+async fn local_media_reveal(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    let path: String = {
+        let conn = conn_lock(&node);
+        conn.query_row("SELECT path FROM local_media WHERE id=?1", params![id], |r| r.get(0))
+            .map_err(|_| AppError::not_found("media entry not found"))?
+    };
+    if path.starts_with("content:") {
+        return Err(AppError::bad_request("this file has no folder on this device"));
+    }
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(AppError::not_found("media file is no longer on disk"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.replace('/', "\\"))).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| p.to_path_buf());
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener).arg(dir).spawn();
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// Запускает скан в фоне и сразу отвечает; прогресс — в `/api/media/local/scan/status`.
 async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     if !node.media_scan.begin() {
@@ -1190,7 +1228,7 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         let scan_node = Arc::clone(&worker);
         let progress_node = Arc::clone(&scan_node);
         let scan = tokio::task::spawn_blocking(move || {
-            crate::photos::collect_media_files_with(4000, scan_node.media_scan.cancel_flag(), |n| {
+            crate::photos::collect_media_files_with(200_000, scan_node.media_scan.cancel_flag(), |n| {
                 progress_node.media_scan.set_found(n);
             })
         })

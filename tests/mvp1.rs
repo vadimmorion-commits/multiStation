@@ -3045,3 +3045,52 @@ async fn release_status_revokes_versions_and_spreads_through_the_family() {
     let (c, _) = a1.post_status("/api/update/install-staged", json!({})).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn desktop_shortcut_finds_the_running_node_and_stale_sessions_are_ignored() {
+    let n = TestNode::start("N").await;
+    let dir = n.node.data_dir.clone();
+    // Нет файла сеанса: узла нет.
+    assert!(dpp::desktop::running_url(&dir).await.is_none());
+    // Файл сеанса работающего узла: адрес окна с токеном.
+    let port: u16 = n.local.rsplit(':').next().unwrap().parse().unwrap();
+    dpp::desktop::write_session(&dir, port, &n.node.local_token);
+    let url = dpp::desktop::running_url(&dir).await.expect("работающий узел найден");
+    assert!(url.contains(&format!("127.0.0.1:{port}")) && url.contains(&n.node.local_token));
+    // Устаревший файл (узел остановлен или токен другой) не принимается.
+    dpp::desktop::write_session(&dir, port, "wrong-token");
+    assert!(dpp::desktop::running_url(&dir).await.is_none());
+    dpp::desktop::write_session(&dir, 1, &n.node.local_token);
+    assert!(dpp::desktop::running_url(&dir).await.is_none());
+    dpp::desktop::remove_session(&dir);
+    assert!(dpp::desktop::running_url(&dir).await.is_none());
+}
+
+#[tokio::test]
+async fn local_media_list_shows_the_folder_and_reveal_checks_the_file() {
+    let n = TestNode::start("N").await;
+    let dir = std::env::temp_dir().join(format!("dpp-media-{}", dpp::crypto::random_token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("song.mp3");
+    std::fs::write(&file, b"x").unwrap();
+    {
+        let conn = n.node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO local_media(id,title,path,kind,size,mtime,created_at) VALUES('lm-1','song.mp3',?1,'audio',1,0,'now')",
+            rusqlite::params![file.display().to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO local_media(id,title,path,kind,size,mtime,created_at) VALUES('lm-2','gone.mp3',?1,'audio',1,0,'now')",
+            rusqlite::params![dir.join("gone.mp3").display().to_string()],
+        ).unwrap();
+    }
+    let list = n.get("/api/media/local").await;
+    let items = list["items"].as_array().unwrap();
+    let first = items.iter().find(|i| i["id"] == "lm-1").unwrap();
+    assert_eq!(first["folder"], dir.display().to_string());
+    let (c, _) = n.post_status("/api/media/local/lm-2/reveal", json!({})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND, "файл удалён с диска");
+    let (c, _) = n.post_status("/api/media/local/nope/reveal", json!({})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&dir);
+}

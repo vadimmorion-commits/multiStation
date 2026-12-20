@@ -237,12 +237,39 @@ test('зеркала обновлений: адрес проверяется, с
   await api(page, '/api/update/mirrors', 'PUT', { custom: [] });
 });
 
-test('статус релизов: без источников «неизвестен» и это не мешает работе', async ({ page }) => {
+test('статус релизов: блок показывает состояние и обновляется кнопкой', async ({ page }) => {
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: /О программе|About/ }).first().click();
   const box = page.getByTestId('release-status');
-  await expect(box.locator('[data-state="unknown"]')).toBeVisible();
+  // Состояние зависит от сети (релизная сборка сама опрашивает GitHub и зеркала): допустимы любые.
+  await expect(box.locator('[data-state]')).toBeVisible();
   await box.getByRole('button', { name: 'Проверить статус релизов' }).click();
-  await expect(box.locator('[data-state="unknown"]')).toContainText('не мешает');
+  await expect(box.locator('[data-state]')).toHaveAttribute('data-state', /unknown|ok|stale|revoked/, { timeout: 60000 });
+});
+
+test('выход из приложения требует подтверждения и отменяется', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /О программе|About/ }).first().click();
+  const box = page.getByTestId('app-controls');
+  await box.getByRole('button', { name: 'Выйти из приложения' }).click();
+  await expect(box.getByTestId('app-quit-confirm')).toContainText('Остановить узел?');
+  await box.getByRole('button', { name: 'Отмена' }).click();
+  await expect(box.getByTestId('app-quit-confirm')).toHaveCount(0);
+  // узел жив
+  expect((await api(page, '/api/release/status')).status).toBe(200);
+});
+
+test('локальные медиа: режимы просмотра и поиск', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Медиа' }).first().click();
+  await page.getByRole('button', { name: /Видео|Video/ }).first().click();
+  const modes = page.getByRole('group', { name: 'view-mode' });
+  await expect(modes.getByRole('button', { name: 'Список' })).toHaveAttribute('aria-pressed', 'true');
+  await modes.getByRole('button', { name: 'Крупные' }).click();
+  await expect(modes.getByRole('button', { name: 'Крупные' })).toHaveAttribute('aria-pressed', 'true');
+  await modes.getByRole('button', { name: 'Список' }).click();
+  await page.getByLabel('media-search').fill('нет-такого-файла');
+  await expect(page.getByLabel('media-search')).toHaveValue('нет-такого-файла');
 });

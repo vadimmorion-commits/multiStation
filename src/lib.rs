@@ -36,6 +36,7 @@ pub mod status;
 pub mod release;
 pub mod vault;
 pub mod server;
+pub mod desktop;
 #[cfg(target_os = "android")]
 pub mod android;
 
