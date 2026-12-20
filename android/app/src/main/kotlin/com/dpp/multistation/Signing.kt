@@ -11,7 +11,7 @@ object Signing {
      * Отпечаток SHA-256 сертификата официального релиза (hex, нижний регистр).
      * Заполняется владельцем при выпуске подписанного APK; пусто — сборка неофициальная.
      */
-    const val OFFICIAL_CERT_SHA256 = ""
+    const val OFFICIAL_CERT_SHA256 = "0ce4fd246ee0b857d8dae5cf26c4a348e7686fadcc15d4434a5ddf5cc8924250"
 
     fun isOfficial(context: Context): Boolean {
         if (OFFICIAL_CERT_SHA256.isEmpty()) return false

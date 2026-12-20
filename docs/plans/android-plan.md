@@ -29,7 +29,7 @@
   сертификата SHA-256 (его печатает `scripts/build_android_apk.sh` после
   сборки подписанного APK). Скрипт и Gradle берут путь и пароли из окружения:
   `DPP_ANDROID_KEYSTORE`, `DPP_ANDROID_STORE_PASSWORD`, `DPP_ANDROID_KEY_PASSWORD`
-  (алиас — `DPP_ANDROID_KEY_ALIAS`, по умолчанию `multistation`). Копию
+  (алиас — `DPP_ANDROID_KEY_ALIAS`, по умолчанию `my-key-alias`). Копию
   keystore владелец хранит надёжно: без неё обновления установленного
   приложения не подпишутся.
 - **QR-код (этап E).** Добавлены `com.google.zxing:core:3.6.0` (Apache 2.0,

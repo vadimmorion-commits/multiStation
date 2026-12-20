@@ -2,7 +2,7 @@
 # Сборка APK (этап F ТЗ docs/plans/android-tz.md).
 # Без ключа собирает отладочный APK; с ключом (переменные DPP_ANDROID_KEYSTORE,
 # DPP_ANDROID_STORE_PASSWORD (или DPP_ANDROID_KEYSTORE_PASSWORD),
-# DPP_ANDROID_KEY_ALIAS (по умолчанию multistation), DPP_ANDROID_KEY_PASSWORD) —
+# DPP_ANDROID_KEY_ALIAS (по умолчанию my-key-alias), DPP_ANDROID_KEY_PASSWORD) —
 # подписанный release APK и печатает отпечаток сертификата для Signing.kt.
 # Использование: scripts/build_android_apk.sh [--debug] [--skip-native]
 set -euo pipefail
