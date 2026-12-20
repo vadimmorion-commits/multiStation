@@ -219,3 +219,20 @@ test('обновление от других узлов: поиск на оди�
   await box.getByLabel('share-contacts').click();
   await expect.poll(async () => (await api(page, '/api/update/share-settings')).json.contacts).toBe(true);
 });
+
+test('зеркала обновлений: адрес проверяется, список сохраняется, недоступное зеркало помечается', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /О программе|About/ }).first().click();
+  const box = page.getByTestId('mirrors');
+  await box.getByLabel('mirror-list').fill('ftp://bad.example');
+  await box.getByRole('button', { name: 'Сохранить зеркала' }).click();
+  await expect(page.getByTestId('update-error')).toContainText('http');
+  await box.getByLabel('mirror-list').fill('http://127.0.0.1:1/dpp/\nhttp://127.0.0.1:1/dpp');
+  await box.getByRole('button', { name: 'Сохранить зеркала' }).click();
+  await expect.poll(async () => (await api(page, '/api/update/mirrors')).json.custom).toEqual(['http://127.0.0.1:1/dpp']);
+  await box.getByRole('button', { name: 'Проверить зеркала' }).click();
+  await expect(box.locator('[data-status="unavailable"]').first()).toContainText('127.0.0.1:1', { timeout: 60000 });
+  // очистить, чтобы не влиять на другие тесты
+  await api(page, '/api/update/mirrors', 'PUT', { custom: [] });
+});
