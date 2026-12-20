@@ -1,9 +1,9 @@
 name: Release
 
+# Только вручную. Релизы подписывает владелец и выкладывает scripts/publish_mirrors.ps1; сборка на GitHub
+# по тегу перезаписывала подписанные файлы своими несовпадающими с манифестом (обновление отклонялось).
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
