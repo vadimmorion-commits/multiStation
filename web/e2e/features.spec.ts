@@ -151,12 +151,16 @@ test('журнал приложения: есть запись о запуске
 
 test('контакты: панель на экране «Сеть», код выдаётся, свой код и пустое представление отклоняются', async ({ page }) => {
   await page.goto(process.env.DPP_URL!);
+  // Контакты принадлежат семье, поэтому сначала нужна сеть.
+  const noNet = await api(page, '/api/contacts/code');
+  expect(noNet.status === 409 || noNet.status === 200).toBe(true);
+  if (noNet.status === 409) await api(page, '/api/network/create', 'POST', { name: 'Семья теста' });
   await page.getByRole('button', { name: 'Сеть и каналы' }).first().click();
   const panel = page.getByTestId('contacts-panel');
   await expect(panel).toBeVisible();
   await panel.getByRole('button', { name: 'Показать код' }).click();
   const mine = await panel.getByLabel('my-contact-code').inputValue();
-  expect(mine.startsWith('dppc1.')).toBe(true);
+  expect(mine.startsWith('dppc2.')).toBe(true);
   // Нельзя отправить запрос самому себе и без представления.
   const own = await api(page, '/api/contacts/request', 'POST', { code: mine, intro: 'я' });
   expect(own.status).toBe(400);

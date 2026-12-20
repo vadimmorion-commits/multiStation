@@ -2507,16 +2507,44 @@ async fn parent_password_uses_argon2id_and_upgrades_legacy_hash() {
     assert_eq!(again["unlocked"], true);
 }
 
+async fn first_contact(n: &TestNode) -> String {
+    n.get("/api/contacts").await["contacts"][0]["contact_id"].as_str().unwrap().to_string()
+}
+
+/// Две семьи из одного устройства каждая; гость уже отправил запрос по коду хозяина.
+async fn host_and_guest_with_request(intro: &str) -> (TestNode, TestNode, String, String) {
+    let host = TestNode::start("Host").await;
+    let guest = TestNode::start("Guest").await;
+    create_network(&host).await;
+    create_network(&guest).await;
+    let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    guest.post("/api/contacts/request", json!({"code": code, "intro": intro})).await;
+    let gid = first_contact(&host).await;
+    let hid = first_contact(&guest).await;
+    (host, guest, gid, hid)
+}
+
+#[tokio::test]
+async fn contacts_need_a_family_network() {
+    let lone = TestNode::start("Lone").await;
+    let (c, _) = lone.get_status("/api/contacts/code").await;
+    assert_eq!(c, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn contacts_guest_trial_friend_flow() {
     let host = TestNode::start("Host").await;
     let guest = TestNode::start("Guest").await;
+    create_network(&host).await;
+    create_network(&guest).await;
     let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
 
     // Пустое представление и неверный код отклоняются.
     let (c, _) = guest.post_status("/api/contacts/request", json!({"code": code, "intro": ""})).await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
     let (c, _) = guest.post_status("/api/contacts/request", json!({"code": "garbage", "intro": "hi"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    let (c, _) = host.post_status("/api/contacts/request", json!({"code": code, "intro": "сам себе"})).await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
 
     // Запрос гостя: у хозяина появляется «гость», сообщений пока нельзя.
@@ -2527,6 +2555,7 @@ async fn contacts_guest_trial_friend_flow() {
     assert_eq!(g["intro"], "Я Иван, сосед сверху, прошу принять");
     assert_eq!(g["can_message"], false);
     let gid = g["contact_id"].as_str().unwrap().to_string();
+    let hid = first_contact(&guest).await;
     let (c, _) = host.post_status(&format!("/api/contacts/{gid}/messages"), json!({"body": "привет"})).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
     // Перевод в друзья без принятия невозможен.
@@ -2536,23 +2565,19 @@ async fn contacts_guest_trial_friend_flow() {
     // Принятие: испытательный срок, гость узнаёт о решении, сообщения идут в обе стороны.
     let acc = host.post(&format!("/api/contacts/{gid}/accept"), json!({"trial_days": 7})).await;
     assert_eq!(acc["status"], "trial");
-    let host_id = host.node.identity().device_id;
-    let seen = guest.post(&format!("/api/contacts/{host_id}/refresh"), json!({})).await;
+    let seen = guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
     assert_eq!(seen["status"], "trial");
     let sent = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "Добро пожаловать"})).await;
     assert_eq!(sent["delivered"], true);
-    let back = guest.post(&format!("/api/contacts/{host_id}/messages"), json!({"body": "Спасибо"})).await;
+    let back = guest.post(&format!("/api/contacts/{hid}/messages"), json!({"body": "Спасибо"})).await;
     assert_eq!(back["delivered"], true);
-    let at_guest = guest.get(&format!("/api/contacts/{host_id}/messages")).await.to_string();
+    let at_guest = guest.get(&format!("/api/contacts/{hid}/messages")).await.to_string();
     assert!(at_guest.contains("Добро пожаловать") && at_guest.contains("Спасибо"));
     let at_host = host.get(&format!("/api/contacts/{gid}/messages")).await.to_string();
     assert!(at_host.contains("Спасибо"));
 
     // Срок истёк: без решения взрослого сообщения закрыты.
-    {
-        let conn = host.node.db.lock().unwrap();
-        conn.execute("UPDATE contacts SET trial_until = 1 WHERE contact_id = ?1", rusqlite::params![gid]).unwrap();
-    }
+    host.node.db.lock().unwrap().execute("UPDATE family_contacts SET trial_until = 1 WHERE contact_id = ?1", rusqlite::params![gid]).unwrap();
     assert_eq!(host.get("/api/contacts").await["contacts"][0]["status"], "trial_expired");
     let (c, _) = host.post_status(&format!("/api/contacts/{gid}/messages"), json!({"body": "ещё"})).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
@@ -2577,6 +2602,8 @@ async fn contacts_guest_trial_friend_flow() {
 async fn contacts_are_adult_only_and_code_rotation_invalidates_old_code() {
     let host = TestNode::start("Host").await;
     let guest = TestNode::start("Guest").await;
+    create_network(&host).await;
+    create_network(&guest).await;
     let old = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
     host.post("/api/contacts/code/rotate", json!({})).await;
     let (c, _) = guest.post_status("/api/contacts/request", json!({"code": old, "intro": "привет"})).await;
@@ -2585,7 +2612,7 @@ async fn contacts_are_adult_only_and_code_rotation_invalidates_old_code() {
     // Детское устройство не принимает гостей и не видит код.
     let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
     guest.post("/api/contacts/request", json!({"code": code, "intro": "привет"})).await;
-    let gid = guest.node.identity().device_id;
+    let gid = first_contact(&host).await;
     host.post("/api/parent/password", json!({"password": "parent-pass"})).await;
     host.put("/api/roles/policy", json!({"role": "child"})).await;
     let (c, _) = host.post_status(&format!("/api/contacts/{gid}/accept"), json!({})).await;
@@ -2598,12 +2625,7 @@ async fn contacts_are_adult_only_and_code_rotation_invalidates_old_code() {
 
 #[tokio::test]
 async fn contacts_share_files_only_with_friends_and_only_what_is_opened() {
-    let host = TestNode::start("Host").await;
-    let guest = TestNode::start("Guest").await;
-    let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
-    guest.post("/api/contacts/request", json!({"code": code, "intro": "Я Мария из соседнего дома"})).await;
-    let gid = guest.node.identity().device_id;
-    let host_id = host.node.identity().device_id;
+    let (host, guest, gid, hid) = host_and_guest_with_request("Я Мария из соседнего дома").await;
     host.post(&format!("/api/contacts/{gid}/accept"), json!({})).await;
 
     let data: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
@@ -2613,8 +2635,8 @@ async fn contacts_share_files_only_with_friends_and_only_what_is_opened() {
     // На испытательном сроке файлы открыть нельзя.
     let (c, _) = host.post_status(&format!("/api/contacts/{gid}/shares"), json!({"file_id": opened.file_id})).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
-    guest.post(&format!("/api/contacts/{host_id}/refresh"), json!({})).await;
-    let (c, _) = guest.get_status(&format!("/api/contacts/{host_id}/shared")).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    let (c, _) = guest.get_status(&format!("/api/contacts/{hid}/shared")).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
 
     // Друг: открытый файл виден и скачивается целиком, закрытый нет.
@@ -2622,33 +2644,112 @@ async fn contacts_share_files_only_with_friends_and_only_what_is_opened() {
     host.post(&format!("/api/contacts/{gid}/shares"), json!({"file_id": opened.file_id})).await;
     let (c, _) = host.post_status(&format!("/api/contacts/{gid}/shares"), json!({"file_id": "no-such"})).await;
     assert_eq!(c, StatusCode::NOT_FOUND);
-    let shared = guest.get(&format!("/api/contacts/{host_id}/shared")).await;
+    let shared = guest.get(&format!("/api/contacts/{hid}/shared")).await;
     let names: Vec<&str> = shared["shares"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["photo.bin"]);
-    let got = guest
-        .client
-        .get(format!("{}/api/contacts/{host_id}/shared/{}/download", guest.local, opened.file_id))
-        .send()
-        .await
-        .unwrap();
+    let got = guest.client.get(format!("{}/api/contacts/{hid}/shared/{}/download", guest.local, opened.file_id)).send().await.unwrap();
     assert_eq!(got.status(), StatusCode::OK);
     assert_eq!(got.bytes().await.unwrap().to_vec(), data);
-    let denied = guest
-        .client
-        .get(format!("{}/api/contacts/{host_id}/shared/{}/download", guest.local, hidden.file_id))
-        .send()
-        .await
-        .unwrap();
+    let denied = guest.client.get(format!("{}/api/contacts/{hid}/shared/{}/download", guest.local, hidden.file_id)).send().await.unwrap();
     assert_eq!(denied.status(), StatusCode::NOT_FOUND);
 
     // Закрыть файл или заблокировать контакт: доступ пропадает сразу.
     host.client.delete(format!("{}/api/contacts/{gid}/shares/{}", host.local, opened.file_id)).send().await.unwrap();
-    let after = guest.get(&format!("/api/contacts/{host_id}/shared")).await;
+    let after = guest.get(&format!("/api/contacts/{hid}/shared")).await;
     assert!(after["shares"].as_array().unwrap().is_empty());
     host.post(&format!("/api/contacts/{gid}/shares"), json!({"file_id": opened.file_id})).await;
     host.post(&format!("/api/contacts/{gid}/reject"), json!({"block": true})).await;
-    let (c, _) = guest.get_status(&format!("/api/contacts/{host_id}/shared")).await;
+    let (c, _) = guest.get_status(&format!("/api/contacts/{hid}/shared")).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+/// Семья из двух устройств: контакты, сообщения и ключ общие, любое устройство отвечает контакту.
+async fn two_device_family() -> (TestNode, TestNode, TestNode) {
+    let a1 = TestNode::start("A1").await;
+    let a2 = TestNode::start("A2").await;
+    let guest = TestNode::start("Guest").await;
+    create_network(&a1).await;
+    let code = invite_code(&a1).await;
+    join_with_approval(&a1, &a2, &code).await;
+    a2.sync_all().await;
+    a1.sync_all().await;
+    create_network(&guest).await;
+    (a1, a2, guest)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn family_contacts_are_shared_between_family_devices() {
+    let (a1, a2, guest) = two_device_family().await;
+    let code = a1.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    guest.post("/api/contacts/request", json!({"code": code, "intro": "Мы с соседней улицы"})).await;
+    let hid = first_contact(&guest).await;
+
+    // Запрос принят первым устройством; второе видит его после синхронизации и ведёт тот же контакт.
+    let gid = first_contact(&a1).await;
+    a2.sync_all().await;
+    assert_eq!(a2.get("/api/contacts").await["contacts"][0]["status"], "guest");
+    let decode = |c: &str| -> Value {
+        serde_json::from_slice(&dpp::crypto::b64_decode(c.strip_prefix("dppc2.").unwrap()).unwrap()).unwrap()
+    };
+    let (c1, c2) = (decode(&code), decode(a2.get("/api/contacts/code").await["code"].as_str().unwrap()));
+    assert_eq!(c1["public_key"], c2["public_key"], "один ключ контактов на всю семью");
+    assert_eq!(c1["secret"], c2["secret"]);
+    assert_eq!(c2["addresses"].as_array().unwrap().len(), 2, "в коде адреса обоих устройств");
+    a2.post(&format!("/api/contacts/{gid}/accept"), json!({})).await;
+    assert_eq!(guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await["status"], "trial");
+
+    // Сообщения: исходящее со второго устройства, входящее на любое, история у обоих.
+    let sent = a2.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "Привет со второго"})).await;
+    assert_eq!(sent["delivered"], true);
+    let back = guest.post(&format!("/api/contacts/{hid}/messages"), json!({"body": "Ответ семье"})).await;
+    assert_eq!(back["delivered"], true);
+    a1.sync_all().await;
+    a2.sync_all().await;
+    for n in [&a1, &a2] {
+        let m = n.get(&format!("/api/contacts/{gid}/messages")).await.to_string();
+        assert!(m.contains("Привет со второго") && m.contains("Ответ семье"), "{m}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoking_a_family_device_rotates_the_contact_key() {
+    let (a1, a2, guest) = two_device_family().await;
+    let code = a1.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    guest.post("/api/contacts/request", json!({"code": code, "intro": "Мы с соседней улицы"})).await;
+    let hid = first_contact(&guest).await;
+    let gid = first_contact(&a1).await;
+    a1.post(&format!("/api/contacts/{gid}/accept"), json!({})).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    a2.sync_all().await;
+    let active = |n: &TestNode| -> String {
+        n.node.db.lock().unwrap().query_row(
+            "SELECT public_key FROM family_contact_keys WHERE retired=0 ORDER BY created_at DESC, public_key DESC LIMIT 1", [], |r| r.get(0)).unwrap()
+    };
+    let before = active(&a1);
+    assert_eq!(before, active(&a2), "ключ контактов одинаков на устройствах семьи");
+
+    // Владелец отключает второе устройство: ключ меняется, контакт уведомлён, закрытый старый ключ стёрт.
+    a1.post(&format!("/api/devices/{}/revoke", a2.id()), json!({})).await;
+    let after = active(&a1);
+    assert_ne!(before, after);
+    let leftover: i64 = a1.node.db.lock().unwrap().query_row(
+        "SELECT COUNT(*) FROM family_contact_keys WHERE retired=1 AND private_key<>''", [], |r| r.get(0)).unwrap();
+    assert_eq!(leftover, 0, "старый закрытый ключ больше не хранится");
+    let c = a1.get("/api/contacts").await;
+    assert_eq!(c["contacts"][0]["rotation_pending"], false);
+
+    // Оставшееся устройство по-прежнему общается с контактом, и контакт с ним.
+    let ok = a1.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "после смены ключа"})).await;
+    assert_eq!(ok["delivered"], true);
+    let reply = guest.post(&format!("/api/contacts/{hid}/messages"), json!({"body": "слышу"})).await;
+    assert_eq!(reply["delivered"], true);
+
+    // Отключённое устройство со старым ключом контакту писать больше не может.
+    let (code, v) = a2.post_status(&format!("/api/contacts/{gid}/messages"), json!({"body": "я всё ещё свой"})).await;
+    assert!(code.is_success(), "{v}");
+    assert_eq!(v["delivered"], false, "контакт отклонил подпись старого ключа");
+    let seen = guest.get(&format!("/api/contacts/{hid}/messages")).await.to_string();
+    assert!(!seen.contains("я всё ещё свой"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
