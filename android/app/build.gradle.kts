@@ -27,7 +27,7 @@ android {
             create("release") {
                 storeFile = file(keystorePath!!)
                 storePassword = System.getenv("DPP_ANDROID_STORE_PASSWORD") ?: System.getenv("DPP_ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("DPP_ANDROID_KEY_ALIAS") ?: "multistation"
+                keyAlias = System.getenv("DPP_ANDROID_KEY_ALIAS") ?: "my-key-alias"
                 keyPassword = System.getenv("DPP_ANDROID_KEY_PASSWORD")
             }
         }
