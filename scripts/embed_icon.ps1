@@ -39,7 +39,7 @@ public static class IconRes {
       Array.Copy(ico, off, img, 0, size);
       images.Add(img);
       grp.AddRange(new byte[] { ico[e], ico[e+1], ico[e+2], ico[e+3], ico[e+4], ico[e+5], ico[e+6], ico[e+7] });
-      grp.AddRange(BitConverter.GetBytes((ushort)size));
+      grp.AddRange(BitConverter.GetBytes((uint)size));   // dwBytesInRes — 4 байта (иначе запись группы сломана и Windows показывает значок по умолчанию)
       grp.AddRange(BitConverter.GetBytes((ushort)(i + 1)));
     }
     IntPtr h = BeginUpdateResource(exe, false);

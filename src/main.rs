@@ -9,7 +9,7 @@ use std::path::PathBuf;
 #[command(name = "dpp", version, about = "Distributed Personal Platform — MVP1 node")]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -127,7 +127,15 @@ fn run_info(data_dir: &std::path::Path) -> AppResult<()> {
 async fn main() {
     let _ = crypto::now_unix();
     let cli = Cli::parse();
-    let result = match cli.command {
+    let Some(command) = cli.command else {
+        // Запуск без параметров (двойной щелчок по загруженному файлу): установка или открытие окна.
+        if let Err(e) = dpp::desktop::default_launch() {
+            eprintln!("error: {}", e.message);
+            std::process::exit(1);
+        }
+        return;
+    };
+    let result = match command {
         Commands::Serve { data_dir, port, peer_port, name, advertise_url, demo } => {
             if demo {
                 std::env::set_var("DPP_DEMO", "1");

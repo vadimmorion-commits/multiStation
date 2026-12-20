@@ -53,6 +53,7 @@ import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
 import { BuildWarning } from './components/AppLogPanel';
+import { CloseGuard } from './components/AppControls';
 import { HelpSection } from './components/HelpSection';
 import { CommandPalette, PaletteItem } from './components/CommandPalette';
 import { SmartOrganizerModal } from './components/SmartOrganizerModal';
@@ -1260,6 +1261,7 @@ export default function App() {
           }`}
         >
           <BuildWarning lang={settings.lang} />
+          <CloseGuard lang={settings.lang} />
           <AnalyticsNotice lang={settings.lang} />
           {section === 'overview' && (
             <OverviewSection

@@ -150,6 +150,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             .or_else(|| Some(format!("http://{}:{}", detect_lan_ip(), actual_peer_port))),
     })?;
     crate::applog::log_startup(&node);
+    crate::desktop::write_session(&data_dir, local_addr.port(), &node.local_token);
     let identity = node.identity();
     println!("DPP node '{}' ({})", identity.name, identity.device_id);
     let local_url = format!("http://127.0.0.1:{}/?t={}", local_addr.port(), node.local_token);
@@ -247,6 +248,10 @@ pub async fn run_serve(
     advertise_url: Option<String>,
     open_window: bool,
 ) -> AppResult<()> {
+    // Ярлык при уже работающем узле просто открывает его окно (закрытие окна не останавливает узел).
+    if open_window && crate::desktop::reuse_running(&data_dir).await {
+        return Ok(());
+    }
     let running = start(ServeOptions {
         data_dir,
         port,

@@ -395,6 +395,8 @@ export interface LocalMediaItem {
   created_at: string;
   stream_url: string;
   download_url: string;
+  /** Папка файла на этом компьютере (пусто на Android). */
+  folder?: string;
 }
 
 export interface LocalMediaScanStatus {
@@ -434,6 +436,14 @@ export async function cancelLocalMediaScan(): Promise<LocalMediaScanStatus> {
 
 export async function cleanupLocalMedia(): Promise<LocalMediaCleanupResult> {
   return fetchJson('/api/media/local/cleanup', 'POST', {});
+}
+
+export async function revealLocalMedia(id: string): Promise<void> {
+  await fetchJson(`/api/media/local/${id}/reveal`, 'POST', {});
+}
+
+export async function quitApp(): Promise<void> {
+  await fetchJson('/api/app/quit', 'POST', {});
 }
 
 export async function deleteLocalMedia(id: string): Promise<void> {
