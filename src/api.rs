@@ -173,6 +173,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/contacts/{id}/reject", post(crate::contacts::reject))
         .route("/api/contacts/{id}/refresh", post(crate::contacts::refresh))
         .route("/api/contacts/{id}/messages", get(crate::contacts::messages_list).post(crate::contacts::message_send))
+        .route("/api/contacts/{id}/shares", get(crate::contacts::shares_list).post(crate::contacts::share_add))
+        .route("/api/contacts/{id}/shares/{file_id}", axum::routing::delete(crate::contacts::share_remove))
+        .route("/api/contacts/{id}/shared", get(crate::contacts::remote_shared))
+        .route("/api/contacts/{id}/shared/{file_id}/download", get(crate::contacts::remote_download))
         .route("/api/applog", get(applog_list))
         .route("/api/applog/settings", get(applog_settings_get).put(applog_settings_put))
         .route("/api/syshelp/journal", get(syshelp_journal))
@@ -354,6 +358,8 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/contact/status", post(crate::contacts::peer_status))
         .route("/api/peer/contact/decision", post(crate::contacts::peer_decision))
         .route("/api/peer/contact/message", post(crate::contacts::peer_message))
+        .route("/api/peer/contact/shares", post(crate::contacts::peer_shares))
+        .route("/api/peer/contact/file", post(crate::contacts::peer_file))
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
@@ -688,6 +694,7 @@ async fn device_revoke(
             "reason": "revoked by owner",
         }),
     )?;
+    crate::applog::important(&node, "warn", "devices", "Устройство отключено владельцем сети", &device_id);
     Ok(Json(json!({ "revoked": true, "event_id": event.event_id })))
 }
 
@@ -739,6 +746,7 @@ async fn device_approve(
         }
         tx.commit()?;
     }
+    crate::applog::important(&node, "info", "devices", "Устройство подключено к сети", &name);
     Ok(Json(json!({ "approved": true, "device_id": device_id })))
 }
 
@@ -758,6 +766,8 @@ async fn device_reject(
     if removed == 0 {
         return Err(AppError::not_found("pending device not found"));
     }
+    drop(conn);
+    crate::applog::important(&node, "info", "devices", "Запрос на подключение отклонён", &device_id);
     Ok(Json(json!({ "rejected": true, "device_id": device_id })))
 }
 
@@ -3033,6 +3043,13 @@ async fn peer_join(
                 params![device_id, existing_network_id, device_name, public_key, listen_url, crypto::now_rfc3339()],
             )?;
             tx.commit()?;
+            // Уведомление уйдёт, как только освободится блокировка базы.
+            let n = Arc::clone(&node);
+            let dn = device_name.clone();
+            tokio::spawn(async move {
+                crate::applog::important(&n, "info", "devices", "Новое устройство просит подключиться", &dn);
+                let _ = crate::notifications::emit(&n, "devices", "Запрос на подключение устройства", &dn, None);
+            });
             return Ok(Json(json!({
                 "status": "pending",
                 "network_id": existing_network_id,

@@ -2595,3 +2595,73 @@ async fn contacts_are_adult_only_and_code_rotation_invalidates_old_code() {
     let (c, _) = host.get_status("/api/contacts").await;
     assert_eq!(c, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn contacts_share_files_only_with_friends_and_only_what_is_opened() {
+    let host = TestNode::start("Host").await;
+    let guest = TestNode::start("Guest").await;
+    let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    guest.post("/api/contacts/request", json!({"code": code, "intro": "Я Мария из соседнего дома"})).await;
+    let gid = guest.node.identity().device_id;
+    let host_id = host.node.identity().device_id;
+    host.post(&format!("/api/contacts/{gid}/accept"), json!({})).await;
+
+    let data: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    let opened = dpp::files::store_file(&host.node, "photo.bin", "application/octet-stream", &data, false).unwrap();
+    let hidden = dpp::files::store_file(&host.node, "private.txt", "text/plain", b"secret", false).unwrap();
+
+    // На испытательном сроке файлы открыть нельзя.
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/shares"), json!({"file_id": opened.file_id})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    guest.post(&format!("/api/contacts/{host_id}/refresh"), json!({})).await;
+    let (c, _) = guest.get_status(&format!("/api/contacts/{host_id}/shared")).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+
+    // Друг: открытый файл виден и скачивается целиком, закрытый нет.
+    host.post(&format!("/api/contacts/{gid}/promote"), json!({"relation": "friend"})).await;
+    host.post(&format!("/api/contacts/{gid}/shares"), json!({"file_id": opened.file_id})).await;
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/shares"), json!({"file_id": "no-such"})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+    let shared = guest.get(&format!("/api/contacts/{host_id}/shared")).await;
+    let names: Vec<&str> = shared["shares"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["photo.bin"]);
+    let got = guest
+        .client
+        .get(format!("{}/api/contacts/{host_id}/shared/{}/download", guest.local, opened.file_id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(got.bytes().await.unwrap().to_vec(), data);
+    let denied = guest
+        .client
+        .get(format!("{}/api/contacts/{host_id}/shared/{}/download", guest.local, hidden.file_id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+
+    // Закрыть файл или заблокировать контакт: доступ пропадает сразу.
+    host.client.delete(format!("{}/api/contacts/{gid}/shares/{}", host.local, opened.file_id)).send().await.unwrap();
+    let after = guest.get(&format!("/api/contacts/{host_id}/shared")).await;
+    assert!(after["shares"].as_array().unwrap().is_empty());
+    host.post(&format!("/api/contacts/{gid}/shares"), json!({"file_id": opened.file_id})).await;
+    host.post(&format!("/api/contacts/{gid}/reject"), json!({"block": true})).await;
+    let (c, _) = guest.get_status(&format!("/api/contacts/{host_id}/shared")).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn device_join_request_and_approval_reach_notifications_and_log() {
+    let a = TestNode::start("A").await;
+    let b = TestNode::start("B").await;
+    create_network(&a).await;
+    let code = invite_code(&a).await;
+    join_with_approval(&a, &b, &code).await;
+
+    let n = a.get("/api/notifications").await.to_string();
+    assert!(n.contains("Запрос на подключение устройства"), "owner is notified about the join request: {n}");
+    let log = a.get("/api/applog?important=1").await.to_string();
+    assert!(log.contains("Новое устройство просит подключиться"));
+    assert!(log.contains("Устройство подключено к сети"));
+}
