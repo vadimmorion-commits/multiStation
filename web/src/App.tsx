@@ -52,6 +52,7 @@ import { BackupsSection } from './components/BackupsSection';
 import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
+import { BuildWarning } from './components/AppLogPanel';
 import { HelpSection } from './components/HelpSection';
 import { CommandPalette, PaletteItem } from './components/CommandPalette';
 import { SmartOrganizerModal } from './components/SmartOrganizerModal';
@@ -1258,6 +1259,7 @@ export default function App() {
               : 'px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-24'
           }`}
         >
+          <BuildWarning lang={settings.lang} />
           <AnalyticsNotice lang={settings.lang} />
           {section === 'overview' && (
             <OverviewSection

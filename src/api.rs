@@ -163,6 +163,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/location/settings", get(location_settings_get).put(location_settings_put))
         .route("/api/syshelp/status", get(syshelp_status))
         .route("/api/syshelp/catalog", get(syshelp_catalog))
+        .route("/api/applog", get(applog_list))
+        .route("/api/applog/settings", get(applog_settings_get).put(applog_settings_put))
         .route("/api/syshelp/journal", get(syshelp_journal))
         .route("/api/syshelp/settings", get(syshelp_settings_get).put(syshelp_settings_put))
         .route("/api/syshelp/tweaks/apply", post(syshelp_tweak_apply))
@@ -835,6 +837,7 @@ async fn roles_policy_put(
             params![canonical, signature, now],
         )?;
     }
+    crate::applog::important(&node, "info", "security", &format!("Роль устройства: {role}"), "");
     let parsed: Value = serde_json::from_str(&canonical).unwrap_or_else(|_| json!({}));
     Ok(Json(json!({
         "configured": true,
@@ -2350,6 +2353,29 @@ async fn syshelp_catalog(State(node): State<Arc<Node>>) -> AppResult<Json<Value>
     })))
 }
 
+async fn applog_list(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let limit = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(200);
+    let important = q.get("important").map(|v| v == "1" || v == "true").unwrap_or(false);
+    Ok(Json(crate::applog::list(
+        &node,
+        limit,
+        important,
+        q.get("level").map(String::as_str).filter(|v| !v.is_empty()),
+        q.get("category").map(String::as_str).filter(|v| !v.is_empty()),
+    )?))
+}
+
+async fn applog_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::applog::settings(&node))
+}
+
+async fn applog_settings_put(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    Ok(Json(crate::applog::set_settings(&node, &body)?))
+}
+
 async fn syshelp_journal(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     Ok(Json(crate::syshelp::journal(&node, 200)?))
 }
@@ -2680,7 +2706,15 @@ fn require_adult_for_recovery(node: &Arc<Node>) -> AppResult<()> {
 
 async fn backups_repair(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult_for_recovery(&node)?;
-    Ok(Json(backup::repair(&node)?))
+    let result = backup::repair(&node);
+    match &result {
+        Ok(v) if v["repaired"] == true => {
+            crate::applog::important(&node, "warn", "backup", "База восстановлена из резервной копии", v["restored_from"].as_str().unwrap_or(""))
+        }
+        Err(e) => crate::applog::important(&node, "error", "backup", "Восстановление не удалось", &e.message),
+        _ => {}
+    }
+    Ok(Json(result?))
 }
 
 async fn transfer_guide(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {

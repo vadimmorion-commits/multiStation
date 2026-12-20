@@ -125,6 +125,9 @@ pub fn record_knock(node: &Arc<Node>, source: &str, action: &str) -> AppResult<V
         }
     }
     let blocked = should_autoblock(attempts, limit);
+    if blocked {
+        crate::applog::important(node, "warn", "security", "Источник заблокирован после неудачных попыток", source);
+    }
     Ok(json!({
         "blocked": blocked,
         "blacklisted": blocked,

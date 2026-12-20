@@ -1,4 +1,5 @@
 import { AnalyticsPanel } from './AnalyticsPanel';
+import { AppLogPanel } from './AppLogPanel';
 import { ReleaseBadge } from './ReleaseBadge';
 import { ParentPanel } from './ParentPanel';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
@@ -428,6 +429,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <ParentPanel lang={lang} onNotify={onNotify} />
           <NetworkSecurityPanel lang={lang} onNotify={onNotify} />
           <AnalyticsPanel lang={lang} onNotify={onNotify} />
+          <AppLogPanel lang={lang} onNotify={onNotify} />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* Password */}
             <section className="ms-card p-6 space-y-4">

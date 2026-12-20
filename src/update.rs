@@ -182,6 +182,7 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         crate::release::OFFICIAL_PUBLIC_KEYS,
         crate::release::REQUIRED_SIGNATURES,
     )?;
+    crate::applog::important(&node, "info", "update", "Обновление проверено и устанавливается", &asset_name);
     // Проверенный манифест хранится для самопроверки после обновления.
     let trusted = dir.join("trusted");
     std::fs::create_dir_all(&trusted).map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;

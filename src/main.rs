@@ -196,6 +196,7 @@ async fn run_serve(
         advertise_url: advertise_url
             .or_else(|| Some(format!("http://{}:{}", detect_lan_ip(), actual_peer_port))),
     })?;
+    dpp::applog::log_startup(&node);
     let identity = node.identity();
     println!("DPP node '{}' ({})", identity.name, identity.device_id);
     println!(
