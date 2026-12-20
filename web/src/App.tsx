@@ -50,6 +50,8 @@ import { WorkspaceSection } from './components/WorkspaceSection';
 import { NetworkSection } from './components/NetworkSection';
 import { BackupsSection } from './components/BackupsSection';
 import { SettingsSection } from './components/SettingsSection';
+import { DevicesSection } from './components/DevicesSection';
+import { AnalyticsNotice } from './components/AnalyticsPanel';
 import { HelpSection } from './components/HelpSection';
 import { CommandPalette, PaletteItem } from './components/CommandPalette';
 import { SmartOrganizerModal } from './components/SmartOrganizerModal';
@@ -918,6 +920,7 @@ export default function App() {
       items: [
         { id: 'network', icon: 'network' },
         { id: 'backups', icon: 'backup' },
+        { id: 'devices', icon: 'device' },
         { id: 'settings', icon: 'settings' },
         { id: 'help', icon: 'help' },
       ],
@@ -936,6 +939,7 @@ export default function App() {
       { id: 'nav-workspace', label: tr(settings.lang, 'nav_workspace'), sub: tr(settings.lang, 'navGroupPersonal'), icon: 'workspace', action: () => navigate('workspace') },
       { id: 'nav-network', label: tr(settings.lang, 'nav_network'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'network', action: () => navigate('network') },
       { id: 'nav-backups', label: tr(settings.lang, 'nav_backups'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'backup', action: () => navigate('backups') },
+      { id: 'nav-devices', label: tr(settings.lang, 'nav_devices'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'device', action: () => navigate('devices') },
       { id: 'nav-settings', label: tr(settings.lang, 'nav_settings'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'settings', action: () => navigate('settings') },
       { id: 'nav-help', label: tr(settings.lang, 'nav_help'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'help', action: () => navigate('help') },
     ];
@@ -1000,6 +1004,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
+                    aria-current={active ? 'page' : undefined}
                     className={`w-full px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--bg-active)] text-[var(--accent)] font-semibold'
@@ -1253,6 +1258,7 @@ export default function App() {
               : 'px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-24'
           }`}
         >
+          <AnalyticsNotice lang={settings.lang} />
           {section === 'overview' && (
             <OverviewSection
               settings={settings}
@@ -2168,6 +2174,8 @@ export default function App() {
               onNotify={showToast}
             />
           )}
+
+          {section === 'devices' && <DevicesSection settings={settings} onNotify={showToast} />}
 
           {section === 'settings' && (
             <SettingsSection

@@ -169,7 +169,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
           draggable={false}
         />
       ) : (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center px-6">
+        <div className="absolute inset-0 flex flex-col items-center justify-end sm:justify-center pb-6 sm:pb-0 gap-3 text-center px-6">
           {loading ? (
             <p className="text-white/70 text-sm">{ru ? 'Загружаем фотографии…' : 'Loading photos…'}</p>
           ) : (
@@ -224,7 +224,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
       </div>
 
       {showSettings && (
-        <div className="pf-controls absolute top-16 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 space-y-3 shadow-xl text-[var(--text-primary)]">
+        <div className="pf-controls absolute top-16 right-4 w-80 max-h-[calc(100vh-5rem)] overflow-y-auto max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 space-y-3 shadow-xl text-[var(--text-primary)]">
           <div className="space-y-1">
             <label className="text-xs font-medium">
               {ru ? 'Папки с фото (по одной в строке)' : 'Photo folders (one per line)'}

@@ -589,6 +589,7 @@ pub struct Node {
     pub discovered: Mutex<std::collections::HashMap<String, (String, String, String, i64)>>,
     pub media_scan: crate::photos::MediaScanState,
     pub demo_mode: bool,
+    pub parent: crate::vault::ParentSession,
 }
 
 impl Node {
@@ -626,6 +627,7 @@ impl Node {
             dos: crate::dos::DosGuard::new(),
             discovered: Mutex::new(std::collections::HashMap::new()),
             media_scan: crate::photos::MediaScanState::new(),
+            parent: crate::vault::ParentSession::default(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
     }

@@ -27,6 +27,8 @@ pub mod platform;
 pub mod roles;
 pub mod tls;
 pub mod update;
+pub mod release;
+pub mod vault;
 
 pub use db::{Node, NodeConfig};
 pub use error::{AppError, AppResult};

@@ -123,31 +123,27 @@ pub fn emit(node: &Arc<Node>, kind: &str, title: &str, body: &str, entity_id: Op
 /// Каталог виджетов «Обзора».
 pub fn widget_catalog() -> Value {
     json!([
-        { "id": "messages", "title": "Сообщения", "min_w": 3, "min_h": 2, "default_size": { "w": 4, "h": 3 } },
-        { "id": "files", "title": "Последние файлы", "min_w": 3, "min_h": 2, "default_size": { "w": 4, "h": 3 } },
-        { "id": "devices", "title": "Устройства", "min_w": 2, "min_h": 2, "default_size": { "w": 3, "h": 2 } },
-        { "id": "access_requests", "title": "Запросы доступа", "min_w": 2, "min_h": 2, "default_size": { "w": 3, "h": 2 } },
-        { "id": "media", "title": "Медиа", "min_w": 3, "min_h": 2, "default_size": { "w": 4, "h": 2 } },
-        { "id": "backups", "title": "Резервные копии", "min_w": 2, "min_h": 2, "default_size": { "w": 3, "h": 2 } },
+        { "id": "network", "title": "Канал связи", "min_w": 6, "min_h": 1, "default_size": { "w": 12, "h": 1 } },
+        { "id": "media", "title": "Продолжить просмотр", "min_w": 4, "min_h": 2, "default_size": { "w": 7, "h": 3 } },
+        { "id": "access_requests", "title": "Запросы доступа", "min_w": 3, "min_h": 2, "default_size": { "w": 5, "h": 3 } },
+        { "id": "devices", "title": "Устройства семьи", "min_w": 3, "min_h": 2, "default_size": { "w": 5, "h": 2 } },
+        { "id": "messages", "title": "Сообщения", "min_w": 3, "min_h": 2, "default_size": { "w": 4, "h": 2 } },
+        { "id": "files", "title": "Файлы и фото", "min_w": 3, "min_h": 1, "default_size": { "w": 4, "h": 1 } },
+        { "id": "backups", "title": "Резервные копии", "min_w": 3, "min_h": 1, "default_size": { "w": 4, "h": 1 } },
     ])
 }
 
-/// Раскладка по умолчанию: все виджеты каталога с размерами по умолчанию.
+/// Раскладка по умолчанию: основные блоки «Обзора» в привычном порядке
+/// (канал связи, медиа и запросы, устройства); остальные виджеты — по желанию.
 pub fn default_layout(device_id: &str, role: &str) -> Value {
-    let widgets: Vec<Value> = widget_catalog()
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
+    let order = ["network", "media", "access_requests", "devices"];
+    let catalog = widget_catalog();
+    let widgets: Vec<Value> = order
+        .iter()
         .enumerate()
-        .map(|(i, w)| {
-            json!({
-                "id": w["id"],
-                "col": (i % 3) * 4,
-                "row": (i / 3) * 3,
-                "w": w["default_size"]["w"],
-                "h": w["default_size"]["h"],
-            })
+        .filter_map(|(i, id)| {
+            let meta = catalog.as_array()?.iter().find(|m| m["id"] == *id)?;
+            Some(json!({ "id": id, "col": 0, "row": i, "w": meta["default_size"]["w"], "h": meta["default_size"]["h"] }))
         })
         .collect();
     json!({ "device_id": device_id, "role": role, "columns": 12, "widgets": widgets, "template": "default" })
@@ -248,8 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn default_layout_contains_all_catalog_widgets() {
+    fn default_layout_uses_only_catalog_widgets() {
         let layout = default_layout("dev-1", "child");
-        assert_eq!(layout["widgets"].as_array().unwrap().len(), widget_catalog().as_array().unwrap().len());
+        let widgets = layout["widgets"].as_array().unwrap();
+        assert_eq!(widgets.len(), 4);
+        assert!(validate_layout(&layout).is_ok());
     }
 }

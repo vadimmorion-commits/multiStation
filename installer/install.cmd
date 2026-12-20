@@ -25,6 +25,8 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiStation" 
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiStation" /v InstallLocation /t REG_SZ /d "%DEST%" /f >nul
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiStation" /v UninstallString /t REG_SZ /d "\"%DEST%\uninstall.cmd\"" /f >nul
 
+if exist "%SRC%release-manifest.json" copy /Y "%SRC%release-manifest.json" "%DEST%\release-manifest.json" >nul
+if exist "%SRC%release-manifest.sig.json" copy /Y "%SRC%release-manifest.sig.json" "%DEST%\release-manifest.sig.json" >nul
 copy /Y "%SRC%uninstall.cmd" "%DEST%\uninstall.cmd" >nul
 
 echo MultiStation %VER% installed to %DEST%

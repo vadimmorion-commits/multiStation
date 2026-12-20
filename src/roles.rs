@@ -86,6 +86,14 @@ pub fn parse_role(input: &Value) -> AppResult<String> {
 }
 
 /// Публичное представление ограничений по умолчанию для режима «политика не получена».
+/// Политика устройства, которое никто не настраивал: взрослое, без ограничений
+/// (решение владельца: без детской настройки устройство взрослое).
+pub fn unconfigured_policy() -> Value {
+    let canonical = canonical_policy(ROLE_ADULT, &json!({}));
+    serde_json::from_str(&canonical).unwrap_or_else(|_| json!({}))
+}
+
+/// Политика при подменённой подписи: ограничения ребёнка.
 pub fn default_policy() -> Value {
     let canonical = canonical_policy(ROLE_CHILD, &json!({}));
     serde_json::from_str(&canonical).unwrap_or_else(|_| json!({}))

@@ -107,10 +107,10 @@ pub fn current_role(node: &Arc<Node>) -> String {
         }
     };
     match stored {
-        None => crate::roles::default_policy()
+        None => crate::roles::unconfigured_policy()
             .get("role")
             .and_then(|v| v.as_str())
-            .unwrap_or("child")
+            .unwrap_or("adult")
             .to_string(),
         Some((policy, signature)) => {
             if !crate::roles::verify_policy(&key, &policy, &signature) {

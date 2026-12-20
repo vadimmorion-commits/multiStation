@@ -111,6 +111,11 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/backups/schedule", get(crate::extras::backup_schedule_get).post(crate::extras::backup_schedule_set))
         .route("/api/discovery", get(discovery_list))
         .route("/api/platform", get(platform_info))
+        .route("/api/release/status", get(release_status))
+        .route("/api/parent", get(parent_status))
+        .route("/api/parent/password", post(parent_password))
+        .route("/api/parent/unlock", post(parent_unlock))
+        .route("/api/parent/lock", post(parent_lock))
         .route("/api/roles/policy", get(roles_policy_get).put(roles_policy_put))
         .route("/api/roles/blocks", get(roles_blocks_list).post(roles_block_add))
         .route("/api/media", get(media_list).post(media_add))
@@ -206,6 +211,13 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip())
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    // Чёрный список «стуков» действует на входе peer API; локальные адреса не блокируются.
+    let knock_source = (peer && !crate::knocks::is_exempt(&ip)).then(|| ip.to_string());
+    if let Some(src) = &knock_source {
+        if !crate::knocks::allow_request(node, src) {
+            return AppError::forbidden("source is blocked").into_response();
+        }
+    }
     if node.dos.allow(ip, peer).is_err() {
         let mut res = AppError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many requests, slow down").into_response();
         res.headers_mut().insert("retry-after", "5".parse().expect("header"));
@@ -217,6 +229,9 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
     };
     if matches!(res.status(), axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN) {
         node.dos.record_auth_failure(ip, peer);
+        if let Some(src) = &knock_source {
+            let _ = crate::knocks::record_knock(node, src, "auth_failure");
+        }
     }
     res
 }
@@ -734,6 +749,35 @@ async fn platform_info() -> Json<Value> {
     Json(crate::platform::info())
 }
 
+async fn release_status(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::release::self_check(&node.data_dir))
+}
+
+async fn parent_status(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::vault::status(&node))
+}
+
+async fn parent_password(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let new = body
+        .get("password")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("password is required"))?;
+    let old = body.get("old_password").and_then(|v| v.as_str());
+    Ok(Json(crate::vault::set_password(&node, new, old)?))
+}
+
+async fn parent_unlock(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    let password = body
+        .get("password")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("password is required"))?;
+    Ok(Json(crate::vault::unlock(&node, password)?))
+}
+
+async fn parent_lock(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::vault::lock(&node))
+}
+
 async fn roles_policy_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let key = node.identity().private_key_b64;
     let stored: Option<(String, String)> = {
@@ -764,8 +808,8 @@ async fn roles_policy_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         None => Ok(Json(json!({
             "configured": false,
             "valid": false,
-            "state": "policy_not_received",
-            "policy": crate::roles::default_policy(),
+            "state": "not_configured",
+            "policy": crate::roles::unconfigured_policy(),
         }))),
     }
 }
@@ -775,6 +819,10 @@ async fn roles_policy_put(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     let role = crate::roles::parse_role(&body)?;
+    crate::vault::require_parent(&node)?;
+    if role != crate::roles::ROLE_ADULT && !crate::vault::has_password(&node) {
+        return Err(AppError::bad_request("set a parent password before assigning a restricted role"));
+    }
     let canonical = crate::roles::build_policy(&role, &body);
     let key = node.identity().private_key_b64;
     let signature = crate::roles::sign_policy(&key, &canonical);
@@ -2622,11 +2670,21 @@ async fn backups_diagnostics(State(node): State<Arc<Node>>) -> AppResult<Json<Va
     Ok(Json(backup::diagnostics(&node)?))
 }
 
+/// Восстановление и перенос запускает только взрослый (решение владельца).
+fn require_adult_for_recovery(node: &Arc<Node>) -> AppResult<()> {
+    if crate::location::current_role(node) != "adult" {
+        return Err(AppError::forbidden("recovery can be started only by an adult"));
+    }
+    Ok(())
+}
+
 async fn backups_repair(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    require_adult_for_recovery(&node)?;
     Ok(Json(backup::repair(&node)?))
 }
 
 async fn transfer_guide(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    require_adult_for_recovery(&node)?;
     Ok(Json(backup::transfer_guide(&node)?))
 }
 

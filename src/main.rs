@@ -62,6 +62,21 @@ enum Commands {
         #[arg(long)]
         demo: bool,
     },
+    /// Maintainer: generate a release signing key (private seed stays outside the repository)
+    ReleaseKeygen {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Maintainer: write release-manifest.json and its signature for the given files
+    ReleaseSign {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        out_dir: PathBuf,
+        files: Vec<PathBuf>,
+    },
     /// Print identity and network summary for a data directory
     Info {
         #[arg(long, default_value = "data")]
@@ -303,6 +318,14 @@ async fn main() {
             run_serve(data_dir, port, peer_port, name, advertise_url, !no_window).await
         }
         Commands::Info { data_dir } => run_info(&data_dir),
+        Commands::ReleaseKeygen { out } => dpp::release::keygen(&out).map(|pk| {
+            println!("public key (put into OFFICIAL_PUBLIC_KEYS): {pk}");
+            println!("private key written to {}: keep it OUT of the repository and back it up", out.display());
+        }),
+        Commands::ReleaseSign { key, version, out_dir, files } => {
+            dpp::release::sign_release(&version, &files, &key, &out_dir)
+                .map(|_| println!("manifest and signature written to {}", out_dir.display()))
+        }
     };
     if let Err(e) = result {
         eprintln!("error: {}", e.message);

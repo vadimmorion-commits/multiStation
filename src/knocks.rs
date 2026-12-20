@@ -134,6 +134,11 @@ pub fn record_knock(node: &Arc<Node>, source: &str, action: &str) -> AppResult<V
     }))
 }
 
+/// Локальные и loopback-адреса никогда не попадают в автоблокировку.
+pub fn is_exempt(ip: &std::net::IpAddr) -> bool {
+    ip.is_loopback() || ip.is_unspecified()
+}
+
 /// Разрешила бы текущая политика запрос от источника (для фильтра на входе).
 pub fn allow_request(node: &Arc<Node>, source: &str) -> bool {
     !is_blacklisted(node, source)
@@ -149,5 +154,12 @@ mod tests {
         assert!(should_autoblock(5, 5));
         assert!(should_autoblock(6, 5));
         assert!(!should_autoblock(10, 0));
+    }
+
+    #[test]
+    fn loopback_is_exempt() {
+        assert!(is_exempt(&"127.0.0.1".parse().unwrap()));
+        assert!(is_exempt(&"::1".parse().unwrap()));
+        assert!(!is_exempt(&"203.0.113.9".parse().unwrap()));
     }
 }

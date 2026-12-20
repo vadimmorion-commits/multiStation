@@ -25,6 +25,7 @@ export type SectionId =
   | 'workspace'
   | 'network'
   | 'backups'
+  | 'devices'
   | 'settings'
   | 'help';
 

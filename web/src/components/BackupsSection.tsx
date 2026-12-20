@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AppSettings, BackupSnapshot } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { RecoveryPanel } from './RecoveryPanel';
 
 interface BackupsSectionProps {
   settings: AppSettings;
@@ -31,6 +32,8 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
           {tr(lang, 'bkDesc')}
         </p>
       </div>
+
+      <RecoveryPanel lang={lang} onNotify={onNotify} />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <section className="lg:col-span-7 ms-card p-6 space-y-4">

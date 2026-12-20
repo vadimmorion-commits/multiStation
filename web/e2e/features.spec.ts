@@ -1,0 +1,133 @@
+import { test, expect } from '@playwright/test';
+
+async function api(page: any, path: string, method = 'GET', body?: unknown) {
+  return page.evaluate(
+    async ([p, m, b]: any) => {
+      const r = await fetch(p, { method: m, headers: b ? { 'Content-Type': 'application/json' } : undefined, body: b ? JSON.stringify(b) : undefined });
+      return { status: r.status, json: await r.json().catch(() => null) };
+    },
+    [path, method, body],
+  );
+}
+
+test('аналитика: уведомление показывается один раз, «Отключить» выключает отправку', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await expect(page.getByText('Обезличенная статистика').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Отключить отправку' }).click();
+  await expect(page.getByRole('button', { name: 'Отключить отправку' })).toHaveCount(0);
+  const st = await api(page, '/api/analytics/telemetry');
+  expect(st.json.enabled).toBe(false);
+  expect(st.json.notice_required).toBe(false);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Отключить отправку' })).toHaveCount(0);
+});
+
+test('положение: без согласия включить нельзя, с согласием — ответ сервера', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  const denied = await api(page, '/api/location/share', 'POST', { enabled: true, consent: false });
+  expect(denied.status).toBeGreaterThanOrEqual(400);
+  expect((await api(page, '/api/location/share')).json.enabled).toBe(false);
+});
+
+test('экран «Положение и мой ПК»: обе вкладки отображаются', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Положение и мой ПК' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Положение и мой ПК' })).toBeVisible();
+  await expect(page.getByText('Это устройство')).toBeVisible();
+  await page.getByRole('button', { name: 'Мой ПК', exact: true }).click();
+  await expect(page.getByText('Состояние компьютера')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Оптимизация Windows')).toBeVisible();
+});
+
+test('аналитика в настройках: переключатель меняет состояние на сервере', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /Безопасность|Security/ }).first().click();
+  const box = page.getByLabel('Отправлять статистику раз в месяц');
+  await box.click();
+  await expect.poll(async () => (await api(page, '/api/analytics/telemetry')).json.enabled).toBe(true);
+  await box.click();
+  await expect.poll(async () => (await api(page, '/api/analytics/telemetry')).json.enabled).toBe(false);
+});
+
+test('«Обзор»: блоки можно убрать, добавить, переставить, раскладка сохраняется после перезагрузки', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  const order = () => page.locator('[data-widget]').evaluateAll((els) => els.map((e) => e.getAttribute('data-widget')));
+  await expect.poll(order).toEqual(['network', 'media', 'access_requests', 'devices']);
+
+  await page.getByRole('button', { name: 'Настроить экран' }).click();
+  // убрать «devices», добавить «messages», поднять «access_requests» выше «media»
+  await page.locator('[data-widget="devices"]').getByRole('button', { name: 'remove' }).click();
+  await page.getByRole('button', { name: '+ Сообщения' }).click();
+  await page.locator('[data-widget="access_requests"]').getByRole('button', { name: 'up' }).click();
+  await expect.poll(order).toEqual(['network', 'access_requests', 'media', 'messages']);
+  await page.getByRole('button', { name: 'Готово' }).click();
+
+  await page.reload();
+  await expect.poll(order).toEqual(['network', 'access_requests', 'media', 'messages']);
+
+  // шаблон и возврат к стандартному
+  await page.getByRole('button', { name: 'Настроить экран' }).click();
+  await page.getByLabel('Шаблон').selectOption('default');
+  await expect.poll(order).toEqual(['network', 'media', 'access_requests', 'devices']);
+  await page.getByRole('button', { name: 'Готово' }).click();
+  await page.reload();
+  await expect.poll(order).toEqual(['network', 'media', 'access_requests', 'devices']);
+});
+
+test('безопасность связи: чёрный список добавляется и снимается из настроек', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  const panel = page.getByTestId('network-security');
+  await expect(panel).toBeVisible();
+  await panel.getByPlaceholder('IP-адрес или идентификатор').fill('203.0.113.77');
+  await panel.getByRole('button', { name: 'Заблокировать' }).click();
+  await expect(panel.getByText('203.0.113.77')).toBeVisible();
+  await panel.getByRole('button', { name: 'Разблокировать' }).click();
+  await expect(panel.getByText('203.0.113.77')).toHaveCount(0);
+});
+
+test('родительский режим: пароль, роль «ребёнок», вход и выход (в конце, меняет роль узла)', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  const panel = page.getByTestId('parent-panel');
+  await panel.getByPlaceholder(/Новый пароль родителя/).fill('parent-pass');
+  await panel.getByRole('button', { name: 'Задать пароль' }).click();
+  await expect(panel.getByText('вы вошли как родитель')).toBeVisible();
+  await panel.getByLabel('Роль устройства').selectOption('child');
+  await panel.getByRole('button', { name: 'Применить роль' }).click();
+  await expect(panel.getByText('ребёнок', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Выйти из режима родителя' }).click();
+  await expect(panel.getByText('родитель не вошёл')).toBeVisible();
+  // ребёнок не может сам вернуть себе роль взрослого
+  const denied = await api(page, '/api/roles/policy', 'PUT', { role: 'adult' });
+  expect(denied.status).toBe(403);
+  // неверный пароль не пускает, верный — пускает и возвращает роль взрослого
+  await panel.getByPlaceholder('Пароль родителя').fill('wrong-wrong');
+  await panel.getByRole('button', { name: 'Войти как родитель' }).click();
+  await expect(panel.getByText('родитель не вошёл')).toBeVisible();
+  await panel.getByPlaceholder('Пароль родителя').fill('parent-pass');
+  await panel.getByRole('button', { name: 'Войти как родитель' }).click();
+  await panel.getByLabel('Роль устройства').selectOption('adult');
+  await panel.getByRole('button', { name: 'Применить роль' }).click();
+  await expect(panel.getByText('взрослый', { exact: true })).toBeVisible();
+});
+
+test('резервные копии: диагностика показывает здоровую базу, мастер переноса выдаёт шаги', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Резервные копии' }).first().click();
+  const panel = page.getByTestId('recovery-panel');
+  await expect(panel.getByText('в порядке')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Восстановить из копии' })).toBeDisabled();
+  await panel.getByRole('button', { name: 'Перенести на другой ПК' }).click();
+  await expect(page.getByTestId('transfer-steps').locator('li')).toHaveCount(6, { timeout: 30_000 });
+});
+
+test('«О программе»: сборка без подписанного манифеста помечена как неофициальная', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /О программе/ }).first().click();
+  await expect(page.getByTestId('release-badge')).toHaveAttribute('data-state', 'unofficial');
+});

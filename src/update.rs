@@ -18,7 +18,7 @@ fn parse_version(v: &str) -> Vec<u64> {
         .collect()
 }
 
-fn is_newer(latest: &str, current: &str) -> bool {
+pub fn is_newer(latest: &str, current: &str) -> bool {
     let a = parse_version(latest);
     let b = parse_version(current);
     for i in 0..a.len().max(b.len()) {
@@ -88,6 +88,15 @@ pub async fn check_update(State(_node): State<Arc<Node>>) -> AppResult<Json<Valu
         .cloned()
         .unwrap_or_default();
     let asset = pick_asset(&assets);
+    let find_url = |name: &str| {
+        assets
+            .iter()
+            .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))
+            .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
+            .map(str::to_string)
+    };
+    let manifest_url = find_url(crate::release::MANIFEST_FILE);
+    let signature_url = find_url(crate::release::SIGNATURE_FILE);
     let available = !latest.is_empty() && is_newer(&latest, CURRENT_VERSION) && asset.is_some();
     Ok(Json(json!({
         "current": CURRENT_VERSION,
@@ -97,6 +106,9 @@ pub async fn check_update(State(_node): State<Arc<Node>>) -> AppResult<Json<Valu
         "asset_url": asset.as_ref().map(|a| a.1.clone()),
         "asset_name": asset.as_ref().map(|a| a.0.clone()),
         "sha256": asset.as_ref().and_then(|a| a.2.clone()),
+        "signed": manifest_url.is_some() && signature_url.is_some(),
+        "manifest_url": manifest_url,
+        "signature_url": signature_url,
     })))
 }
 
@@ -114,10 +126,20 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .get("asset_url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::internal("release has no suitable asset"))?;
-    let expected_sha = check
-        .get("sha256")
+    // Обновление принимается только с подписанным манифестом владельца.
+    let (Some(manifest_url), Some(signature_url)) = (
+        check.get("manifest_url").and_then(|v| v.as_str()).map(str::to_string),
+        check.get("signature_url").and_then(|v| v.as_str()).map(str::to_string),
+    ) else {
+        return Err(AppError::forbidden(
+            "this release has no signed manifest: update refused (download it manually only if you trust the source)",
+        ));
+    };
+    let asset_name = check
+        .get("asset_name")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .unwrap_or_default()
+        .to_string();
 
     let dir = update_dir(&node);
     std::fs::create_dir_all(&dir).map_err(|e| AppError::internal(format!("update dir: {e}")))?;
@@ -135,15 +157,37 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .bytes()
         .await
         .map_err(|e| AppError::internal(format!("download read failed: {e}")))?;
-    if let Some(sha) = expected_sha {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let got = format!("{:x}", hasher.finalize());
-        if !got.eq_ignore_ascii_case(&sha) {
-            return Err(AppError::internal("downloaded file checksum mismatch"));
-        }
-    }
+    let manifest = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .map_err(|e| AppError::internal(format!("manifest download failed: {e}")))?
+        .bytes()
+        .await
+        .map_err(|e| AppError::internal(format!("manifest read failed: {e}")))?;
+    let signatures: Value = client
+        .get(&signature_url)
+        .send()
+        .await
+        .map_err(|e| AppError::internal(format!("signature download failed: {e}")))?
+        .json()
+        .await
+        .map_err(|e| AppError::forbidden(format!("signature file is malformed: {e}")))?;
+    crate::release::verify_update(
+        &manifest,
+        &signatures,
+        &asset_name,
+        &bytes,
+        CURRENT_VERSION,
+        crate::release::OFFICIAL_PUBLIC_KEYS,
+        crate::release::REQUIRED_SIGNATURES,
+    )?;
+    // Проверенный манифест хранится для самопроверки после обновления.
+    let trusted = dir.join("trusted");
+    std::fs::create_dir_all(&trusted).map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
+    std::fs::write(trusted.join(crate::release::MANIFEST_FILE), &manifest)
+        .and_then(|_| std::fs::write(trusted.join(crate::release::SIGNATURE_FILE), signatures.to_string()))
+        .map_err(|e| AppError::internal(format!("save manifest: {e}")))?;
     std::fs::write(&new_path, &bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
 
     let current_exe = std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
