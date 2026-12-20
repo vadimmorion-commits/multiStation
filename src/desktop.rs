@@ -9,6 +9,7 @@ use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
 
 pub const SESSION_FILE: &str = "ui-session.json";
+pub const BACKGROUND_SETTING: &str = "desktop_background";
 
 fn session_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SESSION_FILE)
@@ -43,11 +44,27 @@ pub async fn running_url(data_dir: &Path) -> Option<String> {
 }
 
 /// Если в этой папке данных уже работает узел, открывает его окно и возвращает `true`.
+/// Процесс остаётся, пока окно открыто: после закрытия он сообщает узлу, и тот останавливается
+/// (если не включена работа в фоне).
 pub async fn reuse_running(data_dir: &Path) -> bool {
-    match running_url(data_dir).await {
-        Some(url) => open_app_window(&url, &data_dir.join("ui-profile")),
-        None => false,
+    let Some(url) = running_url(data_dir).await else { return false };
+    let profile = data_dir.join("ui-profile");
+    let Some(mut child) = spawn_window(&url, &profile) else {
+        return open_in_default_browser(&url);
+    };
+    let started = std::time::Instant::now();
+    let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+    if started.elapsed() >= std::time::Duration::from_secs(5) {
+        if let Some((base, token)) = url.split_once("/?t=") {
+            let _ = reqwest::Client::new()
+                .post(format!("{base}/api/app/window-closed"))
+                .header("x-dpp-token", token)
+                .timeout(std::time::Duration::from_secs(3))
+                .send()
+                .await;
+        }
     }
+    true
 }
 
 fn find_app_browser() -> Option<PathBuf> {
@@ -79,8 +96,8 @@ fn find_app_browser() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Открывает адрес в окне приложения (Edge/Chrome в режиме `--app`), иначе в браузере по умолчанию.
-pub fn open_app_window(url: &str, profile_dir: &Path) -> bool {
+/// Запускает окно приложения и возвращает процесс браузера (если запустился).
+fn spawn_window(url: &str, profile_dir: &Path) -> Option<std::process::Child> {
     let _ = std::fs::create_dir_all(profile_dir);
     if let Some(browser) = find_app_browser() {
         let child = std::process::Command::new(browser)
@@ -89,14 +106,18 @@ pub fn open_app_window(url: &str, profile_dir: &Path) -> bool {
             .arg("--window-size=1280,860")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
+            // Окно приложения не должно предлагать перевод страницы, вход в учётную запись и синхронизацию браузера.
+            .arg("--disable-sync")
+            .arg("--disable-features=Translate,TranslateUI,msImplicitSignin,msEdgeSyncConsent")
             .spawn();
-        if let Ok(mut child) = child {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return true;
+        if let Ok(child) = child {
+            return Some(child);
         }
     }
+    None
+}
+
+fn open_in_default_browser(url: &str) -> bool {
     let opener = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -105,6 +126,69 @@ pub fn open_app_window(url: &str, profile_dir: &Path) -> bool {
         "xdg-open"
     };
     std::process::Command::new(opener).arg(url).spawn().is_ok()
+}
+
+/// Открывает окно приложения и по его закрытию вызывает `on_close(true)`, если окно прожило не меньше 5 секунд.
+/// Быстрый выход процесса (браузер передал адрес уже открытому окну того же профиля) закрытием не считается.
+pub fn open_and_watch(url: &str, profile_dir: &Path, on_close: impl FnOnce(bool) + Send + 'static) -> bool {
+    match spawn_window(url, profile_dir) {
+        Some(mut child) => {
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let _ = child.wait();
+                on_close(started.elapsed() >= std::time::Duration::from_secs(5));
+            });
+            true
+        }
+        None => open_in_default_browser(url),
+    }
+}
+
+/// Работа в фоне после закрытия окна: по умолчанию выключена (закрыл окно, закрыл приложение).
+pub fn background_enabled(node: &crate::db::Node) -> bool {
+    node.get_setting(BACKGROUND_SETTING).ok().flatten().as_deref() == Some("true")
+}
+
+/// Окно закрыто: узел останавливается, если не включена работа в фоне. Возвращает `true`, если останавливается.
+pub fn window_closed_local(node: &std::sync::Arc<crate::db::Node>) -> bool {
+    if background_enabled(node) {
+        return false;
+    }
+    crate::applog::important(node, "info", "app", "Окно закрыто, приложение остановлено", "");
+    let dir = node.data_dir.clone();
+    #[cfg(not(target_os = "android"))]
+    {
+        remove_session(&dir);
+        std::process::exit(0);
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+/// POST /api/app/window-closed — окно, открытое повторным запуском, закрыто.
+pub async fn window_closed(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
+    let n = std::sync::Arc::clone(&node);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        window_closed_local(&n);
+    });
+    axum::Json(serde_json::json!({ "background": background_enabled(&node) }))
+}
+
+pub async fn background_get(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({ "background": background_enabled(&node) }))
+}
+
+pub async fn background_put(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> AppResult<axum::Json<serde_json::Value>> {
+    let on = body["background"].as_bool().ok_or_else(|| AppError::bad_request("background must be true or false"))?;
+    node.set_setting(BACKGROUND_SETTING, if on { "true" } else { "false" })?;
+    Ok(axum::Json(serde_json::json!({ "background": on })))
 }
 
 /// POST /api/app/quit — полностью остановить узел (кнопка «Выйти из приложения» с подтверждением в интерфейсе).

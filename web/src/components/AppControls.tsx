@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { quitApp } from '../api';
+import { fetchBackground, quitApp, saveBackground } from '../api';
 
-/** Окно приложения закрывается, а узел остаётся в фоне: об этом предупреждаем при закрытии окна. */
+/** Закрытие окна приложения закрывает и сам узел (если не включена работа в фоне): спрашиваем подтверждение. */
 export function CloseGuard({ lang }: { lang: string }) {
   useEffect(() => {
     // Только в окне приложения (режим «установленного» окна); в обычной вкладке браузера не мешаем.
@@ -12,7 +12,7 @@ export function CloseGuard({ lang }: { lang: string }) {
     if (!isAppWindow) return;
     const handler = (e: BeforeUnloadEvent) => {
       e.preventDefault();
-      e.returnValue = lang === 'ru' ? 'Закрыть окно? Узел продолжит работать в фоне.' : 'Close the window? The node keeps running in the background.';
+      e.returnValue = lang === 'ru' ? 'Закрыть приложение?' : 'Close the application?';
     };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
@@ -24,6 +24,16 @@ export function AppControls({ lang }: { lang: string }) {
   const ru = lang === 'ru';
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState(false);
+  const [background, setBackground] = useState(false);
+
+  useEffect(() => {
+    fetchBackground().then(setBackground).catch(() => {});
+  }, []);
+
+  const toggleBackground = (on: boolean) => {
+    setBackground(on);
+    saveBackground(on).then(setBackground).catch(() => setBackground(!on));
+  };
 
   const quit = async () => {
     try {
@@ -39,15 +49,21 @@ export function AppControls({ lang }: { lang: string }) {
       <div className="text-sm font-medium text-[var(--text-primary)]">{ru ? 'Работа приложения' : 'Application'}</div>
       <p className="text-xs text-[var(--text-secondary)]">
         {ru
-          ? 'Закрытие окна не останавливает узел: он продолжает синхронизироваться с семьёй и отвечать контактам. Ярлык на рабочем столе снова откроет окно. Чтобы остановить узел совсем, нажмите «Выйти из приложения».'
-          : 'Closing the window does not stop the node: it keeps syncing with your family and answering contacts. The desktop shortcut reopens the window. To stop the node completely, use “Quit the application”.'}
+          ? 'Закрытие окна закрывает приложение целиком: синхронизация и ответы контактам останавливаются до следующего запуска.'
+          : 'Closing the window closes the whole application: sync and contact replies stop until the next launch.'}
       </p>
+      <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+        <input type="checkbox" checked={background} onChange={(e) => toggleBackground(e.target.checked)} aria-label="keep-background" />
+        {ru
+          ? 'Продолжать работать в фоне после закрытия окна (синхронизация с семьёй и ответы контактам без открытого окна)'
+          : 'Keep running in the background after the window is closed (family sync and contact replies without an open window)'}
+      </label>
       {done ? (
         <div className="text-xs text-[var(--text-secondary)]" data-testid="app-quit-done">{ru ? 'Приложение остановлено. Окно можно закрыть.' : 'The application has stopped. You can close this window.'}</div>
       ) : confirming ? (
         <div className="flex flex-wrap items-center gap-2" data-testid="app-quit-confirm">
           <span className="text-xs text-[var(--text-primary)]">
-            {ru ? 'Остановить узел? Синхронизация и ответы контактам прекратятся, пока вы не запустите приложение снова.' : 'Stop the node? Sync and contact replies stop until you start the app again.'}
+            {ru ? 'Закрыть приложение полностью?' : 'Quit the application completely?'}
           </span>
           <button type="button" className="ms-btn-primary text-xs" onClick={quit}>{ru ? 'Да, выйти' : 'Yes, quit'}</button>
           <button type="button" className="ms-btn-secondary text-xs" onClick={() => setConfirming(false)}>{ru ? 'Отмена' : 'Cancel'}</button>

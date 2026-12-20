@@ -442,6 +442,14 @@ export async function revealLocalMedia(id: string): Promise<void> {
   await fetchJson(`/api/media/local/${id}/reveal`, 'POST', {});
 }
 
+export async function fetchBackground(): Promise<boolean> {
+  return !!(await fetchJson('/api/app/background')).background;
+}
+
+export async function saveBackground(background: boolean): Promise<boolean> {
+  return !!(await fetchJson('/api/app/background', 'PUT', { background })).background;
+}
+
 export async function quitApp(): Promise<void> {
   await fetchJson('/api/app/quit', 'POST', {});
 }

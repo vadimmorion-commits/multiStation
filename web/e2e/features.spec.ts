@@ -254,11 +254,18 @@ test('выход из приложения требует подтвержден
   await page.getByRole('button', { name: /О программе|About/ }).first().click();
   const box = page.getByTestId('app-controls');
   await box.getByRole('button', { name: 'Выйти из приложения' }).click();
-  await expect(box.getByTestId('app-quit-confirm')).toContainText('Остановить узел?');
+  await expect(box.getByTestId('app-quit-confirm')).toContainText('Закрыть приложение полностью?');
   await box.getByRole('button', { name: 'Отмена' }).click();
   await expect(box.getByTestId('app-quit-confirm')).toHaveCount(0);
   // узел жив
   expect((await api(page, '/api/release/status')).status).toBe(200);
+  // работа в фоне: по умолчанию выключена, переключатель сохраняется
+  const bg = box.getByLabel('keep-background');
+  await expect(bg).not.toBeChecked();
+  await bg.check();
+  await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(true);
+  await bg.uncheck();
+  await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(false);
 });
 
 test('локальные медиа: режимы просмотра и поиск', async ({ page }) => {

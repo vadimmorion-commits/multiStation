@@ -66,67 +66,6 @@ pub fn default_device_name(data_dir: &Path) -> String {
     format!("{host}-{suffix}")
 }
 
-fn find_app_browser() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if cfg!(target_os = "windows") {
-        let bases = [
-            std::env::var("ProgramFiles(x86)").ok(),
-            std::env::var("ProgramFiles").ok(),
-            std::env::var("LOCALAPPDATA").ok(),
-        ];
-        for base in bases.into_iter().flatten() {
-            for rel in [
-                "Microsoft\\Edge\\Application\\msedge.exe",
-                "Google\\Chrome\\Application\\chrome.exe",
-            ] {
-                candidates.push(PathBuf::from(&base).join(rel));
-            }
-        }
-    } else if cfg!(target_os = "macos") {
-        for path in [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ] {
-            candidates.push(PathBuf::from(path));
-        }
-    } else if let Ok(path_env) = std::env::var("PATH") {
-        for name in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
-            for dir in path_env.split(':') {
-                candidates.push(PathBuf::from(dir).join(name));
-            }
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-fn launch_app_window(url: &str, profile_dir: &Path) -> bool {
-    let _ = std::fs::create_dir_all(profile_dir);
-    if let Some(browser) = find_app_browser() {
-        let child = std::process::Command::new(browser)
-            .arg(format!("--app={url}"))
-            .arg(format!("--user-data-dir={}", profile_dir.display()))
-            .arg("--window-size=1280,860")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .spawn();
-        if let Ok(mut child) = child {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return true;
-        }
-    }
-    let opener = if cfg!(target_os = "windows") {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener).arg(url).spawn().is_ok()
-}
-
 /// Поднять узел: занять порты, открыть базу, запустить обнаружение,
 /// HTTP-серверы и фоновые задачи. Возвращает управление после старта.
 pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
@@ -191,7 +130,13 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     if open_window {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let profile = data_dir.join("ui-profile");
-        if launch_app_window(&local_url, &profile) {
+        let watch_node = Arc::clone(&node);
+        // Закрытие окна приложения останавливает узел (если в настройках не включена работа в фоне).
+        if crate::desktop::open_and_watch(&local_url, &profile, move |lived_long| {
+            if lived_long {
+                crate::desktop::window_closed_local(&watch_node);
+            }
+        }) {
             println!("  Desktop window opened (app mode)");
         } else {
             println!("  No Chromium/Edge browser found; open the link above manually");
