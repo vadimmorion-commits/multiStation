@@ -177,6 +177,30 @@ CREATE TABLE IF NOT EXISTS app_log (
 );
 CREATE INDEX IF NOT EXISTS idx_app_log_ts ON app_log(ts);
 
+CREATE TABLE IF NOT EXISTS contacts (
+    contact_id   TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    public_key   TEXT NOT NULL,
+    address      TEXT NOT NULL,
+    direction    TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    intro        TEXT NOT NULL DEFAULT '',
+    trial_until  INTEGER,
+    requested_at INTEGER NOT NULL,
+    accepted_at  INTEGER,
+    updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contact_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    contact_id TEXT NOT NULL,
+    direction  TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    ts         INTEGER NOT NULL,
+    delivered  INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_contact_messages ON contact_messages(contact_id, id);
+
 CREATE TABLE IF NOT EXISTS knock_attempts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     source     TEXT NOT NULL,

@@ -148,3 +148,19 @@ test('журнал приложения: есть запись о запуске
   await panel.getByRole('button', { name: 'Сохранить' }).click();
   await expect.poll(async () => (await api(page, '/api/applog/settings')).json.temp_hours).toBe(3);
 });
+
+test('контакты: панель на экране «Сеть», код выдаётся, свой код и пустое представление отклоняются', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Сеть и каналы' }).first().click();
+  const panel = page.getByTestId('contacts-panel');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: 'Показать код' }).click();
+  const mine = await panel.getByLabel('my-contact-code').inputValue();
+  expect(mine.startsWith('dppc1.')).toBe(true);
+  // Нельзя отправить запрос самому себе и без представления.
+  const own = await api(page, '/api/contacts/request', 'POST', { code: mine, intro: 'я' });
+  expect(own.status).toBe(400);
+  const empty = await api(page, '/api/contacts/request', 'POST', { code: mine, intro: '' });
+  expect(empty.status).toBe(400);
+  await expect(panel.getByText('Контактов пока нет')).toBeVisible();
+});
