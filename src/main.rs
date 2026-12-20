@@ -246,8 +246,14 @@ async fn run_serve(
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             tick.tick().await;
-            if let Err(e) = dpp::extras::maybe_scheduled_backup(&backup_node) {
-                eprintln!("scheduled backup failed: {}", e.message);
+            match dpp::extras::maybe_scheduled_backup(&backup_node) {
+                Ok(true) => dpp::applog::temp(&backup_node, "backup", "Плановая резервная копия создана", ""),
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("scheduled backup failed: {}", e.message);
+                    dpp::applog::important(&backup_node, "error", "backup", "Плановая резервная копия не удалась", &e.message);
+                    let _ = dpp::notifications::emit(&backup_node, "backups", "Резервная копия не создана", &e.message, None);
+                }
             }
         }
     });

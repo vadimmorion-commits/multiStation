@@ -424,3 +424,170 @@ pub async fn peer_message(State(node): State<Arc<Node>>, headers: HeaderMap, bod
     let _ = crate::notifications::emit(&node, "messages", &c.name, &text, Some(&c.id));
     Ok(Json(json!({ "ok": true })))
 }
+
+// ---------- Файлы для друзей и соседей ----------
+// Делятся отдельные файлы (папок в сетевом хранилище пока нет). Доступ только у
+// контактов со статусом «друг» или «сосед»: на испытательном сроке файлы закрыты.
+
+const MAX_SHARED_DOWNLOAD: u64 = 256 * 1024 * 1024;
+
+fn can_share(c: &Contact) -> bool {
+    c.direction == "incoming" && matches!(c.status.as_str(), "friend" | "neighbor")
+}
+
+pub async fn shares_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = incoming(&node, &id)?;
+    Ok(Json(json!({ "shares": shared_files(&node, &c.id)?, "can_share": can_share(&c) })))
+}
+
+fn shared_files(node: &Node, contact_id: &str) -> AppResult<Vec<Value>> {
+    let conn = node.db.lock().expect("db lock");
+    let mut stmt = conn.prepare(
+        "SELECT f.file_id, f.hash, f.name, f.mime, f.size, f.chunks FROM contact_shares s
+         JOIN files f ON f.file_id = s.file_id WHERE s.contact_id = ?1 ORDER BY s.created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![contact_id], |r| {
+        Ok(json!({
+            "file_id": r.get::<_, String>(0)?, "hash": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?,
+            "mime": r.get::<_, String>(3)?, "size": r.get::<_, i64>(4)?, "chunks": r.get::<_, i64>(5)?,
+        }))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub async fn share_add(State(node): State<Arc<Node>>, Path(id): Path<String>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = incoming(&node, &id)?;
+    if !can_share(&c) {
+        return Err(AppError::forbidden("files can be shared only with friends and neighbors"));
+    }
+    let file_id = body["file_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| AppError::bad_request("file_id is required"))?.to_string();
+    {
+        let conn = node.db.lock().expect("db lock");
+        let exists: Option<i64> = conn.query_row("SELECT 1 FROM files WHERE file_id=?1", params![file_id], |r| r.get(0)).optional()?;
+        if exists.is_none() {
+            return Err(AppError::not_found("file not found"));
+        }
+        conn.execute("INSERT OR IGNORE INTO contact_shares(contact_id, file_id, created_at) VALUES(?1, ?2, ?3)", params![id, file_id, now()])?;
+    }
+    crate::applog::important(&node, "info", "contacts", "Файл открыт контакту", &format!("{} · {file_id}", c.name));
+    Ok(Json(json!({ "shared": true })))
+}
+
+pub async fn share_remove(State(node): State<Arc<Node>>, Path((id, file_id)): Path<(String, String)>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    incoming(&node, &id)?;
+    let n = node.db.lock().expect("db lock").execute("DELETE FROM contact_shares WHERE contact_id=?1 AND file_id=?2", params![id, file_id])?;
+    Ok(Json(json!({ "removed": n > 0 })))
+}
+
+/// Гость или друг смотрит, что ему открыли на узле хозяина.
+pub async fn remote_shared(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = outgoing(&node, &id)?;
+    let reply = remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?;
+    Ok(Json(reply))
+}
+
+fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
+    let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    if c.direction != "outgoing" {
+        return Err(AppError::bad_request("this is a contact who asked you, not one you asked"));
+    }
+    Ok(c)
+}
+
+async fn remote_json(node: &Arc<Node>, c: &Contact, path: &str, mut body: Value) -> AppResult<Value> {
+    body["device_id"] = json!(node.identity().device_id);
+    let url = format!("{}{}", c.address.trim_end_matches('/'), path);
+    let resp = crate::sync::signed_post_json(node, &url, body).await?;
+    let status = resp.status();
+    let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        let msg = reply["error"].as_str().unwrap_or("request failed").to_string();
+        return Err(AppError::new(axum::http::StatusCode::from_u16(status.as_u16()).unwrap_or(axum::http::StatusCode::BAD_GATEWAY), msg));
+    }
+    Ok(reply)
+}
+
+/// Скачивание файла с узла хозяина: куски проверяются общей хэш-суммой.
+pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)): Path<(String, String)>) -> AppResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    use sha2::{Digest, Sha256};
+    require_adult(&node)?;
+    let c = outgoing(&node, &id)?;
+    let list = remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?;
+    let meta = list["shares"].as_array().and_then(|a| a.iter().find(|f| f["file_id"] == file_id.as_str())).cloned().ok_or_else(|| AppError::not_found("file is not shared with you"))?;
+    let size = meta["size"].as_u64().unwrap_or(0);
+    if size > MAX_SHARED_DOWNLOAD {
+        return Err(AppError::bad_request("file is too large to download through the contact channel"));
+    }
+    let chunks = meta["chunks"].as_u64().unwrap_or(0);
+    let mut hasher = Sha256::new();
+    let mut out: Vec<u8> = Vec::with_capacity(size as usize);
+    for idx in 0..chunks {
+        let url = format!("{}/api/peer/contact/file", c.address.trim_end_matches('/'));
+        let resp = crate::sync::signed_post_json(&node, &url, json!({ "device_id": node.identity().device_id, "file_id": file_id, "idx": idx })).await?;
+        if !resp.status().is_success() {
+            return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "host refused or could not read a file chunk"));
+        }
+        let bytes = resp.bytes().await.map_err(|e| AppError::internal(format!("download failed: {e}")))?;
+        hasher.update(&bytes);
+        out.extend_from_slice(&bytes);
+        if out.len() as u64 > MAX_SHARED_DOWNLOAD {
+            return Err(AppError::bad_request("file is larger than announced"));
+        }
+    }
+    if crypto::hex(&hasher.finalize()) != meta["hash"].as_str().unwrap_or("") {
+        return Err(AppError::conflict("downloaded file failed integrity check"));
+    }
+    let name = meta["name"].as_str().unwrap_or("file");
+    let mut encoded = String::new();
+    for b in name.as_bytes() {
+        if b.is_ascii_alphanumeric() || b".-_~".contains(b) {
+            encoded.push(*b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let disp = format!("attachment; filename=\"download\"; filename*=UTF-8''{encoded}");
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, disp),
+        ],
+        out,
+    )
+        .into_response())
+}
+
+pub async fn peer_shares(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/shares", &body)?;
+    if !can_share(&c) {
+        return Err(AppError::forbidden("no files are open for this contact"));
+    }
+    Ok(Json(json!({ "shares": shared_files(&node, &c.id)? })))
+}
+
+pub async fn peer_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let (c, v) = known_contact(&node, &headers, "/api/peer/contact/file", &body)?;
+    if !can_share(&c) {
+        return Err(AppError::forbidden("no files are open for this contact"));
+    }
+    let file_id = field(&v, "file_id")?;
+    let idx = v["idx"].as_u64().ok_or_else(|| AppError::bad_request("missing idx"))?;
+    let hash: String = {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
+            "SELECT f.hash FROM contact_shares s JOIN files f ON f.file_id = s.file_id WHERE s.contact_id=?1 AND s.file_id=?2",
+            params![c.id, file_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::forbidden("this file is not open for you"))?
+    };
+    let bytes = crate::files::local_chunk(&node, &hash, idx)?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}

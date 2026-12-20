@@ -191,6 +191,13 @@ CREATE TABLE IF NOT EXISTS contacts (
     updated_at   INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS contact_shares (
+    contact_id TEXT NOT NULL,
+    file_id    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (contact_id, file_id)
+);
+
 CREATE TABLE IF NOT EXISTS contact_messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     contact_id TEXT NOT NULL,

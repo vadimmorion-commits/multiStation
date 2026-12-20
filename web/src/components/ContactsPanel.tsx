@@ -22,6 +22,58 @@ const STATUS_RU: Record<string, string> = {
   blocked: 'заблокирован',
 };
 
+/** Файлы: хозяин открывает отдельные файлы друзьям и соседям, гость видит и скачивает открытое. */
+const ContactFiles: React.FC<{ contact: Contact; ru: boolean; onNotify: (m: string) => void }> = ({ contact, ru, onNotify }) => {
+  const enc = encodeURIComponent;
+  const [shares, setShares] = useState<any[]>([]);
+  const [mine, setMine] = useState<any[]>([]);
+  const [pick, setPick] = useState('');
+  const incoming = contact.direction === 'incoming';
+  const base = `/api/contacts/${enc(contact.contact_id)}`;
+
+  const load = useCallback(() => {
+    if (incoming) {
+      nodeApi(`${base}/shares`).then((r) => setShares(r.shares || [])).catch(() => setShares([]));
+      nodeApi('/api/files').then((r) => setMine(r.files || [])).catch(() => setMine([]));
+    } else {
+      nodeApi(`${base}/shared`).then((r) => setShares(r.shares || [])).catch(() => setShares([]));
+    }
+  }, [base, incoming]);
+  useEffect(load, [load]);
+
+  return (
+    <div className="space-y-2" data-testid="contact-files">
+      <div className="font-semibold text-[var(--text-primary)]">{incoming ? (ru ? 'Открытые файлы' : 'Shared files') : (ru ? 'Что открыто для вас' : 'Shared with you')}</div>
+      {shares.length === 0 && <div className="text-[var(--text-secondary)]">{ru ? 'Пока ничего' : 'Nothing yet'}</div>}
+      <ul className="space-y-1">
+        {shares.map((f) => (
+          <li key={f.file_id} className="flex items-center gap-2">
+            <span className="text-[var(--text-primary)]">{f.name}</span>
+            {incoming ? (
+              <button type="button" className="ms-btn-primary text-xs" onClick={() => nodeApi(`${base}/shares/${enc(f.file_id)}`, 'DELETE').then(() => { onNotify(ru ? 'Файл закрыт' : 'Closed'); load(); }).catch((e) => onNotify(String(e.message || e)))}>
+                {ru ? 'Закрыть' : 'Close'}
+              </button>
+            ) : (
+              <a className="ms-btn-primary text-xs" href={`${base}/shared/${enc(f.file_id)}/download`} download>{ru ? 'Скачать' : 'Download'}</a>
+            )}
+          </li>
+        ))}
+      </ul>
+      {incoming && ['friend', 'neighbor'].includes(contact.status) && (
+        <div className="flex gap-2">
+          <select value={pick} onChange={(e) => setPick(e.target.value)} className="ms-input flex-1 text-xs" aria-label="file-to-share">
+            <option value="">{ru ? 'Выберите файл' : 'Choose a file'}</option>
+            {mine.map((f) => (<option key={f.file_id} value={f.file_id}>{f.name}</option>))}
+          </select>
+          <button type="button" className="ms-btn-primary text-xs" disabled={!pick} onClick={() => nodeApi(`${base}/shares`, 'POST', { file_id: pick }).then(() => { setPick(''); onNotify(ru ? 'Файл открыт' : 'Shared'); load(); }).catch((e) => onNotify(String(e.message || e)))}>
+            {ru ? 'Открыть' : 'Share'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 /** Контакты других семей: гость → испытательный срок → друг или сосед. Только для взрослого устройства. */
 export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
   const ru = lang === 'ru';
@@ -32,6 +84,7 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [intro, setIntro] = useState('');
   const [trialDays, setTrialDays] = useState(14);
   const [open, setOpen] = useState<string | null>(null);
+  const [filesFor, setFilesFor] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<any[]>([]);
   const [text, setText] = useState('');
 
@@ -147,10 +200,14 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
               {c.direction === 'outgoing' && (
                 <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/refresh`, 'POST', {}), ru ? 'Статус обновлён' : 'Refreshed')}>{ru ? 'Обновить статус' : 'Refresh'}</button>
               )}
+              {['friend', 'neighbor'].includes(c.status) && (
+                <button type="button" className={btn} onClick={() => setFilesFor(filesFor === c.contact_id ? null : c.contact_id)}>{ru ? 'Файлы' : 'Files'}</button>
+              )}
               {c.can_message && (
                 <button type="button" className={btn} onClick={() => openChat(c.contact_id)}>{ru ? 'Сообщения' : 'Messages'}</button>
               )}
             </div>
+            {filesFor === c.contact_id && <ContactFiles contact={c} ru={ru} onNotify={onNotify} />}
             {open === c.contact_id && (
               <div className="space-y-2" data-testid="contact-chat">
                 <ul className="max-h-48 overflow-y-auto space-y-1">
