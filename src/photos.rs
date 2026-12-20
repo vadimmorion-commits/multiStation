@@ -565,6 +565,21 @@ pub fn collect_media_files(max_results: usize) -> Vec<(PathBuf, &'static str)> {
 /// GET /api/photos/scan-suggest — кандидаты автосканирования (стандартные папки и все диски)
 /// с количеством фото.
 pub async fn scan_suggest() -> AppResult<Json<Value>> {
+    if crate::media_bridge::enabled() {
+        let candidates: Vec<Value> = crate::media_bridge::image_buckets()
+            .into_iter()
+            .map(|(bucket, count)| {
+                json!({
+                    "path": crate::media_bridge::bucket_key(&bucket),
+                    "count": count,
+                    "videos": 0,
+                    "audio": 0,
+                    "total": count,
+                })
+            })
+            .collect();
+        return Ok(Json(json!({ "candidates": candidates })));
+    }
     let roots = scan_candidates();
     let candidates: Vec<Value> = tokio::task::spawn_blocking(move || {
         let mut candidates = Vec::new();
@@ -621,6 +636,19 @@ pub async fn set_folders(
 
 /// GET /api/photos/frame — все изображения из сохранённых папок (до 2000).
 pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    if crate::media_bridge::enabled() {
+        let folders: Vec<String> = configured_dirs(&node)
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let mut items = crate::media_bridge::images_in(&folders);
+        items.truncate(2000);
+        let photos: Vec<Value> = items
+            .iter()
+            .map(|i| json!({ "path": i.uri, "name": i.name }))
+            .collect();
+        return Ok(Json(json!({ "photos": photos })));
+    }
     let dirs = configured_dirs(&node);
     let mut found: Vec<PathBuf> = Vec::new();
     for dir in &dirs {
@@ -647,6 +675,39 @@ pub struct RawQuery {
 
 /// GET /api/photos/raw?path=... — отдаёт файл только из разрешённых папок.
 pub async fn raw(State(node): State<Arc<Node>>, Query(q): Query<RawQuery>) -> AppResult<impl IntoResponse> {
+    if crate::media_bridge::enabled() && crate::media_bridge::is_content_uri(&q.path) {
+        let folders: Vec<String> = configured_dirs(&node)
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let item = crate::media_bridge::image_by_uri(&q.path)
+            .filter(|i| {
+                folders.iter().any(|f| {
+                    f.strip_prefix(crate::media_bridge::BUCKET_PREFIX) == Some(i.bucket.as_str())
+                })
+            })
+            .ok_or_else(|| AppError::forbidden("photo is outside configured folders"))?;
+        let mut file =
+            crate::media_bridge::open(&item.uri).ok_or_else(|| AppError::not_found("photo not found"))?;
+        use std::io::Read;
+        let mut bytes = Vec::with_capacity(item.size.min(64 * 1024 * 1024) as usize);
+        file.read_to_end(&mut bytes)
+            .map_err(|e| AppError::internal(format!("read photo: {e}")))?;
+        let mime = if item.mime.starts_with("image/") {
+            item.mime.clone()
+        } else {
+            mime_for(Path::new(&item.name)).to_string()
+        };
+        let content_type = header::HeaderValue::from_str(&mime)
+            .map_err(|e| AppError::internal(format!("invalid content type: {e}")))?;
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, content_type);
+        headers.insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("private, max-age=60"),
+        );
+        return Ok((headers, bytes));
+    }
     let requested = PathBuf::from(&q.path);
     let canonical = requested
         .canonicalize()

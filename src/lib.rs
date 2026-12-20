@@ -24,6 +24,7 @@ pub mod location;
 pub mod syshelp;
 pub mod analytics;
 pub mod notifications;
+pub mod media_bridge;
 pub mod photos;
 pub mod platform;
 pub mod roles;
@@ -34,6 +35,9 @@ pub mod mirrors;
 pub mod status;
 pub mod release;
 pub mod vault;
+pub mod server;
+#[cfg(target_os = "android")]
+pub mod android;
 
 pub use db::{Node, NodeConfig};
 pub use error::{AppError, AppResult};
