@@ -37,6 +37,7 @@ pub mod release;
 pub mod vault;
 pub mod server;
 pub mod desktop;
+pub mod media_actions;
 #[cfg(target_os = "android")]
 pub mod android;
 

@@ -128,6 +128,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/app/window-closed", post(crate::desktop::window_closed))
         .route("/api/app/background", get(crate::desktop::background_get).put(crate::desktop::background_put))
         .route("/api/media/local/{id}/reveal", post(local_media_reveal))
+        .route("/api/media/local/trash", post(crate::media_actions::trash))
+        .route("/api/media/local/{id}/import", post(crate::media_actions::import_file))
         .route("/api/parent", get(parent_status))
         .route("/api/parent/password", post(parent_password))
         .route("/api/parent/unlock", post(parent_unlock))

@@ -281,6 +281,27 @@ test('локальные медиа: режимы просмотра и поис
   await expect(page.getByLabel('media-search')).toHaveValue('нет-такого-файла');
 });
 
+test('локальные медиа: группировка по папкам, дерево, плоско, выбор', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Медиа' }).first().click();
+  await page.getByRole('button', { name: /Видео|Video/ }).first().click();
+  const groups = page.getByRole('group', { name: 'group-mode' });
+  await expect(groups.getByRole('button', { name: 'Без групп' })).toHaveAttribute('aria-pressed', 'true');
+  await groups.getByRole('button', { name: 'Дерево папок' }).click();
+  await expect(groups.getByRole('button', { name: 'Дерево папок' })).toHaveAttribute('aria-pressed', 'true');
+  await groups.getByRole('button', { name: 'По папкам' }).click();
+  await expect(groups.getByRole('button', { name: 'По папкам' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('media-groups')).toHaveCount(1);
+  // без файлов выбирать нечего, кнопки действий не показываются
+  await expect(page.getByTestId('media-selected-count')).toHaveCount(0);
+  await groups.getByRole('button', { name: 'Без групп' }).click();
+  // выбор режима запоминается
+  await page.reload();
+  await page.getByRole('button', { name: 'Медиа' }).first().click();
+  await page.getByRole('button', { name: /Видео|Video/ }).first().click();
+  await expect(page.getByRole('group', { name: 'group-mode' }).getByRole('button', { name: 'Без групп' })).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('заголовок окна меняется с языком, значок страницы отдаётся без входа, версия берётся из программы', async ({ page, playwright }) => {
   const anon = await playwright.request.newContext();
   for (const p of ['/icon-256.png', '/favicon.ico']) {

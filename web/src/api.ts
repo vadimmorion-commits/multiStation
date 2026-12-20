@@ -147,6 +147,15 @@ export async function hydrate(): Promise<Hydrated> {
   out.demo = Boolean(status?.node?.demo);
   out.version = status?.node?.version ?? null;
   out.devices = (status?.devices || []).map((d: any) => mapDevice(d, out.myDeviceId || ''));
+  // Этот компьютер показывается на карте сети всегда, даже пока семейная сеть не создана и список устройств пуст.
+  if (out.myDeviceId && !out.devices.some((d: any) => d.id === out.myDeviceId)) {
+    out.devices.unshift(
+      mapDevice(
+        { device_id: out.myDeviceId, name: out.nodeName, status: 'active', transport: 'lan', address: status?.node?.advertise_url || '' },
+        out.myDeviceId,
+      ),
+    );
+  }
   out.chats = (chats?.chats || []).map(mapChat);
   out.notes = (notes?.notes || []).map((n: any) => ({
     id: n.note_id,
@@ -436,6 +445,19 @@ export async function cancelLocalMediaScan(): Promise<LocalMediaScanStatus> {
 
 export async function cleanupLocalMedia(): Promise<LocalMediaCleanupResult> {
   return fetchJson('/api/media/local/cleanup', 'POST', {});
+}
+
+export interface TrashResult {
+  trashed: number;
+  results: { id: string; status: 'trashed' | 'failed' | 'unsupported' }[];
+}
+
+export async function trashLocalMedia(ids: string[]): Promise<TrashResult> {
+  return fetchJson('/api/media/local/trash', 'POST', { ids });
+}
+
+export async function importLocalMedia(id: string, share: boolean): Promise<{ file_id: string; hash: string; name: string; size: number }> {
+  return fetchJson(`/api/media/local/${id}/import`, 'POST', { share });
 }
 
 export async function revealLocalMedia(id: string): Promise<void> {
