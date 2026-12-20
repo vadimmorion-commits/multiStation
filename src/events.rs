@@ -302,6 +302,9 @@ pub fn apply_projection_tx(tx: &Transaction, event: &Event) -> AppResult<()> {
 }
 fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: &str) -> AppResult<()> {
     match (event.entity_type.as_str(), event.op.as_str()) {
+        ("contact_key", _) | ("contact", _) | ("contact_message", _) | ("contact_share", _) => {
+            crate::contacts::project(conn, event)?;
+        }
         ("device", "add") => {
             let payload: DeviceAddPayload = serde_json::from_value(event.payload.clone())?;
             conn.execute(

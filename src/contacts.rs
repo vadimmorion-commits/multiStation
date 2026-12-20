@@ -1,36 +1,46 @@
 //! Контакты между разными семьями: гость → испытательный срок → друг или сосед.
-//! Ключ семейной сети контакту не передаётся: общение идёт отдельным каналом
-//! (подписанные запросы между узлами), права на папки выдаются через grants.
+//!
+//! Контакт общается с семьёй целиком, а не с одним устройством. У семьи есть общий
+//! «ключ контактов» (Ed25519): им подписываются все запросы к другим семьям. Ключ,
+//! список контактов, сообщения и открытые файлы лежат в журнале событий сети
+//! (запечатаны сетевым ключом), поэтому любое устройство семьи может ответить
+//! контакту, а список у всех устройств одинаковый.
+//!
+//! Когда владелец отключает устройство семьи, ключ контактов заменяется: новый ключ
+//! получают только оставшиеся устройства, а контакты уведомляются подписью старого
+//! ключа (см. `rotate_after_revoke`). Ключ семейной сети контакту не передаётся.
 //! Принимать, переводить и блокировать контакты может только взрослое устройство.
 
 use crate::crypto;
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
-use crate::sync::{HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
+use crate::events::Event;
+use crate::sync::{HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub const TRIAL_DAYS_SETTING: &str = "contacts_trial_days";
-const SECRET_SETTING: &str = "contacts_secret";
 const DEFAULT_TRIAL_DAYS: i64 = 14;
 const MAX_PENDING_GUESTS: i64 = 20;
 const MAX_INTRO: usize = 500;
 const MAX_MESSAGE: usize = 4000;
+const MAX_SHARED_DOWNLOAD: u64 = 256 * 1024 * 1024;
+const REQUEST_TIMEOUT_SECS: u64 = 8;
+
+fn now() -> i64 {
+    crypto::now_unix()
+}
 
 fn require_adult(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
         return Err(AppError::forbidden("contacts can be managed only by an adult"));
     }
     Ok(())
-}
-
-fn now() -> i64 {
-    crypto::now_unix()
 }
 
 pub fn trial_days(node: &Node) -> i64 {
@@ -42,32 +52,365 @@ pub fn trial_days(node: &Node) -> i64 {
         .unwrap_or(DEFAULT_TRIAL_DAYS)
 }
 
-fn secret(node: &Node) -> AppResult<String> {
-    if let Some(s) = node.get_setting(SECRET_SETTING)? {
-        return Ok(s);
+/// Короткий стабильный идентификатор контакта: отпечаток его первого ключа.
+fn fingerprint(public_key: &str) -> String {
+    crypto::sha256_hex(public_key.as_bytes())[..32].to_string()
+}
+
+// ---------- Проекции событий (применяются на всех устройствах семьи) ----------
+
+/// Применяет событие контактов к локальным таблицам. Вызывается из `events.rs`.
+pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
+    let p = &event.payload;
+    let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
+    let i = |k: &str| p[k].as_i64().unwrap_or(0);
+    match (event.entity_type.as_str(), event.op.as_str()) {
+        ("contact_key", "set") => {
+            conn.execute(
+                "INSERT INTO family_contact_keys(public_key, private_key, secret, created_at, updated_at, retired)
+                 VALUES(?1, ?2, ?3, ?4, ?5, 0)
+                 ON CONFLICT(public_key) DO UPDATE SET secret=excluded.secret, updated_at=excluded.updated_at
+                 WHERE excluded.updated_at >= family_contact_keys.updated_at",
+                params![s("public_key"), s("private_key"), s("secret"), i("created_at"), i("updated_at")],
+            )?;
+            if let Some(old) = p["retires"].as_str().filter(|v| !v.is_empty()) {
+                conn.execute("UPDATE family_contact_keys SET retired=1 WHERE public_key=?1", params![old])?;
+            }
+        }
+        ("contact_key", "purge") => {
+            conn.execute(
+                "UPDATE family_contact_keys SET private_key='' WHERE public_key=?1 AND retired=1",
+                params![s("public_key")],
+            )?;
+        }
+        ("contact", "upsert") => {
+            conn.execute(
+                "INSERT INTO family_contacts(contact_id, name, their_key, addresses, direction, status, intro, trial_until,
+                                             requested_at, accepted_at, updated_at, rotation_pending, rotation_from)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(contact_id) DO UPDATE SET
+                   name=excluded.name, their_key=excluded.their_key, addresses=excluded.addresses,
+                   direction=excluded.direction, status=excluded.status, intro=excluded.intro,
+                   trial_until=excluded.trial_until, accepted_at=excluded.accepted_at,
+                   updated_at=excluded.updated_at, rotation_pending=excluded.rotation_pending,
+                   rotation_from=excluded.rotation_from
+                 WHERE excluded.updated_at >= family_contacts.updated_at",
+                params![
+                    s("contact_id"),
+                    s("name"),
+                    s("their_key"),
+                    p["addresses"].to_string(),
+                    s("direction"),
+                    s("status"),
+                    s("intro"),
+                    p["trial_until"].as_i64(),
+                    i("requested_at"),
+                    p["accepted_at"].as_i64(),
+                    i("updated_at"),
+                    i("rotation_pending"),
+                    s("rotation_from"),
+                ],
+            )?;
+        }
+        ("contact_message", "add") => {
+            conn.execute(
+                "INSERT OR IGNORE INTO family_contact_messages(message_id, contact_id, direction, body, ts, delivered)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![s("message_id"), s("contact_id"), s("direction"), s("body"), i("ts"), i("delivered")],
+            )?;
+        }
+        ("contact_share", "set") => {
+            conn.execute(
+                "INSERT INTO family_contact_shares(contact_id, file_id, enabled, updated_at, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT(contact_id, file_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at
+                 WHERE excluded.updated_at >= family_contact_shares.updated_at",
+                params![s("contact_id"), s("file_id"), i("enabled"), i("updated_at")],
+            )?;
+        }
+        _ => {}
     }
-    let s = crypto::b64_encode(&crypto::random_bytes(18));
-    node.set_setting(SECRET_SETTING, &s)?;
-    Ok(s)
+    Ok(())
 }
 
-/// Код для гостя: адрес узла, ключ узла и секрет. Раздаёт взрослый.
-fn build_code(node: &Node) -> AppResult<String> {
-    let id = node.identity();
-    let body = json!({ "v": 1, "url": node.advertise_url, "device_id": id.device_id, "public_key": id.public_key, "secret": secret(node)? });
-    Ok(format!("dppc1.{}", crypto::b64_encode(body.to_string().as_bytes())))
+fn emit(node: &Node, entity: &str, op: &str, id: &str, payload: Value) -> AppResult<()> {
+    crate::events::create_local_event(node, entity, op, id, payload)?;
+    Ok(())
 }
 
-fn parse_code(code: &str) -> AppResult<Value> {
-    let raw = code.trim().strip_prefix("dppc1.").ok_or_else(|| AppError::bad_request("invalid contact code"))?;
-    let bytes = crypto::b64_decode(raw).map_err(|_| AppError::bad_request("invalid contact code"))?;
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| AppError::bad_request("invalid contact code"))?;
-    for k in ["url", "device_id", "public_key", "secret"] {
-        if v[k].as_str().unwrap_or("").is_empty() {
-            return Err(AppError::bad_request("invalid contact code"));
+// ---------- Ключ контактов семьи ----------
+
+#[derive(Clone)]
+struct FamKey {
+    public_key: String,
+    private_key: String,
+    secret: String,
+}
+
+fn row_key(r: &rusqlite::Row) -> rusqlite::Result<FamKey> {
+    Ok(FamKey { public_key: r.get(0)?, private_key: r.get(1)?, secret: r.get(2)? })
+}
+
+fn active_key(node: &Node) -> Option<FamKey> {
+    let conn = node.db.lock().expect("db lock");
+    conn.query_row(
+        "SELECT public_key, private_key, secret FROM family_contact_keys WHERE retired=0
+         ORDER BY created_at DESC, public_key DESC LIMIT 1",
+        [],
+        row_key,
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn key_by_public(node: &Node, public_key: &str) -> Option<FamKey> {
+    let conn = node.db.lock().expect("db lock");
+    conn.query_row(
+        "SELECT public_key, private_key, secret FROM family_contact_keys WHERE public_key=?1 AND private_key<>''",
+        params![public_key],
+        row_key,
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn new_key_event(node: &Node, retires: Option<&str>) -> AppResult<FamKey> {
+    let sk = crypto::generate_signing_key();
+    let key = FamKey {
+        public_key: crypto::public_key_b64(&sk),
+        private_key: crypto::b64_encode(&sk.to_bytes()),
+        secret: crypto::b64_encode(&crypto::random_bytes(18)),
+    };
+    let t = now();
+    emit(
+        node,
+        "contact_key",
+        "set",
+        &key.public_key,
+        json!({
+            "public_key": key.public_key, "private_key": key.private_key, "secret": key.secret,
+            "created_at": t, "updated_at": t, "retires": retires.unwrap_or(""),
+        }),
+    )?;
+    Ok(key)
+}
+
+/// Ключ контактов семьи; при первом обращении создаётся и попадает всем устройствам сети.
+fn ensure_key(node: &Arc<Node>) -> AppResult<FamKey> {
+    if node.network_id().is_none() {
+        return Err(AppError::conflict("create or join a family network before using contacts"));
+    }
+    if let Some(k) = active_key(node) {
+        return Ok(k);
+    }
+    new_key_event(node, None)?;
+    active_key(node).ok_or_else(|| AppError::internal("contact key was not created"))
+}
+
+fn signing_key_of(key: &FamKey) -> AppResult<ed25519_dalek::SigningKey> {
+    let seed = crypto::b64_decode(&key.private_key)?;
+    let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| AppError::internal("bad contact key"))?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
+}
+
+/// Адреса всех активных устройств семьи: любое из них может ответить контакту.
+fn family_addresses(node: &Node) -> Vec<String> {
+    let mut out = vec![node.advertise_url.trim_end_matches('/').to_string()];
+    let conn = node.db.lock().expect("db lock");
+    if let Ok(mut stmt) = conn.prepare("SELECT address FROM devices WHERE status='active' AND address IS NOT NULL AND address<>''") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for a in rows.flatten() {
+                let a = a.trim_end_matches('/').to_string();
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
         }
     }
-    Ok(v)
+    out
+}
+
+fn family_name(node: &Node) -> String {
+    let conn = node.db.lock().expect("db lock");
+    conn.query_row("SELECT name FROM networks LIMIT 1", [], |r| r.get::<_, String>(0))
+        .ok()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| node.identity().name)
+}
+
+// ---------- Контакты ----------
+
+#[derive(Clone)]
+struct Contact {
+    id: String,
+    name: String,
+    their_key: String,
+    addresses: Vec<String>,
+    direction: String,
+    status: String,
+    intro: String,
+    trial_until: Option<i64>,
+    requested_at: i64,
+    accepted_at: Option<i64>,
+    rotation_pending: bool,
+    rotation_from: String,
+}
+
+const CONTACT_COLS: &str = "contact_id, name, their_key, addresses, direction, status, intro, trial_until, requested_at, accepted_at, rotation_pending, rotation_from";
+
+fn row_contact(r: &rusqlite::Row) -> rusqlite::Result<Contact> {
+    let addresses: String = r.get(3)?;
+    Ok(Contact {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        their_key: r.get(2)?,
+        addresses: serde_json::from_str(&addresses).unwrap_or_default(),
+        direction: r.get(4)?,
+        status: r.get(5)?,
+        intro: r.get(6)?,
+        trial_until: r.get(7)?,
+        requested_at: r.get(8)?,
+        accepted_at: r.get(9)?,
+        rotation_pending: r.get::<_, i64>(10)? == 1,
+        rotation_from: r.get(11)?,
+    })
+}
+
+fn load(node: &Node, id: &str) -> AppResult<Option<Contact>> {
+    let conn = node.db.lock().expect("db lock");
+    Ok(conn
+        .query_row(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE contact_id=?1"), params![id], row_contact)
+        .optional()?)
+}
+
+fn load_by_key(node: &Node, key: &str) -> AppResult<Option<Contact>> {
+    let conn = node.db.lock().expect("db lock");
+    Ok(conn
+        .query_row(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE their_key=?1"), params![key], row_contact)
+        .optional()?)
+}
+
+fn save(node: &Node, c: &Contact) -> AppResult<()> {
+    emit(
+        node,
+        "contact",
+        "upsert",
+        &c.id,
+        json!({
+            "contact_id": c.id, "name": c.name, "their_key": c.their_key, "addresses": c.addresses,
+            "direction": c.direction, "status": c.status, "intro": c.intro, "trial_until": c.trial_until,
+            "requested_at": c.requested_at, "accepted_at": c.accepted_at, "updated_at": now(),
+            "rotation_pending": c.rotation_pending as i64, "rotation_from": c.rotation_from,
+        }),
+    )
+}
+
+/// Эффективный статус: испытательный срок мог истечь.
+fn effective(c: &Contact) -> String {
+    match (c.status.as_str(), c.trial_until) {
+        ("trial", Some(t)) if t < now() => "trial_expired".to_string(),
+        (s, _) => s.to_string(),
+    }
+}
+
+fn can_message(c: &Contact) -> bool {
+    matches!(effective(c).as_str(), "trial" | "friend" | "neighbor")
+}
+
+fn can_share(c: &Contact) -> bool {
+    c.direction == "incoming" && matches!(c.status.as_str(), "friend" | "neighbor")
+}
+
+fn contact_json(c: &Contact) -> Value {
+    json!({
+        "contact_id": c.id, "name": c.name, "direction": c.direction, "status": effective(c),
+        "intro": c.intro, "requested_at": c.requested_at, "trial_until": c.trial_until,
+        "can_message": can_message(c), "rotation_pending": c.rotation_pending,
+    })
+}
+
+fn incoming(node: &Node, id: &str) -> AppResult<Contact> {
+    let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    if c.direction != "incoming" {
+        return Err(AppError::bad_request("this contact is outgoing: the other side decides"));
+    }
+    Ok(c)
+}
+
+fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
+    let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    if c.direction != "outgoing" {
+        return Err(AppError::bad_request("this is a contact who asked you, not one you asked"));
+    }
+    Ok(c)
+}
+
+// ---------- Подписанные запросы между семьями ----------
+
+/// Подписывает запрос ключом контактов и пробует адреса по очереди до первого успеха.
+async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &str, mut body: Value) -> AppResult<reqwest::Response> {
+    if body.get("addresses").is_none() {
+        body["addresses"] = json!(family_addresses(node));
+    }
+    let bytes = serde_json::to_vec(&body)?;
+    let sk = signing_key_of(key)?;
+    let mut last: Option<reqwest::Response> = None;
+    let mut last_err: Option<AppError> = None;
+    for base in addresses {
+        let timestamp = crypto::now_unix();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let input = crypto::request_signing_input("POST", path, timestamp, &nonce, &bytes);
+        let signature = crypto::sign(&sk, input.as_bytes());
+        let sent = node
+            .http
+            .post(format!("{}{}", base.trim_end_matches('/'), path))
+            .header(HEADER_DEVICE, &key.public_key)
+            .header(HEADER_TIMESTAMP, timestamp)
+            .header(HEADER_NONCE, nonce)
+            .header(HEADER_SIGNATURE, signature)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .body(bytes.clone())
+            .send()
+            .await;
+        match sent {
+            Ok(resp) if resp.status().is_success() => return Ok(resp),
+            Ok(resp) => last = Some(resp),
+            Err(e) => last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {e}"))),
+        }
+    }
+    match (last, last_err) {
+        (Some(resp), _) => Ok(resp),
+        (None, Some(e)) => Err(e),
+        (None, None) => Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact has no known addresses")),
+    }
+}
+
+/// Ключ, которым подписывать запросы к контакту: пока он не принял смену ключа, остаётся старый.
+fn key_for(node: &Arc<Node>, c: &Contact) -> AppResult<FamKey> {
+    if c.rotation_pending {
+        if let Some(k) = key_by_public(node, &c.rotation_from) {
+            return Ok(k);
+        }
+    }
+    ensure_key(node)
+}
+
+async fn json_reply(resp: reqwest::Response) -> AppResult<Value> {
+    let status = resp.status();
+    let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        let msg = reply["error"].as_str().unwrap_or("request failed").to_string();
+        return Err(AppError::new(axum::http::StatusCode::from_u16(status.as_u16()).unwrap_or(axum::http::StatusCode::BAD_GATEWAY), msg));
+    }
+    Ok(reply)
+}
+
+async fn remote_json(node: &Arc<Node>, c: &Contact, path: &str, body: Value) -> AppResult<Value> {
+    let key = key_for(node, c)?;
+    json_reply(fam_post(node, &key, &c.addresses, path, body).await?).await
 }
 
 /// Проверяет подпись входящего запроса ключом `public_key`.
@@ -88,47 +431,58 @@ fn verify_request(node: &Node, headers: &HeaderMap, path: &str, body: &[u8], pub
     Ok(())
 }
 
-struct Contact {
-    id: String,
-    name: String,
-    public_key: String,
-    address: String,
-    direction: String,
-    status: String,
-    trial_until: Option<i64>,
+fn sender_key(headers: &HeaderMap) -> AppResult<String> {
+    headers
+        .get(HEADER_DEVICE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| AppError::unauthorized("missing sender key"))
 }
 
-fn load(node: &Node, id: &str) -> AppResult<Option<Contact>> {
-    let conn = node.db.lock().expect("db lock");
-    Ok(conn
-        .query_row(
-            "SELECT contact_id, name, public_key, address, direction, status, trial_until FROM contacts WHERE contact_id=?1",
-            params![id],
-            |r| Ok(Contact { id: r.get(0)?, name: r.get(1)?, public_key: r.get(2)?, address: r.get(3)?, direction: r.get(4)?, status: r.get(5)?, trial_until: r.get(6)? }),
-        )
-        .optional()?)
+fn addresses_of(v: &Value) -> Vec<String> {
+    v["addresses"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|s| s.starts_with("http")).take(16).map(|s| s.trim_end_matches('/').to_string()).collect())
+        .unwrap_or_default()
 }
 
-/// Эффективный статус: испытательный срок мог истечь.
-fn effective(c: &Contact) -> String {
-    match (c.status.as_str(), c.trial_until) {
-        ("trial", Some(t)) if t < now() => "trial_expired".to_string(),
-        (s, _) => s.to_string(),
+fn field(body: &Value, k: &str) -> AppResult<String> {
+    body[k].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| AppError::bad_request(format!("missing {k}")))
+}
+
+/// Известный контакт отправил подписанный запрос.
+fn known_contact(node: &Arc<Node>, headers: &HeaderMap, path: &str, body: &Bytes) -> AppResult<(Contact, Value)> {
+    let v: Value = serde_json::from_slice(body)?;
+    let key = sender_key(headers)?;
+    let mut c = load_by_key(node, &key)?.ok_or_else(|| AppError::forbidden("unknown contact"))?;
+    verify_request(node, headers, path, body, &key)?;
+    let fresh = addresses_of(&v);
+    if !fresh.is_empty() && fresh != c.addresses {
+        c.addresses = fresh;
+        save(node, &c)?;
     }
-}
-
-fn can_message(c: &Contact) -> bool {
-    matches!(effective(c).as_str(), "trial" | "friend" | "neighbor")
-}
-
-fn contact_json(c: &Contact) -> Value {
-    json!({
-        "contact_id": c.id, "name": c.name, "address": c.address, "direction": c.direction,
-        "status": effective(c), "trial_until": c.trial_until, "can_message": can_message(c),
-    })
+    Ok((c, v))
 }
 
 // ---------- Локальный API (только взрослый) ----------
+
+/// Код для гостя: адреса семьи, ключ контактов и секрет. Раздаёт взрослый.
+fn build_code(node: &Arc<Node>) -> AppResult<String> {
+    let key = ensure_key(node)?;
+    let body = json!({ "v": 2, "addresses": family_addresses(node), "public_key": key.public_key, "secret": key.secret });
+    Ok(format!("dppc2.{}", crypto::b64_encode(body.to_string().as_bytes())))
+}
+
+fn parse_code(code: &str) -> AppResult<Value> {
+    let raw = code.trim().strip_prefix("dppc2.").ok_or_else(|| AppError::bad_request("invalid contact code"))?;
+    let bytes = crypto::b64_decode(raw).map_err(|_| AppError::bad_request("invalid contact code"))?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| AppError::bad_request("invalid contact code"))?;
+    if addresses_of(&v).is_empty() || v["public_key"].as_str().unwrap_or("").is_empty() || v["secret"].as_str().unwrap_or("").is_empty() {
+        return Err(AppError::bad_request("invalid contact code"));
+    }
+    Ok(v)
+}
 
 pub async fn code_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
@@ -137,7 +491,19 @@ pub async fn code_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
 
 pub async fn code_rotate(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
-    node.set_setting(SECRET_SETTING, &crypto::b64_encode(&crypto::random_bytes(18)))?;
+    let key = ensure_key(&node)?;
+    let t = now();
+    emit(
+        &node,
+        "contact_key",
+        "set",
+        &key.public_key,
+        json!({
+            "public_key": key.public_key, "private_key": key.private_key,
+            "secret": crypto::b64_encode(&crypto::random_bytes(18)),
+            "created_at": t, "updated_at": t + 1, "retires": "",
+        }),
+    )?;
     crate::applog::important(&node, "info", "contacts", "Код для гостей заменён", "");
     Ok(Json(json!({ "code": build_code(&node)? })))
 }
@@ -161,87 +527,60 @@ pub async fn request_send(State(node): State<Arc<Node>>, Json(body): Json<Value>
     if intro.is_empty() {
         return Err(AppError::bad_request("write who you are and why you want to connect"));
     }
-    let host_id = code["device_id"].as_str().unwrap_or_default().to_string();
-    let url = code["url"].as_str().unwrap_or_default().trim_end_matches('/').to_string();
-    if host_id == node.identity().device_id {
+    let key = ensure_key(&node)?;
+    let their_key = code["public_key"].as_str().unwrap_or_default().to_string();
+    if their_key == key.public_key {
         return Err(AppError::bad_request("this is your own contact code"));
     }
-    let me = node.identity();
+    let addresses = addresses_of(&code);
     let payload = json!({
-        "device_id": me.device_id, "name": me.name, "public_key": me.public_key,
-        "address": node.advertise_url, "secret": code["secret"], "intro": intro,
+        "public_key": key.public_key, "name": family_name(&node), "secret": code["secret"], "intro": intro,
     });
-    let resp = crate::sync::signed_post_json(&node, &format!("{url}/api/peer/contact/request"), payload).await?;
-    let status = resp.status();
-    let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-    if !status.is_success() {
-        let msg = reply["error"].as_str().unwrap_or("contact request failed").to_string();
-        return Err(AppError::new(axum::http::StatusCode::from_u16(status.as_u16()).unwrap_or(axum::http::StatusCode::BAD_GATEWAY), msg));
-    }
+    let reply = json_reply(fam_post(&node, &key, &addresses, "/api/peer/contact/request", payload).await?).await?;
+    let id = fingerprint(&their_key);
     let host_name = reply["name"].as_str().unwrap_or("contact").to_string();
-    {
-        let conn = node.db.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO contacts(contact_id, name, public_key, address, direction, status, intro, requested_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, 'outgoing', 'requested', ?5, ?6, ?6)
-             ON CONFLICT(contact_id) DO UPDATE SET status='requested', intro=excluded.intro, address=excluded.address, updated_at=excluded.updated_at",
-            params![host_id, host_name, code["public_key"].as_str().unwrap_or_default(), url, intro, now()],
-        )?;
-    }
+    save(
+        &node,
+        &Contact {
+            id: id.clone(), name: host_name.clone(), their_key, addresses, direction: "outgoing".into(), status: "requested".into(),
+            intro, trial_until: None, requested_at: now(), accepted_at: None, rotation_pending: false, rotation_from: String::new(),
+        },
+    )?;
     crate::applog::important(&node, "info", "contacts", "Отправлен запрос на контакт", &host_name);
-    Ok(Json(json!({ "requested": true, "contact_id": host_id })))
+    Ok(Json(json!({ "requested": true, "contact_id": id })))
 }
 
 pub async fn list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let days = trial_days(&node);
-    let conn = node.db.lock().expect("db lock");
-    let mut stmt = conn.prepare(
-        "SELECT contact_id, name, public_key, address, direction, status, trial_until, intro, requested_at FROM contacts ORDER BY updated_at DESC",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        let c = Contact { id: r.get(0)?, name: r.get(1)?, public_key: r.get(2)?, address: r.get(3)?, direction: r.get(4)?, status: r.get(5)?, trial_until: r.get(6)? };
-        let mut v = contact_json(&c);
-        v["intro"] = json!(r.get::<_, String>(7)?);
-        v["requested_at"] = json!(r.get::<_, i64>(8)?);
-        Ok(v)
-    })?;
-    let items: Vec<Value> = rows.collect::<Result<_, _>>()?;
+    let items: Vec<Value> = {
+        let conn = node.db.lock().expect("db lock");
+        let mut stmt = conn.prepare(&format!("SELECT {CONTACT_COLS} FROM family_contacts ORDER BY updated_at DESC"))?;
+        let rows = stmt.query_map([], row_contact)?;
+        rows.collect::<Result<Vec<_>, _>>()?.iter().map(contact_json).collect()
+    };
     Ok(Json(json!({ "contacts": items, "trial_days": days })))
 }
 
-fn incoming(node: &Node, id: &str) -> AppResult<Contact> {
-    let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
-    if c.direction != "incoming" {
-        return Err(AppError::bad_request("this contact is outgoing: the other side decides"));
-    }
-    Ok(c)
-}
-
-fn set_status(node: &Node, id: &str, status: &str, trial_until: Option<i64>) -> AppResult<()> {
-    let conn = node.db.lock().expect("db lock");
-    conn.execute(
-        "UPDATE contacts SET status=?1, trial_until=?2, accepted_at=CASE WHEN ?1 IN ('trial','friend','neighbor') AND accepted_at IS NULL THEN ?3 ELSE accepted_at END, updated_at=?3 WHERE contact_id=?4",
-        params![status, trial_until, now(), id],
-    )?;
-    Ok(())
-}
-
-/// Сообщаем гостю о решении; если он недоступен, он узнает сам через «обновить».
+/// Сообщаем контакту о решении; если он недоступен, он узнает сам через «обновить».
 async fn notify_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_until: Option<i64>) {
-    let url = format!("{}/api/peer/contact/decision", c.address.trim_end_matches('/'));
-    let _ = crate::sync::signed_post_json(node, &url, json!({ "device_id": node.identity().device_id, "status": status, "trial_until": trial_until })).await;
+    if let Ok(key) = key_for(node, c) {
+        let _ = fam_post(node, &key, &c.addresses, "/api/peer/contact/decision", json!({ "status": status, "trial_until": trial_until })).await;
+    }
 }
 
 pub async fn accept(State(node): State<Arc<Node>>, Path(id): Path<String>, body: Option<Json<Value>>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
-    let c = incoming(&node, &id)?;
+    let mut c = incoming(&node, &id)?;
     if c.status != "guest" {
         return Err(AppError::conflict("only a guest request can be accepted"));
     }
     let days = body.as_ref().and_then(|b| b["trial_days"].as_i64()).filter(|d| (1..=90).contains(d)).unwrap_or_else(|| trial_days(&node));
     let until = now() + days * 86400;
-    set_status(&node, &id, "trial", Some(until))?;
+    c.status = "trial".into();
+    c.trial_until = Some(until);
+    c.accepted_at.get_or_insert(now());
+    save(&node, &c)?;
     crate::applog::important(&node, "info", "contacts", "Гость принят, испытательный срок", &format!("{} · {days} дн.", c.name));
     notify_decision(&node, &c, "trial", Some(until)).await;
     Ok(Json(json!({ "status": "trial", "trial_until": until })))
@@ -254,11 +593,13 @@ pub async fn promote(State(node): State<Arc<Node>>, Path(id): Path<String>, Json
     if !matches!(relation, "friend" | "neighbor") {
         return Err(AppError::bad_request("relation must be friend or neighbor"));
     }
-    let c = incoming(&node, &id)?;
+    let mut c = incoming(&node, &id)?;
     if !matches!(c.status.as_str(), "trial" | "friend" | "neighbor") {
         return Err(AppError::conflict("accept the guest first"));
     }
-    set_status(&node, &id, relation, None)?;
+    c.status = relation.to_string();
+    c.trial_until = None;
+    save(&node, &c)?;
     crate::applog::important(&node, "info", "contacts", &format!("Контакт переведён: {relation}"), &c.name);
     notify_decision(&node, &c, relation, None).await;
     Ok(Json(json!({ "status": relation })))
@@ -266,50 +607,64 @@ pub async fn promote(State(node): State<Arc<Node>>, Path(id): Path<String>, Json
 
 pub async fn reject(State(node): State<Arc<Node>>, Path(id): Path<String>, body: Option<Json<Value>>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
-    let c = incoming(&node, &id)?;
+    let mut c = incoming(&node, &id)?;
     let block = body.as_ref().map(|b| b["block"] == true).unwrap_or(false);
     let status = if block { "blocked" } else { "rejected" };
-    set_status(&node, &id, status, None)?;
+    c.status = status.into();
+    c.trial_until = None;
+    save(&node, &c)?;
     crate::applog::important(&node, "warn", "contacts", if block { "Контакт заблокирован" } else { "Запрос отклонён" }, &c.name);
     notify_decision(&node, &c, status, None).await;
     Ok(Json(json!({ "status": status })))
 }
 
-/// Гость спрашивает у узла, что решено по его запросу.
-pub async fn refresh(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
-    require_adult(&node)?;
-    let c = load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
-    if c.direction != "outgoing" {
-        return Err(AppError::bad_request("only outgoing requests are refreshed"));
-    }
-    let url = format!("{}/api/peer/contact/status", c.address.trim_end_matches('/'));
-    let resp = crate::sync::signed_post_json(&node, &url, json!({ "device_id": node.identity().device_id })).await?;
-    let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-    if let Some(status) = reply["status"].as_str() {
-        apply_decision(&node, &c, status, reply["trial_until"].as_i64());
-    }
-    Ok(Json(contact_json(&load(&node, &id)?.unwrap_or(c))))
-}
-
-fn apply_decision(node: &Node, c: &Contact, status: &str, trial_until: Option<i64>) {
+fn apply_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_until: Option<i64>) -> AppResult<()> {
     let mapped = match status {
         "guest" => "requested",
         "trial" | "friend" | "neighbor" | "rejected" | "blocked" => status,
-        _ => return,
+        _ => return Ok(()),
     };
-    let _ = set_status(node, &c.id, mapped, trial_until);
+    let mut c = c.clone();
+    c.status = mapped.to_string();
+    c.trial_until = trial_until;
+    c.accepted_at.get_or_insert(now());
+    save(node, &c)?;
     crate::applog::important(node, "info", "contacts", &format!("Решение по запросу: {mapped}"), &c.name);
+    Ok(())
+}
+
+/// Гость спрашивает у семьи, что решено по его запросу.
+pub async fn refresh(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = outgoing(&node, &id)?;
+    let reply = remote_json(&node, &c, "/api/peer/contact/status", json!({})).await?;
+    if let Some(status) = reply["status"].as_str() {
+        apply_decision(&node, &c, status, reply["trial_until"].as_i64())?;
+    }
+    let fresh = load(&node, &id)?.unwrap_or(c);
+    Ok(Json(contact_json(&fresh)))
 }
 
 // ---------- Сообщения ----------
+
+fn record_message(node: &Node, contact_id: &str, direction: &str, body: &str, delivered: bool) -> AppResult<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    emit(
+        node,
+        "contact_message",
+        "add",
+        &id,
+        json!({ "message_id": id, "contact_id": contact_id, "direction": direction, "body": body, "ts": now(), "delivered": delivered as i64 }),
+    )
+}
 
 pub async fn messages_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let conn = node.db.lock().expect("db lock");
-    let mut stmt = conn.prepare("SELECT id, direction, body, ts, delivered FROM contact_messages WHERE contact_id=?1 ORDER BY id DESC LIMIT 200")?;
+    let mut stmt = conn.prepare("SELECT message_id, direction, body, ts, delivered FROM family_contact_messages WHERE contact_id=?1 ORDER BY ts DESC, rowid DESC LIMIT 200")?;
     let rows = stmt.query_map(params![id], |r| {
-        Ok(json!({ "id": r.get::<_, i64>(0)?, "direction": r.get::<_, String>(1)?, "body": r.get::<_, String>(2)?, "ts": r.get::<_, i64>(3)?, "delivered": r.get::<_, i64>(4)? == 1 }))
+        Ok(json!({ "id": r.get::<_, String>(0)?, "direction": r.get::<_, String>(1)?, "body": r.get::<_, String>(2)?, "ts": r.get::<_, i64>(3)?, "delivered": r.get::<_, i64>(4)? == 1 }))
     })?;
     let mut items: Vec<Value> = rows.collect::<Result<_, _>>()?;
     items.reverse();
@@ -326,62 +681,55 @@ pub async fn message_send(State(node): State<Arc<Node>>, Path(id): Path<String>,
     if text.is_empty() {
         return Err(AppError::bad_request("message is empty"));
     }
-    let url = format!("{}/api/peer/contact/message", c.address.trim_end_matches('/'));
-    let sent = crate::sync::signed_post_json(&node, &url, json!({ "device_id": node.identity().device_id, "body": text })).await;
-    let delivered = matches!(&sent, Ok(r) if r.status().is_success());
-    let conn = node.db.lock().expect("db lock");
-    conn.execute("INSERT INTO contact_messages(contact_id, direction, body, ts, delivered) VALUES(?1,'out',?2,?3,?4)", params![id, text, now(), delivered as i64])?;
+    let delivered = remote_json(&node, &c, "/api/peer/contact/message", json!({ "body": text })).await.is_ok();
+    record_message(&node, &id, "out", &text, delivered)?;
     Ok(Json(json!({ "delivered": delivered })))
 }
 
-// ---------- Peer API (подписанные запросы другого узла) ----------
-
-fn field(body: &Value, k: &str) -> AppResult<String> {
-    body[k].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| AppError::bad_request(format!("missing {k}")))
-}
+// ---------- Peer API (подписанные запросы другой семьи) ----------
 
 pub async fn peer_request(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
     let v: Value = serde_json::from_slice(&body)?;
-    let (id, name, pk, address) = (field(&v, "device_id")?, field(&v, "name")?, field(&v, "public_key")?, field(&v, "address")?);
+    let (pk, name) = (field(&v, "public_key")?, field(&v, "name")?);
+    if sender_key(&headers)? != pk {
+        return Err(AppError::unauthorized("sender key mismatch"));
+    }
     verify_request(&node, &headers, "/api/peer/contact/request", &body, &pk)?;
-    if v["secret"].as_str() != Some(secret(&node)?.as_str()) {
+    let mine = active_key(&node).ok_or_else(|| AppError::forbidden("invalid contact code"))?;
+    if v["secret"].as_str() != Some(mine.secret.as_str()) {
         return Err(AppError::forbidden("invalid contact code"));
+    }
+    let addresses = addresses_of(&v);
+    if addresses.is_empty() {
+        return Err(AppError::bad_request("missing addresses"));
     }
     let intro: String = v["intro"].as_str().unwrap_or("").trim().chars().take(MAX_INTRO).collect();
     let name: String = name.chars().take(80).collect();
-    {
-        let conn = node.db.lock().expect("db lock");
-        let existing: Option<(String, String)> = conn
-            .query_row("SELECT status, public_key FROM contacts WHERE contact_id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        match existing {
-            Some((_, key)) if key != pk => return Err(AppError::forbidden("contact key mismatch")),
-            Some((s, _)) if s == "blocked" => return Err(AppError::forbidden("source is blocked")),
-            Some((s, _)) if matches!(s.as_str(), "trial" | "friend" | "neighbor") => return Err(AppError::conflict("already a contact")),
-            _ => {}
-        }
-        let pending: i64 = conn.query_row("SELECT COUNT(*) FROM contacts WHERE status='guest'", [], |r| r.get(0))?;
-        if pending >= MAX_PENDING_GUESTS && existing.is_none() {
+    let id = fingerprint(&pk);
+    let existing = load_by_key(&node, &pk)?;
+    match &existing {
+        Some(c) if c.status == "blocked" => return Err(AppError::forbidden("source is blocked")),
+        Some(c) if matches!(c.status.as_str(), "trial" | "friend" | "neighbor") => return Err(AppError::conflict("already a contact")),
+        _ => {}
+    }
+    if existing.is_none() {
+        let pending: i64 = node.db.lock().expect("db lock").query_row("SELECT COUNT(*) FROM family_contacts WHERE status='guest'", [], |r| r.get(0))?;
+        if pending >= MAX_PENDING_GUESTS {
             return Err(AppError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many pending requests"));
         }
-        conn.execute(
-            "INSERT INTO contacts(contact_id, name, public_key, address, direction, status, intro, requested_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, 'incoming', 'guest', ?5, ?6, ?6)
-             ON CONFLICT(contact_id) DO UPDATE SET name=excluded.name, address=excluded.address, status='guest', intro=excluded.intro, updated_at=excluded.updated_at",
-            params![id, name, pk, address, intro, now()],
-        )?;
     }
+    let t = now();
+    save(
+        &node,
+        &Contact {
+            id: existing.as_ref().map(|c| c.id.clone()).unwrap_or(id.clone()), name: name.clone(), their_key: pk, addresses,
+            direction: "incoming".into(), status: "guest".into(), intro: intro.clone(), trial_until: None,
+            requested_at: t, accepted_at: None, rotation_pending: false, rotation_from: String::new(),
+        },
+    )?;
     crate::applog::important(&node, "info", "contacts", "Запрос на контакт", &name);
     let _ = crate::notifications::emit(&node, "security", "Запрос на контакт", &format!("{name}: {intro}"), Some(&id));
-    Ok(Json(json!({ "status": "guest", "name": node.identity().name })))
-}
-
-fn known_contact(node: &Node, headers: &HeaderMap, path: &str, body: &Bytes) -> AppResult<(Contact, Value)> {
-    let v: Value = serde_json::from_slice(body)?;
-    let id = field(&v, "device_id")?;
-    let c = load(node, &id)?.ok_or_else(|| AppError::forbidden("unknown contact"))?;
-    verify_request(node, headers, path, body, &c.public_key)?;
-    Ok((c, v))
+    Ok(Json(json!({ "status": "guest", "name": family_name(&node) })))
 }
 
 pub async fn peer_status(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
@@ -389,14 +737,11 @@ pub async fn peer_status(State(node): State<Arc<Node>>, headers: HeaderMap, body
     if c.direction != "incoming" {
         return Err(AppError::forbidden("unknown contact"));
     }
-    Ok(Json(json!({ "status": effective_for_peer(&c), "trial_until": c.trial_until })))
-}
-
-fn effective_for_peer(c: &Contact) -> String {
-    match effective(c).as_str() {
+    let status = match effective(&c).as_str() {
         "trial_expired" => "trial".to_string(),
         s => s.to_string(),
-    }
+    };
+    Ok(Json(json!({ "status": status, "trial_until": c.trial_until })))
 }
 
 pub async fn peer_decision(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
@@ -404,7 +749,7 @@ pub async fn peer_decision(State(node): State<Arc<Node>>, headers: HeaderMap, bo
     if c.direction != "outgoing" {
         return Err(AppError::forbidden("unknown contact"));
     }
-    apply_decision(&node, &c, v["status"].as_str().unwrap_or(""), v["trial_until"].as_i64());
+    apply_decision(&node, &c, v["status"].as_str().unwrap_or(""), v["trial_until"].as_i64())?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -417,35 +762,119 @@ pub async fn peer_message(State(node): State<Arc<Node>>, headers: HeaderMap, bod
     if text.is_empty() {
         return Err(AppError::bad_request("message is empty"));
     }
-    {
-        let conn = node.db.lock().expect("db lock");
-        conn.execute("INSERT INTO contact_messages(contact_id, direction, body, ts, delivered) VALUES(?1,'in',?2,?3,1)", params![c.id, text, now()])?;
-    }
+    record_message(&node, &c.id, "in", &text, true)?;
     let _ = crate::notifications::emit(&node, "messages", &c.name, &text, Some(&c.id));
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Контакт сообщает о смене ключа своей семьи: подписано старым ключом, владение новым доказано.
+pub async fn peer_rotate(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+    let v: Value = serde_json::from_slice(&body)?;
+    let old = sender_key(&headers)?;
+    let mut c = load_by_key(&node, &old)?.ok_or_else(|| AppError::forbidden("unknown contact"))?;
+    verify_request(&node, &headers, "/api/peer/contact/rotate", &body, &old)?;
+    let new = field(&v, "new_public_key")?;
+    let proof = field(&v, "proof")?;
+    if !crypto::verify(&new, format!("dpp-contact-rotate:{old}:{new}").as_bytes(), &proof) {
+        return Err(AppError::forbidden("new key ownership is not proven"));
+    }
+    c.their_key = new;
+    let fresh = addresses_of(&v);
+    if !fresh.is_empty() {
+        c.addresses = fresh;
+    }
+    save(&node, &c)?;
+    crate::applog::important(&node, "info", "contacts", "Контакт сменил ключ семьи", &c.name);
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- Смена ключа при отключении устройства ----------
+
+/// После отключения устройства: новый ключ контактов, старый только для уведомления контактов.
+/// Отключённое устройство знает старый ключ, но нового не получит: события ему больше не отдаются.
+pub async fn rotate_after_revoke(node: &Arc<Node>) {
+    let Some(old) = active_key(node) else { return };
+    if new_key_event(node, Some(&old.public_key)).is_err() {
+        return;
+    }
+    for mut c in contacts_where(node, "1=1") {
+        if matches!(c.status.as_str(), "rejected" | "blocked") {
+            continue;
+        }
+        if !c.rotation_pending {
+            c.rotation_pending = true;
+            c.rotation_from = old.public_key.clone();
+        }
+        let _ = save(node, &c);
+    }
+    crate::applog::important(node, "warn", "contacts", "Ключ контактов семьи заменён после отключения устройства", "");
+    maintenance(node).await;
+}
+
+fn contacts_where(node: &Node, clause: &str) -> Vec<Contact> {
+    let conn = node.db.lock().expect("db lock");
+    let Ok(mut stmt) = conn.prepare(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE {clause}")) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], row_contact);
+    let out: Vec<Contact> = match rows {
+        Ok(r) => r.flatten().collect(),
+        Err(_) => Vec::new(),
+    };
+    out
+}
+
+fn stale_keys(node: &Node) -> Vec<String> {
+    let conn = node.db.lock().expect("db lock");
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT public_key FROM family_contact_keys WHERE retired=1 AND private_key<>''
+         AND public_key NOT IN (SELECT rotation_from FROM family_contacts WHERE rotation_pending=1)",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0));
+    let out: Vec<String> = match rows {
+        Ok(r) => r.flatten().collect(),
+        Err(_) => Vec::new(),
+    };
+    out
+}
+
+/// Досылает контактам смену ключа и стирает старые закрытые ключи, когда они больше не нужны.
+pub async fn maintenance(node: &Arc<Node>) {
+    let pending = contacts_where(node, "rotation_pending=1");
+    if !pending.is_empty() {
+        let Some(newest) = active_key(node) else { return };
+        let Ok(new_sk) = signing_key_of(&newest) else { return };
+        for mut c in pending {
+            let Some(from) = key_by_public(node, &c.rotation_from) else { continue };
+            let proof = crypto::sign(&new_sk, format!("dpp-contact-rotate:{}:{}", from.public_key, newest.public_key).as_bytes());
+            let body = json!({ "new_public_key": newest.public_key, "proof": proof });
+            if let Ok(resp) = fam_post(node, &from, &c.addresses, "/api/peer/contact/rotate", body).await {
+                if resp.status().is_success() {
+                    c.rotation_pending = false;
+                    c.rotation_from = String::new();
+                    let _ = save(node, &c);
+                }
+            }
+        }
+    }
+    // Закрытые части старых ключей нужны, только пока кому-то из контактов ещё не сообщили о смене.
+    let stale = stale_keys(node);
+    for pk in stale {
+        let _ = emit(node, "contact_key", "purge", &pk, json!({ "public_key": pk }));
+    }
 }
 
 // ---------- Файлы для друзей и соседей ----------
 // Делятся отдельные файлы (папок в сетевом хранилище пока нет). Доступ только у
 // контактов со статусом «друг» или «сосед»: на испытательном сроке файлы закрыты.
 
-const MAX_SHARED_DOWNLOAD: u64 = 256 * 1024 * 1024;
-
-fn can_share(c: &Contact) -> bool {
-    c.direction == "incoming" && matches!(c.status.as_str(), "friend" | "neighbor")
-}
-
-pub async fn shares_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
-    require_adult(&node)?;
-    let c = incoming(&node, &id)?;
-    Ok(Json(json!({ "shares": shared_files(&node, &c.id)?, "can_share": can_share(&c) })))
-}
-
 fn shared_files(node: &Node, contact_id: &str) -> AppResult<Vec<Value>> {
     let conn = node.db.lock().expect("db lock");
     let mut stmt = conn.prepare(
-        "SELECT f.file_id, f.hash, f.name, f.mime, f.size, f.chunks FROM contact_shares s
-         JOIN files f ON f.file_id = s.file_id WHERE s.contact_id = ?1 ORDER BY s.created_at DESC",
+        "SELECT f.file_id, f.hash, f.name, f.mime, f.size, f.chunks FROM family_contact_shares s
+         JOIN files f ON f.file_id = s.file_id WHERE s.contact_id = ?1 AND s.enabled = 1 ORDER BY s.created_at DESC",
     )?;
     let rows = stmt.query_map(params![contact_id], |r| {
         Ok(json!({
@@ -456,6 +885,22 @@ fn shared_files(node: &Node, contact_id: &str) -> AppResult<Vec<Value>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub async fn shares_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = incoming(&node, &id)?;
+    Ok(Json(json!({ "shares": shared_files(&node, &c.id)?, "can_share": can_share(&c) })))
+}
+
+fn set_share(node: &Node, contact_id: &str, file_id: &str, enabled: bool) -> AppResult<()> {
+    emit(
+        node,
+        "contact_share",
+        "set",
+        &format!("{contact_id}:{file_id}"),
+        json!({ "contact_id": contact_id, "file_id": file_id, "enabled": enabled as i64, "updated_at": now() }),
+    )
+}
+
 pub async fn share_add(State(node): State<Arc<Node>>, Path(id): Path<String>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = incoming(&node, &id)?;
@@ -463,14 +908,11 @@ pub async fn share_add(State(node): State<Arc<Node>>, Path(id): Path<String>, Js
         return Err(AppError::forbidden("files can be shared only with friends and neighbors"));
     }
     let file_id = body["file_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| AppError::bad_request("file_id is required"))?.to_string();
-    {
-        let conn = node.db.lock().expect("db lock");
-        let exists: Option<i64> = conn.query_row("SELECT 1 FROM files WHERE file_id=?1", params![file_id], |r| r.get(0)).optional()?;
-        if exists.is_none() {
-            return Err(AppError::not_found("file not found"));
-        }
-        conn.execute("INSERT OR IGNORE INTO contact_shares(contact_id, file_id, created_at) VALUES(?1, ?2, ?3)", params![id, file_id, now()])?;
+    let exists: Option<i64> = node.db.lock().expect("db lock").query_row("SELECT 1 FROM files WHERE file_id=?1", params![file_id], |r| r.get(0)).optional()?;
+    if exists.is_none() {
+        return Err(AppError::not_found("file not found"));
     }
+    set_share(&node, &id, &file_id, true)?;
     crate::applog::important(&node, "info", "contacts", "Файл открыт контакту", &format!("{} · {file_id}", c.name));
     Ok(Json(json!({ "shared": true })))
 }
@@ -478,40 +920,18 @@ pub async fn share_add(State(node): State<Arc<Node>>, Path(id): Path<String>, Js
 pub async fn share_remove(State(node): State<Arc<Node>>, Path((id, file_id)): Path<(String, String)>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     incoming(&node, &id)?;
-    let n = node.db.lock().expect("db lock").execute("DELETE FROM contact_shares WHERE contact_id=?1 AND file_id=?2", params![id, file_id])?;
-    Ok(Json(json!({ "removed": n > 0 })))
+    set_share(&node, &id, &file_id, false)?;
+    Ok(Json(json!({ "removed": true })))
 }
 
-/// Гость или друг смотрит, что ему открыли на узле хозяина.
+/// Что открыла семья-хозяин для нас.
 pub async fn remote_shared(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = outgoing(&node, &id)?;
-    let reply = remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?;
-    Ok(Json(reply))
+    Ok(Json(remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?))
 }
 
-fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
-    let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
-    if c.direction != "outgoing" {
-        return Err(AppError::bad_request("this is a contact who asked you, not one you asked"));
-    }
-    Ok(c)
-}
-
-async fn remote_json(node: &Arc<Node>, c: &Contact, path: &str, mut body: Value) -> AppResult<Value> {
-    body["device_id"] = json!(node.identity().device_id);
-    let url = format!("{}{}", c.address.trim_end_matches('/'), path);
-    let resp = crate::sync::signed_post_json(node, &url, body).await?;
-    let status = resp.status();
-    let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-    if !status.is_success() {
-        let msg = reply["error"].as_str().unwrap_or("request failed").to_string();
-        return Err(AppError::new(axum::http::StatusCode::from_u16(status.as_u16()).unwrap_or(axum::http::StatusCode::BAD_GATEWAY), msg));
-    }
-    Ok(reply)
-}
-
-/// Скачивание файла с узла хозяина: куски проверяются общей хэш-суммой.
+/// Скачивание файла: куски берутся у любого устройства семьи, где они есть, и проверяются хэш-суммой.
 pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)): Path<(String, String)>) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
     use sha2::{Digest, Sha256};
@@ -523,12 +943,12 @@ pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)):
     if size > MAX_SHARED_DOWNLOAD {
         return Err(AppError::bad_request("file is too large to download through the contact channel"));
     }
+    let key = key_for(&node, &c)?;
     let chunks = meta["chunks"].as_u64().unwrap_or(0);
     let mut hasher = Sha256::new();
     let mut out: Vec<u8> = Vec::with_capacity(size as usize);
     for idx in 0..chunks {
-        let url = format!("{}/api/peer/contact/file", c.address.trim_end_matches('/'));
-        let resp = crate::sync::signed_post_json(&node, &url, json!({ "device_id": node.identity().device_id, "file_id": file_id, "idx": idx })).await?;
+        let resp = fam_post(&node, &key, &c.addresses, "/api/peer/contact/file", json!({ "file_id": file_id, "idx": idx })).await?;
         if !resp.status().is_success() {
             return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "host refused or could not read a file chunk"));
         }
@@ -581,7 +1001,8 @@ pub async fn peer_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: 
     let hash: String = {
         let conn = node.db.lock().expect("db lock");
         conn.query_row(
-            "SELECT f.hash FROM contact_shares s JOIN files f ON f.file_id = s.file_id WHERE s.contact_id=?1 AND s.file_id=?2",
+            "SELECT f.hash FROM family_contact_shares s JOIN files f ON f.file_id = s.file_id
+             WHERE s.contact_id=?1 AND s.file_id=?2 AND s.enabled=1",
             params![c.id, file_id],
             |r| r.get(0),
         )

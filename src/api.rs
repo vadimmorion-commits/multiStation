@@ -355,6 +355,7 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/analytics/monthly", post(analytics_monthly_ingest))
         .route("/api/peer/join", post(peer_join))
         .route("/api/peer/contact/request", post(crate::contacts::peer_request))
+        .route("/api/peer/contact/rotate", post(crate::contacts::peer_rotate))
         .route("/api/peer/contact/status", post(crate::contacts::peer_status))
         .route("/api/peer/contact/decision", post(crate::contacts::peer_decision))
         .route("/api/peer/contact/message", post(crate::contacts::peer_message))
@@ -695,6 +696,8 @@ async fn device_revoke(
         }),
     )?;
     crate::applog::important(&node, "warn", "devices", "Устройство отключено владельцем сети", &device_id);
+    // Отключённое устройство знало ключ контактов семьи: заменяем его и уведомляем контакты.
+    crate::contacts::rotate_after_revoke(&node).await;
     Ok(Json(json!({ "revoked": true, "event_id": event.event_id })))
 }
 
