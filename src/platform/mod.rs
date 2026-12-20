@@ -100,7 +100,7 @@ impl SystemInfo for DesktopPlatform {
         } else {
             "linux"
         };
-        json!({
+        let base = json!({
             "os": os,
             "family": if cfg!(windows) { "windows" } else { "unix" },
             "arch": std::env::consts::ARCH,
@@ -115,7 +115,32 @@ impl SystemInfo for DesktopPlatform {
                 "local_media_stream": true,
                 "tls": true,
             }
-        })
+        });
+        // На Android локальные пути и системные твики недоступны: медиатека идёт
+        // через MediaStore (только чтение), папки копий и обмена — через SAF (ТЗ, этап C).
+        #[cfg(target_os = "android")]
+        {
+            let mut v = base;
+            v["capabilities"]["fs_provider"] = json!(false);
+            v["capabilities"]["media_index"] = json!(true);
+            v["capabilities"]["media_store"] = json!(true);
+            v["capabilities"]["local_media_stream"] = json!(true);
+            v["capabilities"]["saf_folder"] = json!(true);
+            v["capabilities"]["system_tweaks"] = json!(false);
+            v["capabilities"]["drivers"] = json!(false);
+            v["unavailable_on_android"] = json!(["system_tweaks", "drivers", "local_fs_paths"]);
+            if let Some(device) = crate::android::device_info().as_object() {
+                for (k, val) in device {
+                    v["device"][k.clone()] = val.clone();
+                }
+            }
+            if let Some(uri) = crate::media_bridge::saf_folder() {
+                v["device"]["saf_folder"] = json!(uri);
+            }
+            v
+        }
+        #[cfg(not(target_os = "android"))]
+        base
     }
 }
 

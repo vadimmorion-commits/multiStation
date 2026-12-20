@@ -102,6 +102,26 @@ pub fn self_check_with(exe: &Path, dirs: &[PathBuf], trusted: &[&str], required:
 }
 
 pub fn self_check(data_dir: &Path) -> Value {
+    // На Android подлинность определяет приложение: отпечаток сертификата APK
+    // сверяется со вшитым OFFICIAL_CERT_SHA256 и передаётся в ядро через JNI.
+    #[cfg(target_os = "android")]
+    {
+        let _ = data_dir;
+        return if crate::android::official_build() {
+            json!({
+                "state": "official",
+                "current_version": crate::update::CURRENT_VERSION,
+                "signature": "android apk certificate",
+            })
+        } else {
+            json!({
+                "state": "unofficial",
+                "reason": "APK certificate does not match the official fingerprint",
+                "current_version": crate::update::CURRENT_VERSION,
+            })
+        };
+    }
+    #[cfg(not(target_os = "android"))]
     match std::env::current_exe() {
         Ok(exe) => {
             let mut v = self_check_with(&exe, &manifest_candidates(data_dir), OFFICIAL_PUBLIC_KEYS, REQUIRED_SIGNATURES);
