@@ -52,18 +52,19 @@ if ($cfg.codeberg) {
 
 # --- Cloudflare (Workers со статическими файлами; Pages теперь часть Workers). Каждый деплой заменяет файлы целиком ---
 if ($cfg.pages) {
-  $stage = Join-Path $env:TEMP "dpp-pages-$([guid]::NewGuid().ToString('N'))"
+  $work = Join-Path $env:TEMP "dpp-pages-$([guid]::NewGuid().ToString('N'))"
+  $stage = Join-Path $work 'site'      # публикуется только этот каталог; служебные файлы wrangler остаются в $work
   $site = Join-Path $stage 'dpp'
   New-Item -ItemType Directory -Force $site | Out-Null
   try {
     foreach ($n in $names) { Copy-Item (Join-Path $dist $n) $site }
     # Запускаем из пустого каталога: wrangler.jsonc из репозитория иначе подхватился бы и выложил бы админку.
-    Push-Location $stage
+    Push-Location $work
     npx wrangler deploy --assets $stage --name $cfg.pages.project --compatibility-date 2026-12-16
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) { throw 'wrangler deploy failed' }
-  } finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
+  } finally { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
   $verify += $cfg.pages.url.TrimEnd('/')
 }
 
