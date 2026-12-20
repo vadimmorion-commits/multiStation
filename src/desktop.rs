@@ -144,6 +144,25 @@ pub fn open_and_watch(url: &str, profile_dir: &Path, on_close: impl FnOnce(bool)
     }
 }
 
+/// Закрывает все окна приложения (браузер с профилем `ui-profile`): перед перезапуском после обновления,
+/// чтобы новое окно не открывалось поверх старого, уже мёртвого.
+pub fn close_ui_windows(data_dir: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let profile = data_dir.join("ui-profile").display().to_string().replace('\'', "''");
+        let script = format!(
+            "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -in 'msedge.exe','chrome.exe' -and $_.CommandLine -like '*{profile}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    #[cfg(not(windows))]
+    let _ = data_dir;
+}
+
 /// Работа в фоне после закрытия окна: по умолчанию выключена (закрыл окно, закрыл приложение).
 pub fn background_enabled(node: &crate::db::Node) -> bool {
     node.get_setting(BACKGROUND_SETTING).ok().flatten().as_deref() == Some("true")

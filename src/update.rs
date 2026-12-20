@@ -202,8 +202,10 @@ fn install_verified(
                 .map_err(|e| AppError::internal(format!("spawn updater: {e}")))?;
         }
 
-        tokio::spawn(async {
+        let data_dir = std::path::PathBuf::from(&node.data_dir);
+        tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            let _ = tokio::task::spawn_blocking(move || crate::desktop::close_ui_windows(&data_dir)).await;
             std::process::exit(0);
         });
         Ok(())

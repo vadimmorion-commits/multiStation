@@ -74,6 +74,9 @@ fn manifest_candidates(data_dir: &Path) -> Vec<PathBuf> {
 
 /// Самопроверка запущенной программы: official / modified / unofficial.
 pub fn self_check_with(exe: &Path, dirs: &[PathBuf], trusted: &[&str], required: usize) -> Value {
+    // Рядом с программой может лежать манифест прежней версии (от установщика), а проверенный манифест
+    // свежего обновления хранится в папке данных: достаточно, чтобы подошёл любой из них.
+    let mut first: Option<Value> = None;
     for dir in dirs {
         let (m, s) = (dir.join(MANIFEST_FILE), dir.join(SIGNATURE_FILE));
         let (Ok(manifest), Ok(sig_text)) = (std::fs::read(&m), std::fs::read_to_string(&s)) else {
@@ -81,7 +84,8 @@ pub fn self_check_with(exe: &Path, dirs: &[PathBuf], trusted: &[&str], required:
         };
         let Ok(sigs) = serde_json::from_str::<Value>(&sig_text) else { continue };
         if !verify_manifest(&manifest, &sigs, trusted, required) {
-            return json!({ "state": "unofficial", "reason": "manifest signature is not valid" });
+            first.get_or_insert(json!({ "state": "unofficial", "reason": "manifest signature is not valid" }));
+            continue;
         }
         let parsed: Value = serde_json::from_slice(&manifest).unwrap_or_else(|_| json!({}));
         let name = exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -92,13 +96,14 @@ pub fn self_check_with(exe: &Path, dirs: &[PathBuf], trusted: &[&str], required:
             .map(str::to_string);
         let actual = sha256_file(exe).unwrap_or_default();
         let version = parsed["version"].clone();
-        return match expected {
-            Some(e) if e.eq_ignore_ascii_case(&actual) => json!({ "state": "official", "version": version }),
+        let result = match expected {
+            Some(e) if e.eq_ignore_ascii_case(&actual) => return json!({ "state": "official", "version": version }),
             Some(_) => json!({ "state": "modified", "version": version, "reason": "program file differs from the signed release" }),
             None => json!({ "state": "unofficial", "reason": "manifest does not list this file" }),
         };
+        first.get_or_insert(result);
     }
-    json!({ "state": "unofficial", "reason": "no signed manifest found (development or third-party build)" })
+    first.unwrap_or_else(|| json!({ "state": "unofficial", "reason": "no signed manifest found (development or third-party build)" }))
 }
 
 pub fn self_check(data_dir: &Path) -> Value {
@@ -321,6 +326,24 @@ mod tests {
         // файл изменён после подписания
         std::fs::write(&exe, b"binary-patched").unwrap();
         assert_eq!(self_check_with(&exe, &[dir.clone()], &t, 1)["state"], "modified");
+        // старый манифест рядом, свежий проверенный в другой папке: подходит второй
+        let other = dir.join("trusted");
+        std::fs::create_dir_all(&other).unwrap();
+        let old_dir = dir.join("old");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::copy(dir.join(MANIFEST_FILE), other.join(MANIFEST_FILE)).unwrap();
+        std::fs::copy(dir.join(SIGNATURE_FILE), other.join(SIGNATURE_FILE)).unwrap();
+        std::fs::write(&exe, b"binary-v1").unwrap();
+        let (m_old, s_old) = (old_dir.join(MANIFEST_FILE), old_dir.join(SIGNATURE_FILE));
+        let old_exe = dir.join("old.exe");
+        std::fs::write(&old_exe, b"binary-v0").unwrap();
+        sign_release("0.2.3", &[old_exe.clone()], &key_file, &old_dir).unwrap();
+        assert!(m_old.exists() && s_old.exists());
+        // exe от версии 0.2.4, рядом манифест 0.2.3 (старый), в trusted — манифест 0.2.4
+        let renamed = dir.join("dpp.exe");
+        assert_eq!(self_check_with(&renamed, &[old_dir.clone(), other.clone()], &t, 1)["state"], "official");
+        assert_eq!(self_check_with(&renamed, &[old_dir.clone()], &t, 1)["state"], "unofficial");
+        std::fs::write(&exe, b"binary-patched").unwrap();
         // манифест подменён
         std::fs::write(dir.join(MANIFEST_FILE), b"{\"version\":\"0.2.4\",\"assets\":{}}").unwrap();
         assert_eq!(self_check_with(&exe, &[dir.clone()], &t, 1)["state"], "unofficial");
