@@ -1386,11 +1386,13 @@ async fn serve_local_media(
     if len == 0 {
         return Ok((status, out_headers, Vec::new()).into_response());
     }
-    media_file
-        .seek(std::io::SeekFrom::Start(start))
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+    file.seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(|e| AppError::internal(format!("seek media: {e}")))?;
-    let stream = futures_util::stream::unfold((media_file, len), |(mut file, remaining)| async move {
+    let stream = futures_util::stream::unfold((file, len), |(mut file, remaining)| async move {
         if remaining == 0 {
             return None;
         }
