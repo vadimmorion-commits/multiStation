@@ -50,20 +50,21 @@ if ($cfg.codeberg) {
   $verify += "https://codeberg.org/$($c.user)/$($c.repo)/releases/download/latest"
 }
 
-# --- Cloudflare Pages: каждый деплой заменяет сайт целиком, старых файлов не остаётся ---
+# --- Cloudflare (Workers со статическими файлами; Pages теперь часть Workers). Каждый деплой заменяет файлы целиком ---
 if ($cfg.pages) {
   $stage = Join-Path $env:TEMP "dpp-pages-$([guid]::NewGuid().ToString('N'))"
   $site = Join-Path $stage 'dpp'
   New-Item -ItemType Directory -Force $site | Out-Null
   try {
     foreach ($n in $names) { Copy-Item (Join-Path $dist $n) $site }
-    Push-Location $root
-    npx wrangler pages project create $cfg.pages.project --production-branch main 2>$null | Out-Null
-    npx wrangler pages deploy $stage --project-name $cfg.pages.project --branch main --commit-dirty=true
-    if ($LASTEXITCODE -ne 0) { throw 'wrangler pages deploy failed' }
+    # Запускаем из пустого каталога: wrangler.jsonc из репозитория иначе подхватился бы и выложил бы админку.
+    Push-Location $stage
+    npx wrangler deploy --assets $stage --name $cfg.pages.project --compatibility-date 2026-12-16
+    $code = $LASTEXITCODE
     Pop-Location
+    if ($code -ne 0) { throw 'wrangler deploy failed' }
   } finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
-  $verify += "https://$($cfg.pages.project).pages.dev/dpp"
+  $verify += $cfg.pages.url.TrimEnd('/')
 }
 
 # --- Свой сервер по SSH: загрузка во временный каталог и атомарная подмена ---
