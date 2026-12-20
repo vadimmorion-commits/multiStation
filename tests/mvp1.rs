@@ -2979,3 +2979,69 @@ async fn mirrors_from_a_signed_manifest_are_learned_and_unsigned_ones_ignored() 
     std::fs::write(dir.join("release-manifest.sig.json"), br#"{"signatures":[]}"#).unwrap();
     assert!(n.get("/api/update/mirrors").await["from_manifest"].as_array().unwrap().is_empty());
 }
+
+/// Подписанный статус релизов (`release-status.json` + подпись) ключом `sk`; возвращает пару файлов.
+fn signed_status_files(sk: &ed25519_dalek::SigningKey, latest: &str, revoked: &[&str], issued_offset: i64) -> Vec<(&'static str, Vec<u8>)> {
+    let dir = std::env::temp_dir().join(format!("dpp-status-{}", dpp::crypto::random_token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("k");
+    std::fs::write(&key, dpp::crypto::b64_encode(&sk.to_bytes())).unwrap();
+    let list: Vec<String> = revoked.iter().map(|s| s.to_string()).collect();
+    dpp::status::sign_status(latest, &list, 30, "тест", &key, &dir).unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("release-status.json")).unwrap()).unwrap();
+    if issued_offset != 0 {
+        // Пересобираем с другим временем выпуска и заново подписываем.
+        body["issued_at"] = json!(body["issued_at"].as_i64().unwrap() + issued_offset);
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let sig = dpp::release::sign_manifest(&bytes, &dpp::crypto::b64_encode(&sk.to_bytes())).unwrap();
+        std::fs::write(dir.join("release-status.json"), &bytes).unwrap();
+        std::fs::write(dir.join("release-status.sig.json"), serde_json::to_vec(&json!({"signatures": [sig]})).unwrap()).unwrap();
+    }
+    let out = vec![
+        ("release-status.json", std::fs::read(dir.join("release-status.json")).unwrap()),
+        ("release-status.sig.json", std::fs::read(dir.join("release-status.sig.json")).unwrap()),
+    ];
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn release_status_revokes_versions_and_spreads_through_the_family() {
+    let sk = dpp::crypto::generate_signing_key();
+    dpp::update_share::add_test_trusted_key(&dpp::crypto::public_key_b64(&sk));
+    let (a1, a2, _g) = two_device_family().await;
+    assert_eq!(a1.get("/api/update/status").await["state"], "unknown");
+
+    // Чужая подпись: статус не принимается, состояние остаётся неизвестным.
+    let stranger = dpp::crypto::generate_signing_key();
+    let forged = serve_mirror(signed_status_files(&stranger, "9.9.9", &["0.2.3"], 0)).await;
+    a1.put("/api/update/mirrors", json!({"custom": [forged]})).await;
+    let r = a1.post("/api/update/status/refresh", json!({})).await;
+    assert_eq!(r["adopted"], 0);
+    assert_eq!(r["state"], "unknown");
+
+    // Настоящий статус: текущая версия отозвана.
+    let real = serve_mirror(signed_status_files(&sk, "9.9.9", &["0.2.3", "v9.9.8"], 0)).await;
+    a1.put("/api/update/mirrors", json!({"custom": [real.clone()]})).await;
+    let r = a1.post("/api/update/status/refresh", json!({})).await;
+    assert_eq!(r["state"], "revoked");
+    assert_eq!(r["latest"], "9.9.9");
+    assert_eq!(r["update_available"], true);
+
+    // Второе устройство семьи без своих зеркал получает статус от первого.
+    let r2 = a2.post("/api/update/status/refresh", json!({})).await;
+    assert_eq!(r2["state"], "revoked", "статус дошёл через устройство семьи: {r2}");
+    assert!(r2["source"].as_str().unwrap().starts_with("device:"));
+
+    // Более старый статус не откатывает новый.
+    let old = serve_mirror(signed_status_files(&sk, "0.2.3", &[], -5000)).await;
+    a1.put("/api/update/mirrors", json!({"custom": [old]})).await;
+    assert_eq!(a1.post("/api/update/status/refresh", json!({})).await["state"], "revoked");
+
+    // Отозванная версия не проходит проверку установки, даже с верной подписью.
+    stage_signed_release(&a1, "9.9.8").await;
+    let (c, _) = a1.post_status("/api/update/verify-staged", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = a1.post_status("/api/update/install-staged", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}

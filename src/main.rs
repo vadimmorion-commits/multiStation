@@ -77,6 +77,22 @@ enum Commands {
         out_dir: PathBuf,
         files: Vec<PathBuf>,
     },
+    /// Maintainer: write release-status.json (latest and revoked versions) and its signature
+    ReleaseStatus {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        latest: String,
+        /// Revoked versions, comma-separated
+        #[arg(long, default_value = "")]
+        revoked: String,
+        #[arg(long, default_value_t = 60)]
+        valid_days: i64,
+        #[arg(long, default_value = "")]
+        message: String,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
     /// Print identity and network summary for a data directory
     Info {
         #[arg(long, default_value = "data")]
@@ -329,6 +345,11 @@ async fn main() {
             println!("public key (put into OFFICIAL_PUBLIC_KEYS): {pk}");
             println!("private key written to {}: keep it OUT of the repository and back it up", out.display());
         }),
+        Commands::ReleaseStatus { key, latest, revoked, valid_days, message, out_dir } => {
+            let list: Vec<String> = revoked.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+            dpp::status::sign_status(&latest, &list, valid_days, &message, &key, &out_dir)
+                .map(|_| println!("release status written to {}", out_dir.display()))
+        }
         Commands::ReleaseSign { key, version, out_dir, files } => {
             dpp::release::sign_release(&version, &files, &key, &out_dir)
                 .map(|_| println!("manifest and signature written to {}", out_dir.display()))

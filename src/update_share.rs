@@ -163,7 +163,7 @@ fn family_sources(node: &Node) -> Vec<(Source, String)> {
     out
 }
 
-async fn device_get(node: &Arc<Node>, addr: &str, path: &str) -> AppResult<reqwest::Response> {
+pub(crate) async fn device_get(node: &Arc<Node>, addr: &str, path: &str) -> AppResult<reqwest::Response> {
     let url = format!("{}{}", addr.trim_end_matches('/'), path);
     let fut = crate::sync::signed_get(node, &url);
     let resp = tokio::time::timeout(std::time::Duration::from_secs(PEER_TIMEOUT_SECS), fut)
@@ -173,6 +173,11 @@ async fn device_get(node: &Arc<Node>, addr: &str, path: &str) -> AppResult<reqwe
         return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "device refused the request"));
     }
     Ok(resp)
+}
+
+/// Адреса активных устройств семьи (без этого): (адрес, имя).
+pub(crate) fn family_addresses(node: &Node) -> Vec<(String, String)> {
+    family_sources(node).into_iter().map(|(s, addr)| (addr, s.name)).collect()
 }
 
 fn newer(version: &str) -> bool {

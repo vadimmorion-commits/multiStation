@@ -1076,3 +1076,30 @@ pub(crate) async fn update_file(node: &Arc<Node>, contact_id: &str, part: &str) 
     }
     Ok(resp.bytes().await.map_err(|e| AppError::internal(format!("download failed: {e}")))?.to_vec())
 }
+
+/// Подписанный статус релизов: контакту-другу отдаём то, что проверено и сохранено у нас.
+pub async fn peer_update_status(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/update/status", &body)?;
+    if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
+        return Err(AppError::forbidden("updates are not shared with this contact"));
+    }
+    let (b, s) = crate::status::cached_pair(&node).ok_or_else(|| AppError::not_found("no release status yet"))?;
+    Ok(Json(json!({ "status": b, "signature": s })))
+}
+
+/// Статусы релизов от контактов-друзей: (файл, подпись, источник). Подпись проверяется при приёме.
+pub(crate) async fn status_from_contacts(node: &Arc<Node>) -> Vec<(Vec<u8>, Vec<u8>, String)> {
+    let mut out = Vec::new();
+    for c in contacts_where(node, "status IN ('friend','neighbor')") {
+        let Ok(key) = key_for(node, &c) else { continue };
+        let Ok(resp) = fam_post(node, &key, &c.addresses, "/api/peer/contact/update/status", json!({})).await else { continue };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if let (Some(b), Some(s)) = (v["status"].as_str(), v["signature"].as_str()) {
+            out.push((b.as_bytes().to_vec(), s.as_bytes().to_vec(), format!("contact:{}", c.name)));
+        }
+    }
+    out
+}

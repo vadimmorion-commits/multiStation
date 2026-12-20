@@ -30,6 +30,23 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [mirrorText, setMirrorText] = useState('');
   const [manifestMirrors, setManifestMirrors] = useState<string[]>([]);
   const [probe, setProbe] = useState<any | null>(null);
+  const [rel, setRel] = useState<any | null>(null);
+
+  useEffect(() => {
+    nodeApi('/api/update/status').then(setRel).catch(() => {});
+  }, []);
+
+  const refreshStatus = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      setRel(await nodeApi('/api/update/status/refresh', 'POST', {}));
+    } catch (e: any) {
+      setError(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     nodeApi('/api/update/mirrors')
@@ -173,6 +190,18 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
             <button type="button" className="ms-btn-primary text-xs" onClick={() => fetchFrom(o)} disabled={busy}>{ru ? 'Получить' : 'Get'}</button>
           </div>
         ))}
+      </div>
+      <div className="space-y-1" data-testid="release-status">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Статус релизов' : 'Release status'}</div>
+        {rel && (
+          <div className={`text-xs ${rel.state === 'revoked' ? 'text-red-400' : 'text-[var(--text-secondary)]'}`} data-state={rel.state}>
+            {rel.state === 'revoked' && (ru ? `Установленная версия ${rel.current} отозвана владельцем. ${rel.message || ''} Обновитесь.` : `Installed version ${rel.current} was revoked by its owner. ${rel.message || ''} Please update.`)}
+            {rel.state === 'ok' && (ru ? `Отзывов нет. Последняя версия: ${rel.latest}.` : `No revocations. Latest version: ${rel.latest}.`)}
+            {rel.state === 'stale' && (ru ? `Статус устарел (последняя версия ${rel.latest}). Обновите проверку.` : `Status is out of date (latest ${rel.latest}). Check again.`)}
+            {rel.state === 'unknown' && (ru ? 'Статус неизвестен: источники недоступны. Это не мешает работе программы.' : 'Status unknown: sources unreachable. The app keeps working.')}
+          </div>
+        )}
+        <button type="button" className="ms-btn-primary text-xs" onClick={refreshStatus} disabled={busy}>{ru ? 'Проверить статус релизов' : 'Check release status'}</button>
       </div>
       <div className="space-y-2" data-testid="mirrors">
         <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Зеркала обновлений' : 'Update mirrors'}</div>
