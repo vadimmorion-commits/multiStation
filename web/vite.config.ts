@@ -5,7 +5,10 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const cargo = fs.readFileSync(path.resolve(__dirname, '../Cargo.toml'), 'utf-8');
+  const appVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1] ?? '0.0.0';
   return {
+    define: {__APP_VERSION__: JSON.stringify(appVersion)},
     plugins: [
       react(),
       tailwindcss(),

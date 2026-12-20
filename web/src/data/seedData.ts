@@ -21,7 +21,9 @@ import {
   VideoItem,
 } from '../types';
 
-export const APP_VERSION = '0.2.3';
+// Версия берётся из Cargo.toml при сборке (vite.config.ts), чтобы не расходиться с программой.
+declare const __APP_VERSION__: string;
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   lang: 'ru',
