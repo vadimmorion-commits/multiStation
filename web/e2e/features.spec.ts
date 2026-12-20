@@ -236,3 +236,13 @@ test('зеркала обновлений: адрес проверяется, с
   // очистить, чтобы не влиять на другие тесты
   await api(page, '/api/update/mirrors', 'PUT', { custom: [] });
 });
+
+test('статус релизов: без источников «неизвестен» и это не мешает работе', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /О программе|About/ }).first().click();
+  const box = page.getByTestId('release-status');
+  await expect(box.locator('[data-state="unknown"]')).toBeVisible();
+  await box.getByRole('button', { name: 'Проверить статус релизов' }).click();
+  await expect(box.locator('[data-state="unknown"]')).toContainText('не мешает');
+});

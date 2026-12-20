@@ -94,6 +94,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/update/verify-staged", post(crate::update::verify_staged))
         .route("/api/update/install-staged", post(crate::update::install_staged))
         .route("/api/update/staged", axum::routing::delete(crate::update::clear_staged))
+        .route("/api/update/status", get(crate::status::status_get))
+        .route("/api/update/status/refresh", post(crate::status::status_refresh))
         .route("/api/update/mirrors", get(crate::mirrors::mirrors_get).put(crate::mirrors::mirrors_put))
         .route("/api/update/mirrors/check", post(crate::mirrors::mirrors_check))
         .route("/api/update/mirrors/fetch", post(crate::mirrors::mirrors_fetch))
@@ -378,6 +380,8 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/contact/rotate", post(crate::contacts::peer_rotate))
         .route("/api/peer/contact/update/offer", post(crate::contacts::peer_update_offer))
         .route("/api/peer/contact/update/file", post(crate::contacts::peer_update_file))
+        .route("/api/peer/update/status", get(crate::status::peer_status))
+        .route("/api/peer/contact/update/status", post(crate::contacts::peer_update_status))
         .route("/api/peer/update/offer", get(crate::update_share::peer_offer))
         .route("/api/peer/update/file/{kind}", get(crate::update_share::peer_file))
         .route("/api/peer/contact/status", post(crate::contacts::peer_status))
@@ -1183,6 +1187,50 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     }
     let worker = Arc::clone(&node);
     tokio::spawn(async move {
+        if crate::media_bridge::enabled() {
+            // Android: видео берётся из MediaStore (только чтение), без обхода файловой системы.
+            let items = crate::media_bridge::videos(crate::photos::MIN_VIDEO_BYTES);
+            worker.media_scan.start_indexing(items.len());
+            let now = now_str();
+            let result = (|| -> AppResult<()> {
+                let conn = conn_lock(&worker);
+                for item in &items {
+                    if worker.media_scan.cancel_flag().load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let id = format!("lm-{}", &crypto::sha256_hex(item.uri.as_bytes())[..16]);
+                    let title = if item.name.is_empty() {
+                        item.uri.clone()
+                    } else {
+                        item.name.clone()
+                    };
+                    let size = item.size as i64;
+                    let inserted = conn.execute(
+                        "INSERT OR IGNORE INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, 'video', ?4, ?5, ?6)",
+                        params![id, title, item.uri, size, item.mtime, now],
+                    )?;
+                    if inserted == 0 {
+                        conn.execute(
+                            "UPDATE local_media SET title=?2, size=?3, mtime=?4 WHERE path=?1 AND (mtime<>?4 OR size<>?3 OR title<>?2)",
+                            params![item.uri, title, size, item.mtime],
+                        )?;
+                    }
+                    worker.media_scan.add_indexed();
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    let cancelled = worker
+                        .media_scan
+                        .cancel_flag()
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    worker.media_scan.finish(false, cancelled);
+                }
+                Err(e) => worker.media_scan.fail(e.message),
+            }
+            return;
+        }
         let scan_node = Arc::clone(&worker);
         let progress_node = Arc::clone(&scan_node);
         let scan = tokio::task::spawn_blocking(move || {
@@ -1281,7 +1329,12 @@ async fn local_media_cleanup(State(node): State<Arc<Node>>) -> AppResult<Json<Va
     let mut removed = 0usize;
     let conn = conn_lock(&node);
     for (id, path) in &entries {
-        if !std::path::Path::new(path).is_file() {
+        let gone = if crate::media_bridge::is_content_uri(path) {
+            !crate::media_bridge::exists(path)
+        } else {
+            !std::path::Path::new(path).is_file()
+        };
+        if gone {
             removed += conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
         }
     }
@@ -1342,13 +1395,31 @@ async fn serve_local_media(
 ) -> AppResult<Response> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let (name, path) = local_media_lookup(node, id)?;
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
-    if !meta.is_file() {
-        return Err(AppError::not_found("media file is no longer on disk"));
-    }
-    let total = meta.len();
+    let (mut media_file, total) = if crate::media_bridge::is_content_uri(&path) {
+        // Android: MediaStore отдаёт файл через дескриптор ContentResolver.
+        let std_file = crate::media_bridge::open(&path)
+            .ok_or_else(|| AppError::not_found("media file is no longer on disk"))?;
+        let file = tokio::fs::File::from_std(std_file);
+        let meta = file
+            .metadata()
+            .await
+            .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+        if !meta.is_file() {
+            return Err(AppError::not_found("media file is no longer on disk"));
+        }
+        (file, meta.len())
+    } else {
+        let meta = tokio::fs::metadata(&path)
+            .await
+            .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+        if !meta.is_file() {
+            return Err(AppError::not_found("media file is no longer on disk"));
+        }
+        let file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+        (file, meta.len())
+    };
     let range_header = headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
@@ -1382,13 +1453,11 @@ async fn serve_local_media(
     if len == 0 {
         return Ok((status, out_headers, Vec::new()).into_response());
     }
-    let mut file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
-    file.seek(std::io::SeekFrom::Start(start))
+    media_file
+        .seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(|e| AppError::internal(format!("seek media: {e}")))?;
-    let stream = futures_util::stream::unfold((file, len), |(mut file, remaining)| async move {
+    let stream = futures_util::stream::unfold((media_file, len), |(mut file, remaining)| async move {
         if remaining == 0 {
             return None;
         }

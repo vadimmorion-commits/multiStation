@@ -229,7 +229,7 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .json()
         .await
         .map_err(|e| AppError::forbidden(format!("signature file is malformed: {e}")))?;
-    crate::release::verify_update(
+    let parsed = crate::release::verify_update(
         &manifest,
         &signatures,
         &asset_name,
@@ -238,6 +238,7 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         crate::release::OFFICIAL_PUBLIC_KEYS,
         crate::release::REQUIRED_SIGNATURES,
     )?;
+    crate::status::check_not_revoked(&node, parsed["version"].as_str().unwrap_or(""))?;
     install_verified(&node, &dir, &new_path, &bytes, &manifest, &signatures, &asset_name)?;
 
     Ok(Json(json!({
@@ -311,6 +312,7 @@ pub async fn verify_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
     let keys = crate::update_share::trusted_keys();
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     let r = verify_staged_with(&staged_dir(&node), CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES);
+    let r = r.and_then(|rel| crate::status::check_not_revoked(&node, &rel.version).map(|_| rel));
     match r {
         Ok(rel) => Ok(Json(json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION }))),
         Err(e) => {
@@ -336,6 +338,7 @@ pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Val
             return Err(e);
         }
     };
+    crate::status::check_not_revoked(&node, &rel.version)?;
     let new_path = dir.join("dpp-new.exe");
     install_verified(&node, &dir, &new_path, &rel.bytes, &rel.manifest, &rel.signatures, OFFLINE_ASSET)?;
     let _ = std::fs::remove_dir_all(staged_dir(&node));

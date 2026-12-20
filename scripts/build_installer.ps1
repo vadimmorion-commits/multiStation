@@ -67,6 +67,11 @@ if (Test-Path $keyFile) {
   # dpp.exe — приложение без консоли: ждём явно, иначе файлы ещё не записаны.
   $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -ArgumentList @('release-sign', '--key', "`"$keyFile`"", '--version', $ver, '--out-dir', "`"$dist`"", "`"$(Join-Path $dist 'dpp-windows-x64.exe')`"")
   if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dist 'release-manifest.sig.json'))) { throw 'release signing failed' }
+  # Подписанный статус релизов: последняя версия и отозванные (scripts/revoked.txt, по версии в строке).
+  $revokedFile = Join-Path $PSScriptRoot 'revoked.txt'
+  $revoked = if (Test-Path $revokedFile) { (Get-Content $revokedFile -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }) -join ',' } else { '' }
+  $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -ArgumentList @('release-status', '--key', "`"$keyFile`"", '--latest', $ver, '--revoked', "`"$revoked`"", '--valid-days', '60', '--out-dir', "`"$dist`"")
+  if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dist 'release-status.sig.json'))) { throw 'release status signing failed' }
   Copy-Item (Join-Path $dist 'release-manifest.json') $stage
   Copy-Item (Join-Path $dist 'release-manifest.sig.json') $stage
 } else {

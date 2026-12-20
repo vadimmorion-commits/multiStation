@@ -92,7 +92,7 @@ pub fn sources(node: &Node) -> Vec<String> {
     merge_sources(&custom_mirrors(node), &learned_mirrors(node), &builtin_mirrors())
 }
 
-async fn get_limited(client: &reqwest::Client, url: String, limit: usize, timeout_secs: u64) -> Result<Vec<u8>, String> {
+pub(crate) async fn get_limited(client: &reqwest::Client, url: String, limit: usize, timeout_secs: u64) -> Result<Vec<u8>, String> {
     let mut resp = client
         .get(&url)
         .timeout(std::time::Duration::from_secs(timeout_secs))
