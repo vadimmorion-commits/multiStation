@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dist = Join-Path $root 'dist'
 $names = @('release-manifest.json', 'release-manifest.sig.json', 'dpp-windows-x64.exe', 'release-status.json', 'release-status.sig.json')
-foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В dist нет файла $n: сначала запустите scripts/build_installer.ps1" } }
+foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В dist нет файла ${n}: сначала запустите scripts/build_installer.ps1" } }
 if (-not (Test-Path $Config)) { throw "Нет файла настроек $Config (пример: scripts/mirrors.example.json)" }
 $cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json
 $manifest = Get-Content (Join-Path $dist 'release-manifest.json') -Raw | ConvertFrom-Json
@@ -91,7 +91,7 @@ foreach ($base in $verify) {
       $same = (Get-FileHash $tmpFile -Algorithm SHA256).Hash -eq (Get-FileHash (Join-Path $dist $n) -Algorithm SHA256).Hash
     } catch { $same = $false }
     Remove-Item $tmpFile -Force -ErrorAction SilentlyContinue
-    if (-not $same) { $bad++; Write-Warning "$base/$n: не совпадает или недоступен" }
+    if (-not $same) { $bad++; Write-Warning "${base}/${n}: не совпадает или недоступен" }
   }
   Write-Host "Проверено: $base"
 }
