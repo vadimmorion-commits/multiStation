@@ -1,6 +1,7 @@
 import { AnalyticsPanel } from './AnalyticsPanel';
 import { AppLogPanel } from './AppLogPanel';
 import { ReleaseBadge } from './ReleaseBadge';
+import { OfflineUpdate } from './OfflineUpdate';
 import { ParentPanel } from './ParentPanel';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
@@ -679,6 +680,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               Cargo.toml · v{APP_VERSION}
             </span>
           </div>
+
+          <OfflineUpdate lang={lang} onNotify={onNotify} />
 
           <div className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">

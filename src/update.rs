@@ -116,6 +116,62 @@ fn update_dir(node: &Node) -> PathBuf {
     PathBuf::from(&node.data_dir).join("update")
 }
 
+/// Общая часть установки: подпись уже проверена. Сохраняет манифест, подменяет файл и перезапускает приложение.
+fn install_verified(
+    node: &Node,
+    dir: &std::path::Path,
+    new_path: &std::path::Path,
+    bytes: &[u8],
+    manifest: &[u8],
+    signatures: &Value,
+    asset_name: &str,
+) -> AppResult<()> {
+    crate::applog::important(node, "info", "update", "Обновление проверено и устанавливается", asset_name);
+    // Проверенный манифест хранится для самопроверки после обновления.
+    let trusted = dir.join("trusted");
+    std::fs::create_dir_all(&trusted).map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
+    std::fs::write(trusted.join(crate::release::MANIFEST_FILE), manifest)
+        .and_then(|_| std::fs::write(trusted.join(crate::release::SIGNATURE_FILE), signatures.to_string()))
+        .map_err(|e| AppError::internal(format!("save manifest: {e}")))?;
+    std::fs::write(new_path, bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
+
+    let current_exe = std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let script = dir.join("apply.cmd");
+    let mut cmd = String::new();
+    cmd.push_str("@echo off\r\n");
+    cmd.push_str("timeout /t 2 /nobreak >nul\r\n");
+    cmd.push_str(&format!("move /Y \"{}\" \"{}.old\" >nul\r\n", current_exe.display(), current_exe.display()));
+    cmd.push_str(&format!("move /Y \"{}\" \"{}\" >nul\r\n", new_path.display(), current_exe.display()));
+    let mut launch = format!("\"{}\"", current_exe.display());
+    for a in &args {
+        launch.push_str(&format!(" \"{}\"", a.replace('"', "")));
+    }
+    cmd.push_str(&format!("start \"\" {}\r\n", launch));
+    std::fs::write(&script, cmd).map_err(|e| AppError::internal(format!("write script: {e}")))?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", &script.to_string_lossy()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("spawn updater: {e}")))?;
+    }
+
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        std::process::exit(0);
+    });
+    Ok(())
+}
+
 /// POST /api/update/apply — скачать новый бинарник, подменить текущий и перезапустить приложение.
 pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let check = check_update(State(node.clone())).await?.0;
@@ -182,49 +238,7 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         crate::release::OFFICIAL_PUBLIC_KEYS,
         crate::release::REQUIRED_SIGNATURES,
     )?;
-    crate::applog::important(&node, "info", "update", "Обновление проверено и устанавливается", &asset_name);
-    // Проверенный манифест хранится для самопроверки после обновления.
-    let trusted = dir.join("trusted");
-    std::fs::create_dir_all(&trusted).map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
-    std::fs::write(trusted.join(crate::release::MANIFEST_FILE), &manifest)
-        .and_then(|_| std::fs::write(trusted.join(crate::release::SIGNATURE_FILE), signatures.to_string()))
-        .map_err(|e| AppError::internal(format!("save manifest: {e}")))?;
-    std::fs::write(&new_path, &bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
-
-    let current_exe = std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let script = dir.join("apply.cmd");
-    let mut cmd = String::new();
-    cmd.push_str("@echo off\r\n");
-    cmd.push_str("timeout /t 2 /nobreak >nul\r\n");
-    cmd.push_str(&format!("move /Y \"{}\" \"{}.old\" >nul\r\n", current_exe.display(), current_exe.display()));
-    cmd.push_str(&format!("move /Y \"{}\" \"{}\" >nul\r\n", new_path.display(), current_exe.display()));
-    let mut launch = format!("\"{}\"", current_exe.display());
-    for a in &args {
-        launch.push_str(&format!(" \"{}\"", a.replace('"', "")));
-    }
-    cmd.push_str(&format!("start \"\" {}\r\n", launch));
-    std::fs::write(&script, cmd).map_err(|e| AppError::internal(format!("write script: {e}")))?;
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", &script.to_string_lossy()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| AppError::internal(format!("spawn updater: {e}")))?;
-    }
-
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        std::process::exit(0);
-    });
+    install_verified(&node, &dir, &new_path, &bytes, &manifest, &signatures, &asset_name)?;
 
     Ok(Json(json!({
         "ok": true,
@@ -233,9 +247,152 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     })))
 }
 
+// ---------- Обновление из файла (без интернета) ----------
+// Пользователь приносит три файла любым путём (флешка, мессенджер, почта): программу,
+// манифест и подпись. Подлинность определяет только подпись владельца, путь доставки не важен.
+
+/// Установка из файла поддерживает только переносимую сборку Windows.
+pub const OFFLINE_ASSET: &str = "dpp-windows-x64.exe";
+const STAGED_KINDS: [&str; 3] = ["asset", "manifest", "signature"];
+
+fn staged_dir(node: &Node) -> PathBuf {
+    update_dir(node).join("staged")
+}
+
+fn require_adult_for_update(node: &Arc<Node>) -> AppResult<()> {
+    if crate::location::current_role(node) != "adult" {
+        return Err(AppError::forbidden("updates can be installed only by an adult"));
+    }
+    Ok(())
+}
+
+pub struct StagedRelease {
+    pub version: String,
+    pub bytes: Vec<u8>,
+    pub manifest: Vec<u8>,
+    pub signatures: Value,
+}
+
+/// Проверяет три файла из каталога: подпись, версия новее, хэш программы совпадает с манифестом.
+pub fn verify_staged_with(dir: &std::path::Path, current: &str, trusted: &[&str], required: usize) -> AppResult<StagedRelease> {
+    let read = |k: &str| std::fs::read(dir.join(k)).map_err(|_| AppError::bad_request("upload the program file, the manifest and the signature first"));
+    let (bytes, manifest, sig_raw) = (read("asset")?, read("manifest")?, read("signature")?);
+    let signatures: Value = serde_json::from_slice(&sig_raw).map_err(|_| AppError::forbidden("signature file is malformed"))?;
+    let parsed = crate::release::verify_update(&manifest, &signatures, OFFLINE_ASSET, &bytes, current, trusted, required)?;
+    Ok(StagedRelease { version: parsed["version"].as_str().unwrap_or_default().to_string(), bytes, manifest, signatures })
+}
+
+/// POST /api/update/stage?kind=asset|manifest|signature — принять один файл (сырые байты).
+pub async fn stage_file(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> AppResult<Json<Value>> {
+    require_adult_for_update(&node)?;
+    let kind = q.get("kind").map(String::as_str).unwrap_or("");
+    if !STAGED_KINDS.contains(&kind) {
+        return Err(AppError::bad_request("kind must be asset, manifest or signature"));
+    }
+    if body.is_empty() {
+        return Err(AppError::bad_request("empty file"));
+    }
+    if kind != "asset" && body.len() > 1024 * 1024 {
+        return Err(AppError::bad_request("manifest and signature files must be small"));
+    }
+    let dir = staged_dir(&node);
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal(format!("staging dir: {e}")))?;
+    std::fs::write(dir.join(kind), &body).map_err(|e| AppError::internal(format!("stage file: {e}")))?;
+    Ok(Json(json!({ "staged": kind, "size": body.len() })))
+}
+
+/// POST /api/update/verify-staged — проверить загруженные файлы, ничего не устанавливая.
+pub async fn verify_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    require_adult_for_update(&node)?;
+    let r = verify_staged_with(&staged_dir(&node), CURRENT_VERSION, crate::release::OFFICIAL_PUBLIC_KEYS, crate::release::REQUIRED_SIGNATURES);
+    match r {
+        Ok(rel) => Ok(Json(json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION }))),
+        Err(e) => {
+            crate::applog::important(&node, "warn", "update", "Файл обновления не прошёл проверку", &e.message);
+            Err(e)
+        }
+    }
+}
+
+/// POST /api/update/install-staged — проверить ещё раз и установить с перезапуском.
+pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    require_adult_for_update(&node)?;
+    if !cfg!(windows) {
+        return Err(AppError::bad_request("installing from a file is supported on Windows only"));
+    }
+    let dir = update_dir(&node);
+    let rel = match verify_staged_with(&staged_dir(&node), CURRENT_VERSION, crate::release::OFFICIAL_PUBLIC_KEYS, crate::release::REQUIRED_SIGNATURES) {
+        Ok(r) => r,
+        Err(e) => {
+            crate::applog::important(&node, "warn", "update", "Установка из файла отклонена", &e.message);
+            return Err(e);
+        }
+    };
+    let new_path = dir.join("dpp-new.exe");
+    install_verified(&node, &dir, &new_path, &rel.bytes, &rel.manifest, &rel.signatures, OFFLINE_ASSET)?;
+    let _ = std::fs::remove_dir_all(staged_dir(&node));
+    Ok(Json(json!({ "ok": true, "restarting": true, "version": rel.version })))
+}
+
+/// DELETE /api/update/staged — удалить загруженные файлы.
+pub async fn clear_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    require_adult_for_update(&node)?;
+    let _ = std::fs::remove_dir_all(staged_dir(&node));
+    Ok(Json(json!({ "cleared": true })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stage(dir: &std::path::Path, asset: &[u8], manifest: &[u8], sigs: &Value) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("asset"), asset).unwrap();
+        std::fs::write(dir.join("manifest"), manifest).unwrap();
+        std::fs::write(dir.join("signature"), sigs.to_string()).unwrap();
+    }
+
+    fn signed(version: &str, asset: &[u8]) -> (Vec<u8>, Value, String) {
+        let sk = crate::crypto::generate_signing_key();
+        let seed = crate::crypto::b64_encode(&sk.to_bytes());
+        let manifest = serde_json::to_vec(&json!({
+            "version": version,
+            "assets": { OFFLINE_ASSET: crate::crypto::sha256_hex(asset) },
+        })).unwrap();
+        let sigs = json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
+        (manifest, sigs, crate::crypto::public_key_b64(&sk))
+    }
+
+    #[test]
+    fn staged_release_accepts_only_signed_newer_matching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset = b"new program bytes";
+        let (manifest, sigs, pk) = signed("9.9.9", asset);
+        stage(dir.path(), asset, &manifest, &sigs);
+        let ok = verify_staged_with(dir.path(), "0.2.3", &[pk.as_str()], 1).unwrap();
+        assert_eq!(ok.version, "9.9.9");
+
+        // Подменённая программа не совпадает с хэшем из манифеста.
+        stage(dir.path(), b"tampered", &manifest, &sigs);
+        assert!(verify_staged_with(dir.path(), "0.2.3", &[pk.as_str()], 1).is_err());
+
+        // Подпись чужого ключа не принимается.
+        stage(dir.path(), asset, &manifest, &sigs);
+        let other = crate::crypto::public_key_b64(&crate::crypto::generate_signing_key());
+        assert!(verify_staged_with(dir.path(), "0.2.3", &[other.as_str()], 1).is_err());
+
+        // Старая или та же версия отклоняется (защита от отката).
+        assert!(verify_staged_with(dir.path(), "9.9.9", &[pk.as_str()], 1).is_err());
+        assert!(verify_staged_with(dir.path(), "10.0.0", &[pk.as_str()], 1).is_err());
+
+        // Не хватает файлов.
+        std::fs::remove_file(dir.path().join("signature")).unwrap();
+        assert!(verify_staged_with(dir.path(), "0.2.3", &[pk.as_str()], 1).is_err());
+    }
 
     #[test]
     fn version_compare() {

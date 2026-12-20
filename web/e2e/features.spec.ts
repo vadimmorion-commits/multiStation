@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test, expect } from '@playwright/test';
 
 async function api(page: any, path: string, method = 'GET', body?: unknown) {
@@ -167,4 +170,39 @@ test('контакты: панель на экране «Сеть», код вы
   const empty = await api(page, '/api/contacts/request', 'POST', { code: mine, intro: '' });
   expect(empty.status).toBe(400);
   await expect(panel.getByText('Контактов пока нет')).toBeVisible();
+});
+
+test('обновление из файла: настоящий подписанный релиз проверяется, но та же версия не ставится; чужие файлы отклоняются', async ({ page }) => {
+  const dist = path.resolve(process.cwd(), '../dist');
+  test.skip(!fs.existsSync(path.join(dist, 'release-manifest.sig.json')), 'нет собранного релиза в dist');
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /О программе|About/ }).first().click();
+  const box = page.getByTestId('offline-update');
+  await expect(box).toBeVisible();
+
+  // Один файл: понятная подсказка.
+  await box.getByLabel('update-files').setInputFiles(path.join(dist, 'release-manifest.json'));
+  await expect(box.getByTestId('update-error')).toContainText('три файла');
+
+  // Реальные файлы релиза: подпись верна, но версия не новее установленной, установка запрещена.
+  await box.getByLabel('update-files').setInputFiles([
+    path.join(dist, 'dpp-windows-x64.exe'),
+    path.join(dist, 'release-manifest.json'),
+    path.join(dist, 'release-manifest.sig.json'),
+  ]);
+  await expect(box.getByTestId('update-error')).toContainText('not newer', { timeout: 60000 });
+  await expect(box.getByTestId('update-verified')).toHaveCount(0);
+
+  // Подменённая программа тоже отклоняется (здесь раньше срабатывает проверка версии; хэш проверяет юнит-тест).
+  const fake = path.join(os.tmpdir(), 'dpp-windows-x64.exe');
+  fs.writeFileSync(fake, 'not the real program');
+  await box.getByLabel('update-files').setInputFiles([
+    fake,
+    path.join(dist, 'release-manifest.json'),
+    path.join(dist, 'release-manifest.sig.json'),
+  ]);
+  await expect(box.getByTestId('update-error')).toContainText(/not newer|not match/i, { timeout: 60000 });
+  await expect(box.getByTestId('update-verified')).toHaveCount(0);
+  fs.rmSync(fake, { force: true });
 });

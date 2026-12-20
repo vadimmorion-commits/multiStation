@@ -2766,3 +2766,36 @@ async fn device_join_request_and_approval_reach_notifications_and_log() {
     assert!(log.contains("Новое устройство просит подключиться"));
     assert!(log.contains("Устройство подключено к сети"));
 }
+
+#[tokio::test]
+async fn staged_update_rejects_foreign_files_and_children() {
+    let a = TestNode::start("A").await;
+    let post_raw = |kind: &str, body: Vec<u8>| {
+        let url = format!("{}/api/update/stage?kind={kind}", a.local);
+        let client = a.client.clone();
+        async move { client.post(url).body(body).send().await.unwrap().status() }
+    };
+    // Нельзя проверять, пока файлы не загружены; неизвестный тип файла отклоняется.
+    let (c, _) = a.post_status("/api/update/verify-staged", json!({})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    assert_eq!(post_raw("other", b"x".to_vec()).await, StatusCode::BAD_REQUEST);
+    assert_eq!(post_raw("asset", Vec::new()).await, StatusCode::BAD_REQUEST);
+
+    // Файлы без подписи владельца (подпись чужая) не проходят проверку и не устанавливаются.
+    assert!(post_raw("asset", b"program".to_vec()).await.is_success());
+    assert!(post_raw("manifest", br#"{"version":"99.0.0","assets":{}}"#.to_vec()).await.is_success());
+    assert!(post_raw("signature", br#"{"signatures":[]}"#.to_vec()).await.is_success());
+    let (c, v) = a.post_status("/api/update/verify-staged", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN, "{v}");
+    let (c, _) = a.post_status("/api/update/install-staged", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let log = a.get("/api/applog?important=1").await.to_string();
+    assert!(log.contains("Файл обновления не прошёл проверку"));
+
+    // Детское устройство обновления не ставит.
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+    assert_eq!(post_raw("asset", b"x".to_vec()).await, StatusCode::FORBIDDEN);
+    let (c, _) = a.post_status("/api/update/install-staged", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
