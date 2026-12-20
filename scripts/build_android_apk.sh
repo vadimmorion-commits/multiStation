@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Сборка APK (этап F ТЗ docs/plans/android-tz.md).
 # Без ключа собирает отладочный APK; с ключом (переменные DPP_ANDROID_KEYSTORE,
-# DPP_ANDROID_KEYSTORE_PASSWORD, DPP_ANDROID_KEY_ALIAS, DPP_ANDROID_KEY_PASSWORD) —
+# DPP_ANDROID_STORE_PASSWORD (или DPP_ANDROID_KEYSTORE_PASSWORD),
+# DPP_ANDROID_KEY_ALIAS (по умолчанию multistation), DPP_ANDROID_KEY_PASSWORD) —
 # подписанный release APK и печатает отпечаток сертификата для Signing.kt.
 # Использование: scripts/build_android_apk.sh [--debug] [--skip-native]
 set -euo pipefail
@@ -19,7 +20,15 @@ if [ -z "${ANDROID_HOME:-}" ]; then
   ANDROID_HOME="$(cygpath -u "${LOCALAPPDATA:-$HOME}")/Android/Sdk" 2>/dev/null || ANDROID_HOME="$HOME/Android/Sdk"
 fi
 export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
-if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+need_jdk17() {
+  [ -z "${JAVA_HOME:-}" ] && return 0
+  [ -x "$JAVA_HOME/bin/java" ] || return 0
+  local maj
+  maj="$("$JAVA_HOME/bin/java" -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')"
+  [ "${maj:-0}" -ge 17 ] 2>/dev/null || return 0
+  return 1
+}
+if need_jdk17; then
   JDK="$(ls -d "$(cygpath -u "${LOCALAPPDATA:-$HOME}")/Android/jdk17"/*/ 2>/dev/null | head -1 || true)"
   [ -n "$JDK" ] && export JAVA_HOME="$(cygpath -w "$JDK")"
 fi

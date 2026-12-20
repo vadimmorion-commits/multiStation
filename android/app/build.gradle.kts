@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-val dppVersion = "0.2.3"
+val dppVersion = "0.2.4"
 
 android {
     namespace = "com.dpp.multistation"
@@ -12,7 +12,7 @@ android {
         applicationId = "com.dpp.multistation"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = dppVersion
     }
 
@@ -26,8 +26,8 @@ android {
         signingConfigs {
             create("release") {
                 storeFile = file(keystorePath!!)
-                storePassword = System.getenv("DPP_ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("DPP_ANDROID_KEY_ALIAS")
+                storePassword = System.getenv("DPP_ANDROID_STORE_PASSWORD") ?: System.getenv("DPP_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DPP_ANDROID_KEY_ALIAS") ?: "multistation"
                 keyPassword = System.getenv("DPP_ANDROID_KEY_PASSWORD")
             }
         }
@@ -70,3 +70,12 @@ tasks.named("preBuild") {
 }
 
 android.sourceSets["main"].jniLibs.directories.add(jniOutDir.get().asFile.absolutePath)
+
+dependencies {
+    implementation("com.google.zxing:core:3.6.0")
+    val camerax = "1.7.0"
+    implementation("androidx.camera:camera-core:$camerax")
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
+}

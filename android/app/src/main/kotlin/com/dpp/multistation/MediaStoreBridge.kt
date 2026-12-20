@@ -28,15 +28,20 @@ object MediaStoreBridge {
 
     /** Разрешения на чтение фото и видео для текущей версии Android. */
     fun mediaPermissions(): Array<String> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(MediaStore.Images.Media.READ_MEDIA_IMAGES, MediaStore.Video.Media.READ_MEDIA_VIDEO)
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
 
     fun hasMediaPermission(context: Context): Boolean {
         val pm = context.packageManager
-        return mediaPermissions().all { pm.checkPermission(it, context.packageName) == PackageManager.PERMISSION_GRANTED }
+        return mediaPermissions().any { pm.checkPermission(it, context.packageName) == PackageManager.PERMISSION_GRANTED }
     }
 
     /** Пересобирает снимок MediaStore и отдаёт его ядру; без разрешения — пустой снимок. */

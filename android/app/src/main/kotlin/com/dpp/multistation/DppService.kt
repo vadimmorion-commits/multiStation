@@ -16,6 +16,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,9 +45,9 @@ class DppService : Service() {
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
-        createChannel(manager, CHANNEL_NODE, "Узел MultiStation", NotificationManager.IMPORTANCE_LOW)
-        createChannel(manager, CHANNEL_EVENTS, "События и уведомления", NotificationManager.IMPORTANCE_DEFAULT)
-        createChannel(manager, CHANNEL_SILENT, "Тихие уведомления", NotificationManager.IMPORTANCE_LOW)
+        createChannel(manager, CHANNEL_NODE, "Узел MultiStation", NotificationManager.IMPORTANCE_LOW, false)
+        createChannel(manager, CHANNEL_EVENTS, "События и уведомления", NotificationManager.IMPORTANCE_DEFAULT, true)
+        createChannel(manager, CHANNEL_SILENT, "Тихие уведомления", NotificationManager.IMPORTANCE_LOW, false)
         val version = Build.VERSION.RELEASE
         val official = Signing.isOfficial(this)
         NodeState.official = official
@@ -69,15 +70,23 @@ class DppService : Service() {
         }
         registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
-            addAction(Intent.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         })
         pushNetworkState()
         pushPowerState(Intent(Intent.ACTION_BATTERY_CHANGED))
     }
 
-    private fun createChannel(manager: NotificationManager, id: String, title: String, importance: Int) {
+    private fun createChannel(manager: NotificationManager, id: String, title: String, importance: Int, vibrate: Boolean) {
         if (manager.getNotificationChannel(id) == null) {
-            manager.createNotificationChannel(NotificationChannel(id, title, importance))
+            val ch = NotificationChannel(id, title, importance)
+            if (vibrate) {
+                ch.enableVibration(true)
+                ch.vibrationPattern = longArrayOf(0, 300, 150, 300)
+            } else {
+                ch.setSound(null, null)
+                ch.enableVibration(false)
+            }
+            manager.createNotificationChannel(ch)
         }
     }
 
@@ -86,7 +95,7 @@ class DppService : Service() {
         val cm = connectivity ?: return
         val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
         val metered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        val dataSaver = cm.restrictedBackgroundStatus == ConnectivityManager.RESTRICTED_BACKGROUND_STATUS_WHITELISTED ||
+        val dataSaver = cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ||
             (getSystemService(PowerManager::class.java)?.isPowerSaveMode == true && !Prefs.allowDataSaver(this))
         val allowed = (!metered || Prefs.allowMetered(this)) && !dataSaver
         DppCore.setNetworkState(metered, allowed)
@@ -126,16 +135,25 @@ class DppService : Service() {
 
     /** Фоновая часть ядра Android-обвязки: уведомления узла и отправка геопозиции. */
     private fun backgroundLoop() {
-        var ticks = 0
+        var lastLocation = 0L
+        var lastMedia = 0L
+        var first = true
         while (!stopFlag.get()) {
             try {
                 pollNotifications()
-                if (ticks % 2 == 0) pollLocation()
-                if (ticks % 8 == 0) MediaStoreBridge.push(this)
+                val now = SystemClock.elapsedRealtime()
+                if (first || now - lastLocation >= LOCATION_POLL_MS) {
+                    lastLocation = now
+                    pollLocation()
+                }
+                if (first || now - lastMedia >= MEDIA_POLL_MS) {
+                    lastMedia = now
+                    MediaStoreBridge.push(this)
+                }
+                first = false
             } catch (_: Throwable) {
             }
-            ticks++
-            for (i in 0 until 15) {
+            for (i in 0 until LOOP_STEP_SECONDS) {
                 if (stopFlag.get()) break
                 Thread.sleep(1000)
             }
@@ -260,7 +278,7 @@ class DppService : Service() {
         worker = null
         NodeState.url = null
         try {
-            connectivity?.unregisterDefaultNetworkCallback(networkCallback)
+            connectivity?.unregisterNetworkCallback(networkCallback)
         } catch (_: Throwable) {
         }
         try {
@@ -293,6 +311,9 @@ class DppService : Service() {
         const val CHANNEL_EVENTS = "dpp_events"
         const val CHANNEL_SILENT = "dpp_silent"
         private const val NOTIFICATION_ID = 1001
+        private const val LOOP_STEP_SECONDS = 15
+        private const val LOCATION_POLL_MS = 30_000L
+        private const val MEDIA_POLL_MS = 120_000L
 
         fun start(context: Context) {
             val intent = Intent(context, DppService::class.java)
