@@ -8,7 +8,7 @@
 
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
-use crate::update::{staged_dir, verify_staged_with, CURRENT_VERSION, OFFLINE_ASSET};
+use crate::update::{staged_dir, verify_staged_with, CURRENT_VERSION};
 use axum::extract::State;
 use axum::Json;
 use serde_json::{json, Value};
@@ -209,13 +209,20 @@ pub async fn mirrors_fetch(State(node): State<Arc<Node>>, Json(body): Json<Value
         for (file, kind, limit, timeout) in [
             (crate::release::MANIFEST_FILE, "manifest", MANIFEST_LIMIT, MANIFEST_TIMEOUT_SECS),
             (crate::release::SIGNATURE_FILE, "signature", MANIFEST_LIMIT, MANIFEST_TIMEOUT_SECS),
-            (OFFLINE_ASSET, "asset", ASSET_LIMIT, ASSET_TIMEOUT_SECS),
         ] {
             let bytes = get_limited(&client, format!("{source}/{file}"), limit, timeout)
                 .await
                 .map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("mirror: {e}")))?;
             std::fs::write(dir.join(kind), bytes).map_err(|e| AppError::internal(format!("stage file: {e}")))?;
         }
+        let manifest_bytes = std::fs::read(dir.join("manifest")).map_err(|e| AppError::internal(format!("read manifest: {e}")))?;
+        let manifest_value: Value = serde_json::from_slice(&manifest_bytes).map_err(|_| AppError::forbidden("release manifest is malformed"))?;
+        let asset_file = crate::update::platform_asset_name(&manifest_value)
+            .ok_or_else(|| AppError::forbidden("release manifest has no file for this platform"))?;
+        let bytes = get_limited(&client, format!("{source}/{asset_file}"), ASSET_LIMIT, ASSET_TIMEOUT_SECS)
+            .await
+            .map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("mirror: {e}")))?;
+        std::fs::write(dir.join("asset"), bytes).map_err(|e| AppError::internal(format!("stage file: {e}")))?;
         let keys = crate::update_share::trusted_keys();
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         verify_staged_with(&dir, CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES)

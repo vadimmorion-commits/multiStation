@@ -35,8 +35,18 @@ if ($LASTEXITCODE -ne 0) { throw 'icon embed failed' }
 
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist 'MultiStation'
+# APK для Android (scripts/build_android_apk.sh) переживает очистку dist и входит в подписанный манифест.
+$androidApk = Join-Path $dist "MultiStation-$ver-android.apk"
+$androidSaved = Join-Path $env:TEMP "MultiStation-$ver-android.apk"
+if (Test-Path $androidApk) { Copy-Item $androidApk $androidSaved -Force }
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
+$signArgs = @()
+if (Test-Path $androidSaved) {
+  Copy-Item $androidSaved $androidApk
+  Remove-Item $androidSaved -Force
+  $signArgs += "`"$androidApk`""
+}
 
 Copy-Item $exe (Join-Path $stage 'dpp.exe')
 Copy-Item (Join-Path $root 'installer\install.cmd') (Join-Path $stage 'install.cmd')
@@ -65,7 +75,7 @@ if (Test-Path $keyFile) {
     $env:DPP_RELEASE_MIRRORS = ($list -join ',')
   }
   # dpp.exe — приложение без консоли: ждём явно, иначе файлы ещё не записаны.
-  $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -ArgumentList @('release-sign', '--key', "`"$keyFile`"", '--version', $ver, '--out-dir', "`"$dist`"", "`"$(Join-Path $dist 'dpp-windows-x64.exe')`"")
+  $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -ArgumentList (@('release-sign', '--key', "`"$keyFile`"", '--version', $ver, '--out-dir', "`"$dist`"", "`"$(Join-Path $dist 'dpp-windows-x64.exe')`"") + $signArgs)
   if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dist 'release-manifest.sig.json'))) { throw 'release signing failed' }
   # Подписанный статус релизов: последняя версия и отозванные (scripts/revoked.txt, по версии в строке).
   $revokedFile = Join-Path $PSScriptRoot 'revoked.txt'

@@ -31,15 +31,39 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     false
 }
 
-fn pick_asset(assets: &[Value]) -> Option<(String, String, Option<String>)> {
-    let target = if cfg!(windows) {
-        "dpp-windows-x64.exe"
+fn asset_matches_for(name: &str, android: bool, windows: bool) -> bool {
+    if android {
+        name.ends_with("-android.apk")
+    } else if windows {
+        name == OFFLINE_ASSET
     } else {
-        "dpp-linux-x64"
-    };
+        name == "dpp-linux-x64"
+    }
+}
+
+/// Имя файла программы этой платформы в подписанном манифесте.
+/// На Android APK носит версию в имени (`MultiStation-<версия>-android.apk`).
+pub fn platform_asset_in(manifest: &Value, android: bool) -> Option<String> {
+    let assets = manifest.get("assets")?.as_object()?;
+    if android {
+        assets.keys().find(|k| k.ends_with("-android.apk")).cloned()
+    } else if assets.contains_key(OFFLINE_ASSET) {
+        Some(OFFLINE_ASSET.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn platform_asset_name(manifest: &Value) -> Option<String> {
+    platform_asset_in(manifest, cfg!(target_os = "android"))
+}
+
+fn pick_asset(assets: &[Value]) -> Option<(String, String, Option<String>)> {
+    let android = cfg!(target_os = "android");
+    let windows = cfg!(windows);
     let asset = assets
         .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(target))?;
+        .find(|a| a.get("name").and_then(|n| n.as_str()).map(|n| asset_matches_for(n, android, windows)).unwrap_or(false))?;
     let name = asset.get("name")?.as_str()?.to_string();
     let url = asset.get("browser_download_url")?.as_str()?.to_string();
     let digest = asset
@@ -133,43 +157,57 @@ fn install_verified(
     std::fs::write(trusted.join(crate::release::MANIFEST_FILE), manifest)
         .and_then(|_| std::fs::write(trusted.join(crate::release::SIGNATURE_FILE), signatures.to_string()))
         .map_err(|e| AppError::internal(format!("save manifest: {e}")))?;
-    std::fs::write(new_path, bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
-
-    let current_exe = std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let script = dir.join("apply.cmd");
-    let mut cmd = String::new();
-    cmd.push_str("@echo off\r\n");
-    cmd.push_str("timeout /t 2 /nobreak >nul\r\n");
-    cmd.push_str(&format!("move /Y \"{}\" \"{}.old\" >nul\r\n", current_exe.display(), current_exe.display()));
-    cmd.push_str(&format!("move /Y \"{}\" \"{}\" >nul\r\n", new_path.display(), current_exe.display()));
-    let mut launch = format!("\"{}\"", current_exe.display());
-    for a in &args {
-        launch.push_str(&format!(" \"{}\"", a.replace('"', "")));
-    }
-    cmd.push_str(&format!("start \"\" {}\r\n", launch));
-    std::fs::write(&script, cmd).map_err(|e| AppError::internal(format!("write script: {e}")))?;
-
-    #[cfg(windows)]
+    #[cfg(target_os = "android")]
     {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", &script.to_string_lossy()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| AppError::internal(format!("spawn updater: {e}")))?;
+        let _ = new_path;
+        let install_dir = dir.join("install");
+        std::fs::create_dir_all(&install_dir)
+            .map_err(|e| AppError::internal(format!("install dir: {e}")))?;
+        let apk = install_dir.join(asset_name);
+        std::fs::write(&apk, bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
+        crate::android::install_apk(&apk)?;
+        return Ok(());
     }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::fs::write(new_path, bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
 
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        std::process::exit(0);
-    });
-    Ok(())
+        let current_exe = std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let script = dir.join("apply.cmd");
+        let mut cmd = String::new();
+        cmd.push_str("@echo off\r\n");
+        cmd.push_str("timeout /t 2 /nobreak >nul\r\n");
+        cmd.push_str(&format!("move /Y \"{}\" \"{}.old\" >nul\r\n", current_exe.display(), current_exe.display()));
+        cmd.push_str(&format!("move /Y \"{}\" \"{}\" >nul\r\n", new_path.display(), current_exe.display()));
+        let mut launch = format!("\"{}\"", current_exe.display());
+        for a in &args {
+            launch.push_str(&format!(" \"{}\"", a.replace('"', "")));
+        }
+        cmd.push_str(&format!("start \"\" {}\r\n", launch));
+        std::fs::write(&script, cmd).map_err(|e| AppError::internal(format!("write script: {e}")))?;
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new("cmd")
+                .args(["/C", &script.to_string_lossy()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| AppError::internal(format!("spawn updater: {e}")))?;
+        }
+
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            std::process::exit(0);
+        });
+        Ok(())
+    }
 }
 
 /// POST /api/update/apply — скачать новый бинарник, подменить текущий и перезапустить приложение.
@@ -243,7 +281,8 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 
     Ok(Json(json!({
         "ok": true,
-        "restarting": true,
+        "restarting": !cfg!(target_os = "android"),
+        "installing": cfg!(target_os = "android"),
         "version": check.get("latest").cloned().unwrap_or(Value::Null),
     })))
 }
@@ -252,7 +291,7 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 // Пользователь приносит три файла любым путём (флешка, мессенджер, почта): программу,
 // манифест и подпись. Подлинность определяет только подпись владельца, путь доставки не важен.
 
-/// Установка из файла поддерживает только переносимую сборку Windows.
+/// Имя переносимой сборки Windows; на Android имя APK берётся из манифеста (`*-android.apk`).
 pub const OFFLINE_ASSET: &str = "dpp-windows-x64.exe";
 const STAGED_KINDS: [&str; 3] = ["asset", "manifest", "signature"];
 
@@ -269,18 +308,32 @@ pub(crate) fn require_adult_for_update(node: &Arc<Node>) -> AppResult<()> {
 
 pub struct StagedRelease {
     pub version: String,
+    pub asset_name: String,
     pub bytes: Vec<u8>,
     pub manifest: Vec<u8>,
     pub signatures: Value,
 }
 
-/// Проверяет три файла из каталога: подпись, версия новее, хэш программы совпадает с манифестом.
-pub fn verify_staged_with(dir: &std::path::Path, current: &str, trusted: &[&str], required: usize) -> AppResult<StagedRelease> {
+fn verify_staged_for(dir: &std::path::Path, current: &str, trusted: &[&str], required: usize, android: bool) -> AppResult<StagedRelease> {
     let read = |k: &str| std::fs::read(dir.join(k)).map_err(|_| AppError::bad_request("upload the program file, the manifest and the signature first"));
     let (bytes, manifest, sig_raw) = (read("asset")?, read("manifest")?, read("signature")?);
     let signatures: Value = serde_json::from_slice(&sig_raw).map_err(|_| AppError::forbidden("signature file is malformed"))?;
-    let parsed = crate::release::verify_update(&manifest, &signatures, OFFLINE_ASSET, &bytes, current, trusted, required)?;
-    Ok(StagedRelease { version: parsed["version"].as_str().unwrap_or_default().to_string(), bytes, manifest, signatures })
+    let manifest_value: Value = serde_json::from_slice(&manifest).map_err(|_| AppError::forbidden("release manifest is malformed"))?;
+    let asset_name = platform_asset_in(&manifest_value, android).unwrap_or_else(|| OFFLINE_ASSET.to_string());
+    let parsed = crate::release::verify_update(&manifest, &signatures, &asset_name, &bytes, current, trusted, required)?;
+    Ok(StagedRelease {
+        version: parsed["version"].as_str().unwrap_or_default().to_string(),
+        asset_name,
+        bytes,
+        manifest,
+        signatures,
+    })
+}
+
+/// Проверяет три файла из каталога: подпись, версия новее, хэш программы совпадает с манифестом.
+/// На Android программа — APK из манифеста (`*-android.apk`), на ПК — переносимая сборка.
+pub fn verify_staged_with(dir: &std::path::Path, current: &str, trusted: &[&str], required: usize) -> AppResult<StagedRelease> {
+    verify_staged_for(dir, current, trusted, required, cfg!(target_os = "android"))
 }
 
 /// POST /api/update/stage?kind=asset|manifest|signature — принять один файл (сырые байты).
@@ -322,11 +375,11 @@ pub async fn verify_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
     }
 }
 
-/// POST /api/update/install-staged — проверить ещё раз и установить с перезапуском.
+/// POST /api/update/install-staged — проверить ещё раз и установить (на ПК — с перезапуском, на Android — установщик APK).
 pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult_for_update(&node)?;
-    if !cfg!(windows) {
-        return Err(AppError::bad_request("installing from a file is supported on Windows only"));
+    if !cfg!(windows) && !cfg!(target_os = "android") {
+        return Err(AppError::bad_request("installing from a file is supported on Windows and Android only"));
     }
     let dir = update_dir(&node);
     let keys = crate::update_share::trusted_keys();
@@ -340,9 +393,14 @@ pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Val
     };
     crate::status::check_not_revoked(&node, &rel.version)?;
     let new_path = dir.join("dpp-new.exe");
-    install_verified(&node, &dir, &new_path, &rel.bytes, &rel.manifest, &rel.signatures, OFFLINE_ASSET)?;
+    install_verified(&node, &dir, &new_path, &rel.bytes, &rel.manifest, &rel.signatures, &rel.asset_name)?;
     let _ = std::fs::remove_dir_all(staged_dir(&node));
-    Ok(Json(json!({ "ok": true, "restarting": true, "version": rel.version })))
+    Ok(Json(json!({
+        "ok": true,
+        "restarting": !cfg!(target_os = "android"),
+        "installing": cfg!(target_os = "android"),
+        "version": rel.version,
+    })))
 }
 
 /// DELETE /api/update/staged — удалить загруженные файлы.
@@ -399,6 +457,44 @@ mod tests {
         // Не хватает файлов.
         std::fs::remove_file(dir.path().join("signature")).unwrap();
         assert!(verify_staged_with(dir.path(), "0.2.3", &[pk.as_str()], 1).is_err());
+    }
+
+    #[test]
+    fn android_staged_release_uses_apk_asset_from_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let apk = b"fake apk bytes";
+        let exe = b"windows exe bytes";
+        let sk = crate::crypto::generate_signing_key();
+        let seed = crate::crypto::b64_encode(&sk.to_bytes());
+        let pk = crate::crypto::public_key_b64(&sk);
+        let manifest = serde_json::to_vec(&json!({
+            "version": "9.9.9",
+            "assets": {
+                OFFLINE_ASSET: crate::crypto::sha256_hex(exe),
+                "MultiStation-9.9.9-android.apk": crate::crypto::sha256_hex(apk),
+            },
+        })).unwrap();
+        let sigs = json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
+        stage(dir.path(), apk, &manifest, &sigs);
+        let ok = verify_staged_for(dir.path(), "0.2.3", &[pk.as_str()], 1, true).unwrap();
+        assert_eq!(ok.asset_name, "MultiStation-9.9.9-android.apk");
+        assert_eq!(ok.version, "9.9.9");
+        // Подмена APK отклоняется.
+        stage(dir.path(), exe, &manifest, &sigs);
+        assert!(verify_staged_for(dir.path(), "0.2.3", &[pk.as_str()], 1, true).is_err());
+        // Ветка ПК берёт exe из того же манифеста.
+        let win = verify_staged_for(dir.path(), "0.2.3", &[pk.as_str()], 1, false).unwrap();
+        assert_eq!(win.asset_name, OFFLINE_ASSET);
+    }
+
+    #[test]
+    fn android_asset_is_picked_by_suffix() {
+        let manifest = json!({ "assets": { OFFLINE_ASSET: "aa", "MultiStation-0.2.4-android.apk": "bb" } });
+        assert_eq!(platform_asset_in(&manifest, true).as_deref(), Some("MultiStation-0.2.4-android.apk"));
+        assert_eq!(platform_asset_in(&manifest, false).as_deref(), Some(OFFLINE_ASSET));
+        assert!(asset_matches_for("MultiStation-0.2.4-android.apk", true, false));
+        assert!(!asset_matches_for("dpp-windows-x64.exe", true, false));
+        assert!(asset_matches_for("dpp-linux-x64", false, false));
     }
 
     #[test]

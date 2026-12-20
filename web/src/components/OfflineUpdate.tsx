@@ -8,7 +8,7 @@ function kindOf(name: string): Kind | null {
   const n = name.toLowerCase();
   if (n.endsWith('.sig.json')) return 'signature';
   if (n.endsWith('.json')) return 'manifest';
-  if (n.endsWith('.exe')) return 'asset';
+  if (n.endsWith('.exe') || n.endsWith('.apk')) return 'asset';
   return null;
 }
 
@@ -140,7 +140,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
     }
     setNames(list.map((f) => f.name));
     if (byKind.size < 3) {
-      setError(ru ? 'Нужны три файла: dpp-windows-x64.exe, release-manifest.json и release-manifest.sig.json.' : 'Three files are required: the .exe, release-manifest.json and release-manifest.sig.json.');
+      setError(ru ? 'Нужны три файла: программа (dpp-windows-x64.exe или MultiStation-…-android.apk), release-manifest.json и release-manifest.sig.json.' : 'Three files are required: the program (.exe or .apk), release-manifest.json and release-manifest.sig.json.');
       return;
     }
     setBusy(true);
@@ -247,7 +247,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
           </label>
         </div>
       )}
-      <input type="file" multiple accept=".exe,.json" onChange={(e) => pick(e.target.files)} aria-label="update-files" className="text-xs text-[var(--text-primary)]" disabled={busy} />
+      <input type="file" multiple accept=".exe,.apk,.json" onChange={(e) => pick(e.target.files)} aria-label="update-files" className="text-xs text-[var(--text-primary)]" disabled={busy} />
       {names.length > 0 && <div className="text-[11px] text-[var(--text-secondary)]">{names.join(', ')}</div>}
       {verified && (
         <div className="space-y-2">

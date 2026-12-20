@@ -5,7 +5,7 @@
 
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
-use crate::update::{staged_dir, verify_staged_with, CURRENT_VERSION, OFFLINE_ASSET};
+use crate::update::{staged_dir, verify_staged_with, CURRENT_VERSION};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -59,6 +59,7 @@ pub fn contacts_enabled(node: &Node) -> bool {
 
 pub struct Bundle {
     pub version: String,
+    pub asset_name: String,
     pub asset: Vec<u8>,
     pub manifest: Vec<u8>,
     pub signature: Vec<u8>,
@@ -82,6 +83,7 @@ pub fn available_bundle(node: &Node) -> Option<Bundle> {
     if let Ok(rel) = verify_staged_trusted(&dir) {
         return Some(Bundle {
             version: rel.version,
+            asset_name: rel.asset_name,
             asset: rel.bytes,
             manifest: rel.manifest,
             signature: std::fs::read(dir.join("signature")).ok()?,
@@ -91,6 +93,9 @@ pub fn available_bundle(node: &Node) -> Option<Bundle> {
 }
 
 fn installed_bundle(node: &Node) -> Option<Bundle> {
+    #[cfg(target_os = "android")]
+    let exe = PathBuf::from(crate::android::apk_path()?);
+    #[cfg(not(target_os = "android"))]
     let exe = std::env::current_exe().ok()?;
     let mut dirs: Vec<PathBuf> = exe.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default();
     dirs.push(node.data_dir.join("update").join("trusted"));
@@ -106,17 +111,18 @@ fn installed_bundle(node: &Node) -> Option<Bundle> {
         }
         let parsed: Value = serde_json::from_slice(&manifest).ok()?;
         let asset = std::fs::read(&exe).ok()?;
-        let expected = parsed["assets"][OFFLINE_ASSET].as_str()?;
+        let asset_name = crate::update::platform_asset_name(&parsed)?;
+        let expected = parsed["assets"][asset_name.as_str()].as_str()?;
         if !expected.eq_ignore_ascii_case(&crate::crypto::sha256_hex(&asset)) {
             return None;
         }
-        return Some(Bundle { version: parsed["version"].as_str()?.to_string(), asset, manifest, signature: sig_raw });
+        return Some(Bundle { version: parsed["version"].as_str()?.to_string(), asset_name, asset, manifest, signature: sig_raw });
     }
     None
 }
 
 fn offer_json(b: &Bundle) -> Value {
-    json!({ "available": true, "version": b.version, "asset": OFFLINE_ASSET, "size": b.asset.len() })
+    json!({ "available": true, "version": b.version, "asset": b.asset_name, "size": b.asset.len() })
 }
 
 // ---------- Отдача: устройствам семьи ----------

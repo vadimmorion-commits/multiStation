@@ -53,6 +53,8 @@ class DppService : Service() {
         NodeState.official = official
         DppCore.setDeviceInfo(version, Build.VERSION.SDK_INT, Build.MODEL, official)
         MediaStoreBridge.install(this)
+        DppCore.setInstallBridge(InstallBridge(this))
+        DppCore.setApkPath(applicationInfo.sourceDir)
         Prefs.safFolder(this)?.let { DppCore.setSafFolder(it) }
         lastNotifiedId = getSharedPreferences("dpp_prefs", MODE_PRIVATE).getString("last_notified", null)
         try {

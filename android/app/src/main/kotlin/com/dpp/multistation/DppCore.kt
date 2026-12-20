@@ -27,6 +27,10 @@ object DppCore {
     external fun setMediaStore(snapshot: String)
 
     external fun setSafFolder(uri: String?)
+
+    external fun setInstallBridge(bridge: Any)
+
+    external fun setApkPath(path: String)
 }
 
 /** Общее состояние между сервисом и экраном. */
