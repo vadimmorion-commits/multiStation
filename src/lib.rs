@@ -29,6 +29,7 @@ pub mod platform;
 pub mod roles;
 pub mod tls;
 pub mod update;
+pub mod update_share;
 pub mod release;
 pub mod vault;
 

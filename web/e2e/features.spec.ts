@@ -206,3 +206,16 @@ test('обновление из файла: настоящий подписан�
   await expect(box.getByTestId('update-verified')).toHaveCount(0);
   fs.rmSync(fake, { force: true });
 });
+
+test('обновление от других узлов: поиск на одиночном узле ничего не находит, переключатели раздачи сохраняются', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Настройки' }).first().click();
+  await page.getByRole('button', { name: /О программе|About/ }).first().click();
+  const box = page.getByTestId('offline-update');
+  await box.getByRole('button', { name: /Найти обновление у моих устройств/ }).click();
+  await expect(box.getByTestId('peer-offers-empty')).toBeVisible({ timeout: 30000 });
+  await box.getByLabel('share-contacts').click();
+  await expect.poll(async () => (await api(page, '/api/update/share-settings')).json.contacts).toBe(false);
+  await box.getByLabel('share-contacts').click();
+  await expect.poll(async () => (await api(page, '/api/update/share-settings')).json.contacts).toBe(true);
+});
