@@ -125,6 +125,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/platform", get(platform_info))
         .route("/api/release/status", get(release_status))
         .route("/api/app/quit", post(crate::desktop::quit))
+        .route("/api/app/window-closed", post(crate::desktop::window_closed))
+        .route("/api/app/background", get(crate::desktop::background_get).put(crate::desktop::background_put))
         .route("/api/media/local/{id}/reveal", post(local_media_reveal))
         .route("/api/parent", get(parent_status))
         .route("/api/parent/password", post(parent_password))

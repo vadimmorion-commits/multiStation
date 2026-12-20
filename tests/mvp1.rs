@@ -3094,3 +3094,14 @@ async fn local_media_list_shows_the_folder_and_reveal_checks_the_file() {
     assert_eq!(c, StatusCode::NOT_FOUND);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn background_mode_is_off_by_default_and_switchable() {
+    let n = TestNode::start("N").await;
+    assert_eq!(n.get("/api/app/background").await["background"], false);
+    assert_eq!(n.put("/api/app/background", json!({"background": true})).await["background"], true);
+    assert!(dpp::desktop::background_enabled(&n.node));
+    assert_eq!(n.put("/api/app/background", json!({"background": false})).await["background"], false);
+    let (c, _) = n.put_status("/api/app/background", json!({"background": "yes"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+}
