@@ -112,6 +112,26 @@ pub fn self_check(data_dir: &Path) -> Value {
     }
 }
 
+/// Разрешено ли на этой сборке назначать ограниченные роли (детское устройство).
+/// Только официальная сборка; для разработки: отладочная сборка или `DPP_ALLOW_UNOFFICIAL=1`.
+pub fn require_official_for_restricted(data_dir: &Path) -> crate::error::AppResult<()> {
+    let dev = cfg!(debug_assertions) || std::env::var("DPP_ALLOW_UNOFFICIAL").map(|v| v == "1").unwrap_or(false);
+    if dev {
+        return Ok(());
+    }
+    restricted_allowed(self_check(data_dir)["state"].as_str().unwrap_or("unofficial"))
+}
+
+fn restricted_allowed(state: &str) -> crate::error::AppResult<()> {
+    if state == "official" {
+        Ok(())
+    } else {
+        Err(crate::error::AppError::forbidden(
+            "child devices can only be set up on an official build: install the signed release",
+        ))
+    }
+}
+
 /// Проверка скачанного обновления: манифест подписан, версия новее, хэш файла совпал.
 pub fn verify_update(
     manifest: &[u8],
@@ -170,6 +190,13 @@ pub fn sign_release(version: &str, assets: &[PathBuf], key_file: &Path, out_dir:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restricted_roles_need_official_build() {
+        assert!(restricted_allowed("official").is_ok());
+        assert!(restricted_allowed("unofficial").is_err());
+        assert!(restricted_allowed("modified").is_err());
+    }
 
     fn key() -> (String, String) {
         let sk = crate::crypto::generate_signing_key();

@@ -11,7 +11,7 @@ export default async function globalSetup() {
   const child = spawn(
     process.env.DPP_EXE || EXE,
     ['serve', '--data-dir', dataDir, '--port', '3951', '--peer-port', '4051', '--name', 'E2E', '--advertise-url', 'http://127.0.0.1:4051'],
-    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DPP_ALLOW_UNOFFICIAL: '1' } },
   );
   const url = await new Promise<string>((resolve, reject) => {
     let buf = '';
