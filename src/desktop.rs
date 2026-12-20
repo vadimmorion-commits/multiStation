@@ -171,7 +171,13 @@ fn setup_windows() -> AppResult<()> {
     }
     std::fs::create_dir_all(&dest).map_err(|e| AppError::internal(format!("create {}: {e}", dest.display())))?;
     // Предыдущая копия может работать: останавливаем, иначе файл занят.
-    let _ = no_window(std::process::Command::new("taskkill").args(["/IM", "dpp.exe", "/F"])).status();
+    // Только копию из папки установки: другие запущенные узлы (например, с другой папкой данных) не трогаем.
+    let stop = format!(
+        "Get-Process dpp -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{}' }} | Stop-Process -Force",
+        dest_exe.display().to_string().replace('\'', "''")
+    );
+    let _ = no_window(std::process::Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &stop])).status();
+    std::thread::sleep(std::time::Duration::from_millis(700));
     let mut copied = false;
     for _ in 0..10 {
         if std::fs::copy(&exe, &dest_exe).is_ok() {
