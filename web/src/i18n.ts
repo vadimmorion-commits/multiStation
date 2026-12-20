@@ -126,6 +126,7 @@ const dict: Record<Lang, Record<string, string>> = {
     nav_workspace: 'Заметки и дела',
     nav_network: 'Сеть и каналы',
     nav_backups: 'Резервные копии',
+    nav_devices: 'Положение и мой ПК',
     nav_settings: 'Настройки',
     nav_help: 'Справка',
 
@@ -321,6 +322,7 @@ const dict: Record<Lang, Record<string, string>> = {
     nav_workspace: 'Notes & Tasks',
     nav_network: 'Network & Channels',
     nav_backups: 'Backups',
+    nav_devices: 'Location & My PC',
     nav_settings: 'Settings',
     nav_help: 'Help',
 

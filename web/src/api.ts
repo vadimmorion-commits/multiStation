@@ -22,6 +22,9 @@ async function fetchJson(path: string, method?: string, body?: unknown): Promise
   return data;
 }
 
+/** Прямой вызов API узла для новых экранов (положение, помощь с ОС, аналитика). */
+export const nodeApi = fetchJson;
+
 const pad = (n: number) => String(n).padStart(2, '0');
 
 function timeOf(iso?: string): string {

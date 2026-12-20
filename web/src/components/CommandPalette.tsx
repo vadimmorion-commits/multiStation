@@ -68,6 +68,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && filtered[0]) {
+                filtered[0].action();
+                onClose();
+              }
+            }}
             placeholder={
               lang === 'ru'
                 ? 'Поиск по разделам, чатам, файлам, медиа и заметкам...'

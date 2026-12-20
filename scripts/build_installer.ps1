@@ -54,9 +54,21 @@ MultiStation v$ver
 5. Обновление: внутри приложения «Настройки → О программе → Проверить обновления».
 "@ | Set-Content -Path (Join-Path $stage 'README.txt') -Encoding UTF8
 
+# Подпись релиза ключом владельца (ключ хранится вне репозитория).
+Copy-Item $exe (Join-Path $dist 'dpp-windows-x64.exe')
+$keyFile = if ($env:DPP_RELEASE_KEY) { $env:DPP_RELEASE_KEY } else { Join-Path $env:USERPROFILE '.dpp-release\release.key' }
+if (Test-Path $keyFile) {
+  # dpp.exe — приложение без консоли: ждём явно, иначе файлы ещё не записаны.
+  $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -ArgumentList @('release-sign', '--key', "`"$keyFile`"", '--version', $ver, '--out-dir', "`"$dist`"", "`"$(Join-Path $dist 'dpp-windows-x64.exe')`"")
+  if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dist 'release-manifest.sig.json'))) { throw 'release signing failed' }
+  Copy-Item (Join-Path $dist 'release-manifest.json') $stage
+  Copy-Item (Join-Path $dist 'release-manifest.sig.json') $stage
+} else {
+  Write-Warning "Ключ подписи не найден ($keyFile): релиз НЕ подписан, автообновление его отклонит."
+}
+
 $zip = Join-Path $dist "MultiStation-$ver-windows-x64.zip"
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
-Copy-Item $exe (Join-Path $dist 'dpp-windows-x64.exe')
 Copy-Item $exe (Join-Path $dist "MultiStation-$ver-setup-x64.exe")
 
 Write-Host ''

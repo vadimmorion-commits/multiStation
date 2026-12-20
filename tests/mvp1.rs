@@ -135,6 +135,18 @@ impl TestNode {
         value
     }
 
+    async fn put_status(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        let resp = self
+            .client
+            .put(format!("{}{}", self.local, path))
+            .json(&body)
+            .send()
+            .await
+            .expect("PUT send");
+        let status = resp.status();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
     async fn delete(&self, path: &str) -> Value {
         let resp = self
             .client
@@ -1609,11 +1621,15 @@ async fn platform_endpoint_reports_capabilities() {
 #[tokio::test]
 async fn role_policy_signed_and_block_log() {
     let a = TestNode::start("A").await;
-    // Пока политики нет — режим «политика не получена» с ограничениями по умолчанию.
+    // Пока политики нет — устройство взрослое без ограничений (решение владельца).
     let initial = a.get("/api/roles/policy").await;
-    assert_eq!(initial["state"], "policy_not_received");
+    assert_eq!(initial["state"], "not_configured");
     assert_eq!(initial["configured"], false);
+    assert_eq!(initial["policy"]["role"], "adult");
+    // Новое устройство видит экраны положения и помощи с ОС без ошибок доступа.
+    assert!(a.get("/api/location").await["items"].is_array());
 
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
     let saved = a
         .put(
             "/api/roles/policy",
@@ -1877,7 +1893,9 @@ async fn location_sharing_consent_history_places_and_find() {
     let a = TestNode::start("A").await;
     let device_id = a.node.identity().device_id.clone();
 
-    // Свежий узел без политики — детский: нужен родительский согласие и просмотр закрыт.
+    // Устройство, которому родитель назначил детскую роль: нужно согласие родителя, просмотр закрыт.
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
     let status = a.get("/api/location/share").await;
     assert_eq!(status["role"], "child");
     assert_eq!(status["enabled"], false);
@@ -2041,7 +2059,12 @@ async fn syshelp_tweaks_power_journal_rollback_and_disk() {
     use dpp::syshelp::{self, PowerReading, Risk};
 
     let a = TestNode::start("A").await;
-    // Раздел закрыт в детском профиле (свежий узел без политики).
+    // Свежий узел без политики — взрослый: раздел открыт.
+    let open = a.client.get(format!("{}/api/syshelp/catalog", a.local)).send().await.unwrap();
+    assert_eq!(open.status(), StatusCode::OK);
+    // Раздел закрыт в детском профиле.
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
     let resp = a.client.get(format!("{}/api/syshelp/catalog", a.local)).send().await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     a.put("/api/roles/policy", json!({"role": "adult"})).await;
@@ -2329,3 +2352,66 @@ async fn analytics_monthly_rotation_consent_and_aggregates() {
     assert!(cols.iter().all(|c| !c.to_lowercase().contains("ip")), "no IP stored: {cols:?}");
 }
 
+
+#[tokio::test]
+async fn parent_password_gates_roles_and_survives_wrong_attempts() {
+    let a = TestNode::start("A").await;
+    // Пароль не задан: ограниченную роль назначить нельзя.
+    let (code, _) = a.put_status("/api/roles/policy", json!({"role": "child"})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let st = a.get("/api/parent").await;
+    assert_eq!(st["has_password"], false);
+
+    // Короткий пароль отклоняется; нормальный задаётся и сразу открывает сессию.
+    let (code, _) = a.post_status("/api/parent/password", json!({"password": "123"})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let set = a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    assert_eq!(set["has_password"], true);
+    assert_eq!(set["unlocked"], true);
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+
+    // Ребёнок не запускает восстановление и перенос.
+    let (code, _) = a.post_status("/api/backups/repair", json!({})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = a.post_status("/api/transfer/guide", json!({})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+
+    // Пароль лежит не в базе, а в отдельном файле, и не в открытом виде.
+    let vault = std::fs::read_to_string(a.node.data_dir.join("vault.json")).unwrap();
+    assert!(vault.contains("hash") && !vault.contains("parent-pass"));
+
+    // После выхода менять роль нельзя; неверный пароль отклоняется; верный открывает.
+    let locked = a.post("/api/parent/lock", json!({})).await;
+    assert_eq!(locked["unlocked"], false);
+    let (code, _) = a.put_status("/api/roles/policy", json!({"role": "adult"})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "child device cannot make itself adult");
+    let (code, _) = a.post_status("/api/parent/unlock", json!({"password": "wrong-pass"})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    a.post("/api/parent/unlock", json!({"password": "parent-pass"})).await;
+    let back = a.put("/api/roles/policy", json!({"role": "adult"})).await;
+    assert_eq!(back["policy"]["role"], "adult");
+
+    // Смена пароля без входа требует старый пароль.
+    a.post("/api/parent/lock", json!({})).await;
+    let (code, _) = a.post_status("/api/parent/password", json!({"password": "new-pass-1"})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let changed = a
+        .post("/api/parent/password", json!({"password": "new-pass-1", "old_password": "parent-pass"}))
+        .await;
+    assert_eq!(changed["unlocked"], true);
+
+    // Пять неверных попыток подряд — пауза даже для верного пароля.
+    a.post("/api/parent/lock", json!({})).await;
+    for _ in 0..5 {
+        a.post_status("/api/parent/unlock", json!({"password": "nope-nope"})).await;
+    }
+    let (code, _) = a.post_status("/api/parent/unlock", json!({"password": "new-pass-1"})).await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+
+    // Файл хранилища пропал: роль не поменять и пароль не сбросить без восстановления.
+    std::fs::remove_file(a.node.data_dir.join("vault.json")).unwrap();
+    let st = a.get("/api/parent").await;
+    assert_eq!(st["vault_missing"], true);
+    let (code, _) = a.put_status("/api/roles/policy", json!({"role": "adult"})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+}

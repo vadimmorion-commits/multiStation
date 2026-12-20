@@ -1,3 +1,7 @@
+import { AnalyticsPanel } from './AnalyticsPanel';
+import { ReleaseBadge } from './ReleaseBadge';
+import { ParentPanel } from './ParentPanel';
+import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
 import {
   AppSettings,
@@ -421,6 +425,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       {/* TAB 3: SECURITY, 2FA & PROXY */}
       {tab === 'security' && (
         <div className="space-y-5">
+          <ParentPanel lang={lang} onNotify={onNotify} />
+          <NetworkSecurityPanel lang={lang} onNotify={onNotify} />
+          <AnalyticsPanel lang={lang} onNotify={onNotify} />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* Password */}
             <section className="ms-card p-6 space-y-4">
@@ -659,6 +666,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               <h2 className="text-lg font-semibold text-[var(--text-primary)]">
                 MultiStation (DPP) · v{APP_VERSION}
               </h2>
+              <ReleaseBadge lang={lang} />
               <p className="text-xs text-[var(--text-secondary)]">
                 {lang === 'ru'
                   ? 'Локальный узел Rust + SQLite · Офлайн-первая архитектура · MIT / Apache-2.0'

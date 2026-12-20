@@ -1,0 +1,112 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { nodeApi, Lang } from '../api';
+
+/** Безопасность связи между узлами: TLS, лимит «стуков», чёрный список. */
+export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
+  const ru = lang === 'ru';
+  const [tls, setTls] = useState<any>(null);
+  const [limit, setLimit] = useState<number>(5);
+  const [blocked, setBlocked] = useState<any[]>([]);
+  const [knocks, setKnocks] = useState<any[]>([]);
+  const [source, setSource] = useState('');
+
+  const load = useCallback(() => {
+    nodeApi('/api/security/tls').then(setTls).catch(() => {});
+    nodeApi('/api/security/knock-limit').then((r) => setLimit(r.max_knock_attempts)).catch(() => {});
+    nodeApi('/api/security/blacklist').then((r) => setBlocked(r.items || [])).catch(() => {});
+    nodeApi('/api/security/knocks').then((r) => setKnocks(r.items || [])).catch(() => {});
+  }, []);
+  useEffect(load, [load]);
+
+  const act = (p: Promise<any>, ok: string) =>
+    p.then(() => {
+      onNotify(ok);
+      load();
+    }).catch((e) => onNotify(String(e.message || e)));
+
+  return (
+    <section className="ms-card p-6 space-y-4" data-testid="network-security">
+      <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+        {ru ? 'Безопасность связи между устройствами' : 'Device-to-device security'}
+      </h2>
+
+      {tls && (
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={!!tls.enabled}
+              onChange={(e) =>
+                act(
+                  nodeApi('/api/security/tls', 'POST', { enabled: e.target.checked }),
+                  ru ? 'Сохранено. TLS вступит в силу после перезапуска узла' : 'Saved. TLS applies after the node restarts',
+                )
+              }
+            />
+            {ru ? 'Шифровать связь между узлами (TLS)' : 'Encrypt node-to-node traffic (TLS)'}
+          </label>
+          <p className="text-xs text-[var(--text-secondary)] break-all">
+            {ru ? 'Отпечаток сертификата: ' : 'Certificate fingerprint: '}
+            <span className="font-mono">{tls.fingerprint}</span>
+          </p>
+        </div>
+      )}
+
+      <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+        {ru ? 'Блокировать источник после попыток входа:' : 'Block a source after attempts:'}
+        <input
+          type="number"
+          min={1}
+          max={100}
+          className="ms-input w-20"
+          value={limit}
+          onChange={(e) => setLimit(Number(e.target.value))}
+          onBlur={() => act(nodeApi('/api/security/knock-limit', 'PUT', { max_knock_attempts: limit }), ru ? 'Лимит сохранён' : 'Limit saved')}
+        />
+      </label>
+
+      <div className="space-y-2">
+        <div className="text-xs font-medium text-[var(--text-primary)]">{ru ? 'Чёрный список' : 'Blocklist'}</div>
+        {blocked.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{ru ? 'Пусто.' : 'Empty.'}</p>}
+        {blocked.map((b) => (
+          <div key={b.source} className="flex items-center justify-between gap-2 text-xs">
+            <span className="min-w-0 truncate">
+              <span className="font-mono text-[var(--text-primary)]">{b.source}</span>{' '}
+              <span className="text-[var(--text-secondary)]">· {b.reason}</span>
+            </span>
+            <button
+              type="button"
+              className="ms-btn-secondary text-xs"
+              onClick={() => act(nodeApi(`/api/security/blacklist/${encodeURIComponent(b.source)}`, 'DELETE'), ru ? 'Разблокировано' : 'Unblocked')}
+            >
+              {ru ? 'Разблокировать' : 'Unblock'}
+            </button>
+          </div>
+        ))}
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!source.trim()) return;
+            act(nodeApi('/api/security/blacklist', 'POST', { source: source.trim(), reason: 'manual' }), ru ? 'Добавлено' : 'Added');
+            setSource('');
+          }}
+        >
+          <input className="ms-input flex-1" placeholder={ru ? 'IP-адрес или идентификатор' : 'IP address or id'} value={source} onChange={(e) => setSource(e.target.value)} />
+          <button type="submit" className="ms-btn-secondary text-xs">{ru ? 'Заблокировать' : 'Block'}</button>
+        </form>
+      </div>
+
+      {knocks.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-xs font-medium text-[var(--text-primary)]">{ru ? 'Последние попытки' : 'Recent attempts'}</div>
+          {knocks.slice(0, 8).map((k, i) => (
+            <div key={i} className="text-xs text-[var(--text-secondary)]">
+              {new Date(k.created_at * 1000).toLocaleString()} · <span className="font-mono">{k.source}</span> · {k.action}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+};
