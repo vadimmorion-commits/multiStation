@@ -2415,3 +2415,51 @@ async fn parent_password_gates_roles_and_survives_wrong_attempts() {
     let (code, _) = a.put_status("/api/roles/policy", json!({"role": "adult"})).await;
     assert_eq!(code, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn app_log_keeps_important_longer_than_temporary() {
+    let a = TestNode::start("A").await;
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    a.post("/api/parent/lock", json!({})).await;
+    let (code, _) = a.post_status("/api/parent/unlock", json!({"password": "wrong-pass"})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    a.post("/api/notifications/emit", json!({"kind": "messages", "title": "Привет", "body": "тест"})).await;
+
+    let all = a.get("/api/applog").await;
+    let entries = all["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|e| e["message"] == "Неверный пароль родителя" && e["important"] == true && e["level"] == "warn"));
+    assert!(entries.iter().any(|e| e["category"] == "notification" && e["important"] == false));
+    // Пароль не попадает в журнал.
+    assert!(!all.to_string().contains("wrong-pass") && !all.to_string().contains("parent-pass"));
+    // Фильтр «только важные» скрывает временные записи.
+    let imp = a.get("/api/applog?important=1").await;
+    assert!(imp["entries"].as_array().unwrap().iter().all(|e| e["important"] == true));
+
+    // Просроченные записи удаляются по своим срокам: временные через часы, важные через дни.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    {
+        let conn = a.node.db.lock().unwrap();
+        for (ts, important, msg) in [
+            (now - 7 * 3600, 0, "old-temp"),
+            (now - 2 * 3600, 0, "fresh-temp"),
+            (now - 31 * 86400, 1, "old-important"),
+            (now - 5 * 86400, 1, "fresh-important"),
+        ] {
+            conn.execute(
+                "INSERT INTO app_log(ts, level, category, message, details, important) VALUES(?1,'info','test',?2,'',?3)",
+                rusqlite::params![ts, msg, important],
+            ).unwrap();
+        }
+    }
+    dpp::applog::prune(&a.node).unwrap();
+    let after = a.get("/api/applog?category=test").await.to_string();
+    assert!(after.contains("fresh-temp") && after.contains("fresh-important"));
+    assert!(!after.contains("old-temp") && !after.contains("old-important"));
+
+    // Сроки настраиваются и проверяются.
+    let (code, _) = a.put_status("/api/applog/settings", json!({"temp_hours": 0})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let st = a.put("/api/applog/settings", json!({"temp_hours": 1, "important_days": 60})).await;
+    assert_eq!(st["temp_hours"], 1);
+    assert_eq!(st["important_days"], 60);
+}

@@ -166,6 +166,17 @@ CREATE TABLE IF NOT EXISTS notifications (
     read_at         TEXT
 );
 
+CREATE TABLE IF NOT EXISTS app_log (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts        INTEGER NOT NULL,
+    level     TEXT NOT NULL DEFAULT 'info',
+    category  TEXT NOT NULL,
+    message   TEXT NOT NULL,
+    details   TEXT NOT NULL DEFAULT '',
+    important INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_app_log_ts ON app_log(ts);
+
 CREATE TABLE IF NOT EXISTS knock_attempts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     source     TEXT NOT NULL,

@@ -131,3 +131,20 @@ test('«О программе»: сборка без подписанного м
   await page.getByRole('button', { name: /О программе/ }).first().click();
   await expect(page.getByTestId('release-badge')).toHaveAttribute('data-state', 'unofficial');
 });
+
+test('журнал приложения: есть запись о запуске, смена сроков хранения сохраняется, сборка из исходников помечена', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  // Неофициальная (dev) сборка: баннер при запуске.
+  await expect(page.getByTestId('build-warning')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await page.getByPlaceholder(/./).first().fill('Настройки');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  const panel = page.getByTestId('app-log');
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText('Запуск узла')).toBeVisible();
+  await expect(panel.getByText('Неофициальная сборка')).toBeVisible();
+  await panel.getByLabel('temp-hours').fill('3');
+  await panel.getByRole('button', { name: 'Сохранить' }).click();
+  await expect.poll(async () => (await api(page, '/api/applog/settings')).json.temp_hours).toBe(3);
+});

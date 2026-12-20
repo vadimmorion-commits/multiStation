@@ -112,11 +112,14 @@ pub fn emit(node: &Arc<Node>, kind: &str, title: &str, body: &str, entity_id: Op
     }
     let id = format!("ntf-{}", uuid::Uuid::new_v4());
     let now = crate::crypto::now_rfc3339();
-    let conn = node.db.lock().expect("db lock");
-    conn.execute(
-        "INSERT INTO notifications(notification_id, kind, title, body, entity_id, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![id, kind, title, body, entity_id, now],
-    )?;
+    {
+        let conn = node.db.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO notifications(notification_id, kind, title, body, entity_id, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, kind, title, body, entity_id, now],
+        )?;
+    }
+    crate::applog::temp(node, "notification", title, body);
     Ok(true)
 }
 

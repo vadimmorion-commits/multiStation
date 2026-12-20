@@ -119,6 +119,7 @@ pub fn set_password(node: &Node, new_password: &str, old_password: Option<&str>)
     node.set_setting(PROTECTED_SETTING, "true")?;
     node.parent.set_unlocked(true);
     reset_failures(node);
+    crate::applog::important(node, "info", "security", "Задан или изменён пароль родителя", "");
     Ok(status(node))
 }
 
@@ -140,6 +141,9 @@ fn register_failure(node: &Node) {
     }
     f.0 += 1;
     f.1 = now_secs();
+    let count = f.0;
+    drop(f);
+    crate::applog::important(node, "warn", "security", "Неверный пароль родителя", &format!("подряд ошибок: {count}"));
 }
 
 fn reset_failures(node: &Node) {
@@ -160,11 +164,13 @@ pub fn unlock(node: &Node, password: &str) -> AppResult<Value> {
     }
     reset_failures(node);
     node.parent.set_unlocked(true);
+    crate::applog::important(node, "info", "security", "Родитель вошёл", "");
     Ok(status(node))
 }
 
 pub fn lock(node: &Node) -> Value {
     node.parent.set_unlocked(false);
+    crate::applog::important(node, "info", "security", "Родитель вышел", "");
     status(node)
 }
 
