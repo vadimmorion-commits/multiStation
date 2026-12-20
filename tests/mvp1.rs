@@ -3105,3 +3105,54 @@ async fn background_mode_is_off_by_default_and_switchable() {
     let (c, _) = n.put_status("/api/app/background", json!({"background": "yes"})).await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn local_media_can_be_trashed_in_groups_and_imported_for_sharing() {
+    let trash = std::env::temp_dir().join(format!("dpp-trash-test-{}", dpp::crypto::random_token()));
+    std::env::set_var("DPP_TRASH_DIR", &trash);
+    let n = TestNode::start("N").await;
+    let dir = std::env::temp_dir().join(format!("dpp-media-t-{}", dpp::crypto::random_token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ids = Vec::new();
+    for (i, name) in ["a.mp3", "b.mp3"].iter().enumerate() {
+        let f = dir.join(name);
+        std::fs::write(&f, format!("music {i}")).unwrap();
+        let id = format!("t-{i}");
+        n.node.db.lock().unwrap().execute(
+            "INSERT INTO local_media(id,title,path,kind,size,mtime,created_at) VALUES(?1,?2,?3,'audio',8,0,'now')",
+            rusqlite::params![id, name, f.display().to_string()],
+        ).unwrap();
+        ids.push(id);
+    }
+    // Передача в хранилище файлов: файл читается с диска, попадает в список файлов.
+    let imp = n.post(&format!("/api/media/local/{}/import", ids[0]), json!({"share": false})).await;
+    assert_eq!(imp["name"], "a.mp3");
+    assert!(imp["file_id"].as_str().unwrap().len() > 8);
+    let files = n.get("/api/files").await;
+    assert!(files.to_string().contains("a.mp3"));
+    let (c, _) = n.post_status("/api/media/local/nope/import", json!({})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+
+    // Групповое удаление в корзину: оба файла исчезают с диска и из библиотеки; несуществующий id не мешает.
+    let mut all = ids.clone();
+    all.push("nope".to_string());
+    let r = n.post("/api/media/local/trash", json!({"ids": all})).await;
+    assert_eq!(r["trashed"], 2);
+    assert!(!dir.join("a.mp3").exists() && !dir.join("b.mp3").exists());
+    assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 2);
+    let list = n.get("/api/media/local").await;
+    assert!(list["items"].as_array().unwrap().iter().all(|i| i["id"] != "t-0" && i["id"] != "t-1"));
+    let (c, _) = n.post_status("/api/media/local/trash", json!({"ids": []})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+
+    // Детское устройство ничего не удаляет и не отправляет.
+    n.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    n.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (c, _) = n.post_status("/api/media/local/trash", json!({"ids": ["t-0"]})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = n.post_status("/api/media/local/t-0/import", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    std::env::remove_var("DPP_TRASH_DIR");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&trash);
+}
