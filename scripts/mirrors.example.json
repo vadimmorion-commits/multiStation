@@ -1,0 +1,6 @@
+{
+  "github":   { "repo": "ВЛАДЕЛЕЦ/РЕПОЗИТОРИЙ" },
+  "codeberg": { "user": "Vadym_Zub", "repo": "multistation", "token_file": "C:\\Users\\ИМЯ\\.dpp-release\\codeberg.token" },
+  "pages":    { "project": "multistation" },
+  "vps":      { "host": "mirror.example.org", "user": "dppmirror", "dir": "/var/www/dpp", "url": "https://mirror.example.org/dpp" }
+}
