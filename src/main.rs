@@ -262,6 +262,8 @@ async fn run_serve(
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             tick.tick().await;
+            dpp::contacts::maintenance(&backup_node).await;
+            dpp::status::refresh_if_due(&backup_node).await;
             match dpp::extras::maybe_scheduled_backup(&backup_node) {
                 Ok(true) => dpp::applog::temp(&backup_node, "backup", "Плановая резервная копия создана", ""),
                 Ok(false) => {}
