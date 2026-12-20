@@ -1,0 +1,184 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { nodeApi, Lang } from '../api';
+
+interface Contact {
+  contact_id: string;
+  name: string;
+  direction: 'incoming' | 'outgoing';
+  status: string;
+  intro: string;
+  trial_until: number | null;
+  can_message: boolean;
+}
+
+const STATUS_RU: Record<string, string> = {
+  guest: 'гость, ждёт решения',
+  requested: 'запрос отправлен',
+  trial: 'испытательный срок',
+  trial_expired: 'срок истёк, нужно решение',
+  friend: 'друг',
+  neighbor: 'сосед',
+  rejected: 'отклонён',
+  blocked: 'заблокирован',
+};
+
+/** Контакты других семей: гость → испытательный срок → друг или сосед. Только для взрослого устройства. */
+export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
+  const ru = lang === 'ru';
+  const [allowed, setAllowed] = useState(true);
+  const [items, setItems] = useState<Contact[]>([]);
+  const [code, setCode] = useState('');
+  const [myCode, setMyCode] = useState('');
+  const [intro, setIntro] = useState('');
+  const [trialDays, setTrialDays] = useState(14);
+  const [open, setOpen] = useState<string | null>(null);
+  const [msgs, setMsgs] = useState<any[]>([]);
+  const [text, setText] = useState('');
+
+  const load = useCallback(() => {
+    nodeApi('/api/contacts')
+      .then((r) => {
+        setAllowed(true);
+        setItems(r.contacts || []);
+        setTrialDays(r.trial_days);
+      })
+      .catch(() => setAllowed(false));
+  }, []);
+  useEffect(load, [load]);
+
+  const act = (p: Promise<any>, ok: string) =>
+    p.then(() => {
+      onNotify(ok);
+      load();
+    }).catch((e) => onNotify(String(e.message || e)));
+
+  const openChat = (id: string) => {
+    setOpen(id);
+    nodeApi(`/api/contacts/${encodeURIComponent(id)}/messages`).then((r) => setMsgs(r.messages || [])).catch(() => setMsgs([]));
+  };
+
+  if (!allowed) {
+    return (
+      <section className="ms-card p-6" data-testid="contacts-panel">
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Контакты' : 'Contacts'}</h2>
+        <p className="text-xs text-[var(--text-secondary)] mt-2">
+          {ru ? 'Контактами управляет только взрослое устройство.' : 'Contacts are managed by an adult device only.'}
+        </p>
+      </section>
+    );
+  }
+
+  const label = (s: string) => (ru ? STATUS_RU[s] || s : s);
+  const btn = 'ms-btn-primary text-xs';
+  const enc = encodeURIComponent;
+
+  return (
+    <section className="ms-card p-6 space-y-5" data-testid="contacts-panel">
+      <div>
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Контакты: друзья и соседи' : 'Contacts: friends and neighbours'}</h2>
+        <p className="text-xs text-[var(--text-secondary)] mt-1">
+          {ru
+            ? 'Это другие семьи. Ключ вашей сети им не передаётся: только сообщения и то, что вы откроете сами.'
+            : 'These are other families. They never get your network key: only messages and what you share.'}
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Дать код гостю' : 'Give a code to a guest'}</div>
+        <button type="button" className={btn} onClick={() => nodeApi('/api/contacts/code').then((r) => setMyCode(r.code)).catch((e) => onNotify(String(e.message || e)))}>
+          {ru ? 'Показать код' : 'Show code'}
+        </button>
+        <button type="button" className={`${btn} ml-2`} onClick={() => act(nodeApi('/api/contacts/code/rotate', 'POST', {}).then((r) => setMyCode(r.code)), ru ? 'Код заменён, старый не работает' : 'Code replaced')}>
+          {ru ? 'Заменить код' : 'Replace code'}
+        </button>
+        {myCode && <textarea readOnly value={myCode} className="ms-input w-full text-[10px] font-mono" rows={3} aria-label="my-contact-code" />}
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Попросить контакт у другой семьи' : 'Ask another family for contact'}</div>
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder={ru ? 'Код, который вам дали' : 'Code you received'} className="ms-input w-full text-xs" aria-label="contact-code" />
+        <textarea value={intro} onChange={(e) => setIntro(e.target.value)} maxLength={500} rows={2} placeholder={ru ? 'Кто вы и почему просите принять' : 'Who you are'} className="ms-input w-full text-xs" aria-label="contact-intro" />
+        <button
+          type="button"
+          className={btn}
+          onClick={() =>
+            act(nodeApi('/api/contacts/request', 'POST', { code, intro }).then(() => { setCode(''); setIntro(''); }), ru ? 'Запрос отправлен' : 'Request sent')
+          }
+        >
+          {ru ? 'Отправить запрос' : 'Send request'}
+        </button>
+      </div>
+
+      <div className="flex items-end gap-2 text-xs text-[var(--text-primary)]">
+        <label className="flex flex-col gap-1">
+          {ru ? 'Испытательный срок, дней' : 'Trial, days'}
+          <input type="number" min={1} max={90} value={trialDays} onChange={(e) => setTrialDays(Number(e.target.value))} className="ms-input w-24" aria-label="trial-days" />
+        </label>
+        <button type="button" className={btn} onClick={() => act(nodeApi('/api/contacts/settings', 'PUT', { trial_days: trialDays }), ru ? 'Срок сохранён' : 'Saved')}>
+          {ru ? 'Сохранить' : 'Save'}
+        </button>
+      </div>
+
+      <ul className="divide-y divide-[var(--border)]" data-testid="contacts-list">
+        {items.length === 0 && <li className="py-2 text-xs text-[var(--text-secondary)]">{ru ? 'Контактов пока нет' : 'No contacts yet'}</li>}
+        {items.map((c) => (
+          <li key={c.contact_id} className="py-3 space-y-2 text-xs" data-status={c.status}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[var(--text-primary)]">{c.name}</span>
+              <span className="text-[var(--text-secondary)]">{label(c.status)}{c.trial_until && c.status === 'trial' ? ` · ${ru ? 'до' : 'until'} ${new Date(c.trial_until * 1000).toLocaleDateString()}` : ''}</span>
+            </div>
+            {c.intro && <div className="text-[var(--text-secondary)]">«{c.intro}»</div>}
+            <div className="flex flex-wrap gap-2">
+              {c.direction === 'incoming' && c.status === 'guest' && (
+                <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/accept`, 'POST', {}), ru ? 'Гость принят' : 'Accepted')}>{ru ? 'Принять на срок' : 'Accept (trial)'}</button>
+              )}
+              {c.direction === 'incoming' && ['trial', 'trial_expired', 'friend', 'neighbor'].includes(c.status) && (
+                <>
+                  <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/promote`, 'POST', { relation: 'friend' }), ru ? 'Теперь друг' : 'Friend')}>{ru ? 'В друзья' : 'Friend'}</button>
+                  <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/promote`, 'POST', { relation: 'neighbor' }), ru ? 'Теперь сосед' : 'Neighbour')}>{ru ? 'В соседи' : 'Neighbour'}</button>
+                </>
+              )}
+              {c.direction === 'incoming' && !['rejected', 'blocked'].includes(c.status) && (
+                <>
+                  <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/reject`, 'POST', {}), ru ? 'Отклонён' : 'Rejected')}>{ru ? 'Отклонить' : 'Reject'}</button>
+                  <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/reject`, 'POST', { block: true }), ru ? 'Заблокирован' : 'Blocked')}>{ru ? 'Заблокировать' : 'Block'}</button>
+                </>
+              )}
+              {c.direction === 'outgoing' && (
+                <button type="button" className={btn} onClick={() => act(nodeApi(`/api/contacts/${enc(c.contact_id)}/refresh`, 'POST', {}), ru ? 'Статус обновлён' : 'Refreshed')}>{ru ? 'Обновить статус' : 'Refresh'}</button>
+              )}
+              {c.can_message && (
+                <button type="button" className={btn} onClick={() => openChat(c.contact_id)}>{ru ? 'Сообщения' : 'Messages'}</button>
+              )}
+            </div>
+            {open === c.contact_id && (
+              <div className="space-y-2" data-testid="contact-chat">
+                <ul className="max-h-48 overflow-y-auto space-y-1">
+                  {msgs.map((m) => (
+                    <li key={m.id} className={m.direction === 'out' ? 'text-right' : ''}>
+                      <span className="inline-block rounded-lg px-2 py-1 bg-[var(--bg-elevated,rgba(255,255,255,0.06))] text-[var(--text-primary)]">{m.body}{m.direction === 'out' && !m.delivered ? ' ⚠' : ''}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex gap-2">
+                  <input value={text} onChange={(e) => setText(e.target.value)} className="ms-input flex-1 text-xs" aria-label="contact-message" />
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() =>
+                      nodeApi(`/api/contacts/${enc(c.contact_id)}/messages`, 'POST', { body: text })
+                        .then(() => { setText(''); openChat(c.contact_id); })
+                        .catch((e) => onNotify(String(e.message || e)))
+                    }
+                  >
+                    {ru ? 'Отправить' : 'Send'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+};

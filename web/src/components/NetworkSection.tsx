@@ -13,6 +13,7 @@ import { Icon } from './Icons';
 import { planTransportRoute, TRANSPORT_SPECS } from '../data/transports';
 import { LanSetupAssistant } from './LanSetupAssistant';
 import { NetworkTopologyMap } from './NetworkTopologyMap';
+import { ContactsPanel } from './ContactsPanel';
 
 interface NetworkSectionProps {
   settings: AppSettings;
@@ -935,6 +936,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
           </section>
         </div>
       )}
+      <ContactsPanel lang={settings.lang} onNotify={onNotify} />
     </div>
   );
 };

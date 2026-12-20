@@ -18,6 +18,7 @@ pub mod sync;
 pub mod transport;
 pub mod transport_api;
 pub mod applog;
+pub mod contacts;
 pub mod knocks;
 pub mod location;
 pub mod syshelp;

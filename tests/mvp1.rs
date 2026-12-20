@@ -88,6 +88,12 @@ impl TestNode {
         value
     }
 
+    async fn get_status(&self, path: &str) -> (StatusCode, Value) {
+        let resp = self.client.get(format!("{}{}", self.local, path)).send().await.expect("GET send");
+        let status = resp.status();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
     async fn post_status(&self, path: &str, body: Value) -> (StatusCode, Value) {
         let resp = self
             .client
@@ -2499,4 +2505,93 @@ async fn parent_password_uses_argon2id_and_upgrades_legacy_hash() {
     a.post("/api/parent/lock", json!({})).await;
     let again = a.post("/api/parent/unlock", json!({"password": "legacy-pass"})).await;
     assert_eq!(again["unlocked"], true);
+}
+
+#[tokio::test]
+async fn contacts_guest_trial_friend_flow() {
+    let host = TestNode::start("Host").await;
+    let guest = TestNode::start("Guest").await;
+    let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+
+    // Пустое представление и неверный код отклоняются.
+    let (c, _) = guest.post_status("/api/contacts/request", json!({"code": code, "intro": ""})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    let (c, _) = guest.post_status("/api/contacts/request", json!({"code": "garbage", "intro": "hi"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+
+    // Запрос гостя: у хозяина появляется «гость», сообщений пока нельзя.
+    guest.post("/api/contacts/request", json!({"code": code, "intro": "Я Иван, сосед сверху, прошу принять"})).await;
+    let list = host.get("/api/contacts").await;
+    let g = &list["contacts"][0];
+    assert_eq!(g["status"], "guest");
+    assert_eq!(g["intro"], "Я Иван, сосед сверху, прошу принять");
+    assert_eq!(g["can_message"], false);
+    let gid = g["contact_id"].as_str().unwrap().to_string();
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/messages"), json!({"body": "привет"})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    // Перевод в друзья без принятия невозможен.
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/promote"), json!({"relation": "friend"})).await;
+    assert_eq!(c, StatusCode::CONFLICT);
+
+    // Принятие: испытательный срок, гость узнаёт о решении, сообщения идут в обе стороны.
+    let acc = host.post(&format!("/api/contacts/{gid}/accept"), json!({"trial_days": 7})).await;
+    assert_eq!(acc["status"], "trial");
+    let host_id = host.node.identity().device_id;
+    let seen = guest.post(&format!("/api/contacts/{host_id}/refresh"), json!({})).await;
+    assert_eq!(seen["status"], "trial");
+    let sent = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "Добро пожаловать"})).await;
+    assert_eq!(sent["delivered"], true);
+    let back = guest.post(&format!("/api/contacts/{host_id}/messages"), json!({"body": "Спасибо"})).await;
+    assert_eq!(back["delivered"], true);
+    let at_guest = guest.get(&format!("/api/contacts/{host_id}/messages")).await.to_string();
+    assert!(at_guest.contains("Добро пожаловать") && at_guest.contains("Спасибо"));
+    let at_host = host.get(&format!("/api/contacts/{gid}/messages")).await.to_string();
+    assert!(at_host.contains("Спасибо"));
+
+    // Срок истёк: без решения взрослого сообщения закрыты.
+    {
+        let conn = host.node.db.lock().unwrap();
+        conn.execute("UPDATE contacts SET trial_until = 1 WHERE contact_id = ?1", rusqlite::params![gid]).unwrap();
+    }
+    assert_eq!(host.get("/api/contacts").await["contacts"][0]["status"], "trial_expired");
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/messages"), json!({"body": "ещё"})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+
+    // Ускоренный или итоговый перевод в друзья возвращает общение.
+    host.post(&format!("/api/contacts/{gid}/promote"), json!({"relation": "friend"})).await;
+    let ok = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "ещё"})).await;
+    assert_eq!(ok["delivered"], true);
+    assert_eq!(host.get("/api/contacts").await["contacts"][0]["status"], "friend");
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/promote"), json!({"relation": "stranger"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+
+    // Блокировка закрывает канал.
+    host.post(&format!("/api/contacts/{gid}/reject"), json!({"block": true})).await;
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/messages"), json!({"body": "?"})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = guest.post_status("/api/contacts/request", json!({"code": code, "intro": "ещё раз"})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn contacts_are_adult_only_and_code_rotation_invalidates_old_code() {
+    let host = TestNode::start("Host").await;
+    let guest = TestNode::start("Guest").await;
+    let old = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    host.post("/api/contacts/code/rotate", json!({})).await;
+    let (c, _) = guest.post_status("/api/contacts/request", json!({"code": old, "intro": "привет"})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+
+    // Детское устройство не принимает гостей и не видит код.
+    let code = host.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    guest.post("/api/contacts/request", json!({"code": code, "intro": "привет"})).await;
+    let gid = guest.node.identity().device_id;
+    host.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    host.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/accept"), json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = host.get_status("/api/contacts/code").await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = host.get_status("/api/contacts").await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
 }
