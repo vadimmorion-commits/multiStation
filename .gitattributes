@@ -1,0 +1,2 @@
+# Vendored crates are verified by checksum: never convert line endings.
+vendor/** -text
