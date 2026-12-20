@@ -6,4 +6,4 @@
 # https://codeberg.org/OWNER/REPO/releases/download/latest
 # Планируемые (включать только когда площадка создана и отвечает; ошибочный адрес исправляется лишь новым релизом):
 # https://codeberg.org/Vadym_Zub/multistation/releases/download/latest
-# https://multistation.pages.dev/dpp
+# https://multistation.ddrop-app.workers.dev/dpp
