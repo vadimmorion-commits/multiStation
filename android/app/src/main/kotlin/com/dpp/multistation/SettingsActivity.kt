@@ -2,6 +2,8 @@ package com.dpp.multistation
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,6 +20,10 @@ import android.widget.TextView
 
 /** Настройки Android-приложения: автозапуск, сетевые режимы, батарея, геопозиция. */
 class SettingsActivity : Activity() {
+    private lateinit var safLabel: TextView
+    private lateinit var mediaLabel: TextView
+    private lateinit var qrLabel: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val box = LinearLayout(this).apply {
@@ -84,11 +90,64 @@ class SettingsActivity : Activity() {
         }
         box.addView(official)
 
+        box.addView(TextView(this).apply {
+            text = "Папка для резервных копий и обмена (SAF)"
+            setPadding(0, 32, 0, 0)
+        })
+        safLabel = TextView(this).apply {
+            text = safStatus()
+            setPadding(0, 8, 0, 0)
+        }
+        box.addView(safLabel)
+        box.addView(Button(this).apply {
+            text = "Выбрать папку"
+            setOnClickListener {
+                try {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SAF)
+                } catch (t: Throwable) {
+                    safLabel.text = "Выбор папки недоступен: ${t.message}"
+                }
+            }
+        })
+        box.addView(Button(this).apply {
+            text = "Очистить выбранную папку"
+            setOnClickListener { setSafFolder(null) }
+        })
+
+        box.addView(TextView(this).apply {
+            text = "Разрешения запрашиваются только при нажатии кнопки. Без доступа к фото и видео медиатека пуста."
+            textSize = 12f
+            setPadding(0, 32, 0, 0)
+        })
+        mediaLabel = TextView(this).apply { text = mediaStatus() }
+        box.addView(mediaLabel)
+        box.addView(Button(this).apply {
+            text = "Разрешить доступ к фото и видео"
+            setOnClickListener { askMediaPermission() }
+        })
+
+        box.addView(TextView(this).apply {
+            text = "Сканер QR-кода (код контакта dppc2.…): камера, ручной ввод или вставка из буфера."
+            textSize = 12f
+            setPadding(0, 32, 0, 0)
+        })
+        qrLabel = TextView(this).apply { text = "QR-код: ещё не сканировали" }
+        box.addView(qrLabel)
+        box.addView(Button(this).apply {
+            text = "Открыть сканер QR-кода"
+            setOnClickListener {
+                startActivityForResult(Intent(this@SettingsActivity, QrScannerActivity::class.java), REQ_QR)
+            }
+        })
+
         box.addView(Button(this).apply {
             text = "Назад"
             setOnClickListener { finish() }
         })
-        setContentView(ScrollView(this).apply { addView(box) })
+        val root = ScrollView(this)
+        applySystemBarInsets(root)
+        root.addView(box)
+        setContentView(root)
     }
 
     private fun askLocationPermission() {
@@ -101,7 +160,70 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private fun safStatus(): String =
+        Prefs.safFolder(this)?.let { "Папка SAF: $it" } ?: "Папка SAF: не выбрана"
+
+    private fun setSafFolder(uri: String?) {
+        Prefs.setSafFolder(this, uri)
+        try {
+            DppCore.setSafFolder(uri)
+        } catch (_: Throwable) {
+        }
+        safLabel.text = safStatus()
+    }
+
+    private fun mediaStatus(): String =
+        "Доступ к фото и видео: " + if (MediaStoreBridge.hasMediaPermission(this)) "разрешён" else "не разрешён"
+
+    private fun askMediaPermission() {
+        if (MediaStoreBridge.hasMediaPermission(this)) {
+            MediaStoreBridge.push(this)
+            mediaLabel.text = mediaStatus()
+            return
+        }
+        val need = MediaStoreBridge.mediaPermissions()
+            .filter { it != Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED }
+        requestPermissions(need.toTypedArray(), REQ_MEDIA)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MEDIA) {
+            MediaStoreBridge.push(this)
+            mediaLabel.text = mediaStatus()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SAF && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try {
+                contentResolver.takePersistableUriPermission(uri, flags)
+            } catch (_: SecurityException) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                }
+            }
+            setSafFolder(uri.toString())
+        }
+        if (requestCode == REQ_QR && resultCode == RESULT_OK) {
+            val code = data?.getStringExtra(QrScannerActivity.EXTRA_CODE)
+            if (code != null) {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("dppc2", code))
+                qrLabel.text = "Распознан код (скопирован в буфер): ${code.take(48)}…"
+            }
+        }
+    }
+
     companion object {
         private const val REQ_LOCATION = 21
+        private const val REQ_SAF = 22
+        private const val REQ_MEDIA = 23
+        private const val REQ_QR = 24
     }
 }

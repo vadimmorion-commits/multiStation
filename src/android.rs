@@ -49,6 +49,12 @@ static DEVICE: Mutex<Option<DeviceState>> = Mutex::new(None);
 type JMethodId = *mut c_void;
 type JavaVm = *const *const c_void;
 
+/// Указатель таблицы `JNIInvokeInterface_` из `JavaVM*`.
+unsafe fn vm_fn(vm: JavaVm, index: usize) -> *const c_void {
+    let table = *vm as *const *const c_void;
+    *table.add(index)
+}
+
 /// Мост к Kotlin-объекту MediaStoreBridge: открыть файл MediaStore по fd и проверить наличие.
 struct ContentBridge {
     obj: usize,
@@ -89,12 +95,12 @@ fn call_bridge_int(method: fn(&ContentBridge) -> usize, arg: &str) -> Option<i32
     unsafe {
         let mut env: *mut c_void = std::ptr::null_mut();
         let get_env: extern "system" fn(JavaVm, *mut *mut c_void, i32) -> i32 =
-            std::mem::transmute((**vm).add(VM_GET_ENV));
+            std::mem::transmute(vm_fn(vm, VM_GET_ENV));
         let mut res = get_env(vm, &mut env, JNI_VERSION_1_6);
         let attached = res == JNI_EDETACHED;
         if attached {
             let attach: extern "system" fn(JavaVm, *mut *mut c_void, *mut c_void) -> i32 =
-                std::mem::transmute((**vm).add(VM_ATTACH_CURRENT_THREAD));
+                std::mem::transmute(vm_fn(vm, VM_ATTACH_CURRENT_THREAD));
             res = attach(vm, &mut env, std::ptr::null_mut());
         }
         if res != 0 || env.is_null() {
@@ -118,7 +124,7 @@ fn call_bridge_int(method: fn(&ContentBridge) -> usize, arg: &str) -> Option<i32
         delete_local(env, jarg);
         if attached {
             let detach: extern "system" fn(JavaVm) -> i32 =
-                std::mem::transmute((**vm).add(VM_DETACH_CURRENT_THREAD));
+                std::mem::transmute(vm_fn(vm, VM_DETACH_CURRENT_THREAD));
             detach(vm);
         }
         if failed {

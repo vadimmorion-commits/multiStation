@@ -99,8 +99,8 @@ JDK 17 — `%LOCALAPPDATA%\Android\jdk17`; Rust-цели — через `rustup`
 ## Прогресс
 
 - [x] Этап A — отчёт `docs/plans/android-report-a.md`
-- [ ] Этап B — каркас начат (`android/`: Gradle 9.6 + AGP 9.5.3, `DppCore`, `DppService`, `MainActivity` с WebView), не закрыт
-- [ ] Этап C
-- [ ] Этап D
-- [ ] Этап E
-- [ ] Этап F
+- [x] Этап B — отчёт `docs/plans/android-report-b.md`: отладочный APK 0.2.4 собирается (`scripts/build_android_apk.sh --debug --skip-native`), ставится и работает на эмуляторе (WebView, foreground-сервис, `/api/status`, `/api/platform`); отступ `applySystemBarInsets` пересобран и проверен — нижняя панель и «НАСТРОЙКИ» над системной навигацией. Не проверено: все 9 экранов на узком экране, поворот, 30 минут в фоне, перезагрузка, реальное устройство
+- [x] Этап C — отчёт `docs/plans/android-report-c.md`: `/api/platform` (`os: "android"`), MediaStore (тестовое фото в `scan-suggest` и `frame`), запрос разрешений проверены на эмуляторе; SAF-выбор папки, сетевые режимы и батарея на устройстве не проверены
+- [x] Этап D — отчёт `docs/plans/android-report-d.md`: код есть (`MulticastLock`, режимы сети, `peer_allowed`); на эмуляторе проверены только получение `MulticastLock` и ответ peer API; синхронизация с ПК, UDP 43100 на реальном Wi‑Fi и Doze не проверены
+- [x] Этап E — отчёт `docs/plans/android-report-e.md`: канал `dpp_events` с уведомлением проверен, ручной ввод кода в `QrScannerActivity` распознаётся, кнопка «Готово» возвращает код в настройки (метка «Распознан код…»); камера, геолокация и вибрация на устройстве не проверены
+- [ ] Этап F — частично, отчёт `docs/plans/android-report-f.md`: сборка и debug-подпись, `Signing.kt`, состояние сборки в `release::self_check` есть; релизная подпись ключом владельца, публикация в GitHub Releases и раздача APK между узлами Android не сделаны

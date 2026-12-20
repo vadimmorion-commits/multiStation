@@ -90,7 +90,8 @@ class MainActivity : Activity() {
         container.addView(settingsButton, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             android.view.Gravity.BOTTOM or android.view.Gravity.END
-        ).apply { margin = 24 })
+        ).apply { setMargins(24, 24, 24, 24) })
+        applySystemBarInsets(container)
         setContentView(container)
         webView = web
         DppService.start(this)
@@ -126,5 +127,19 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_NOTIFICATIONS = 11
+    }
+}
+
+/** Edge-to-edge (targetSdk 36): нижний отступ под системную полосу навигации. */
+internal fun applySystemBarInsets(root: android.view.View) {
+    root.setOnApplyWindowInsetsListener { v, insets ->
+        val bottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetBottom
+        }
+        v.setPadding(0, 0, 0, bottom)
+        insets
     }
 }
