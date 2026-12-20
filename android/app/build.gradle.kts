@@ -49,6 +49,7 @@ val abis = mapOf(
 val jniOutDir = layout.buildDirectory.dir("jniLibs")
 
 val copyNativeLibs = tasks.register("copyNativeLibs") {
+    inputs.files(abis.values.map { nativeRoot.file("$it/release/libdpp.so") })
     outputs.dir(jniOutDir)
     doLast {
         val dest = jniOutDir.get().asFile

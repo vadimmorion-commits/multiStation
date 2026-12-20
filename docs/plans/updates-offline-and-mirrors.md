@@ -62,7 +62,12 @@
   манифеста установленной версии, GitHub (`releases/latest/download`). Устройство зеркала: три файла по именам
   (`release-manifest.json`, `release-manifest.sig.json`, `dpp-windows-x64.exe`) в одном каталоге.
   Зеркала для манифеста берутся из `scripts/mirrors.txt` при `scripts/build_installer.ps1` (переменная `DPP_RELEASE_MIRRORS`).
-- Не сделано: статус отзыва с кэшем, план замены ключа подписи, раздача APK между узлами Android.
+- Android: `scripts/build_android_apk.sh` кладёт `dist/MultiStation-<версия>-android.apk`; `build_installer.ps1` сохраняет
+  APK при очистке `dist` и включает его в подписанный манифест (`assets`), `publish_mirrors.ps1` публикует его вместе
+  с остальными файлами. Ядро на Android выбирает ассет `*-android.apk` (GitHub, файл, соседний узел, зеркало), отдаёт
+  установленный APK из `applicationInfo.sourceDir` (`DppCore.setApkPath`), установку выполняет системный установщик
+  по согласию пользователя (`InstallBridge.kt`, FileProvider, `REQUEST_INSTALL_PACKAGES`).
+- Не сделано: план замены ключа подписи; проверка раздачи APK между двумя устройствами Android.
 - Не проверено на живом релизе новее установленного: сама замена файла и перезапуск (общий код с автообновлением).
 - Статус отзыва: сделано (`src/status.rs`). Подписанный `release-status.json` (последняя версия, отозванные, срок действия)
   лежит рядом с релизом на зеркалах, подписывается командой `dpp release-status` (в `build_installer.ps1`, список — `scripts/revoked.txt`),

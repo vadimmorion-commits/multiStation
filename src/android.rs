@@ -42,6 +42,7 @@ struct DeviceState {
     peer_allowed: bool,
     battery_percent: i32,
     low_power: bool,
+    apk_path: String,
 }
 
 static DEVICE: Mutex<Option<DeviceState>> = Mutex::new(None);
@@ -62,8 +63,15 @@ struct ContentBridge {
     exists: usize,
 }
 
+/// Мост к Kotlin-объекту InstallBridge: установка скачанного APK по согласию пользователя.
+struct InstallBridge {
+    obj: usize,
+    install: usize,
+}
+
 static JAVA_VM: Mutex<Option<usize>> = Mutex::new(None);
 static CONTENT_BRIDGE: Mutex<Option<ContentBridge>> = Mutex::new(None);
+static INSTALL_BRIDGE: Mutex<Option<InstallBridge>> = Mutex::new(None);
 
 /// JavaVM процесса (для вызовов из потоков Rust).
 unsafe fn global_vm(env: *mut *const *const c_void) -> Option<JavaVm> {
@@ -86,12 +94,17 @@ unsafe fn global_vm(env: *mut *const *const c_void) -> Option<JavaVm> {
 
 /// Вызов метода MediaStoreBridge с одним строковым аргументом из любого потока Rust.
 fn call_bridge_int(method: fn(&ContentBridge) -> usize, arg: &str) -> Option<i32> {
-    let vm = JAVA_VM.lock().ok().and_then(|s| *s)? as JavaVm;
     let (obj, method_id) = {
         let slot = CONTENT_BRIDGE.lock().ok()?;
         let bridge = slot.as_ref()?;
         (bridge.obj, method(bridge))
     };
+    call_object_int(obj, method_id, arg)
+}
+
+/// Вызов метода `(String)Int` у Java-объекта из любого потока Rust.
+fn call_object_int(obj: usize, method_id: usize, arg: &str) -> Option<i32> {
+    let vm = JAVA_VM.lock().ok().and_then(|s| *s)? as JavaVm;
     unsafe {
         let mut env: *mut c_void = std::ptr::null_mut();
         let get_env: extern "system" fn(JavaVm, *mut *mut c_void, i32) -> i32 =
@@ -148,6 +161,27 @@ pub fn open_content(uri: &str) -> Option<std::fs::File> {
 /// Проверяет, что элемент MediaStore ещё существует (для уборки медиатеки).
 pub fn content_exists(uri: &str) -> bool {
     call_bridge_int(|b| b.exists, uri).map(|v| v != 0).unwrap_or(false)
+}
+
+/// Отдаёт проверенный APK системному установщику (пользователь подтверждает установку сам).
+/// Код 0 — установщик открыт, 1 — нужно разрешить установку из этого приложения.
+pub fn install_apk(path: &std::path::Path) -> crate::error::AppResult<()> {
+    let (obj, method_id) = {
+        let slot = INSTALL_BRIDGE.lock().ok().and_then(|s| s.as_ref().map(|b| (b.obj, b.install)));
+        slot.ok_or_else(|| crate::error::AppError::internal("install bridge is not registered"))?
+    };
+    match call_object_int(obj, method_id, &path.to_string_lossy()) {
+        Some(0) => Ok(()),
+        Some(1) => Err(crate::error::AppError::forbidden(
+            "allow installing apps from MultiStation in system settings, then repeat the install",
+        )),
+        _ => Err(crate::error::AppError::internal("system installer did not open")),
+    }
+}
+
+/// Путь к установленному APK (`applicationInfo.sourceDir`) для раздачи обновлений.
+pub fn apk_path() -> Option<String> {
+    with_device(|d| if d.apk_path.is_empty() { None } else { Some(d.apk_path.clone()) }).flatten()
 }
 
 fn with_device<T>(f: impl FnOnce(&mut DeviceState) -> T) -> Option<T> {
@@ -397,6 +431,69 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setMediaBridge(
             open_fd: open_fd as usize,
             exists: exists as usize,
         })
+    });
+    if let Some(old) = old {
+        let delete_global: extern "system" fn(*mut *const *const c_void, JObject) =
+            std::mem::transmute(jni_fn(env, DELETE_GLOBAL_REF));
+        delete_global(env, old.obj as JObject);
+    }
+}
+
+/// Путь к установленному APK (`applicationInfo.sourceDir`) — для раздачи обновлений.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setApkPath(
+    env: *mut *const *const c_void,
+    _this: JObject,
+    path: JString,
+) {
+    if let Some(text) = get_string(env, path) {
+        with_device(|d| d.apk_path = text);
+    }
+}
+
+/// Регистрация моста установки (`com.dpp.multistation.InstallBridge`, метод `install(String): Int`).
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setInstallBridge(
+    env: *mut *const *const c_void,
+    _this: JObject,
+    bridge: JObject,
+) {
+    if bridge.is_null() {
+        return;
+    }
+    let _ = global_vm(env);
+    let get_class: extern "system" fn(*mut *const *const c_void, JObject) -> JObject =
+        std::mem::transmute(jni_fn(env, GET_OBJECT_CLASS));
+    let get_method: extern "system" fn(
+        *mut *const *const c_void,
+        JObject,
+        *const c_char,
+        *const c_char,
+    ) -> JMethodId = std::mem::transmute(jni_fn(env, GET_METHOD_ID));
+    let new_global: extern "system" fn(*mut *const *const c_void, JObject) -> JObject =
+        std::mem::transmute(jni_fn(env, NEW_GLOBAL_REF));
+    let delete_local: extern "system" fn(*mut *const *const c_void, JObject) =
+        std::mem::transmute(jni_fn(env, DELETE_LOCAL_REF));
+    let cls = get_class(env, bridge);
+    if cls.is_null() {
+        return;
+    }
+    let name = CString::new("install").unwrap_or_default();
+    let sig = CString::new("(Ljava/lang/String;)I").unwrap_or_default();
+    let install = get_method(env, cls, name.as_ptr(), sig.as_ptr());
+    delete_local(env, cls);
+    if install.is_null() {
+        let clear: extern "system" fn(*mut *const *const c_void) =
+            std::mem::transmute(jni_fn(env, EXCEPTION_CLEAR));
+        clear(env);
+        return;
+    }
+    let global = new_global(env, bridge);
+    if global.is_null() {
+        return;
+    }
+    let old = INSTALL_BRIDGE.lock().ok().and_then(|mut slot| {
+        slot.replace(InstallBridge { obj: global as usize, install: install as usize })
     });
     if let Some(old) = old {
         let delete_global: extern "system" fn(*mut *const *const c_void, JObject) =

@@ -7,12 +7,14 @@ param([string]$Config = (Join-Path $env:USERPROFILE '.dpp-release\mirrors.json')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dist = Join-Path $root 'dist'
-$names = @('release-manifest.json', 'release-manifest.sig.json', 'dpp-windows-x64.exe', 'release-status.json', 'release-status.sig.json')
-foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В dist нет файла ${n}: сначала запустите scripts/build_installer.ps1" } }
 if (-not (Test-Path $Config)) { throw "Нет файла настроек $Config (пример: scripts/mirrors.example.json)" }
 $cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json
 $manifest = Get-Content (Join-Path $dist 'release-manifest.json') -Raw | ConvertFrom-Json
 $ver = $manifest.version
+# APK для Android публикуется вместе с остальными файлами, если он есть в подписанном манифесте.
+$apkNames = @($manifest.assets.PSObject.Properties.Name | Where-Object { $_ -like '*.apk' })
+$names = @('release-manifest.json', 'release-manifest.sig.json', 'dpp-windows-x64.exe', 'release-status.json', 'release-status.sig.json') + $apkNames
+foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В dist нет файла ${n}: сначала запустите scripts/build_installer.ps1" } }
 Write-Host "Публикуем версию $ver"
 $verify = @()   # адреса, которые проверим после загрузки
 
