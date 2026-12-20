@@ -2867,3 +2867,115 @@ async fn update_is_shared_with_friends_but_not_guests_or_when_disabled() {
     host.put("/api/update/share-settings", json!({"contacts": false})).await;
     assert!(guest.post("/api/update/peers/check", json!({})).await["offers"].as_array().unwrap().is_empty());
 }
+
+/// Зеркало обновлений: простой веб-сервер, который отдаёт файлы по имени.
+async fn serve_mirror(files: Vec<(&'static str, Vec<u8>)>) -> String {
+    use axum::response::IntoResponse;
+    let map: std::sync::Arc<std::collections::HashMap<String, Vec<u8>>> =
+        std::sync::Arc::new(files.into_iter().map(|(n, b)| (n.to_string(), b)).collect());
+    let app = axum::Router::new().route(
+        "/{*path}",
+        axum::routing::get(move |axum::extract::Path(p): axum::extract::Path<String>| {
+            let m = map.clone();
+            async move {
+                match m.get(&p) {
+                    Some(b) => (axum::http::StatusCode::OK, b.clone()).into_response(),
+                    None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Файлы релиза, подписанные ключом `sk` (доверенным в тесте); возвращает (программа, манифест, подпись).
+fn signed_release_files(sk: &ed25519_dalek::SigningKey, version: &str, asset: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let manifest = serde_json::to_vec(&json!({
+        "version": version,
+        "assets": { "dpp-windows-x64.exe": dpp::crypto::sha256_hex(asset) },
+    })).unwrap();
+    let sig = dpp::release::sign_manifest(&manifest, &dpp::crypto::b64_encode(&sk.to_bytes())).unwrap();
+    (asset.to_vec(), manifest, serde_json::to_vec(&json!({ "signatures": [sig] })).unwrap())
+}
+
+#[tokio::test]
+async fn update_from_mirrors_checks_every_source_and_trusts_only_the_signature() {
+    let sk = dpp::crypto::generate_signing_key();
+    dpp::update_share::add_test_trusted_key(&dpp::crypto::public_key_b64(&sk));
+    let asset = b"program 9.9.9".to_vec();
+    let (a, m, s) = signed_release_files(&sk, "9.9.9", &asset);
+    let good = serve_mirror(vec![("dpp-windows-x64.exe", a.clone()), ("release-manifest.json", m.clone()), ("release-manifest.sig.json", s.clone())]).await;
+    // Зеркало с подписью чужого ключа.
+    let stranger = dpp::crypto::generate_signing_key();
+    let (a2, m2, s2) = signed_release_files(&stranger, "9.9.9", &asset);
+    let forged = serve_mirror(vec![("dpp-windows-x64.exe", a2), ("release-manifest.json", m2), ("release-manifest.sig.json", s2)]).await;
+    // Зеркало с верным манифестом, но подменённой программой.
+    let tampered = serve_mirror(vec![("dpp-windows-x64.exe", b"evil".to_vec()), ("release-manifest.json", m), ("release-manifest.sig.json", s)]).await;
+    let dead = "http://127.0.0.1:1".to_string();
+
+    let n = TestNode::start("N").await;
+    // Адреса проверяются: чужие схемы и логины отклоняются.
+    let (c, _) = n.put_status("/api/update/mirrors", json!({"custom": ["ftp://x.org"]})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    let (c, _) = n.put_status("/api/update/mirrors", json!({"custom": ["https://u:p@x.org"]})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    let saved = n.put("/api/update/mirrors", json!({"custom": [dead, forged, tampered, good, format!("{good}/")]})).await;
+    assert_eq!(saved["custom"].as_array().unwrap().len(), 4, "повторы убираются");
+
+    let found = n.post("/api/update/mirrors/check", json!({})).await;
+    let st = |src: &str| -> String {
+        found["sources"].as_array().unwrap().iter().find(|x| x["source"] == src).unwrap()["status"].as_str().unwrap().to_string()
+    };
+    assert_eq!(st(&dead), "unavailable");
+    assert_eq!(st(&forged), "invalid_signature");
+    assert_eq!(st(&good), "ok");
+    assert_eq!(found["best"]["version"], "9.9.9");
+
+    // Неизвестный источник не принимается.
+    let (c, _) = n.post_status("/api/update/mirrors/fetch", json!({"source": "http://127.0.0.1:2"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    // Подменённая программа отклоняется по хэшу из подписанного манифеста, файлов для установки не остаётся.
+    let (c, _) = n.post_status("/api/update/mirrors/fetch", json!({"source": tampered})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = n.post_status("/api/update/verify-staged", json!({})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    // Настоящий релиз скачивается и проходит проверку.
+    let ok = n.post("/api/update/mirrors/fetch", json!({"source": good})).await;
+    assert_eq!(ok["version"], "9.9.9");
+    assert_eq!(n.post("/api/update/verify-staged", json!({})).await["version"], "9.9.9");
+
+    // Детское устройство список зеркал не меняет и обновлений не получает.
+    n.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    n.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (c, _) = n.put_status("/api/update/mirrors", json!({"custom": []})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = n.post_status("/api/update/mirrors/fetch", json!({"source": good})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn mirrors_from_a_signed_manifest_are_learned_and_unsigned_ones_ignored() {
+    let sk = dpp::crypto::generate_signing_key();
+    dpp::update_share::add_test_trusted_key(&dpp::crypto::public_key_b64(&sk));
+    let n = TestNode::start("N").await;
+    let dir = n.node.data_dir.join("update").join("trusted");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = serde_json::to_vec(&json!({
+        "version": "9.9.9", "assets": {},
+        "mirrors": ["https://mirror.example/dpp/", "ftp://bad.example", "https://u:p@x.org"],
+    })).unwrap();
+    let sig = dpp::release::sign_manifest(&manifest, &dpp::crypto::b64_encode(&sk.to_bytes())).unwrap();
+    std::fs::write(dir.join("release-manifest.json"), &manifest).unwrap();
+    std::fs::write(dir.join("release-manifest.sig.json"), serde_json::to_vec(&json!({"signatures": [sig]})).unwrap()).unwrap();
+    let m = n.get("/api/update/mirrors").await;
+    assert_eq!(m["from_manifest"], json!(["https://mirror.example/dpp"]), "только корректные адреса из подписанного манифеста");
+
+    // Манифест без верной подписи зеркал не добавляет.
+    std::fs::write(dir.join("release-manifest.sig.json"), br#"{"signatures":[]}"#).unwrap();
+    assert!(n.get("/api/update/mirrors").await["from_manifest"].as_array().unwrap().is_empty());
+}

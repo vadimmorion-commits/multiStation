@@ -172,10 +172,21 @@ pub fn sign_release(version: &str, assets: &[PathBuf], key_file: &Path, out_dir:
         let name = a.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         map.insert(name, json!(sha256_file(a)?));
     }
+    // Зеркала обновлений попадают в подписанный манифест (список через запятую в DPP_RELEASE_MIRRORS).
+    let mirrors: Vec<String> = match std::env::var("DPP_RELEASE_MIRRORS") {
+        Ok(v) => v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::mirrors::normalize_url)
+            .collect::<AppResult<_>>()?,
+        Err(_) => Vec::new(),
+    };
     let manifest = serde_json::to_vec_pretty(&json!({
         "version": version.trim_start_matches('v'),
         "issued_at": crate::crypto::now_rfc3339(),
         "assets": map,
+        "mirrors": mirrors,
     }))
     .map_err(|e| AppError::internal(e.to_string()))?;
     let sig = sign_manifest(&manifest, &seed)?;
@@ -247,6 +258,30 @@ mod tests {
         assert!(verify_update(&manifest, &sigs, "dpp-windows-x64.exe", b"tampered", "0.2.3", &t, 1).is_err());
         assert!(verify_update(&manifest, &sigs, "dpp-windows-x64.exe", file, "0.3.0", &t, 1).is_err(), "no downgrade/replay");
         assert!(verify_update(&manifest, &sigs, "other.exe", file, "0.2.3", &t, 1).is_err());
+    }
+
+    #[test]
+    fn signed_manifest_carries_the_mirror_list() {
+        let dir = std::env::temp_dir().join(format!("dpp-release-m-{}", crate::crypto::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("dpp.exe");
+        std::fs::write(&exe, b"binary").unwrap();
+        let (seed, pk) = key();
+        let key_file = dir.join("k");
+        std::fs::write(&key_file, &seed).unwrap();
+        std::env::set_var("DPP_RELEASE_MIRRORS", "https://a.example/dpp/, https://b.example");
+        sign_release("0.2.5", &[exe.clone()], &key_file, &dir).unwrap();
+        std::env::remove_var("DPP_RELEASE_MIRRORS");
+        let manifest = std::fs::read(dir.join(MANIFEST_FILE)).unwrap();
+        let parsed: Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(parsed["mirrors"], json!(["https://a.example/dpp", "https://b.example"]));
+        // Список зеркал защищён подписью вместе со всем манифестом.
+        let sigs: Value = serde_json::from_slice(&std::fs::read(dir.join(SIGNATURE_FILE)).unwrap()).unwrap();
+        assert!(verify_manifest(&manifest, &sigs, &[pk.as_str()], 1));
+        let mut forged = parsed.clone();
+        forged["mirrors"] = json!(["https://evil.example"]);
+        assert!(!verify_manifest(&serde_json::to_vec(&forged).unwrap(), &sigs, &[pk.as_str()], 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

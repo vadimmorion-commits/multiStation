@@ -1,0 +1,6 @@
+# Зеркала обновлений: по одному адресу в строке. Они попадают в подписанный манифест каждого релиза
+# (scripts/build_installer.ps1), и программа начинает использовать их сама после обновления.
+# На зеркале лежат три файла последнего релиза: release-manifest.json, release-manifest.sig.json, dpp-windows-x64.exe.
+# Адрес без завершающей косой черты. Примеры (раскомментируйте и подставьте свои):
+# https://example.pages.dev/dpp
+# https://codeberg.org/OWNER/REPO/releases/download/latest

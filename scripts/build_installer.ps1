@@ -58,6 +58,12 @@ MultiStation v$ver
 Copy-Item $exe (Join-Path $dist 'dpp-windows-x64.exe')
 $keyFile = if ($env:DPP_RELEASE_KEY) { $env:DPP_RELEASE_KEY } else { Join-Path $env:USERPROFILE '.dpp-release\release.key' }
 if (Test-Path $keyFile) {
+  # Зеркала обновлений из scripts/mirrors.txt попадают в подписанный манифест.
+  $mirrorsFile = Join-Path $PSScriptRoot 'mirrors.txt'
+  if (Test-Path $mirrorsFile) {
+    $list = Get-Content $mirrorsFile -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }
+    $env:DPP_RELEASE_MIRRORS = ($list -join ',')
+  }
   # dpp.exe — приложение без консоли: ждём явно, иначе файлы ещё не записаны.
   $p = Start-Process -FilePath $exe -Wait -PassThru -WindowStyle Hidden -ArgumentList @('release-sign', '--key', "`"$keyFile`"", '--version', $ver, '--out-dir', "`"$dist`"", "`"$(Join-Path $dist 'dpp-windows-x64.exe')`"")
   if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dist 'release-manifest.sig.json'))) { throw 'release signing failed' }

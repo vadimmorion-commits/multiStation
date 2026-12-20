@@ -27,6 +27,55 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [names, setNames] = useState<string[]>([]);
   const [offers, setOffers] = useState<any[] | null>(null);
   const [share, setShare] = useState<{ family: boolean; contacts: boolean } | null>(null);
+  const [mirrorText, setMirrorText] = useState('');
+  const [manifestMirrors, setManifestMirrors] = useState<string[]>([]);
+  const [probe, setProbe] = useState<any | null>(null);
+
+  useEffect(() => {
+    nodeApi('/api/update/mirrors')
+      .then((r) => {
+        setMirrorText((r.custom || []).join('\n'));
+        setManifestMirrors(r.from_manifest || []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const saveMirrors = () => {
+    setError('');
+    const custom = mirrorText.split('\n').map((x) => x.trim()).filter(Boolean);
+    return nodeApi('/api/update/mirrors', 'PUT', { custom })
+      .then((r) => {
+        setMirrorText((r.custom || []).join('\n'));
+        onNotify(ru ? 'Список зеркал сохранён' : 'Mirror list saved');
+      })
+      .catch((e) => setError(String(e.message || e)));
+  };
+
+  const checkMirrors = async () => {
+    setVerified(null);
+    setError('');
+    setBusy(true);
+    try {
+      setProbe(await nodeApi('/api/update/mirrors/check', 'POST', {}));
+    } catch (e: any) {
+      setError(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fetchMirror = async (source: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await nodeApi('/api/update/mirrors/fetch', 'POST', { source });
+      setVerified({ version: r.version });
+    } catch (e: any) {
+      setError(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     nodeApi('/api/update/share-settings').then(setShare).catch(() => {});
@@ -124,6 +173,38 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
             <button type="button" className="ms-btn-primary text-xs" onClick={() => fetchFrom(o)} disabled={busy}>{ru ? 'Получить' : 'Get'}</button>
           </div>
         ))}
+      </div>
+      <div className="space-y-2" data-testid="mirrors">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Зеркала обновлений' : 'Update mirrors'}</div>
+        <p className="text-[11px] text-[var(--text-secondary)]">
+          {ru
+            ? 'Если GitHub недоступен, добавьте адрес зеркала (по одному в строке). Подлинность проверяется подписью, поэтому зеркалу доверять не нужно.'
+            : 'If GitHub is blocked, add a mirror address (one per line). Authenticity is checked by the signature, so the mirror needs no trust.'}
+        </p>
+        <textarea value={mirrorText} onChange={(e) => setMirrorText(e.target.value)} rows={3} className="ms-input w-full text-xs font-mono" aria-label="mirror-list" placeholder="https://example.org/dpp" />
+        {manifestMirrors.length > 0 && (
+          <div className="text-[11px] text-[var(--text-secondary)]">{ru ? 'Из подписанного релиза: ' : 'From the signed release: '}{manifestMirrors.join(', ')}</div>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="ms-btn-primary text-xs" onClick={saveMirrors} disabled={busy}>{ru ? 'Сохранить зеркала' : 'Save mirrors'}</button>
+          <button type="button" className="ms-btn-primary text-xs" onClick={checkMirrors} disabled={busy}>{ru ? 'Проверить зеркала' : 'Check mirrors'}</button>
+        </div>
+        {probe && (
+          <ul className="space-y-1 text-xs" data-testid="mirror-status">
+            {probe.sources.length === 0 && <li className="text-[var(--text-secondary)]">{ru ? 'Источников нет' : 'No sources'}</li>}
+            {probe.sources.map((p: any) => (
+              <li key={p.source} className="flex flex-wrap items-center gap-2" data-status={p.status}>
+                <span className="font-mono text-[var(--text-primary)]">{p.source}</span>
+                <span className={p.status === 'ok' ? 'text-emerald-400' : 'text-[var(--text-secondary)]'}>
+                  {{ ok: ru ? `новая версия ${p.version}` : `new version ${p.version}`, not_newer: ru ? `версия ${p.version}, не новее` : `version ${p.version}, not newer`, unavailable: ru ? 'недоступно' : 'unavailable', invalid_signature: ru ? 'подпись не верна' : 'invalid signature' }[p.status as string] || p.status}
+                </span>
+                {p.status === 'ok' && (
+                  <button type="button" className="ms-btn-primary text-xs" onClick={() => fetchMirror(p.source)} disabled={busy}>{ru ? 'Получить' : 'Get'}</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       {share && (
         <div className="flex flex-wrap gap-4 text-xs text-[var(--text-primary)]">
