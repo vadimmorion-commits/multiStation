@@ -3014,14 +3014,14 @@ async fn release_status_revokes_versions_and_spreads_through_the_family() {
 
     // Чужая подпись: статус не принимается, состояние остаётся неизвестным.
     let stranger = dpp::crypto::generate_signing_key();
-    let forged = serve_mirror(signed_status_files(&stranger, "9.9.9", &["0.2.3"], 0)).await;
+    let forged = serve_mirror(signed_status_files(&stranger, "9.9.9", &[dpp::update::CURRENT_VERSION], 0)).await;
     a1.put("/api/update/mirrors", json!({"custom": [forged]})).await;
     let r = a1.post("/api/update/status/refresh", json!({})).await;
     assert_eq!(r["adopted"], 0);
     assert_eq!(r["state"], "unknown");
 
     // Настоящий статус: текущая версия отозвана.
-    let real = serve_mirror(signed_status_files(&sk, "9.9.9", &["0.2.3", "v9.9.8"], 0)).await;
+    let real = serve_mirror(signed_status_files(&sk, "9.9.9", &[dpp::update::CURRENT_VERSION, "v9.9.8"], 0)).await;
     a1.put("/api/update/mirrors", json!({"custom": [real.clone()]})).await;
     let r = a1.post("/api/update/status/refresh", json!({})).await;
     assert_eq!(r["state"], "revoked");
