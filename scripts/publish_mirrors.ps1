@@ -1,0 +1,99 @@
+# Публикация последнего релиза на все зеркала одной командой.
+# Запускать после scripts/build_installer.ps1 (файлы берутся из dist/).
+# Настройки и секреты лежат ВНЕ репозитория: %USERPROFILE%\.dpp-release\mirrors.json
+# Включаются только те площадки, чей раздел есть в файле. Пример файла: scripts/mirrors.example.json
+# На каждой площадке остаётся только последний релиз: старые файлы заменяются или удаляются.
+param([string]$Config = (Join-Path $env:USERPROFILE '.dpp-release\mirrors.json'))
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$dist = Join-Path $root 'dist'
+$names = @('release-manifest.json', 'release-manifest.sig.json', 'dpp-windows-x64.exe', 'release-status.json', 'release-status.sig.json')
+foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В dist нет файла $n: сначала запустите scripts/build_installer.ps1" } }
+if (-not (Test-Path $Config)) { throw "Нет файла настроек $Config (пример: scripts/mirrors.example.json)" }
+$cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json
+$manifest = Get-Content (Join-Path $dist 'release-manifest.json') -Raw | ConvertFrom-Json
+$ver = $manifest.version
+Write-Host "Публикуем версию $ver"
+$verify = @()   # адреса, которые проверим после загрузки
+
+# --- GitHub Releases (нужен gh и вход через gh auth login) ---
+if ($cfg.github) {
+  $repo = $cfg.github.repo; $tag = "v$ver"
+  gh release view $tag --repo $repo 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { gh release create $tag --repo $repo --title "MultiStation $ver" --notes "Релиз $ver" --latest; if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' } }
+  $files = $names | ForEach-Object { Join-Path $dist $_ }
+  gh release upload $tag @files --repo $repo --clobber
+  if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+  $verify += "https://github.com/$repo/releases/latest/download"
+}
+
+# --- Codeberg (Forgejo API): один релиз с тегом latest, старые вложения удаляются ---
+if ($cfg.codeberg) {
+  $c = $cfg.codeberg
+  $token = (Get-Content $c.token_file -Raw).Trim()
+  $api = "https://codeberg.org/api/v1/repos/$($c.user)/$($c.repo)"
+  $h = @{ Authorization = "token $token" }
+  try { $rel = Invoke-RestMethod "$api/releases/tags/latest" -Headers $h }
+  catch {
+    $body = @{ tag_name = 'latest'; name = 'Последний релиз'; body = "Версия $ver" } | ConvertTo-Json
+    try { $rel = Invoke-RestMethod "$api/releases" -Method Post -Headers $h -ContentType 'application/json' -Body $body }
+    catch { throw "Не удалось создать релиз latest: в репозитории нужен хотя бы один коммит (добавьте README). $_" }
+  }
+  foreach ($a in (Invoke-RestMethod "$api/releases/$($rel.id)/assets" -Headers $h)) {
+    Invoke-RestMethod "$api/releases/$($rel.id)/assets/$($a.id)" -Method Delete -Headers $h | Out-Null
+  }
+  Invoke-RestMethod "$api/releases/$($rel.id)" -Method Patch -Headers $h -ContentType 'application/json' -Body (@{ body = "Версия $ver" } | ConvertTo-Json) | Out-Null
+  foreach ($n in $names) {
+    $r = curl.exe -sS -f -X POST -H "Authorization: token $token" -F "attachment=@$(Join-Path $dist $n)" "$api/releases/$($rel.id)/assets?name=$n"
+    if ($LASTEXITCODE -ne 0) { throw "Codeberg: не загрузился $n" }
+  }
+  $verify += "https://codeberg.org/$($c.user)/$($c.repo)/releases/download/latest"
+}
+
+# --- Cloudflare Pages: каждый деплой заменяет сайт целиком, старых файлов не остаётся ---
+if ($cfg.pages) {
+  $stage = Join-Path $env:TEMP "dpp-pages-$([guid]::NewGuid().ToString('N'))"
+  $site = Join-Path $stage 'dpp'
+  New-Item -ItemType Directory -Force $site | Out-Null
+  try {
+    foreach ($n in $names) { Copy-Item (Join-Path $dist $n) $site }
+    Push-Location $root
+    npx wrangler pages project create $cfg.pages.project --production-branch main 2>$null | Out-Null
+    npx wrangler pages deploy $stage --project-name $cfg.pages.project --branch main --commit-dirty=true
+    if ($LASTEXITCODE -ne 0) { throw 'wrangler pages deploy failed' }
+    Pop-Location
+  } finally { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
+  $verify += "https://$($cfg.pages.project).pages.dev/dpp"
+}
+
+# --- Свой сервер по SSH: загрузка во временный каталог и атомарная подмена ---
+if ($cfg.vps) {
+  $v = $cfg.vps; $target = "$($v.user)@$($v.host)"
+  $tmp = "$($v.dir).new"
+  ssh $target "rm -rf '$tmp' && mkdir -p '$tmp'"
+  if ($LASTEXITCODE -ne 0) { throw 'ssh mkdir failed' }
+  $files = $names | ForEach-Object { Join-Path $dist $_ }
+  scp @files "${target}:$tmp/"
+  if ($LASTEXITCODE -ne 0) { throw 'scp failed' }
+  # старый каталог уходит одним переименованием и сразу удаляется: на диске всегда один релиз
+  ssh $target "rm -rf '$($v.dir).old'; if [ -d '$($v.dir)' ]; then mv '$($v.dir)' '$($v.dir).old'; fi; mv '$tmp' '$($v.dir)'; rm -rf '$($v.dir).old'"
+  if ($LASTEXITCODE -ne 0) { throw 'ssh swap failed' }
+  $verify += $v.url.TrimEnd('/')
+}
+
+# --- Проверка: то, что отдаёт каждый адрес, совпадает с тем, что залито ---
+$bad = 0
+foreach ($base in $verify) {
+  foreach ($n in $names) {
+    $tmpFile = Join-Path $env:TEMP "dpp-verify-$([guid]::NewGuid().ToString('N'))"
+    try {
+      Invoke-WebRequest "$base/$n" -OutFile $tmpFile -UseBasicParsing -MaximumRedirection 5
+      $same = (Get-FileHash $tmpFile -Algorithm SHA256).Hash -eq (Get-FileHash (Join-Path $dist $n) -Algorithm SHA256).Hash
+    } catch { $same = $false }
+    Remove-Item $tmpFile -Force -ErrorAction SilentlyContinue
+    if (-not $same) { $bad++; Write-Warning "$base/$n: не совпадает или недоступен" }
+  }
+  Write-Host "Проверено: $base"
+}
+if ($bad -gt 0) { throw "Проверка не прошла для $bad файлов" }
+Write-Host 'Готово: все зеркала отдают тот же релиз.'
