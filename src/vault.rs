@@ -13,7 +13,12 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// Параметры PBKDF2 для старых записей (до перехода на Argon2id).
 const ITERATIONS: u32 = 210_000;
+/// Argon2id: память 19 МиБ, 2 прохода, 1 поток (рекомендация OWASP для интерактивного входа).
+const ARGON_MEM_KIB: u32 = 19 * 1024;
+const ARGON_PASSES: u32 = 2;
+const ARGON_LANES: u32 = 1;
 const MIN_PASSWORD_LEN: usize = 6;
 /// Неудачных попыток подряд до паузы и длительность паузы.
 const MAX_FAILURES: u32 = 5;
@@ -69,6 +74,30 @@ fn derive(password: &str, salt: &[u8], iterations: u32) -> Vec<u8> {
     out
 }
 
+fn derive_argon2id(password: &str, salt: &[u8]) -> Vec<u8> {
+    let params = argon2::Params::new(ARGON_MEM_KIB, ARGON_PASSES, ARGON_LANES, Some(32)).expect("argon2 params");
+    let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut out = vec![0u8; 32];
+    a.hash_password_into(password.as_bytes(), salt, &mut out).expect("argon2 hash");
+    out
+}
+
+fn write_parent_hash(node: &Node, password: &str) -> AppResult<()> {
+    let salt = crate::crypto::random_bytes(16);
+    let hash = derive_argon2id(password, &salt);
+    let mut vault = read_vault(node);
+    vault["parent"] = json!({
+        "algo": "argon2id",
+        "salt": crate::crypto::b64_encode(&salt),
+        "m_kib": ARGON_MEM_KIB,
+        "t": ARGON_PASSES,
+        "p": ARGON_LANES,
+        "hash": crate::crypto::b64_encode(&hash),
+        "changed_at": now_secs(),
+    });
+    write_vault(node, &vault)
+}
+
 pub fn has_password(node: &Node) -> bool {
     read_vault(node)["parent"]["hash"].as_str().is_some()
 }
@@ -84,11 +113,21 @@ pub fn verify_password(node: &Node, password: &str) -> bool {
     let (Some(salt), Some(hash)) = (parent["salt"].as_str(), parent["hash"].as_str()) else {
         return false;
     };
-    let iterations = parent["iterations"].as_u64().unwrap_or(ITERATIONS as u64) as u32;
     let (Ok(salt), Ok(hash)) = (crate::crypto::b64_decode(salt), crate::crypto::b64_decode(hash)) else {
         return false;
     };
-    crate::crypto::constant_time_eq(&derive(password, &salt, iterations), &hash)
+    let computed = if parent["algo"].as_str() == Some("argon2id") {
+        derive_argon2id(password, &salt)
+    } else {
+        let iterations = parent["iterations"].as_u64().unwrap_or(ITERATIONS as u64) as u32;
+        derive(password, &salt, iterations)
+    };
+    crate::crypto::constant_time_eq(&computed, &hash)
+}
+
+/// Запись в старом формате (PBKDF2), которую нужно перехешировать при входе.
+fn needs_upgrade(node: &Node) -> bool {
+    read_vault(node)["parent"]["algo"].as_str() != Some("argon2id")
 }
 
 pub fn set_password(node: &Node, new_password: &str, old_password: Option<&str>) -> AppResult<Value> {
@@ -106,16 +145,7 @@ pub fn set_password(node: &Node, new_password: &str, old_password: Option<&str>)
             return Err(AppError::forbidden("current parent password is wrong"));
         }
     }
-    let salt = crate::crypto::random_bytes(16);
-    let hash = derive(new_password, &salt, ITERATIONS);
-    let mut vault = read_vault(node);
-    vault["parent"] = json!({
-        "salt": crate::crypto::b64_encode(&salt),
-        "iterations": ITERATIONS,
-        "hash": crate::crypto::b64_encode(&hash),
-        "changed_at": now_secs(),
-    });
-    write_vault(node, &vault)?;
+    write_parent_hash(node, new_password)?;
     node.set_setting(PROTECTED_SETTING, "true")?;
     node.parent.set_unlocked(true);
     reset_failures(node);
@@ -164,6 +194,12 @@ pub fn unlock(node: &Node, password: &str) -> AppResult<Value> {
     }
     reset_failures(node);
     node.parent.set_unlocked(true);
+    if needs_upgrade(node) {
+        // Пароль только что подтверждён: заменяем старый хэш на Argon2id.
+        if write_parent_hash(node, password).is_ok() {
+            crate::applog::important(node, "info", "security", "Хэш пароля родителя обновлён до Argon2id", "");
+        }
+    }
     crate::applog::important(node, "info", "security", "Родитель вошёл", "");
     Ok(status(node))
 }
@@ -204,5 +240,15 @@ mod tests {
         assert_eq!(a, derive("secret", b"salt-one", 1000));
         assert_ne!(a, derive("secret", b"salt-two", 1000));
         assert_ne!(a, derive("other", b"salt-one", 1000));
+    }
+
+    #[test]
+    fn argon2id_is_deterministic_salted_and_differs_from_pbkdf2() {
+        let a = derive_argon2id("secret", b"salt-one-16bytes");
+        assert_eq!(a.len(), 32);
+        assert_eq!(a, derive_argon2id("secret", b"salt-one-16bytes"));
+        assert_ne!(a, derive_argon2id("secret", b"salt-two-16bytes"));
+        assert_ne!(a, derive_argon2id("other", b"salt-one-16bytes"));
+        assert_ne!(a, derive("secret", b"salt-one-16bytes", 1000));
     }
 }

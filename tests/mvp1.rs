@@ -2463,3 +2463,40 @@ async fn app_log_keeps_important_longer_than_temporary() {
     assert_eq!(st["temp_hours"], 1);
     assert_eq!(st["important_days"], 60);
 }
+
+#[tokio::test]
+async fn parent_password_uses_argon2id_and_upgrades_legacy_hash() {
+    let a = TestNode::start("A").await;
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    let path = a.node.data_dir.join("vault.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["parent"]["algo"], "argon2id");
+
+    // Старый формат (PBKDF2) продолжает работать и заменяется при входе.
+    let salt = b"legacy-salt-0123";
+    let mut out = vec![0u8; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(210_000).unwrap(),
+        salt,
+        b"legacy-pass",
+        &mut out,
+    );
+    let legacy = json!({"parent": {
+        "salt": dpp::crypto::b64_encode(salt),
+        "iterations": 210000,
+        "hash": dpp::crypto::b64_encode(&out),
+    }});
+    std::fs::write(&path, legacy.to_string()).unwrap();
+    a.post("/api/parent/lock", json!({})).await;
+    let (code, _) = a.post_status("/api/parent/unlock", json!({"password": "parent-pass"})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let ok = a.post("/api/parent/unlock", json!({"password": "legacy-pass"})).await;
+    assert_eq!(ok["unlocked"], true);
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["parent"]["algo"], "argon2id");
+    // После обновления хэша тот же пароль по-прежнему подходит.
+    a.post("/api/parent/lock", json!({})).await;
+    let again = a.post("/api/parent/unlock", json!({"password": "legacy-pass"})).await;
+    assert_eq!(again["unlocked"], true);
+}

@@ -822,6 +822,9 @@ async fn roles_policy_put(
 ) -> AppResult<Json<Value>> {
     let role = crate::roles::parse_role(&body)?;
     crate::vault::require_parent(&node)?;
+    if role != crate::roles::ROLE_ADULT {
+        crate::release::require_official_for_restricted(&node.data_dir)?;
+    }
     if role != crate::roles::ROLE_ADULT && !crate::vault::has_password(&node) {
         return Err(AppError::bad_request("set a parent password before assigning a restricted role"));
     }
