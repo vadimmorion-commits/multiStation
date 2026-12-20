@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
 
 type Kind = 'asset' | 'manifest' | 'signature';
@@ -25,6 +25,42 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [verified, setVerified] = useState<{ version: string } | null>(null);
   const [error, setError] = useState('');
   const [names, setNames] = useState<string[]>([]);
+  const [offers, setOffers] = useState<any[] | null>(null);
+  const [share, setShare] = useState<{ family: boolean; contacts: boolean } | null>(null);
+
+  useEffect(() => {
+    nodeApi('/api/update/share-settings').then(setShare).catch(() => {});
+  }, []);
+
+  const saveShare = (patch: Partial<{ family: boolean; contacts: boolean }>) =>
+    nodeApi('/api/update/share-settings', 'PUT', patch).then(setShare).catch((e) => onNotify(String(e.message || e)));
+
+  const findPeers = async () => {
+    setVerified(null);
+    setError('');
+    setBusy(true);
+    try {
+      const r = await nodeApi('/api/update/peers/check', 'POST', {});
+      setOffers(r.offers || []);
+    } catch (e: any) {
+      setError(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fetchFrom = async (o: any) => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await nodeApi('/api/update/peers/fetch', 'POST', { kind: o.kind, id: o.id });
+      setVerified({ version: r.version });
+    } catch (e: any) {
+      setError(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const pick = async (files: FileList | null) => {
     setVerified(null);
@@ -73,6 +109,34 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
           ? 'Выберите сразу три файла релиза: программу, манифест и подпись. Их можно принести на флешке или получить в мессенджере. Установится только релиз с подписью владельца и более новой версии.'
           : 'Select the three release files together: the program, the manifest and the signature. Only a release signed by the owner and newer than the installed one is accepted.'}
       </p>
+      <div className="space-y-1">
+        <button type="button" className="ms-btn-primary text-xs" onClick={findPeers} disabled={busy}>
+          {ru ? 'Найти обновление у моих устройств и контактов' : 'Look for an update on my devices and contacts'}
+        </button>
+        {offers && offers.length === 0 && (
+          <div className="text-xs text-[var(--text-secondary)]" data-testid="peer-offers-empty">
+            {ru ? 'Более новой версии у других узлов не найдено.' : 'No newer version found on other nodes.'}
+          </div>
+        )}
+        {offers && offers.map((o) => (
+          <div key={`${o.kind}-${o.id}`} className="flex items-center gap-2 text-xs text-[var(--text-primary)]" data-testid="peer-offer">
+            <span>{o.name}: v{o.version} ({o.kind === 'contact' ? (ru ? 'контакт' : 'contact') : (ru ? 'устройство семьи' : 'family device')})</span>
+            <button type="button" className="ms-btn-primary text-xs" onClick={() => fetchFrom(o)} disabled={busy}>{ru ? 'Получить' : 'Get'}</button>
+          </div>
+        ))}
+      </div>
+      {share && (
+        <div className="flex flex-wrap gap-4 text-xs text-[var(--text-primary)]">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={share.family} onChange={(e) => saveShare({ family: e.target.checked })} aria-label="share-family" />
+            {ru ? 'Раздавать обновления устройствам семьи' : 'Share updates with family devices'}
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={share.contacts} onChange={(e) => saveShare({ contacts: e.target.checked })} aria-label="share-contacts" />
+            {ru ? 'Раздавать друзьям и соседям' : 'Share with friends and neighbours'}
+          </label>
+        </div>
+      )}
       <input type="file" multiple accept=".exe,.json" onChange={(e) => pick(e.target.files)} aria-label="update-files" className="text-xs text-[var(--text-primary)]" disabled={busy} />
       {names.length > 0 && <div className="text-[11px] text-[var(--text-secondary)]">{names.join(', ')}</div>}
       {verified && (

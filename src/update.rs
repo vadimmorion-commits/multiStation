@@ -255,11 +255,11 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 pub const OFFLINE_ASSET: &str = "dpp-windows-x64.exe";
 const STAGED_KINDS: [&str; 3] = ["asset", "manifest", "signature"];
 
-fn staged_dir(node: &Node) -> PathBuf {
+pub(crate) fn staged_dir(node: &Node) -> PathBuf {
     update_dir(node).join("staged")
 }
 
-fn require_adult_for_update(node: &Arc<Node>) -> AppResult<()> {
+pub(crate) fn require_adult_for_update(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
         return Err(AppError::forbidden("updates can be installed only by an adult"));
     }
@@ -308,7 +308,9 @@ pub async fn stage_file(
 /// POST /api/update/verify-staged — проверить загруженные файлы, ничего не устанавливая.
 pub async fn verify_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult_for_update(&node)?;
-    let r = verify_staged_with(&staged_dir(&node), CURRENT_VERSION, crate::release::OFFICIAL_PUBLIC_KEYS, crate::release::REQUIRED_SIGNATURES);
+    let keys = crate::update_share::trusted_keys();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let r = verify_staged_with(&staged_dir(&node), CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES);
     match r {
         Ok(rel) => Ok(Json(json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION }))),
         Err(e) => {
@@ -325,7 +327,9 @@ pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Val
         return Err(AppError::bad_request("installing from a file is supported on Windows only"));
     }
     let dir = update_dir(&node);
-    let rel = match verify_staged_with(&staged_dir(&node), CURRENT_VERSION, crate::release::OFFICIAL_PUBLIC_KEYS, crate::release::REQUIRED_SIGNATURES) {
+    let keys = crate::update_share::trusted_keys();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let rel = match verify_staged_with(&staged_dir(&node), CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES) {
         Ok(r) => r,
         Err(e) => {
             crate::applog::important(&node, "warn", "update", "Установка из файла отклонена", &e.message);

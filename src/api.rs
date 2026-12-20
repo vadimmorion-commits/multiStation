@@ -94,6 +94,9 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/update/verify-staged", post(crate::update::verify_staged))
         .route("/api/update/install-staged", post(crate::update::install_staged))
         .route("/api/update/staged", axum::routing::delete(crate::update::clear_staged))
+        .route("/api/update/peers/check", post(crate::update_share::peers_check))
+        .route("/api/update/peers/fetch", post(crate::update_share::peers_fetch))
+        .route("/api/update/share-settings", get(crate::update_share::share_settings_get).put(crate::update_share::share_settings_put))
         .route(
             "/api/transport/settings",
             get(crate::transport_api::transport_settings)
@@ -370,6 +373,10 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/join", post(peer_join))
         .route("/api/peer/contact/request", post(crate::contacts::peer_request))
         .route("/api/peer/contact/rotate", post(crate::contacts::peer_rotate))
+        .route("/api/peer/contact/update/offer", post(crate::contacts::peer_update_offer))
+        .route("/api/peer/contact/update/file", post(crate::contacts::peer_update_file))
+        .route("/api/peer/update/offer", get(crate::update_share::peer_offer))
+        .route("/api/peer/update/file/{kind}", get(crate::update_share::peer_file))
         .route("/api/peer/contact/status", post(crate::contacts::peer_status))
         .route("/api/peer/contact/decision", post(crate::contacts::peer_decision))
         .route("/api/peer/contact/message", post(crate::contacts::peer_message))

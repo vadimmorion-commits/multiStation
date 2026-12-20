@@ -2799,3 +2799,71 @@ async fn staged_update_rejects_foreign_files_and_children() {
     let (c, _) = a.post_status("/api/update/install-staged", json!({})).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
 }
+
+/// Подписанный тестовым ключом «релиз» 9.9.9, который узел кладёт у себя как проверенный.
+async fn stage_signed_release(n: &TestNode, version: &str) {
+    let sk = dpp::crypto::generate_signing_key();
+    dpp::update_share::add_test_trusted_key(&dpp::crypto::public_key_b64(&sk));
+    let asset = format!("program {version}").into_bytes();
+    let manifest = serde_json::to_vec(&json!({
+        "version": version,
+        "assets": { "dpp-windows-x64.exe": dpp::crypto::sha256_hex(&asset) },
+    })).unwrap();
+    let sig = dpp::release::sign_manifest(&manifest, &dpp::crypto::b64_encode(&sk.to_bytes())).unwrap();
+    let sigs = serde_json::to_vec(&json!({ "signatures": [sig] })).unwrap();
+    for (kind, body) in [("asset", asset), ("manifest", manifest), ("signature", sigs)] {
+        let r = n.client.post(format!("{}/api/update/stage?kind={kind}", n.local)).body(body).send().await.unwrap();
+        assert!(r.status().is_success());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn update_is_shared_between_family_devices_and_verified_by_receiver() {
+    let (a1, a2, _guest) = two_device_family().await;
+    // У второго устройства нет релиза: предложений нет.
+    assert!(a2.post("/api/update/peers/check", json!({})).await["offers"].as_array().unwrap().is_empty());
+
+    stage_signed_release(&a1, "9.9.9").await;
+    let found = a2.post("/api/update/peers/check", json!({})).await;
+    let offer = &found["offers"][0];
+    assert_eq!(offer["version"], "9.9.9");
+    assert_eq!(offer["kind"], "device");
+    let got = a2.post("/api/update/peers/fetch", json!({"kind": "device", "id": offer["id"]})).await;
+    assert_eq!(got["ok"], true);
+    assert_eq!(got["version"], "9.9.9");
+    // Полученный релиз проходит ту же проверку, что и загруженный вручную.
+    assert_eq!(a2.post("/api/update/verify-staged", json!({})).await["version"], "9.9.9");
+
+    // Источник может отказаться раздавать; получатель ничего не получает.
+    a1.put("/api/update/share-settings", json!({"family": false})).await;
+    assert!(a2.post("/api/update/peers/check", json!({})).await["offers"].as_array().unwrap().is_empty());
+    let (c, _) = a2.post_status("/api/update/peers/fetch", json!({"kind": "device", "id": offer["id"]})).await;
+    assert!(c.is_client_error() || c.is_server_error());
+    // Неудачная загрузка не оставляет файлов для установки.
+    let (c, _) = a2.post_status("/api/update/verify-staged", json!({})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn update_is_shared_with_friends_but_not_guests_or_when_disabled() {
+    let (host, guest, gid, _hid) = host_and_guest_with_request("Родственник из другой страны").await;
+    stage_signed_release(&host, "9.9.9").await;
+    host.post(&format!("/api/contacts/{gid}/accept"), json!({})).await;
+    let hid = first_contact(&guest).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+
+    // На испытательном сроке обновление не раздаётся.
+    assert!(guest.post("/api/update/peers/check", json!({})).await["offers"].as_array().unwrap().is_empty());
+
+    host.post(&format!("/api/contacts/{gid}/promote"), json!({"relation": "friend"})).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    let found = guest.post("/api/update/peers/check", json!({})).await;
+    assert_eq!(found["offers"][0]["kind"], "contact");
+    assert_eq!(found["offers"][0]["version"], "9.9.9");
+    let got = guest.post("/api/update/peers/fetch", json!({"kind": "contact", "id": hid})).await;
+    assert_eq!(got["version"], "9.9.9");
+
+    // Хозяин выключил раздачу контактам: предложений нет.
+    host.put("/api/update/share-settings", json!({"contacts": false})).await;
+    assert!(guest.post("/api/update/peers/check", json!({})).await["offers"].as_array().unwrap().is_empty());
+}

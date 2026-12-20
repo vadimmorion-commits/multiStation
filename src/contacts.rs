@@ -1012,3 +1012,67 @@ pub async fn peer_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: 
     let bytes = crate::files::local_chunk(&node, &hash, idx)?;
     Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
+
+// ---------- Раздача обновлений контактам ----------
+// Релиз публичный и подписан владельцем проекта; контакту-другу или соседу его можно отдать.
+
+fn trusted_for_updates(c: &Contact) -> bool {
+    matches!(c.status.as_str(), "friend" | "neighbor")
+}
+
+pub async fn peer_update_offer(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/update/offer", &body)?;
+    if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
+        return Err(AppError::forbidden("updates are not shared with this contact"));
+    }
+    Ok(Json(match crate::update_share::available_bundle(&node) {
+        Some(b) => json!({ "available": true, "version": b.version, "size": b.asset.len() }),
+        None => json!({ "available": false }),
+    }))
+}
+
+pub async fn peer_update_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let (c, v) = known_contact(&node, &headers, "/api/peer/contact/update/file", &body)?;
+    if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
+        return Err(AppError::forbidden("updates are not shared with this contact"));
+    }
+    let bundle = crate::update_share::available_bundle(&node).ok_or_else(|| AppError::not_found("no verified release to share"))?;
+    let bytes = match v["part"].as_str().unwrap_or("") {
+        "asset" => bundle.asset,
+        "manifest" => bundle.manifest,
+        "signature" => bundle.signature,
+        _ => return Err(AppError::bad_request("unknown file kind")),
+    };
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+/// Предложения от контактов-друзей и соседей (для поиска обновления).
+pub(crate) async fn update_offers(node: &Arc<Node>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for c in contacts_where(node, "status IN ('friend','neighbor')") {
+        let Ok(key) = key_for(node, &c) else { continue };
+        let Ok(resp) = fam_post(node, &key, &c.addresses, "/api/peer/contact/update/offer", json!({})).await else { continue };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let o: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        if o["available"] == true {
+            out.push(json!({ "kind": "contact", "id": c.id, "name": c.name, "version": o["version"], "size": o["size"] }));
+        }
+    }
+    out
+}
+
+pub(crate) async fn update_file(node: &Arc<Node>, contact_id: &str, part: &str) -> AppResult<Vec<u8>> {
+    let c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    if !trusted_for_updates(&c) {
+        return Err(AppError::forbidden("only friends and neighbors can share updates"));
+    }
+    let key = key_for(node, &c)?;
+    let resp = fam_post(node, &key, &c.addresses, "/api/peer/contact/update/file", json!({ "part": part })).await?;
+    if !resp.status().is_success() {
+        return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact refused or has no release to share"));
+    }
+    Ok(resp.bytes().await.map_err(|e| AppError::internal(format!("download failed: {e}")))?.to_vec())
+}
