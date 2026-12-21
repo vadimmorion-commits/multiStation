@@ -11,6 +11,7 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
   const [blocked, setBlocked] = useState<any[]>([]);
   const [knocks, setKnocks] = useState<any[]>([]);
   const [source, setSource] = useState('');
+  const [relayUrl, setRelayUrl] = useState('');
 
   const load = useCallback(() => {
     nodeApi('/api/security/tls').then(setTls).catch(() => {});
@@ -130,6 +131,38 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
                 : ru ? 'Посредник пока не найден среди устройств семьи.' : 'No family relay found yet.'}
             </p>
           )}
+          <div className="space-y-1" data-testid="relay-urls">
+            <div className="text-xs text-[var(--text-primary)]">
+              {ru ? 'Внешний посредник (последняя ступень, например Cloudflare Worker):' : 'External relay (last resort, e.g. a Cloudflare Worker):'}
+            </div>
+            {(tunnel.relays || []).map((u: string) => (
+              <div key={u} className="flex items-center justify-between gap-2 text-xs">
+                <span className="min-w-0 truncate font-mono">
+                  {u}
+                  {tunnel.connected_relays?.includes(u) && <span className="ml-2 text-[var(--text-secondary)]">{ru ? '· подключено' : '· connected'}</span>}
+                </span>
+                <button
+                  type="button"
+                  className="ms-btn-secondary text-xs"
+                  onClick={() => act(nodeApi('/api/tunnel', 'POST', { relays: (tunnel.relays || []).filter((x: string) => x !== u) }), ru ? 'Удалено' : 'Removed')}
+                >
+                  {ru ? 'Убрать' : 'Remove'}
+                </button>
+              </div>
+            ))}
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!relayUrl.trim()) return;
+                act(nodeApi('/api/tunnel', 'POST', { relays: [...(tunnel.relays || []), relayUrl.trim()] }), ru ? 'Добавлено' : 'Added');
+                setRelayUrl('');
+              }}
+            >
+              <input className="ms-input flex-1" placeholder="https://…workers.dev" value={relayUrl} onChange={(e) => setRelayUrl(e.target.value)} />
+              <button type="submit" className="ms-btn-secondary text-xs">{ru ? 'Добавить' : 'Add'}</button>
+            </form>
+          </div>
           {tunnel.hub_enabled && tunnel.hub_devices.length > 0 && (
             <p className="text-xs text-[var(--text-secondary)]">
               {ru ? 'Через это устройство подключены: ' : 'Connected through this device: '}

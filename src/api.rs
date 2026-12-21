@@ -2486,10 +2486,13 @@ async fn tunnel_get(State(node): State<Arc<Node>>) -> Json<Value> {
 async fn tunnel_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
     let (hub, client) = (body["hub"].as_bool(), body["client"].as_bool());
-    if hub.is_none() && client.is_none() {
-        return Err(AppError::bad_request("hub or client (boolean) is required"));
+    let relays = body["relays"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>());
+    if hub.is_none() && client.is_none() && relays.is_none() {
+        return Err(AppError::bad_request("hub, client or relays is required"));
     }
-    Ok(Json(crate::tunnel::set_enabled(&node, hub, client).await?))
+    Ok(Json(crate::tunnel::set_enabled(&node, hub, client, relays).await?))
 }
 
 async fn location_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {

@@ -3360,3 +3360,36 @@ async fn family_relay_forwards_contact_requests_to_device_behind_nat() {
     assert_eq!(list["contacts"][0]["intro"], "Привет через хаб");
     b.stop();
 }
+
+/// Проверка с настоящим Worker: `DPP_TEST_RELAY=http://127.0.0.1:8788 cargo test --test mvp1 external_relay -- --nocapture`
+/// (Worker запускается командой `npx wrangler dev --local` в `relay/cloudflare`). Без переменной тест пропускается.
+#[tokio::test]
+async fn external_relay_worker_forwards_contact_requests() {
+    let Ok(relay) = std::env::var("DPP_TEST_RELAY") else {
+        eprintln!("DPP_TEST_RELAY is not set: skipped");
+        return;
+    };
+    let mut b = TestNode::start("Behind").await;
+    let guest = TestNode::start("Guest").await;
+    create_network(&b).await;
+    create_network(&guest).await;
+    let st = b.post("/api/tunnel", json!({"relays": [relay]})).await;
+    assert_eq!(st["relays"].as_array().unwrap().len(), 1);
+    let mut connected = false;
+    for _ in 0..80 {
+        if b.get("/api/tunnel").await["connected_relays"].as_array().unwrap().len() == 1 {
+            connected = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(connected, "device must connect to the external relay");
+    let contact_code = b.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    b.handles[1].abort();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    guest.post("/api/contacts/request", json!({"code": contact_code, "intro": "Привет через внешний посредник"})).await;
+    let list = b.get("/api/contacts").await;
+    assert_eq!(list["contacts"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["contacts"][0]["intro"], "Привет через внешний посредник");
+    b.stop();
+}
