@@ -183,6 +183,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/location/find", post(location_find))
         .route("/api/location/settings", get(location_settings_get).put(location_settings_put))
         .route("/api/reach", get(reach_get).post(reach_set))
+        .route("/api/tunnel", get(tunnel_get).post(tunnel_set))
         .route("/api/syshelp/status", get(syshelp_status))
         .route("/api/syshelp/catalog", get(syshelp_catalog))
         .route("/api/contacts", get(crate::contacts::list))
@@ -399,6 +400,9 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/contact/message", post(crate::contacts::peer_message))
         .route("/api/peer/contact/shares", post(crate::contacts::peer_shares))
         .route("/api/peer/contact/file", post(crate::contacts::peer_file))
+        .route("/api/peer/tunnel/poll", post(crate::tunnel::peer_poll))
+        .route("/api/peer/tunnel/reply", post(crate::tunnel::peer_reply))
+        .route("/t/{device_id}/{*rest}", axum::routing::any(crate::tunnel::forward))
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
@@ -2473,6 +2477,19 @@ async fn reach_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> Ap
         return Err(AppError::bad_request("enabled (boolean) is required"));
     };
     Ok(Json(crate::reach::set_enabled(&node, on).await?))
+}
+
+async fn tunnel_get(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::tunnel::status(&node))
+}
+
+async fn tunnel_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let (hub, client) = (body["hub"].as_bool(), body["client"].as_bool());
+    if hub.is_none() && client.is_none() {
+        return Err(AppError::bad_request("hub or client (boolean) is required"));
+    }
+    Ok(Json(crate::tunnel::set_enabled(&node, hub, client).await?))
 }
 
 async fn location_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
