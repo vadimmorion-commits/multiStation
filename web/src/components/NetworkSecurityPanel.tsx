@@ -5,6 +5,7 @@ import { nodeApi, Lang } from '../api';
 export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
   const ru = lang === 'ru';
   const [tls, setTls] = useState<any>(null);
+  const [reach, setReach] = useState<any>(null);
   const [limit, setLimit] = useState<number>(5);
   const [blocked, setBlocked] = useState<any[]>([]);
   const [knocks, setKnocks] = useState<any[]>([]);
@@ -12,6 +13,7 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
 
   const load = useCallback(() => {
     nodeApi('/api/security/tls').then(setTls).catch(() => {});
+    nodeApi('/api/reach').then(setReach).catch(() => {});
     nodeApi('/api/security/knock-limit').then((r) => setLimit(r.max_knock_attempts)).catch(() => {});
     nodeApi('/api/security/blacklist').then((r) => setBlocked(r.items || [])).catch(() => {});
     nodeApi('/api/security/knocks').then((r) => setKnocks(r.items || [])).catch(() => {});
@@ -49,6 +51,49 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
             {ru ? 'Отпечаток сертификата: ' : 'Certificate fingerprint: '}
             <span className="font-mono">{tls.fingerprint}</span>
           </p>
+        </div>
+      )}
+
+      {reach && (
+        <div className="space-y-1" data-testid="reach-panel">
+          <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={!!reach.enabled}
+              onChange={(e) =>
+                act(
+                  nodeApi('/api/reach', 'POST', { enabled: e.target.checked }),
+                  e.target.checked
+                    ? ru ? 'Проверяю доступ снаружи…' : 'Checking outside access…'
+                    : ru ? 'Доступ снаружи выключен' : 'Outside access is off',
+                )
+              }
+            />
+            {ru ? 'Доступ снаружи без посредников (IPv6 и проброс порта на роутере)' : 'Reachable from outside without intermediaries (IPv6 and router port mapping)'}
+          </label>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {ru
+              ? 'Узел сам откроет свой порт на роутере (UPnP), если роутер это позволяет. Так родственники смогут подключаться напрямую. Выключено по умолчанию.'
+              : 'The node opens its own port on the router (UPnP) when allowed, so relatives can connect directly. Off by default.'}
+          </p>
+          {reach.enabled && (
+            <div className="text-xs text-[var(--text-secondary)] space-y-0.5">
+              <div>
+                {ru ? 'Проброс порта: ' : 'Port mapping: '}
+                <span className="text-[var(--text-primary)]">
+                  {reach.upnp.state === 'mapped'
+                    ? `${ru ? 'работает' : 'working'} (${reach.upnp.external})`
+                    : reach.upnp.state === 'unknown'
+                      ? ru ? 'проверяется' : 'checking'
+                      : reach.upnp.detail || (ru ? 'не получилось' : 'failed')}
+                </span>
+              </div>
+              <div>
+                {ru ? 'Глобальный IPv6: ' : 'Global IPv6: '}
+                <span className="font-mono text-[var(--text-primary)]">{reach.ipv6.length ? reach.ipv6.join(', ') : ru ? 'нет' : 'none'}</span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

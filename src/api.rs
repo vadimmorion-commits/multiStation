@@ -182,6 +182,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/location/places", get(location_places))
         .route("/api/location/find", post(location_find))
         .route("/api/location/settings", get(location_settings_get).put(location_settings_put))
+        .route("/api/reach", get(reach_get).post(reach_set))
         .route("/api/syshelp/status", get(syshelp_status))
         .route("/api/syshelp/catalog", get(syshelp_catalog))
         .route("/api/contacts", get(crate::contacts::list))
@@ -2460,6 +2461,18 @@ async fn location_find(
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::bad_request("device_id is required"))?;
     Ok(Json(crate::location::find_device(&node, device_id)?))
+}
+
+async fn reach_get(State(node): State<Arc<Node>>) -> Json<Value> {
+    Json(crate::reach::status(&node))
+}
+
+async fn reach_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let Some(on) = body["enabled"].as_bool() else {
+        return Err(AppError::bad_request("enabled (boolean) is required"));
+    };
+    Ok(Json(crate::reach::set_enabled(&node, on).await?))
 }
 
 async fn location_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {

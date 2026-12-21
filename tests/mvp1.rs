@@ -3272,3 +3272,43 @@ async fn photos_can_be_trashed_and_imported_only_inside_photo_folders() {
     let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_dir_all(&trash);
 }
+
+#[tokio::test]
+async fn reach_is_opt_in_and_upnp_mapping_feeds_contact_addresses() {
+    use axum::{routing::{get, post}, Router};
+
+    let a = TestNode::start("A").await;
+    let st = a.get("/api/reach").await;
+    assert_eq!(st["enabled"], false);
+    assert_eq!(st["addresses"].as_array().unwrap().len(), 0);
+
+    // Поддельный роутер: описание устройства и управление службой.
+    let desc = "<root><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/ctl</controlURL></service></root>";
+    let app = Router::new()
+        .route("/desc.xml", get(move || async move { desc }))
+        .route(
+            "/ctl",
+            post(|headers: axum::http::HeaderMap| async move {
+                let action = headers.get("soapaction").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                if action.contains("GetExternalIPAddress") {
+                    "<NewExternalIPAddress>8.8.4.4</NewExternalIPAddress>".to_string()
+                } else {
+                    "<ok/>".to_string()
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // Пока владелец не включил, адреса не добавляются даже при найденном роутере.
+    dpp::reach::apply_gateway(&a.node, &format!("http://127.0.0.1:{port}/desc.xml"), "192.168.1.50").await;
+    assert_eq!(a.get("/api/reach").await["addresses"].as_array().unwrap().len(), 0);
+
+    a.node.set_setting("reach_enabled", "1").unwrap();
+    let st = a.get("/api/reach").await;
+    assert_eq!(st["upnp"]["state"], "mapped");
+    let addr = st["addresses"][0].as_str().unwrap();
+    assert!(addr.starts_with("http://8.8.4.4:"), "{addr}");
+    assert_eq!(st["upnp"]["external"].as_str().unwrap(), addr.trim_start_matches("http://"));
+}
