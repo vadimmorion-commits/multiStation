@@ -651,6 +651,7 @@ pub struct Node {
     pub demo_mode: bool,
     pub parent: crate::vault::ParentSession,
     pub reach: crate::reach::ReachState,
+    pub tunnel: crate::tunnel::TunnelState,
 }
 
 impl Node {
@@ -703,6 +704,7 @@ impl Node {
             media_scan: crate::photos::MediaScanState::new(),
             parent: crate::vault::ParentSession::default(),
             reach: crate::reach::ReachState::default(),
+            tunnel: crate::tunnel::TunnelState::default(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
     }

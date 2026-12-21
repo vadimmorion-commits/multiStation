@@ -6,6 +6,7 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
   const ru = lang === 'ru';
   const [tls, setTls] = useState<any>(null);
   const [reach, setReach] = useState<any>(null);
+  const [tunnel, setTunnel] = useState<any>(null);
   const [limit, setLimit] = useState<number>(5);
   const [blocked, setBlocked] = useState<any[]>([]);
   const [knocks, setKnocks] = useState<any[]>([]);
@@ -14,6 +15,7 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
   const load = useCallback(() => {
     nodeApi('/api/security/tls').then(setTls).catch(() => {});
     nodeApi('/api/reach').then(setReach).catch(() => {});
+    nodeApi('/api/tunnel').then(setTunnel).catch(() => {});
     nodeApi('/api/security/knock-limit').then((r) => setLimit(r.max_knock_attempts)).catch(() => {});
     nodeApi('/api/security/blacklist').then((r) => setBlocked(r.items || [])).catch(() => {});
     nodeApi('/api/security/knocks').then((r) => setKnocks(r.items || [])).catch(() => {});
@@ -93,6 +95,46 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
                 <span className="font-mono text-[var(--text-primary)]">{reach.ipv6.length ? reach.ipv6.join(', ') : ru ? 'нет' : 'none'}</span>
               </div>
             </div>
+          )}
+        </div>
+      )}
+
+      {tunnel && (
+        <div className="space-y-2" data-testid="tunnel-panel">
+          <div className="text-xs font-medium text-[var(--text-primary)]">{ru ? 'Семейный посредник' : 'Family relay'}</div>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {ru
+              ? 'Если компьютер или телефон скрыт за роутером, родственники могут дозвониться до него через другое устройство вашей семьи с доступным адресом (например, сервер). Это устройство передаёт только запросы контактов.'
+              : 'If a device is hidden behind a router, relatives can reach it through another family device with a reachable address (for example a server). That device only passes contact requests.'}
+          </p>
+          <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={!!tunnel.hub_enabled}
+              onChange={(e) => act(nodeApi('/api/tunnel', 'POST', { hub: e.target.checked }), ru ? 'Сохранено' : 'Saved')}
+            />
+            {ru ? 'Это устройство — посредник для семьи (у него доступный адрес)' : 'This device is a relay for the family (it has a reachable address)'}
+          </label>
+          <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={!!tunnel.client_enabled}
+              onChange={(e) => act(nodeApi('/api/tunnel', 'POST', { client: e.target.checked }), ru ? 'Сохранено' : 'Saved')}
+            />
+            {ru ? 'Подключаться к посреднику семьи (я за роутером)' : 'Connect to the family relay (I am behind a router)'}
+          </label>
+          {tunnel.client_enabled && (
+            <p className="text-xs text-[var(--text-secondary)]">
+              {tunnel.connected_hubs.length > 0
+                ? `${ru ? 'Подключено к посреднику: ' : 'Connected to relay: '}${tunnel.connected_hubs.map((h: any) => h.address).join(', ')}`
+                : ru ? 'Посредник пока не найден среди устройств семьи.' : 'No family relay found yet.'}
+            </p>
+          )}
+          {tunnel.hub_enabled && tunnel.hub_devices.length > 0 && (
+            <p className="text-xs text-[var(--text-secondary)]">
+              {ru ? 'Через это устройство подключены: ' : 'Connected through this device: '}
+              {tunnel.hub_devices.map((d: any) => d.name).join(', ')}
+            </p>
           )}
         </div>
       )}

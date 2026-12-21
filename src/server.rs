@@ -149,6 +149,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             tick.tick().await;
             crate::contacts::maintenance(&backup_node).await;
             crate::reach::maintenance(&backup_node).await;
+            crate::tunnel::maintenance(&backup_node).await;
             crate::status::refresh_if_due(&backup_node).await;
             match crate::extras::maybe_scheduled_backup(&backup_node) {
                 Ok(true) => crate::applog::temp(&backup_node, "backup", "Плановая резервная копия создана", ""),

@@ -3312,3 +3312,51 @@ async fn reach_is_opt_in_and_upnp_mapping_feeds_contact_addresses() {
     assert!(addr.starts_with("http://8.8.4.4:"), "{addr}");
     assert_eq!(st["upnp"]["external"].as_str().unwrap(), addr.trim_start_matches("http://"));
 }
+
+#[tokio::test]
+async fn family_relay_forwards_contact_requests_to_device_behind_nat() {
+    let h = TestNode::start("Hub").await;
+    let mut b = TestNode::start("Behind").await;
+    let guest = TestNode::start("Guest").await;
+    create_network(&h).await;
+    let code = invite_code(&h).await;
+    join_with_approval(&h, &b, &code).await;
+
+    // По умолчанию всё выключено: хаб не отвечает на /t/.
+    let raw = reqwest::Client::new();
+    let off = raw.post(format!("{}/t/{}/api/peer/contact/status", h.peer, b.id())).body("{}").send().await.unwrap();
+    assert_eq!(off.status(), StatusCode::NOT_FOUND);
+
+    h.post("/api/tunnel", json!({"hub": true})).await;
+    b.post("/api/tunnel", json!({"client": true})).await;
+    let mut connected = false;
+    for _ in 0..50 {
+        if b.get("/api/tunnel").await["connected_hubs"].as_array().unwrap().len() == 1 {
+            connected = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(connected, "device must connect to the family relay");
+    assert_eq!(h.get("/api/tunnel").await["hub_devices"][0]["device_id"], b.id().as_str());
+
+    // Через хаб идут только пути контактов.
+    let blocked = raw.post(format!("{}/t/{}/api/peer/sync/pull", h.peer, b.id())).body("{}").send().await.unwrap();
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    // Ответ устройства (здесь — отказ без подписи) возвращается через хаб как есть.
+    let unsigned = raw.post(format!("{}/t/{}/api/peer/contact/status", h.peer, b.id())).body("{}").send().await.unwrap();
+    assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+
+    // Код контакта устройства за NAT теперь содержит адрес через хаб.
+    let contact_code = b.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    // Настоящий peer-порт устройства закрываем: напрямую до него не достучаться.
+    b.handles[1].abort();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    create_network(&guest).await;
+    guest.post("/api/contacts/request", json!({"code": contact_code, "intro": "Привет через хаб"})).await;
+    let list = b.get("/api/contacts").await;
+    assert_eq!(list["contacts"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["contacts"][0]["intro"], "Привет через хаб");
+    b.stop();
+}
