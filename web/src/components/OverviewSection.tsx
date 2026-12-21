@@ -12,6 +12,7 @@ import {
 } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { VideoThumb } from './VideoThumb';
 import { planTransportRoute } from '../data/transports';
 import { nodeApi } from '../api';
 
@@ -75,7 +76,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   const pendingRequests = accessRequests.filter((r) => r.status === 'pending');
   const onlineDevices = devices.filter((d) => d.online).length;
   const primaryRoute = planTransportRoute('text', networkCondition)[0];
-  const featuredVideo = videos[0];
+  const featuredVideo = videos.find((v) => v.progressSec > 0) ?? videos[0];
   const featuredTrack = tracks[0];
 
   const conditionOptions: { id: NetworkCondition; label: string }[] = [
@@ -85,9 +86,10 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
     { id: 'offline', label: tr(lang, 'condOffline') },
   ];
 
-  const progressPct = featuredVideo
-    ? Math.round((featuredVideo.progressSec / featuredVideo.durationSec) * 100)
-    : 0;
+  const progressPct =
+    featuredVideo && featuredVideo.durationSec > 0
+      ? Math.min(100, Math.round((featuredVideo.progressSec / featuredVideo.durationSec) * 100))
+      : 0;
 
 
   const scope = `device-${nodeInfo?.deviceId || 'local'}`;
@@ -207,18 +209,26 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
           {featuredVideo && (
             <div className="group relative rounded-xl overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-input)]">
               <div className="min-h-[215px] sm:min-h-0 aspect-[16/9] w-full overflow-hidden relative">
-                <img
-                  src={featuredVideo.poster}
-                  alt={featuredVideo.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                />
+                {featuredVideo.poster || !featuredVideo.videoUrl ? (
+                  <img
+                    src={featuredVideo.poster}
+                    alt={featuredVideo.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                ) : (
+                  <VideoThumb id={featuredVideo.id} src={featuredVideo.videoUrl} />
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
                 <div className="absolute bottom-0 inset-x-0 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                   <div className="space-y-1">
                     <div className="text-xs text-slate-300 flex items-center gap-2">
-                      <span>{featuredVideo.resolution}</span>
-                      <span aria-hidden="true">·</span>
+                      {featuredVideo.resolution && (
+                        <>
+                          <span>{featuredVideo.resolution}</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <span>{featuredVideo.codec}</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">{progressPct}%</span>
@@ -249,18 +259,24 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
           {featuredTrack && (
             <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3.5 min-w-0">
-                <img
-                  src={featuredTrack.cover}
-                  alt={featuredTrack.title}
-                  referrerPolicy="no-referrer"
-                  className="w-13 h-13 rounded-lg object-cover border border-[var(--border-hairline)] shrink-0"
-                />
+                {featuredTrack.cover ? (
+                  <img
+                    src={featuredTrack.cover}
+                    alt={featuredTrack.title}
+                    referrerPolicy="no-referrer"
+                    className="w-13 h-13 rounded-lg object-cover border border-[var(--border-hairline)] shrink-0"
+                  />
+                ) : (
+                  <div className="w-13 h-13 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-muted)] flex items-center justify-center shrink-0">
+                    <Icon name="music" size={20} />
+                  </div>
+                )}
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
                     {featuredTrack.title}
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] truncate">
-                    {featuredTrack.artist} · {featuredTrack.format} · {featuredTrack.bitrate}
+                    {[featuredTrack.artist, featuredTrack.format, featuredTrack.bitrate].filter(Boolean).join(' · ')}
                   </div>
                 </div>
               </div>

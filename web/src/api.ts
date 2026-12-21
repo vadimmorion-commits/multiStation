@@ -406,6 +406,15 @@ export interface LocalMediaItem {
   download_url: string;
   /** Папка файла на этом компьютере (пусто на Android). */
   folder?: string;
+  /** Теги и длительность (заполняются узлом в фоне). */
+  tag_title?: string;
+  artist?: string;
+  album?: string;
+  year?: number | null;
+  track?: number | null;
+  duration?: number;
+  cover_url?: string | null;
+  mtime?: number;
 }
 
 export interface LocalMediaScanStatus {
@@ -429,6 +438,21 @@ export interface LocalMediaCleanupResult {
 export async function fetchLocalMedia(): Promise<LocalMediaItem[]> {
   const data = await fetchJson('/api/media/local');
   return (data && data.items) || [];
+}
+
+/** Список с признаком «теги ещё разбираются»: пока он больше нуля, список стоит обновить позже. */
+export async function fetchLocalMediaFull(): Promise<{ items: LocalMediaItem[]; tags_pending: number }> {
+  const data = await fetchJson('/api/media/local');
+  return { items: (data && data.items) || [], tags_pending: (data && data.tags_pending) || 0 };
+}
+
+export async function saveMediaPosition(id: string, position: number): Promise<void> {
+  await fetchJson(`/api/media/${encodeURIComponent(id)}/position`, 'POST', { position });
+}
+
+export async function fetchMediaPosition(id: string): Promise<number> {
+  const data = await fetchJson(`/api/media/${encodeURIComponent(id)}/position`);
+  return (data && Number(data.position)) || 0;
 }
 
 export async function scanLocalMedia(): Promise<{ started: boolean; running: boolean }> {
@@ -457,7 +481,13 @@ export async function trashLocalMedia(ids: string[]): Promise<TrashResult> {
 }
 
 export async function importLocalMedia(id: string, share: boolean): Promise<{ file_id: string; hash: string; name: string; size: number }> {
+  // Фото берутся из папок фоторамки и называются по пути: идентификатор вида `photo:<путь>`.
+  if (id.startsWith('photo:')) return fetchJson('/api/photos/import', 'POST', { path: id.slice(6), share });
   return fetchJson(`/api/media/local/${id}/import`, 'POST', { share });
+}
+
+export async function trashPhotos(paths: string[]): Promise<TrashResult> {
+  return fetchJson('/api/photos/trash', 'POST', { paths });
 }
 
 export async function revealLocalMedia(id: string): Promise<void> {

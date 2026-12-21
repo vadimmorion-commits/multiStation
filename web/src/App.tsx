@@ -18,6 +18,8 @@ import {
   DuplicateGroup,
   ExternalStream,
   IncomingCallEvent,
+  MediaResumePrompt,
+  MusicRepeatMode,
   IncomingMessageAlert,
   LibraryEntry,
   MediaTab,
@@ -59,6 +61,11 @@ import { CommandPalette, PaletteItem } from './components/CommandPalette';
 import { SmartOrganizerModal } from './components/SmartOrganizerModal';
 import { PresenceMenu } from './components/PresenceMenu';
 import { IncomingEventOverlay } from './components/IncomingEventOverlay';
+import { GlobalMiniPlayer } from './components/GlobalMiniPlayer';
+import { VideoPipWindow } from './components/VideoPipWindow';
+import { VideoModalPlayer } from './components/VideoModalPlayer';
+import { MediaShareDialog } from './components/MediaShareDialog';
+import { mapLocalTrack, mapLocalVideo, mapFramePhotoItem } from './mediaMap';
 import {
   hydrate,
   fetchMessages,
@@ -87,6 +94,14 @@ import {
   fetchTransportSettings as apiTransportSettings,
   saveTransportSettings as apiSaveTransportSettings,
   fetchFramePhotos,
+  fetchLocalMediaFull,
+  scanLocalMedia,
+  fetchLocalMediaScanStatus,
+  trashLocalMedia,
+  trashPhotos,
+  saveMediaPosition,
+  LocalMediaItem,
+  LocalMediaScanStatus,
   photoRawUrl,
   fetchMediaSources,
   addMediaSource,
@@ -100,19 +115,7 @@ import {
 const SETTINGS_STORAGE_KEY = 'multistation_dpp_settings_v1';
 
 function mapFramePhoto(p: any): PhotoItem {
-  const path = String(p?.path || '');
-  return {
-    id: path,
-    title: p?.name || path.split(/[\\/]/).pop() || '',
-    album: '',
-    date: '',
-    size: '',
-    dimensions: '',
-    camera: '',
-    src: photoRawUrl(path),
-    sharedWithFamily: false,
-    sha256: '',
-  };
+  return mapFramePhotoItem(p, photoRawUrl);
 }
 
 function mapStream(s: any): ExternalStream {
@@ -173,6 +176,10 @@ export default function App() {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [activeVideoId, setActiveVideoId] = useState<string>('');
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [queueOrder, setQueueOrder] = useState<string[]>([]);
+  const [localMedia, setLocalMedia] = useState<LocalMediaItem[]>([]);
+  const [scanStatus, setScanStatus] = useState<LocalMediaScanStatus | null>(null);
+  const [shareFiles, setShareFiles] = useState<LocalMediaItem[] | null>(null);
   const [streams, setStreams] = useState<ExternalStream[]>([]);
   const [plugins, setPlugins] = useState<CodecPlugin[]>([]);
   const [files, setFiles] = useState<SharedFileItem[]>([]);
@@ -241,7 +248,6 @@ export default function App() {
   // Presence / Activity Mode, Auto-Away, Media Interrupt & Incoming Alerts
   const [activeChatId, setActiveChatId] = useState<string>('');
   const [isAutoAway, setIsAutoAway] = useState<boolean>(false);
-  const [mediaPauseSignal, setMediaPauseSignal] = useState<number>(0);
   const [incomingCall, setIncomingCall] = useState<IncomingCallEvent | null>(null);
   const [incomingAlert, setIncomingAlert] = useState<IncomingMessageAlert | null>(null);
 
@@ -251,7 +257,22 @@ export default function App() {
   // Persistent Music Player & Equalizer State
   const [currentTrackId, setCurrentTrackId] = useState<string>('');
   const [isMusicPlaying, setIsMusicPlaying] = useState<boolean>(false);
-  const [musicProgressSec, setMusicProgressSec] = useState<number>(64);
+  const [musicProgressSec, setMusicProgressSec] = useState<number>(0);
+  const [musicBarOpen, setMusicBarOpen] = useState<boolean>(false);
+  const [musicShuffle, setMusicShuffle] = useState<boolean>(false);
+  const [musicRepeat, setMusicRepeat] = useState<MusicRepeatMode>('all');
+  const [musicMuted, setMusicMuted] = useState<boolean>(false);
+
+  // Видео: окно поверх страницы, плавающее мини-окно и позиции просмотра.
+  const [videoModalOpen, setVideoModalOpen] = useState<boolean>(false);
+  const [videoPipOpen, setVideoPipOpen] = useState<boolean>(false);
+  const [videoPlaying, setVideoPlaying] = useState<boolean>(false);
+  const [videoMuted, setVideoMuted] = useState<boolean>(false);
+  const [videoPositions, setVideoPositions] = useState<Record<string, number>>({});
+
+  // Прерывание звонком или сообщением и предложение продолжить после него.
+  const [interruptedReason, setInterruptedReason] = useState<'call' | 'message' | null>(null);
+  const [resumePrompt, setResumePrompt] = useState<MediaResumePrompt | null>(null);
   const [eqBands, setEqBands] = useState<number[]>(EQ_PRESETS.Cinema);
   const [eqPreset, setEqPreset] = useState<string>('Cinema');
   const [bassBoost, setBassBoost] = useState<boolean>(true);
@@ -274,8 +295,11 @@ export default function App() {
   });
 
   // Gentle Web Audio ambient feedback when music plays
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const oscNodesRef = useRef<OscillatorNode[]>([]);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const loadedAudioSrcRef = useRef<string>('');
+  const pendingSeekRef = useRef<number>(0);
+  const lastInterruptedMediaRef = useRef<MediaResumePrompt | null>(null);
+  const prevCallActiveRef = useRef<boolean>(false);
 
   const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
   const [nodeName, setNodeName] = useState<string | null>(null);
@@ -317,8 +341,6 @@ export default function App() {
           setEvents(d.events);
           setPhotos([]);
           setStreams([]);
-          setVideos([]);
-          setTracks([]);
           setPlugins([]);
           setAccessRequests([]);
           setKnocks([]);
@@ -418,77 +440,247 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Music progress timer + subtle Web Audio ambient chord
+  // Очередь и выбор следующего/предыдущего трека.
   const currentTrack = tracks.find((t) => t.id === currentTrackId) ?? tracks[0];
+  const activeVideo = videos.find((v) => v.id === activeVideoId) ?? videos[0];
+  const activeVideoPosSec = videoPositions[activeVideo?.id ?? ''] ?? activeVideo?.progressSec ?? 0;
 
+  const orderedIds = (): string[] => {
+    const ordered = queueOrder.filter((id) => tracks.some((t) => t.id === id));
+    return ordered.length > 0 ? ordered : tracks.map((t) => t.id);
+  };
+
+  const getNextTrackId = (fromId: string): string => {
+    const list = orderedIds();
+    if (list.length <= 1) return fromId;
+    if (musicShuffle) {
+      const candidates = list.filter((id) => id !== fromId);
+      return candidates[Math.floor(Math.random() * candidates.length)] ?? fromId;
+    }
+    const idx = list.indexOf(fromId);
+    return idx < 0 ? list[0] : list[(idx + 1) % list.length];
+  };
+
+  const getPrevTrackId = (fromId: string): string => {
+    const list = orderedIds();
+    if (list.length <= 1) return fromId;
+    const idx = list.indexOf(fromId);
+    return idx < 0 ? list[0] : list[(idx - 1 + list.length) % list.length];
+  };
+
+  const handleReorderQueue = (fromIdx: number, toIdx: number) => {
+    setQueueOrder((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      if (moved === undefined) return prev;
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  // Звук играет настоящим <audio> в корне приложения, поэтому не прерывается при смене страницы.
   useEffect(() => {
-    if (!currentTrack || !isMusicPlaying) {
-      oscNodesRef.current.forEach((o) => {
-        try {
-          o.stop();
-        } catch {
-          // already stopped
-        }
-      });
-      oscNodesRef.current = [];
+    const el = audioElRef.current;
+    if (!el) return;
+    const url = currentTrack?.audioUrl;
+    if (!url || !isMusicPlaying) {
+      el.pause();
       return;
     }
-
-    const timer = window.setInterval(() => {
-      setMusicProgressSec((sec) => {
-        if (sec + 1 >= currentTrack.durationSec) {
-          const idx = tracks.findIndex((t) => t.id === currentTrack.id);
-          const next = tracks[(idx + 1) % tracks.length];
-          setCurrentTrackId(next.id);
-          return 0;
-        }
-        return sec + 1;
-      });
-    }, 1000);
-
-    // Subtle soft ambient harmonic drone so music play feels alive
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        if (!audioCtxRef.current) {
-          audioCtxRef.current = new AudioCtx();
-        }
-        const ctx = audioCtxRef.current;
-        if (ctx.state === 'suspended') {
-          ctx.resume().catch(() => {});
-        }
-        const gain = ctx.createGain();
-        const volScale = Math.max(0.05, settings.outputVolume / 100);
-        gain.gain.value = (bassBoost ? 0.028 : 0.018) * volScale;
-        gain.connect(ctx.destination);
-
-        const freqs = [currentTrack.baseFreq, currentTrack.baseFreq * 1.25, currentTrack.baseFreq * 1.5];
-        const oscs = freqs.map((f) => {
-          const osc = ctx.createOscillator();
-          osc.type = 'sine';
-          osc.frequency.value = f;
-          osc.connect(gain);
-          osc.start();
-          return osc;
-        });
-        oscNodesRef.current = oscs;
-      }
-    } catch {
-      // fallback silently if browser blocks audio
+    if (loadedAudioSrcRef.current !== url) {
+      loadedAudioSrcRef.current = url;
+      pendingSeekRef.current = musicProgressSec;
+      el.src = url;
     }
+    el.play().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMusicPlaying, currentTrack?.audioUrl]);
 
-    return () => {
-      window.clearInterval(timer);
-      oscNodesRef.current.forEach((o) => {
-        try {
-          o.stop();
-        } catch {
-          // ignore
-        }
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (el) el.volume = musicMuted ? 0 : Math.max(0, Math.min(1, settings.outputVolume / 100));
+  }, [settings.outputVolume, musicMuted]);
+
+  const seekMusic = (sec: number) => {
+    setMusicProgressSec(sec);
+    if (audioElRef.current && currentTrack?.audioUrl) audioElRef.current.currentTime = sec;
+  };
+
+  // ---- Видео
+  const handleSeekVideo = (sec: number) => {
+    if (!activeVideo) return;
+    setVideoPositions((prev) => ({ ...prev, [activeVideo.id]: Math.max(0, sec) }));
+  };
+
+  const rememberVideoPosition = (id: string, pos: number) => {
+    setVideos((prev) => prev.map((v) => (v.id === id ? { ...v, progressSec: pos } : v)));
+    if (id && pos >= 0) saveMediaPosition(id, pos).catch(() => {});
+  };
+
+  const handleOpenVideoModal = (videoId: string) => {
+    const v = videos.find((x) => x.id === videoId);
+    setActiveVideoId(videoId);
+    if (v && videoPositions[videoId] === undefined) {
+      setVideoPositions((prev) => ({ ...prev, [videoId]: v.progressSec }));
+    }
+    setVideoModalOpen(true);
+    setVideoPipOpen(false);
+    setVideoPlaying(true);
+    setInterruptedReason(null);
+    setResumePrompt(null);
+  };
+
+  const closeVideo = () => {
+    if (activeVideo) rememberVideoPosition(activeVideo.id, videoPositions[activeVideo.id] ?? activeVideo.progressSec);
+    setVideoPlaying(false);
+    setVideoModalOpen(false);
+    setVideoPipOpen(false);
+  };
+
+  const setVideoDuration = (id: string, sec: number) => {
+    if (!Number.isFinite(sec) || sec <= 0) return;
+    setVideos((prev) => prev.map((v) => (v.id === id && Math.round(sec) !== v.durationSec ? { ...v, durationSec: Math.round(sec) } : v)));
+  };
+
+  // ---- Локальная медиатека узла
+  const reloadLocalMedia = async (): Promise<number> => {
+    try {
+      const { items, tags_pending } = await fetchLocalMediaFull();
+      const ru = settings.lang === 'ru';
+      setLocalMedia(items);
+      setVideos(
+        items.filter((i) => i.kind === 'video').map((i) => {
+          const v = mapLocalVideo(i, ru);
+          const pos = (i as unknown as { position?: number }).position;
+          return pos && pos > 0 ? { ...v, progressSec: pos } : v;
+        }),
+      );
+      const newTracks = items.filter((i) => i.kind === 'audio').map(mapLocalTrack);
+      setTracks(newTracks);
+      setQueueOrder((prev) => {
+        const ids = new Set(newTracks.map((t) => t.id));
+        const kept = prev.filter((id) => ids.has(id));
+        const keptSet = new Set(kept);
+        return [...kept, ...newTracks.filter((t) => !keptSet.has(t.id)).map((t) => t.id)];
       });
-      oscNodesRef.current = [];
+      return tags_pending;
+    } catch {
+      return 0;
+    }
+  };
+
+  const reloadPhotos = () => {
+    fetchFramePhotos()
+      .then((items) => setPhotos(items && items.length ? items.map(mapFramePhoto) : []))
+      .catch(() => {});
+  };
+
+  // Первая загрузка и догрузка тегов: пока узел разбирает файлы, список обновляется.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < 40 && !cancelled; i++) {
+        const pending = await reloadLocalMedia();
+        if (pending <= 0) break;
+        await new Promise((r) => window.setTimeout(r, 1500));
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
-  }, [isMusicPlaying, currentTrack?.id, currentTrack?.baseFreq, currentTrack?.durationSec, bassBoost, settings.outputVolume, tracks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startScan = async () => {
+    const ru = settings.lang === 'ru';
+    try {
+      const r = await scanLocalMedia();
+      if (!r.started && !r.running) return;
+    } catch (e: any) {
+      showToast(ru ? `Не удалось запустить поиск: ${e?.message || e}` : `Scan failed: ${e?.message || e}`);
+      return;
+    }
+    for (let i = 0; i < 3000; i++) {
+      let st: LocalMediaScanStatus;
+      try {
+        st = await fetchLocalMediaScanStatus();
+      } catch {
+        break;
+      }
+      setScanStatus(st);
+      if (!st.running) {
+        if (st.error) {
+          showToast(st.error);
+          return;
+        }
+        let pending = await reloadLocalMedia();
+        reloadPhotos();
+        showToast(ru ? `Медиатека обновлена: файлов ${st.in_library}` : `Library updated: ${st.in_library} files`);
+        for (let k = 0; k < 40 && pending > 0; k++) {
+          await new Promise((r) => window.setTimeout(r, 1500));
+          pending = await reloadLocalMedia();
+        }
+        window.setTimeout(() => setScanStatus(null), 4000);
+        return;
+      }
+      await new Promise((r) => window.setTimeout(r, 700));
+    }
+  };
+
+  const handleDeleteMediaItems = async (kind: 'photos' | 'video' | 'music', ids: string[]) => {
+    const ru = settings.lang === 'ru';
+    try {
+      const res = kind === 'photos' ? await trashPhotos(ids) : await trashLocalMedia(ids);
+      const failed = res.results.filter((r) => r.status !== 'trashed').length;
+      if (kind === 'video' && activeVideo && ids.includes(activeVideo.id)) {
+        setVideoPlaying(false);
+        setVideoModalOpen(false);
+        setVideoPipOpen(false);
+      }
+      if (kind === 'music' && currentTrack && ids.includes(currentTrack.id)) {
+        setIsMusicPlaying(false);
+        setMusicBarOpen(false);
+      }
+      if (kind === 'photos') reloadPhotos();
+      else await reloadLocalMedia();
+      showToast(
+        failed
+          ? ru
+            ? `В корзину перемещено: ${res.trashed}, не удалось: ${failed}`
+            : `Moved ${res.trashed} to trash, ${failed} failed`
+          : ru
+            ? `Перемещено в корзину: ${res.trashed}`
+            : `Moved ${res.trashed} item(s) to trash`,
+      );
+    } catch (e: any) {
+      showToast(ru ? `Не удалось удалить: ${e?.message || e}` : `Delete failed: ${e?.message || e}`);
+    }
+  };
+
+  const handleShareMedia = (kind: 'photos' | 'video' | 'music', ids: string[]) => {
+    const ru = settings.lang === 'ru';
+    let files: LocalMediaItem[];
+    if (kind === 'photos') {
+      files = photos
+        .filter((p) => ids.includes(p.id))
+        .map((p) => ({
+          id: `photo:${p.id}`,
+          title: p.title,
+          kind: 'image',
+          size: p.sizeBytes,
+          created_at: '',
+          stream_url: p.src,
+          download_url: p.src,
+        }));
+    } else {
+      files = localMedia.filter((m) => ids.includes(m.id));
+    }
+    if (!files.length) {
+      showToast(ru ? 'Выбранные файлы нельзя отправить с этого устройства' : 'Selected files cannot be shared from this device');
+      return;
+    }
+    setShareFiles(files);
+  };
 
   const handleScanAudioDevices = async () => {
     try {
@@ -634,10 +826,68 @@ export default function App() {
     };
   }, [settings.autoAwayMinutes, settings.presenceMode, callState.active]);
 
-  const pauseAllMedia = () => {
-    setIsMusicPlaying(false);
-    setMediaPauseSignal((n) => n + 1);
+  const pauseAllMedia = (reason: 'call' | 'message' = 'call') => {
+    // Запоминаем, что играло, чтобы после звонка или сообщения предложить «Продолжить».
+    if (isMusicPlaying && currentTrack) {
+      lastInterruptedMediaRef.current = {
+        kind: 'music',
+        itemId: currentTrack.id,
+        title: currentTrack.title,
+        reason,
+        positionSec: musicProgressSec,
+      };
+      setInterruptedReason(reason);
+      setIsMusicPlaying(false);
+    } else if (videoPlaying && activeVideo) {
+      lastInterruptedMediaRef.current = {
+        kind: 'video',
+        itemId: activeVideo.id,
+        title: activeVideo.title,
+        reason,
+        positionSec: activeVideoPosSec,
+      };
+      setInterruptedReason(reason);
+      setVideoPlaying(false);
+    }
+    // Во время звонка полноэкранное видео сворачивается в окошко в углу.
+    if (reason === 'call' && videoModalOpen) {
+      setVideoModalOpen(false);
+      setVideoPipOpen(true);
+    }
   };
+
+  const handleResumeAfterInterrupt = () => {
+    const saved = resumePrompt ?? lastInterruptedMediaRef.current;
+    setInterruptedReason(null);
+    setResumePrompt(null);
+    lastInterruptedMediaRef.current = null;
+    if (!saved) return;
+    if (saved.kind === 'music') {
+      setCurrentTrackId(saved.itemId);
+      setMusicProgressSec(saved.positionSec);
+      pendingSeekRef.current = saved.positionSec;
+      setMusicBarOpen(true);
+      setIsMusicPlaying(true);
+    } else {
+      setActiveVideoId(saved.itemId);
+      setVideoPositions((p) => ({ ...p, [saved.itemId]: saved.positionSec }));
+      setVideoPlaying(true);
+      if (section === 'media' && mediaTab === 'video') setVideoModalOpen(true);
+      else setVideoPipOpen(true);
+    }
+  };
+
+  // Звонок начался — медиа на паузу; закончился — предложить продолжить.
+  useEffect(() => {
+    if (callState.active && !prevCallActiveRef.current) {
+      pauseAllMedia('call');
+    } else if (!callState.active && prevCallActiveRef.current) {
+      const interrupted = lastInterruptedMediaRef.current;
+      if (interrupted && interrupted.reason === 'call') setResumePrompt(interrupted);
+    }
+    prevCallActiveRef.current = callState.active;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callState.active]);
 
   const getNowTime = () => {
     const now = new Date();
@@ -779,7 +1029,7 @@ export default function App() {
 
     // Active Interrupt: pause music & video and show alert
     if (effectivePresence === 'active_interrupt') {
-      pauseAllMedia();
+      pauseAllMedia('message');
       setIncomingAlert({
         id: `al-${Date.now()}`,
         chatId: targetChatId,
@@ -802,10 +1052,26 @@ export default function App() {
   };
 
   const navigate = (sec: SectionId, nextMediaTab?: MediaTab) => {
+    const leavingVideoView =
+      (sec !== 'media' || (nextMediaTab && nextMediaTab !== 'video')) &&
+      (videoModalOpen || (videoPlaying && !videoPipOpen));
+    // Музыка играет на всех страницах; видео сворачивается в окошко в углу.
+    if (leavingVideoView && activeVideo) {
+      setVideoModalOpen(false);
+      setVideoPipOpen(true);
+    }
     setSection(sec);
     if (nextMediaTab) setMediaTab(nextMediaTab);
     setMobileMenuOpen(false);
     setNotifOpen(false);
+  };
+
+  const handleChangeMediaTab = (nextTab: MediaTab) => {
+    if (mediaTab === 'video' && nextTab !== 'video' && (videoModalOpen || videoPlaying)) {
+      setVideoModalOpen(false);
+      setVideoPipOpen(true);
+    }
+    setMediaTab(nextTab);
   };
 
   const handleSyncNow = () => {
@@ -1539,37 +1805,56 @@ export default function App() {
           {section === 'media' && (
             <MediaSection
               settings={settings}
-              onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
               audioDevices={audioDevices}
-              mediaPauseSignal={mediaPauseSignal}
               activeTab={mediaTab}
-              onChangeTab={setMediaTab}
+              onChangeTab={handleChangeMediaTab}
               photos={photos}
               videos={videos}
               tracks={tracks}
+              queueOrder={queueOrder}
               streams={streams}
               plugins={plugins}
               currentTrackId={currentTrackId}
               isMusicPlaying={isMusicPlaying}
               musicProgressSec={musicProgressSec}
+              musicShuffle={musicShuffle}
+              musicRepeat={musicRepeat}
+              activeVideoId={activeVideoId}
+              videoPlaying={videoPlaying}
+              videoPosSec={activeVideoPosSec}
+              videoPositions={videoPositions}
               eqPreset={eqPreset}
               bassBoost={bassBoost}
-              activeVideoId={activeVideoId}
-              onSelectVideo={setActiveVideoId}
+              hasBottomMiniPlayer={musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music')}
+              scan={
+                scanStatus
+                  ? {
+                      running: scanStatus.running,
+                      found: scanStatus.found,
+                      indexed: scanStatus.indexed,
+                      total: scanStatus.total,
+                      error: scanStatus.error || '',
+                    }
+                  : null
+              }
+              onScan={startScan}
+              onShare={handleShareMedia}
+              onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
+              onOpenVideo={handleOpenVideoModal}
               onOpenPhoto={(idx) => setLightboxIdx(idx)}
               onTogglePhotoShare={(id) => {
                 setPhotos((prev) =>
-                  prev.map((p) =>
-                    p.id === id ? { ...p, sharedWithFamily: !p.sharedWithFamily } : p
-                  )
+                  prev.map((p) => (p.id === id ? { ...p, sharedWithFamily: !p.sharedWithFamily } : p)),
                 );
                 showToast(
-                  settings.lang === 'ru'
-                    ? 'Права семейного доступа к фото обновлены'
-                    : 'Photo family sharing updated'
+                  settings.lang === 'ru' ? 'Права семейного доступа к фото обновлены' : 'Photo family sharing updated',
                 );
               }}
+              onDeleteItems={handleDeleteMediaItems}
               onToggleMusicPlay={(trackId) => {
+                setInterruptedReason(null);
+                setResumePrompt(null);
+                setMusicBarOpen(true);
                 if (trackId && trackId !== currentTrackId) {
                   setCurrentTrackId(trackId);
                   setMusicProgressSec(0);
@@ -1578,19 +1863,20 @@ export default function App() {
                   setIsMusicPlaying((p) => !p);
                 }
               }}
-              onSeekMusic={setMusicProgressSec}
+              onSeekMusic={seekMusic}
               onNextTrack={() => {
-                if (!tracks.length) return;
-                const idx = tracks.findIndex((t) => t.id === currentTrackId);
-                setCurrentTrackId(tracks[(idx + 1) % tracks.length].id);
+                setCurrentTrackId(getNextTrackId(currentTrackId));
                 setMusicProgressSec(0);
+                setMusicBarOpen(true);
               }}
               onPrevTrack={() => {
-                if (!tracks.length) return;
-                const idx = tracks.findIndex((t) => t.id === currentTrackId);
-                setCurrentTrackId(tracks[(idx - 1 + tracks.length) % tracks.length].id);
+                setCurrentTrackId(getPrevTrackId(currentTrackId));
                 setMusicProgressSec(0);
+                setMusicBarOpen(true);
               }}
+              onToggleShuffle={() => setMusicShuffle((v) => !v)}
+              onCycleRepeat={() => setMusicRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
+              onReorderQueue={handleReorderQueue}
               onOpenAudioSettings={() => navigate('settings')}
               onOpenOrganizer={(dom) => {
                 setOrganizerDomain(dom);
@@ -2216,53 +2502,138 @@ export default function App() {
           {section === 'help' && <HelpSection settings={settings} />}
         </main>
 
-        {/* Persistent Floating Mini-Player when music plays outside Music tab */}
-        {isMusicPlaying && currentTrack && !(section === 'media' && mediaTab === 'music') && (
-          <div className="fixed bottom-16 lg:bottom-4 right-4 left-4 lg:left-72 z-30 ms-card px-4 py-2.5 flex items-center justify-between gap-4 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => navigate('media', 'music')}
-              className="flex items-center gap-3 min-w-0 cursor-pointer text-left"
-            >
-              <img
-                src={currentTrack.cover}
-                alt={currentTrack.title}
-                referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-md object-cover shrink-0"
-              />
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  {currentTrack.title}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  {currentTrack.artist} · EQ {eqPreset}
-                </div>
-              </div>
-            </button>
+        {/* Настоящий <audio> в корне приложения: не размонтируется при смене страницы */}
+        <audio
+          ref={audioElRef}
+          onLoadedMetadata={(e) => {
+            const el = e.currentTarget;
+            if (pendingSeekRef.current > 1 && Number.isFinite(el.duration)) {
+              el.currentTime = Math.min(pendingSeekRef.current, el.duration);
+            }
+            pendingSeekRef.current = 0;
+            if (currentTrack && Number.isFinite(el.duration) && el.duration > 0) {
+              const d = Math.round(el.duration);
+              setTracks((prev) => prev.map((t) => (t.id === currentTrack.id && t.durationSec !== d ? { ...t, durationSec: d } : t)));
+            }
+          }}
+          onTimeUpdate={(e) => {
+            if (currentTrack?.audioUrl) setMusicProgressSec(e.currentTarget.currentTime);
+          }}
+          onEnded={() => {
+            if (musicRepeat === 'one') {
+              if (audioElRef.current) {
+                audioElRef.current.currentTime = 0;
+                audioElRef.current.play().catch(() => {});
+              }
+              setMusicProgressSec(0);
+              return;
+            }
+            const nextId = getNextTrackId(currentTrackId || currentTrack?.id || '');
+            if (musicRepeat === 'off' && nextId === (currentTrackId || currentTrack?.id)) {
+              setIsMusicPlaying(false);
+              setMusicProgressSec(0);
+              return;
+            }
+            setCurrentTrackId(nextId);
+            setMusicProgressSec(0);
+          }}
+          className="hidden"
+        />
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsMusicPlaying(false)}
-                className="ms-btn-primary p-2"
-                aria-label="Pause"
-              >
-                <Icon name="pause" size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const idx = tracks.findIndex((t) => t.id === currentTrackId);
-                  setCurrentTrackId(tracks[(idx + 1) % tracks.length].id);
-                  setMusicProgressSec(0);
-                }}
-                className="ms-btn-secondary p-2"
-                aria-label="Next track"
-              >
-                <Icon name="skip-next" size={14} />
-              </button>
-            </div>
-          </div>
+        {/* Мини-плеер на всех страницах: обычное состояние и «идёт звонок / баннер» */}
+        {currentTrack && (
+          <GlobalMiniPlayer
+            lang={settings.lang}
+            track={currentTrack}
+            visible={musicBarOpen}
+            isPlaying={isMusicPlaying}
+            progressSec={musicProgressSec}
+            shuffle={musicShuffle}
+            repeat={musicRepeat}
+            volume={settings.outputVolume}
+            muted={musicMuted}
+            eqPreset={eqPreset}
+            queue={queueOrder.map((id) => tracks.find((t) => t.id === id)).filter(Boolean) as MusicTrack[]}
+            callState={callState}
+            incomingCall={incomingCall}
+            incomingAlert={incomingAlert}
+            interruptedReason={interruptedReason}
+            resumePrompt={resumePrompt}
+            onOpenMusic={() => navigate('media', 'music')}
+            onTogglePlay={() => {
+              setInterruptedReason(null);
+              setResumePrompt(null);
+              setIsMusicPlaying((p) => !p);
+            }}
+            onPrev={() => {
+              setCurrentTrackId(getPrevTrackId(currentTrack.id));
+              setMusicProgressSec(0);
+            }}
+            onNext={() => {
+              setCurrentTrackId(getNextTrackId(currentTrack.id));
+              setMusicProgressSec(0);
+            }}
+            onSeek={seekMusic}
+            onToggleShuffle={() => setMusicShuffle((v) => !v)}
+            onCycleRepeat={() => setMusicRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
+            onToggleMute={() => setMusicMuted((m) => !m)}
+            onChangeVolume={(vol) => {
+              updateSettings({ outputVolume: vol });
+              if (vol > 0 && musicMuted) setMusicMuted(false);
+            }}
+            onSelectTrack={(id) => {
+              setCurrentTrackId(id);
+              setMusicProgressSec(0);
+              setIsMusicPlaying(true);
+              setMusicBarOpen(true);
+              setInterruptedReason(null);
+              setResumePrompt(null);
+            }}
+            onClose={() => {
+              setIsMusicPlaying(false);
+              setMusicBarOpen(false);
+              setInterruptedReason(null);
+              setResumePrompt(null);
+            }}
+            onResumeAfterInterrupt={handleResumeAfterInterrupt}
+            onDismissResumePrompt={() => {
+              setResumePrompt(null);
+              setInterruptedReason(null);
+              lastInterruptedMediaRef.current = null;
+            }}
+          />
+        )}
+
+        {/* Видео в углу: появляется при уходе со страницы видео или во время звонка */}
+        {videoPipOpen && activeVideo && !videoModalOpen && (
+          <VideoPipWindow
+            lang={settings.lang}
+            video={activeVideo}
+            isPlaying={videoPlaying}
+            positionSec={activeVideoPosSec}
+            muted={videoMuted}
+            hasBottomMiniPlayer={musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music')}
+            isDuringCall={callState.active || Boolean(incomingCall)}
+            interruptedByCall={Boolean(interruptedReason === 'call' && !videoPlaying)}
+            onTogglePlay={() => {
+              setInterruptedReason(null);
+              setResumePrompt(null);
+              setVideoPlaying((p) => !p);
+            }}
+            onToggleMute={() => setVideoMuted((m) => !m)}
+            onSeek={handleSeekVideo}
+            onDuration={(sec) => setVideoDuration(activeVideo.id, sec)}
+            onExpand={() => {
+              setVideoPipOpen(false);
+              setSection('media');
+              setMediaTab('video');
+              setVideoModalOpen(true);
+            }}
+            onClose={() => {
+              closeVideo();
+              showToast(settings.lang === 'ru' ? 'Видео остановлено, позиция сохранена' : 'Video stopped, position saved');
+            }}
+          />
         )}
 
         {/* Compact Mobile Bottom Navigation Bar */}
@@ -2341,6 +2712,46 @@ export default function App() {
           );
         }}
       />
+
+      {/* Видео в окне поверх страницы: список под ним не сдвигается */}
+      {activeVideo && (
+        <VideoModalPlayer
+          open={videoModalOpen}
+          video={activeVideo}
+          settings={settings}
+          audioDevices={audioDevices}
+          isPlaying={videoPlaying}
+          positionSec={activeVideoPosSec}
+          muted={videoMuted}
+          onTogglePlay={() => {
+            setInterruptedReason(null);
+            setResumePrompt(null);
+            setVideoPlaying((p) => !p);
+          }}
+          onToggleMute={() => setVideoMuted((m) => !m)}
+          onSeek={handleSeekVideo}
+          onDuration={(sec) => setVideoDuration(activeVideo.id, sec)}
+          onMinimizeToPip={() => {
+            setVideoModalOpen(false);
+            setVideoPipOpen(true);
+          }}
+          onClose={closeVideo}
+          onUpdateSettings={updateSettings}
+          onNotify={showToast}
+        />
+      )}
+
+      {shareFiles && (
+        <MediaShareDialog
+          ru={settings.lang === 'ru'}
+          files={shareFiles}
+          onClose={() => setShareFiles(null)}
+          onDone={(text) => {
+            setShareFiles(null);
+            showToast(text);
+          }}
+        />
+      )}
 
       <CommandPalette
         open={paletteOpen}

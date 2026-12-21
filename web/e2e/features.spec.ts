@@ -268,38 +268,122 @@ test('выход из приложения требует подтвержден
   await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(false);
 });
 
-test('локальные медиа: режимы просмотра и поиск', async ({ page }) => {
-  await page.goto(process.env.DPP_URL!);
-  await page.getByRole('button', { name: 'Медиа' }).first().click();
-  await page.getByRole('button', { name: /Видео|Video/ }).first().click();
-  const modes = page.getByRole('group', { name: 'view-mode' });
-  await expect(modes.getByRole('button', { name: 'Список' })).toHaveAttribute('aria-pressed', 'true');
-  await modes.getByRole('button', { name: 'Крупные' }).click();
-  await expect(modes.getByRole('button', { name: 'Крупные' })).toHaveAttribute('aria-pressed', 'true');
-  await modes.getByRole('button', { name: 'Список' }).click();
-  await page.getByLabel('media-search').fill('нет-такого-файла');
-  await expect(page.getByLabel('media-search')).toHaveValue('нет-такого-файла');
+/** Небольшой MP3 с тегами ID3v2.3 и обложкой: хватает для разбора на узле и для воспроизведения в браузере. */
+function tinyTaggedMp3(title: string, artist: string, album: string): Buffer {
+  const text = (id: string, v: string) => {
+    const body = Buffer.concat([Buffer.from([3]), Buffer.from(v, 'utf8')]);
+    const h = Buffer.alloc(10);
+    h.write(id, 0, 'latin1');
+    h.writeUInt32BE(body.length, 4);
+    return Buffer.concat([h, body]);
+  };
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+  const apicBody = Buffer.concat([Buffer.from([0]), Buffer.from('image/png\0', 'latin1'), Buffer.from([3, 0]), png]);
+  const apicHead = Buffer.alloc(10);
+  apicHead.write('APIC', 0, 'latin1');
+  apicHead.writeUInt32BE(apicBody.length, 4);
+  const frames = Buffer.concat([text('TIT2', title), text('TPE1', artist), text('TALB', album), apicHead, apicBody]);
+  const head = Buffer.alloc(10);
+  head.write('ID3', 0, 'latin1');
+  head[3] = 3;
+  const n = frames.length;
+  head[6] = (n >> 21) & 0x7f;
+  head[7] = (n >> 14) & 0x7f;
+  head[8] = (n >> 7) & 0x7f;
+  head[9] = n & 0x7f;
+  // Кадры MPEG1 Layer III 128 кбит/с, 44100 Гц (417 байт каждый): тишина.
+  const frame = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.alloc(413)]);
+  return Buffer.concat([head, frames, ...Array.from({ length: 120 }, () => frame)]);
+}
+
+async function seedMedia(): Promise<string> {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { dataDir } = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), 'dpp-e2e-state.json'), 'utf8'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dpp-e2e-media-'));
+  const music = path.join(dir, 'Альбом');
+  fs.mkdirSync(music);
+  const files: [string, Buffer, string][] = [
+    [path.join(music, 'one.mp3'), tinyTaggedMp3('Утренний свет', 'Тихий Дом', 'Каменные тени'), 'audio'],
+    [path.join(music, 'two.mp3'), tinyTaggedMp3('Вечерний маяк', 'Северный ветер', 'Поездки'), 'audio'],
+    [path.join(dir, 'clip.mp4'), Buffer.from('not a real video'), 'video'],
+  ];
+  const db = new DatabaseSync(path.join(dataDir, 'platform.db'));
+  db.exec('PRAGMA busy_timeout=5000');
+  const ins = db.prepare("INSERT OR REPLACE INTO local_media(id,title,path,kind,size,mtime,created_at) VALUES(?,?,?,?,?,?,'2026-01-01T00:00:00Z')");
+  files.forEach(([f, data, kind], i) => {
+    fs.writeFileSync(f, data);
+    ins.run(`e2e-${i}`, path.basename(f), f, kind, data.length, 1_700_000_000 + i);
+  });
+  db.close();
+  return dir;
+}
+
+/** Убирает записи и файлы, добавленные seedMedia: остальные тесты не должны видеть чужую медиатеку. */
+async function cleanupMedia(dir: string) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { dataDir } = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), 'dpp-e2e-state.json'), 'utf8'));
+  const db = new DatabaseSync(path.join(dataDir, 'platform.db'));
+  db.exec('PRAGMA busy_timeout=5000');
+  db.exec("DELETE FROM local_media WHERE id LIKE 'e2e-%'");
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+test('медиа: музыка с тегами, группы по исполнителям, мини-плеер остаётся на другой странице', async ({ page }) => {
+  const dir = await seedMedia();
+  try {
+    await page.goto(process.env.DPP_URL!);
+    await page.getByRole('button', { name: 'Медиа' }).first().click();
+    await page.getByRole('button', { name: 'Музыка', exact: true }).first().click();
+    // теги разбираются на узле в фоне, список подтягивает их сам
+    await expect(page.getByText('Тихий Дом').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Утренний свет').first()).toBeVisible();
+    await expect(page.getByText('Северный ветер').first()).toBeVisible();
+    // группировка по исполнителям
+    await page.getByRole('button', { name: 'Исполнители' }).click();
+    await expect(page.getByText('Северный ветер').first()).toBeVisible();
+    // запуск и переход на другую страницу
+    await page.getByRole('button', { name: /^(Играть|Play)$/ }).first().click();
+    await expect(page.getByRole('button', { name: /Пауза|Pause/ }).first()).toBeVisible();
+    await page.getByRole('button', { name: 'Обзор' }).first().click();
+    const mini = page.locator('button[aria-label="Pause"], button[aria-label="Пауза"]').first();
+    await expect(page.getByText('Тихий Дом').first()).toBeVisible();
+    await expect(mini.or(page.getByRole('button', { name: /Пауза|Pause/ }).first())).toBeVisible();
+    // выбор и подтверждение удаления в корзину без реального удаления
+    await page.getByRole('button', { name: 'Медиа' }).first().click();
+    await page.getByRole('button', { name: 'Музыка', exact: true }).first().click();
+    await page.getByRole('checkbox').first().check();
+    await page.getByRole('button', { name: 'В корзину' }).click();
+    await expect(page.getByRole('button', { name: /Отмена|Cancel/ }).first()).toBeVisible();
+    await page.getByRole('button', { name: /Отмена|Cancel/ }).first().click();
+  } finally {
+    await cleanupMedia(dir);
+  }
 });
 
-test('локальные медиа: группировка по папкам, дерево, плоско, выбор', async ({ page }) => {
-  await page.goto(process.env.DPP_URL!);
-  await page.getByRole('button', { name: 'Медиа' }).first().click();
-  await page.getByRole('button', { name: /Видео|Video/ }).first().click();
-  const groups = page.getByRole('group', { name: 'group-mode' });
-  await expect(groups.getByRole('button', { name: 'Без групп' })).toHaveAttribute('aria-pressed', 'true');
-  await groups.getByRole('button', { name: 'Дерево папок' }).click();
-  await expect(groups.getByRole('button', { name: 'Дерево папок' })).toHaveAttribute('aria-pressed', 'true');
-  await groups.getByRole('button', { name: 'По папкам' }).click();
-  await expect(groups.getByRole('button', { name: 'По папкам' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('media-groups')).toHaveCount(1);
-  // без файлов выбирать нечего, кнопки действий не показываются
-  await expect(page.getByTestId('media-selected-count')).toHaveCount(0);
-  await groups.getByRole('button', { name: 'Без групп' }).click();
-  // выбор режима запоминается
-  await page.reload();
-  await page.getByRole('button', { name: 'Медиа' }).first().click();
-  await page.getByRole('button', { name: /Видео|Video/ }).first().click();
-  await expect(page.getByRole('group', { name: 'group-mode' }).getByRole('button', { name: 'Без групп' })).toHaveAttribute('aria-pressed', 'true');
+test('медиа: видео открывается в окне и закрывается; режимы вида запоминаются', async ({ page }) => {
+  const dir = await seedMedia();
+  try {
+    await page.goto(process.env.DPP_URL!);
+    await page.getByRole('button', { name: 'Медиа' }).first().click();
+    await page.getByRole('button', { name: 'Видео', exact: true }).first().click();
+    await expect(page.getByText('clip').first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Дерево' }).click();
+    await page.reload();
+    await page.getByRole('button', { name: 'Медиа' }).first().click();
+    await page.getByRole('button', { name: 'Видео', exact: true }).first().click();
+    // настройка вида пережила перезагрузку страницы
+    expect(await page.evaluate(() => localStorage.getItem('multistation_media_prefs_v1'))).toContain('"tree"');
+    await page.getByRole('button', { name: 'Все', exact: true }).click();
+    await page.locator('button[aria-label="clip"]').first().click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.locator('video')).toHaveCount(1);
+    await page.getByRole('dialog').getByRole('button', { name: /Закрыть|Close/ }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('video')).toHaveCount(0);
+  } finally {
+    await cleanupMedia(dir);
+  }
 });
 
 test('заголовок окна меняется с языком, значок страницы отдаётся без входа, версия берётся из программы', async ({ page, playwright }) => {
