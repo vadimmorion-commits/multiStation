@@ -160,6 +160,9 @@ export const INITIAL_PHOTOS: PhotoItem[] = [
     src: '/src/assets/images/photo_mountain_lake_1797595160167.jpg',
     sharedWithFamily: true,
     sha256: '8f4b29c1e07a93f14a22c87190e84d31f92a7c60',
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    sizeBytes: 0,
   },
   {
     id: 'ph-2',
@@ -172,6 +175,9 @@ export const INITIAL_PHOTOS: PhotoItem[] = [
     src: '/src/assets/images/photo_autumn_forest_1797595161392.jpg',
     sharedWithFamily: true,
     sha256: '2d9a17e8b610f4c3a75e19d804c612b73e15a0f4',
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    sizeBytes: 0,
   },
   {
     id: 'ph-3',
@@ -184,6 +190,9 @@ export const INITIAL_PHOTOS: PhotoItem[] = [
     src: '/src/assets/images/photo_coastal_sunset_1797595160014.jpg',
     sharedWithFamily: false,
     sha256: '9c11d4e70a3b52f8c619e4a2b70d51f384e2a91c',
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    sizeBytes: 0,
   },
 ];
 
@@ -194,6 +203,9 @@ export const INITIAL_VIDEOS: VideoItem[] = [
     subtitle: 'Записано на домашний узел · HTTP Range стриминг по LAN',
     durationSec: 2684,
     progressSec: 842,
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    sizeBytes: 0,
     resolution: '4K HDR',
     codec: 'HEVC / Opus · MKV',
     size: '3.82 ГБ',
@@ -212,6 +224,9 @@ export const INITIAL_VIDEOS: VideoItem[] = [
     subtitle: 'Общий семейный доступ · Доступен для скачивания',
     durationSec: 615,
     progressSec: 120,
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    sizeBytes: 0,
     resolution: '1080p 60fps',
     codec: 'H.264 / AAC · MP4',
     size: '640 МБ',
@@ -236,6 +251,10 @@ export const INITIAL_TRACKS: MusicTrack[] = [
     bitrate: '1411 kbps',
     cover: '/src/assets/images/album_cover_ambient_1797595161765.jpg',
     baseFreq: 220,
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    size: '',
+    sizeBytes: 0,
   },
   {
     id: 'tr-2',
@@ -247,6 +266,10 @@ export const INITIAL_TRACKS: MusicTrack[] = [
     bitrate: '1380 kbps',
     cover: '/src/assets/images/photo_mountain_lake_1797595160167.jpg',
     baseFreq: 196,
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    size: '',
+    sizeBytes: 0,
   },
   {
     id: 'tr-3',
@@ -258,6 +281,10 @@ export const INITIAL_TRACKS: MusicTrack[] = [
     bitrate: '256 kbps',
     cover: '/src/assets/images/photo_coastal_sunset_1797595160014.jpg',
     baseFreq: 261.6,
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    size: '',
+    sizeBytes: 0,
   },
   {
     id: 'tr-4',
@@ -269,6 +296,10 @@ export const INITIAL_TRACKS: MusicTrack[] = [
     bitrate: '320 kbps',
     cover: '/src/assets/images/video_frame_northern_lights_1797595161351.jpg',
     baseFreq: 174.6,
+    folder: 'Демо',
+    dateIso: '2026-01-01',
+    size: '',
+    sizeBytes: 0,
   },
 ];
 

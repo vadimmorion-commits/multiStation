@@ -1,17 +1,98 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppSettings,
   AudioDeviceOption,
   CodecPlugin,
   ExternalStream,
+  MediaGroupMode,
+  MediaSectionPrefs,
+  MediaSortBy,
   MediaTab,
+  MediaTileSize,
+  MediaViewMode,
+  MusicRepeatMode,
   MusicTrack,
   PhotoItem,
   VideoItem,
 } from '../types';
-import { LocalMediaPanel } from './LocalMediaPanel';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { VideoThumb } from './VideoThumb';
+import {
+  FolderTreePanel,
+  buildFolderTreeKey,
+  matchesFolderPrefix,
+} from './FolderTreePanel';
+
+const MEDIA_PREFS_KEY = 'multistation_media_prefs_v1';
+
+const DEFAULT_MEDIA_PREFS: MediaSectionPrefs = {
+  viewMode: {
+    photos: 'grid',
+    video: 'grid',
+    music: 'list',
+  },
+  tileSize: {
+    photos: 'md',
+    video: 'md',
+    music: 'md',
+  },
+  groupMode: {
+    photos: 'folder',
+    video: 'folder',
+    music: 'folder',
+  },
+  sortBy: {
+    photos: 'date',
+    video: 'date',
+    music: 'name',
+  },
+  sortDir: 'desc',
+  density: 'comfortable',
+  showColumns: {
+    folder: true,
+    date: true,
+    size: true,
+    duration: true,
+  },
+  blockOrder: ['continue', 'favorites', 'library'],
+  hiddenBlocks: [],
+};
+
+function loadMediaPrefs(): MediaSectionPrefs {
+  try {
+    const raw = localStorage.getItem(MEDIA_PREFS_KEY);
+    if (!raw) return DEFAULT_MEDIA_PREFS;
+    const parsed = JSON.parse(raw) as Partial<MediaSectionPrefs>;
+    return {
+      ...DEFAULT_MEDIA_PREFS,
+      ...parsed,
+      viewMode: { ...DEFAULT_MEDIA_PREFS.viewMode, ...(parsed.viewMode ?? {}) },
+      tileSize: { ...DEFAULT_MEDIA_PREFS.tileSize, ...(parsed.tileSize ?? {}) },
+      groupMode: { ...DEFAULT_MEDIA_PREFS.groupMode, ...(parsed.groupMode ?? {}) },
+      sortBy: { ...DEFAULT_MEDIA_PREFS.sortBy, ...(parsed.sortBy ?? {}) },
+      showColumns: {
+        ...DEFAULT_MEDIA_PREFS.showColumns,
+        ...(parsed.showColumns ?? {}),
+      },
+      blockOrder: parsed.blockOrder?.length
+        ? parsed.blockOrder
+        : DEFAULT_MEDIA_PREFS.blockOrder,
+      hiddenBlocks: parsed.hiddenBlocks ?? [],
+    };
+  } catch {
+    return DEFAULT_MEDIA_PREFS;
+  }
+}
+
+function formatDuration(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 interface MediaSectionProps {
   settings: AppSettings;
@@ -21,36 +102,43 @@ interface MediaSectionProps {
   photos: PhotoItem[];
   videos: VideoItem[];
   tracks: MusicTrack[];
+  queueOrder: string[];
   streams: ExternalStream[];
   plugins: CodecPlugin[];
   currentTrackId: string;
   isMusicPlaying: boolean;
   musicProgressSec: number;
+  musicShuffle: boolean;
+  musicRepeat: MusicRepeatMode;
+  activeVideoId: string;
+  videoPlaying: boolean;
+  videoPosSec: number;
+  videoPositions: Record<string, number>;
   eqPreset: string;
   bassBoost: boolean;
-  activeVideoId: string;
-  onSelectVideo: (id: string) => void;
+  hasBottomMiniPlayer: boolean;
+  onOpenVideo: (id: string) => void;
   onOpenPhoto: (index: number) => void;
   onTogglePhotoShare: (id: string) => void;
+  onDeleteItems: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
+  scan: { running: boolean; found: number; indexed: number; total: number; error: string } | null;
+  onScan: () => void;
+  onShare: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
+  onOpenPhotoFrame: () => void;
+  onDeleteStream: (id: string) => void;
   onToggleMusicPlay: (trackId?: string) => void;
   onSeekMusic: (sec: number) => void;
   onNextTrack: () => void;
   onPrevTrack: () => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
+  onReorderQueue: (fromIdx: number, toIdx: number) => void;
   onOpenAudioSettings: () => void;
   onOpenOrganizer: (domain: 'media' | 'documents') => void;
   onAddStream: (title: string, url: string) => void;
-  onDeleteStream: (id: string) => void;
   onTogglePlugin: (id: string) => void;
   onUpdateMediaSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (msg: string) => void;
-  onOpenPhotoFrame: () => void;
-  mediaPauseSignal?: number;
-}
-
-function formatDuration(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export const MediaSection: React.FC<MediaSectionProps> = ({
@@ -61,39 +149,187 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   photos,
   videos,
   tracks,
+  queueOrder,
   streams,
   plugins,
   currentTrackId,
   isMusicPlaying,
   musicProgressSec,
+  musicShuffle,
+  musicRepeat,
+  activeVideoId,
+  videoPlaying,
+  videoPosSec,
+  videoPositions,
   eqPreset,
   bassBoost,
-  activeVideoId,
-  onSelectVideo,
+  hasBottomMiniPlayer,
+  onOpenVideo,
   onOpenPhoto,
   onTogglePhotoShare,
+  onDeleteItems,
+  scan,
+  onScan,
+  onShare,
+  onOpenPhotoFrame,
+  onDeleteStream,
   onToggleMusicPlay,
   onSeekMusic,
   onNextTrack,
   onPrevTrack,
+  onToggleShuffle,
+  onCycleRepeat,
+  onReorderQueue,
   onOpenAudioSettings,
   onOpenOrganizer,
   onAddStream,
-  onDeleteStream,
   onTogglePlugin,
   onUpdateMediaSettings,
   onNotify,
-  onOpenPhotoFrame,
-  mediaPauseSignal = 0,
 }) => {
   const { lang, showTechDetails } = settings;
-  const [showLocalSettings, setShowLocalSettings] = useState(false);
 
-  // Photo album filter, search & favorites
-  const [albumFilter, setAlbumFilter] = useState<string>('all');
+  const [prefs, setPrefs] = useState<MediaSectionPrefs>(loadMediaPrefs);
   const [mediaQuery, setMediaQuery] = useState('');
-  const [favoriteIds, setFavoriteIds] = useState<string[]>(['ph-1', 'vid-1', 'tr-1']);
+  const [showLocalSettings, setShowLocalSettings] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [selectedFolderTree, setSelectedFolderTree] = useState<string>('__all__');
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('multistation_media_favorites_v1');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
+  // Состояние сканирования приходит от узла: процент считается по уже разобранным файлам.
+  const scanningProgress: number | null = scan?.running
+    ? scan.total > 0
+      ? Math.min(99, Math.round((scan.indexed / scan.total) * 100))
+      : 0
+    : null;
+  const demoError: string | null = scan && !scan.running && scan.error ? scan.error : null;
+  const [dragQueueIdx, setDragQueueIdx] = useState<number | null>(null);
+  const [dragBlockId, setDragBlockId] = useState<'continue' | 'favorites' | 'library' | null>(null);
+
+  // External stream form
+  const [streamTitle, setStreamTitle] = useState('');
+  const [streamUrl, setStreamUrl] = useState('');
+
+  // Context menu
+  const [contextMenuItem, setContextMenuItem] = useState<{
+    x: number;
+    y: number;
+    title: string;
+    fullPath?: string;
+    kind: 'photos' | 'video' | 'music';
+    id: string;
+  } | null>(null);
+
+  // Persist user layout preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(MEDIA_PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore quota errors
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('multistation_media_favorites_v1', JSON.stringify(favoriteIds));
+    } catch {
+      // ignore quota errors
+    }
+  }, [favoriteIds]);
+
+  // Reset multi-select and tree folder filter when switching tabs
+  useEffect(() => {
+    setSelectedIds([]);
+    setSelectedFolderTree('__all__');
+    setViewMenuOpen(false);
+    setConfirmTrashOpen(false);
+  }, [activeTab]);
+
+  // Close popovers on Escape
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setViewMenuOpen(false);
+        setContextMenuItem(null);
+        setConfirmTrashOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const isLibraryTab = activeTab === 'photos' || activeTab === 'video' || activeTab === 'music';
+  const libTab: 'photos' | 'video' | 'music' = isLibraryTab ? activeTab : 'video';
+  const currentView: MediaViewMode = prefs.viewMode[libTab];
+  const currentSize: MediaTileSize = prefs.tileSize[libTab];
+  const currentGroup: MediaGroupMode = prefs.groupMode[libTab];
+  const currentSort: MediaSortBy = prefs.sortBy[libTab];
+
+  const updateLibPref = <K extends 'viewMode' | 'tileSize' | 'groupMode' | 'sortBy'>(
+    key: K,
+    value: MediaSectionPrefs[K]['photos']
+  ) => {
+    setPrefs((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], [libTab]: value },
+    }));
+  };
+
+  const handleHeaderSort = (col: MediaSortBy) => {
+    if (currentSort === col) {
+      setPrefs((prev) => ({
+        ...prev,
+        sortDir: prev.sortDir === 'asc' ? 'desc' : 'asc',
+      }));
+    } else {
+      setPrefs((prev) => ({
+        ...prev,
+        sortBy: { ...prev.sortBy, [libTab]: col },
+        sortDir: col === 'name' ? 'asc' : 'desc',
+      }));
+    }
+  };
+
+  const renderSortTh = (
+    col: MediaSortBy,
+    label: string,
+    align: 'left' | 'right' = 'left',
+    className = ''
+  ) => {
+    const active = currentSort === col;
+    return (
+      <th
+        className={`py-2 px-3 font-medium whitespace-nowrap select-none ${
+          align === 'right' ? 'text-right' : 'text-left'
+        } ${className}`}
+      >
+        <button
+          type="button"
+          onClick={() => handleHeaderSort(col)}
+          className={`inline-flex items-center gap-1 cursor-pointer transition-colors hover:text-[var(--text-primary)] ${
+            active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-muted)]'
+          }`}
+        >
+          <span>{label}</span>
+          {active && (
+            <span className="text-[10px] leading-none" aria-hidden="true">
+              {prefs.sortDir === 'asc' ? '↑' : '↓'}
+            </span>
+          )}
+        </button>
+      </th>
+    );
+  };
 
   const toggleFavorite = (id: string) => {
     setFavoriteIds((prev) =>
@@ -101,74 +337,217 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     );
   };
 
-  const albums = Array.from(new Set(photos.map((p) => p.album)));
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleFolderCollapsed = (key: string) => {
+    setCollapsedFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const triggerScan = () => {
+    if (scan?.running) return;
+    onScan();
+  };
+
+  // Ordered queue tracks for Music
+  const orderedTracks = useMemo(() => {
+    const map = new Map(tracks.map((t) => [t.id, t]));
+    const inOrder = queueOrder.map((id) => map.get(id)).filter(Boolean) as MusicTrack[];
+    const missing = tracks.filter((t) => !queueOrder.includes(t.id));
+    return [...inOrder, ...missing];
+  }, [tracks, queueOrder]);
+
+  const activeTrack =
+    tracks.find((t) => t.id === currentTrackId) ?? orderedTracks[0] ?? tracks[0];
+
   const q = mediaQuery.trim().toLowerCase();
-  const filteredPhotos = photos.filter((p) => {
-    const matchAlbum =
-      albumFilter === 'all'
-        ? true
-        : albumFilter === 'favorites'
-          ? favoriteIds.includes(p.id)
-          : p.album === albumFilter;
-    const matchQuery =
-      !q ||
-      p.title.toLowerCase().includes(q) ||
-      p.album.toLowerCase().includes(q);
-    return matchAlbum && matchQuery;
-  });
 
-  // Video player interactive state
-  const activeVideo = videos.find((v) => v.id === activeVideoId) ?? videos[0];
-  const [videoPlaying, setVideoPlaying] = useState(true);
-  const [videoPos, setVideoPos] = useState(activeVideo?.progressSec ?? 842);
-  const [videoSpeed, setVideoSpeed] = useState('1×');
-  const [videoQuality, setVideoQuality] = useState('4K HDR');
-  const [videoAudioTrack, setVideoAudioTrack] = useState(0);
-  const [videoSubId, setVideoSubId] = useState('ru');
-  const [subSize, setSubSize] = useState<'sm' | 'md' | 'lg'>('md');
-  const [showVideoSettings, setShowVideoSettings] = useState(true);
-  const [contextMenuItem, setContextMenuItem] = useState<{
-    x: number;
-    y: number;
-    title: string;
-  } | null>(null);
+  // Filtered & sorted arrays
+  const filteredPhotos = useMemo(() => {
+    const list = photos.filter((p) => {
+      if (
+        selectedFolderTree !== '__all__' &&
+        !matchesFolderPrefix(buildFolderTreeKey(p.folder, p.fullPath), selectedFolderTree)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.folder.toLowerCase().includes(q) ||
+        p.album.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const dir = prefs.sortDir === 'asc' ? 1 : -1;
+      if (currentSort === 'name') return a.title.localeCompare(b.title) * dir;
+      if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
+      return a.dateIso.localeCompare(b.dateIso) * dir;
+    });
+  }, [photos, q, selectedFolderTree, currentSort, prefs.sortDir]);
 
-  // External stream form
-  const [streamTitle, setStreamTitle] = useState('');
-  const [streamUrl, setStreamUrl] = useState('');
+  const filteredVideos = useMemo(() => {
+    const list = videos.filter((v) => {
+      if (
+        selectedFolderTree !== '__all__' &&
+        !matchesFolderPrefix(buildFolderTreeKey(v.folder, v.fullPath), selectedFolderTree)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        v.title.toLowerCase().includes(q) ||
+        v.folder.toLowerCase().includes(q) ||
+        v.subtitle.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const dir = prefs.sortDir === 'asc' ? 1 : -1;
+      if (currentSort === 'name') return a.title.localeCompare(b.title) * dir;
+      if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
+      if (currentSort === 'duration') return (a.durationSec - b.durationSec) * dir;
+      return a.dateIso.localeCompare(b.dateIso) * dir;
+    });
+  }, [videos, q, selectedFolderTree, currentSort, prefs.sortDir]);
 
-  useEffect(() => {
-    if (activeVideo) {
-      setVideoPos(activeVideo.progressSec);
-      setVideoAudioTrack(0);
+  const filteredTracks = useMemo(() => {
+    const list = tracks.filter((t) => {
+      if (
+        selectedFolderTree !== '__all__' &&
+        !matchesFolderPrefix(buildFolderTreeKey(t.folder, t.fullPath), selectedFolderTree)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.album.toLowerCase().includes(q) ||
+        t.folder.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const dir = prefs.sortDir === 'asc' ? 1 : -1;
+      if (currentSort === 'name') return a.title.localeCompare(b.title) * dir;
+      if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
+      if (currentSort === 'duration') return (a.durationSec - b.durationSec) * dir;
+      return a.dateIso.localeCompare(b.dateIso) * dir;
+    });
+  }, [tracks, q, selectedFolderTree, currentSort, prefs.sortDir]);
+
+  // Hierarchical paths for FolderTreePanel (preserves nested structure + recursive counts)
+  const treePaths = useMemo(() => {
+    const source =
+      libTab === 'photos' ? photos : libTab === 'video' ? videos : tracks;
+    return source.map((it) => buildFolderTreeKey(it.folder, it.fullPath));
+  }, [libTab, photos, videos, tracks]);
+
+  // Helper: group items into clean labeled buckets
+  function groupItems<
+    T extends { folder: string; dateIso: string; artist?: string; album?: string },
+  >(items: T[], mode: MediaGroupMode): { key: string; label: string; items: T[] }[] {
+    if (mode === 'flat' || mode === 'tree') {
+      return [{ key: '__flat__', label: '', items }];
     }
-  }, [activeVideo?.id]);
+    const map = new Map<string, T[]>();
+    items.forEach((it) => {
+      let label = it.folder || (lang === 'ru' ? 'Без папки' : 'Unfiled');
+      if (mode === 'date') {
+        label = it.dateIso.slice(0, 7); // YYYY-MM
+      } else if (mode === 'artist') {
+        label =
+          it.artist?.trim() ||
+          (it.folder
+            ? `${lang === 'ru' ? 'Без тега' : 'Untagged'} · ${it.folder}`
+            : lang === 'ru'
+              ? 'Без исполнителя'
+              : 'Unknown artist');
+      } else if (mode === 'album') {
+        label =
+          it.album?.trim() ||
+          it.folder ||
+          (lang === 'ru' ? 'Без альбома' : 'Unknown album');
+      }
+      if (!map.has(label)) map.set(label, []);
+      map.get(label)!.push(it);
+    });
+    return Array.from(map.entries()).map(([label, list]) => ({
+      key: label,
+      label,
+      items: list,
+    }));
+  }
 
-  useEffect(() => {
-    if (mediaPauseSignal > 0) {
-      setVideoPlaying(false);
-    }
-  }, [mediaPauseSignal]);
-
-  useEffect(() => {
-    if (activeTab !== 'video' || !videoPlaying || !activeVideo) return;
-    const rate = parseFloat(videoSpeed) || 1;
-    const id = window.setInterval(() => {
-      setVideoPos((p) => (p + rate >= activeVideo.durationSec ? 0 : p + rate));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [activeTab, videoPlaying, videoSpeed, activeVideo]);
-
-  const activeTrack = tracks.find((t) => t.id === currentTrackId) ?? tracks[0];
-  const currentSub = activeVideo?.subtitleTracks.find((s) => s.id === videoSubId);
-
-  const tabs: { id: MediaTab; icon: 'photo' | 'film' | 'music' | 'radio' | 'plug'; label: string }[] = [
+  const tabs: {
+    id: MediaTab;
+    icon: 'photo' | 'film' | 'music' | 'radio' | 'plug';
+    label: string;
+  }[] = [
     { id: 'photos', icon: 'photo', label: tr(lang, 'tabPhotos') },
     { id: 'video', icon: 'film', label: tr(lang, 'tabVideo') },
     { id: 'music', icon: 'music', label: tr(lang, 'tabMusic') },
     { id: 'streams', icon: 'radio', label: tr(lang, 'tabStreams') },
     { id: 'plugins', icon: 'plug', label: tr(lang, 'tabPlugins') },
   ];
+
+  // Grid column sizing driven strictly by tileSize S/M/L
+  const photoGridClass =
+    currentSize === 'sm'
+      ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5'
+      : currentSize === 'lg'
+        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+        : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3';
+
+  const videoGridClass =
+    currentSize === 'sm'
+      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'
+      : currentSize === 'lg'
+        ? 'grid-cols-1 sm:grid-cols-2 gap-5'
+        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4';
+
+  const musicGridClass =
+    currentSize === 'sm'
+      ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3'
+      : currentSize === 'lg'
+        ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4'
+        : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5';
+
+  const rowPadClass = prefs.density === 'compact' ? 'py-2' : 'py-2.5 sm:py-3';
+
+  const currentTotalVisibleIds =
+    libTab === 'photos'
+      ? filteredPhotos.map((p) => p.id)
+      : libTab === 'video'
+        ? filteredVideos.map((v) => v.id)
+        : filteredTracks.map((t) => t.id);
+
+  const allSelected =
+    currentTotalVisibleIds.length > 0 &&
+    currentTotalVisibleIds.every((id) => selectedIds.includes(id));
+
+  const moveBlock = (id: 'continue' | 'favorites' | 'library', dir: -1 | 1) => {
+    setPrefs((prev) => {
+      const idx = prev.blockOrder.indexOf(id);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.blockOrder.length) return prev;
+      const copy = [...prev.blockOrder];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return { ...prev, blockOrder: copy };
+    });
+  };
+
+  const toggleBlockHidden = (id: 'continue' | 'favorites' | 'library') => {
+    setPrefs((prev) => ({
+      ...prev,
+      hiddenBlocks: prev.hiddenBlocks.includes(id)
+        ? prev.hiddenBlocks.filter((b) => b !== id)
+        : [...prev.hiddenBlocks, id],
+    }));
+  };
 
   const handleAddStreamSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,54 +557,1427 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     setStreamUrl('');
   };
 
+  const handleConfirmTrash = () => {
+    if (isLibraryTab && selectedIds.length > 0) {
+      onDeleteItems(libTab, selectedIds);
+      setSelectedIds([]);
+    }
+    setConfirmTrashOpen(false);
+  };
+
+  // Helper: subtle remote-node badge (inverted logic — local files stay completely silent!)
+  const renderRemoteBadge = (sourceKind?: string, sourceDevice?: string, compact = false) => {
+    if (sourceKind !== 'remote') return null;
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)] shrink-0"
+        title={`${lang === 'ru' ? 'На устройстве семьи' : 'On family peer'}: ${sourceDevice ?? ''}`}
+      >
+        <Icon name="cloud" size={12} />
+        {!compact && sourceDevice && (
+          <span className="truncate max-w-[110px]">{sourceDevice}</span>
+        )}
+      </span>
+    );
+  };
+
+  // Reusable Empty / Scanning / Error view
+  const renderEmptyState = (title: string, desc: string) => (
+    <div className="ms-card p-8 sm:p-10 text-center space-y-3">
+      <div className="w-12 h-12 mx-auto rounded-2xl bg-[var(--bg-subtle)] text-[var(--text-muted)] flex items-center justify-center">
+        <Icon name={libTab === 'photos' ? 'photo' : libTab === 'video' ? 'film' : 'music'} size={22} />
+      </div>
+      <div className="space-y-1">
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
+        <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">{desc}</p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+        <button type="button" onClick={triggerScan} disabled={scanningProgress !== null} className="ms-btn-primary text-xs">
+          <Icon name="sync" size={14} className={scanningProgress !== null ? 'animate-spin' : ''} />
+          <span>{lang === 'ru' ? 'Найти файлы на этом компьютере' : 'Scan this computer'}</span>
+        </button>
+        {(mediaQuery || selectedFolderTree !== '__all__') && (
+          <button
+            type="button"
+            onClick={() => {
+              setMediaQuery('');
+              setSelectedFolderTree('__all__');
+            }}
+            className="ms-btn-secondary text-xs"
+          >
+            {lang === 'ru' ? 'Сбросить фильтр' : 'Clear filter'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  // Grouping button options for active tab
+  const groupOptions: { id: MediaGroupMode; icon: 'list' | 'grid' | 'folder' | 'folder-tree' | 'calendar' | 'layers' | 'headphones'; label: string }[] =
+    libTab === 'music'
+      ? [
+          { id: 'flat', icon: 'list', label: lang === 'ru' ? 'Все' : 'All' },
+          { id: 'folder', icon: 'folder', label: lang === 'ru' ? 'Папки' : 'Folders' },
+          { id: 'album', icon: 'layers', label: lang === 'ru' ? 'Альбомы' : 'Albums' },
+          { id: 'artist', icon: 'headphones', label: lang === 'ru' ? 'Исполнители' : 'Artists' },
+          { id: 'tree', icon: 'folder-tree', label: lang === 'ru' ? 'Дерево' : 'Tree' },
+        ]
+      : libTab === 'photos'
+        ? [
+            { id: 'flat', icon: 'grid', label: lang === 'ru' ? 'Все' : 'All' },
+            { id: 'folder', icon: 'folder', label: lang === 'ru' ? 'Папки' : 'Folders' },
+            { id: 'date', icon: 'calendar', label: lang === 'ru' ? 'По датам' : 'Dates' },
+            { id: 'tree', icon: 'folder-tree', label: lang === 'ru' ? 'Дерево' : 'Tree' },
+          ]
+        : [
+            { id: 'flat', icon: 'grid', label: lang === 'ru' ? 'Все' : 'All' },
+            { id: 'folder', icon: 'folder', label: lang === 'ru' ? 'Папки' : 'Folders' },
+            { id: 'tree', icon: 'folder-tree', label: lang === 'ru' ? 'Дерево' : 'Tree' },
+          ];
+
+  // Video card/row renderer
+  const renderVideoCollection = (items: VideoItem[]) => {
+    const groups = groupItems(items, currentGroup);
+    return (
+      <div className="space-y-4">
+        {groups.map((grp) => {
+          const isCollapsed = Boolean(collapsedFolders[grp.key]);
+          return (
+            <div key={grp.key} className="space-y-2.5">
+              {grp.label && (
+                <button
+                  type="button"
+                  onClick={() => toggleFolderCollapsed(grp.key)}
+                  className="w-full flex items-center justify-between gap-2 px-1 py-1 text-left group cursor-pointer"
+                  title={
+                    showTechDetails
+                      ? grp.items[0]?.fullPath
+                      : grp.label
+                  }
+                >
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)] min-w-0">
+                    <Icon
+                      name={isCollapsed ? 'chevron-right' : 'chevron-down'}
+                      size={14}
+                      className="text-[var(--text-muted)]"
+                    />
+                    <Icon name="folder" size={14} className="text-[var(--accent)]" />
+                    <span className="truncate">{grp.label}</span>
+                    <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
+                      {grp.items.length}
+                    </span>
+                  </span>
+                </button>
+              )}
+
+              {!isCollapsed &&
+                (currentView === 'grid' ? (
+                  <div className={`grid ${videoGridClass}`}>
+                    {grp.items.map((v) => {
+                      const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
+                      const pct = Math.min(100, (pos / Math.max(1, v.durationSec)) * 100);
+                      const isSelected = selectedIds.includes(v.id);
+                      const isActive = v.id === activeVideoId;
+                      return (
+                        <article
+                          key={v.id}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextMenuItem({
+                              x: e.clientX,
+                              y: e.clientY,
+                              title: v.title,
+                              fullPath: v.fullPath,
+                              kind: 'video',
+                              id: v.id,
+                            });
+                          }}
+                          className={`ms-card overflow-hidden flex flex-col group transition-colors ${
+                            isSelected ? 'border-[var(--accent)]' : ''
+                          }`}
+                        >
+                          <div className="relative aspect-[16/9] bg-black overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => onOpenVideo(v.id)}
+                              className="w-full h-full cursor-pointer block"
+                              aria-label={v.title}
+                            >
+                              {v.poster || !v.videoUrl ? (
+                                <img
+                                  src={v.poster}
+                                  alt={v.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                />
+                              ) : (
+                                <VideoThumb id={v.id} src={v.videoUrl} />
+                              )}
+                              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+                                <span className="w-11 h-11 rounded-full bg-black/65 text-white border border-white/25 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <Icon name={isActive && videoPlaying ? 'pause' : 'play'} size={18} />
+                                </span>
+                              </div>
+                            </button>
+
+                            {/* Checkbox */}
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelected(v.id)}
+                              aria-label={`${lang === 'ru' ? 'Выбрать' : 'Select'} ${v.title}`}
+                              className={`accent-[var(--accent)] w-4 h-4 absolute top-2 left-2 cursor-pointer transition-opacity ${
+                                isSelected ? 'opacity-100' : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                            />
+
+                            {/* Duration badge */}
+                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-mono tabular-nums">
+                              {formatDuration(v.durationSec)}
+                            </span>
+
+                            {/* Watch progress bar */}
+                            {pct > 1 && (
+                              <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/25">
+                                <div
+                                  className="h-full bg-[var(--accent)]"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="p-3 flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenVideo(v.id)}
+                              className="min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <div className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
+                                {v.title}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">
+                                <span>{v.size}</span>
+                                {pos > 15 && (
+                                  <span className="text-[var(--accent)]">
+                                    {lang === 'ru' ? 'с ' : 'at '}
+                                    {formatDuration(pos)}
+                                  </span>
+                                )}
+                                {renderRemoteBadge(v.sourceKind, v.sourceDevice, true)}
+                              </div>
+                              {showTechDetails && v.fullPath && (
+                                <div className="mt-1 text-[10px] font-mono text-[var(--text-muted)] truncate">
+                                  {v.fullPath}
+                                </div>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => toggleFavorite(v.id)}
+                              className={`p-1 rounded-md cursor-pointer shrink-0 ${
+                                favoriteIds.includes(v.id)
+                                  ? 'text-[var(--accent)]'
+                                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                              }`}
+                              aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
+                            >
+                              <Icon name="star" size={14} />
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : currentView === 'table' ? (
+                  <div className="ms-card overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] bg-[var(--bg-subtle)]/40">
+                          <th className="py-2 pl-3 pr-2 w-8">
+                            <input
+                              type="checkbox"
+                              checked={
+                                grp.items.length > 0 &&
+                                grp.items.every((v) => selectedIds.includes(v.id))
+                              }
+                              onChange={() => {
+                                const allSel = grp.items.every((v) => selectedIds.includes(v.id));
+                                setSelectedIds((prev) =>
+                                  allSel
+                                    ? prev.filter((id) => !grp.items.some((v) => v.id === id))
+                                    : Array.from(new Set([...prev, ...grp.items.map((v) => v.id)]))
+                                );
+                              }}
+                              aria-label={lang === 'ru' ? 'Выбрать все' : 'Select all'}
+                              className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                            />
+                          </th>
+                          {renderSortTh('name', lang === 'ru' ? 'Название' : 'Name')}
+                          {prefs.showColumns.folder && (
+                            <th className="py-2 px-3 font-medium whitespace-nowrap">
+                              {lang === 'ru' ? 'Папка' : 'Folder'}
+                            </th>
+                          )}
+                          {prefs.showColumns.date &&
+                            renderSortTh('date', lang === 'ru' ? 'Дата' : 'Date')}
+                          {prefs.showColumns.duration &&
+                            renderSortTh('duration', lang === 'ru' ? 'Длительность' : 'Duration', 'right')}
+                          <th className="py-2 px-3 font-medium whitespace-nowrap hidden md:table-cell">
+                            {lang === 'ru' ? 'Качество' : 'Quality'}
+                          </th>
+                          {prefs.showColumns.size &&
+                            renderSortTh('size', lang === 'ru' ? 'Размер' : 'Size', 'right')}
+                          <th className="py-2 px-3 font-medium text-right whitespace-nowrap">
+                            {lang === 'ru' ? 'Действия' : 'Actions'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-hairline)]">
+                        {grp.items.map((v) => {
+                          const pos =
+                            v.id === activeVideoId
+                              ? videoPosSec
+                              : videoPositions[v.id] ?? v.progressSec;
+                          const isSelected = selectedIds.includes(v.id);
+                          const isFav = favoriteIds.includes(v.id);
+                          return (
+                            <tr
+                              key={v.id}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setContextMenuItem({
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                  title: v.title,
+                                  fullPath: v.fullPath,
+                                  kind: 'video',
+                                  id: v.id,
+                                });
+                              }}
+                              className={`hover:bg-[var(--bg-hover)] transition-colors ${
+                                isSelected ? 'bg-[var(--bg-active)]' : ''
+                              }`}
+                            >
+                              <td className={`pl-3 pr-2 ${rowPadClass}`}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleSelected(v.id)}
+                                  aria-label={v.title}
+                                  className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                                />
+                              </td>
+                              <td className={`px-3 ${rowPadClass} max-w-[300px]`}>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenVideo(v.id)}
+                                  className="text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent)] cursor-pointer truncate block max-w-full"
+                                  title={showTechDetails && v.fullPath ? v.fullPath : v.title}
+                                >
+                                  {v.title}
+                                </button>
+                                {(pos > 5 || v.sourceKind === 'remote') && (
+                                  <div className="text-[10px] text-[var(--text-muted)] tabular-nums mt-0.5 flex items-center gap-2">
+                                    {pos > 5 && (
+                                      <span>
+                                        {lang === 'ru' ? 'с' : 'at'} {formatDuration(pos)}
+                                      </span>
+                                    )}
+                                    {v.sourceKind === 'remote' && v.sourceDevice && (
+                                      <span>{v.sourceDevice}</span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              {prefs.showColumns.folder && (
+                                <td className={`px-3 ${rowPadClass} text-[var(--text-secondary)] whitespace-nowrap`}>
+                                  {v.folder}
+                                </td>
+                              )}
+                              {prefs.showColumns.date && (
+                                <td className={`px-3 ${rowPadClass} text-[var(--text-muted)] tabular-nums whitespace-nowrap`}>
+                                  {v.dateIso}
+                                </td>
+                              )}
+                              {prefs.showColumns.duration && (
+                                <td className={`px-3 ${rowPadClass} text-right text-[var(--text-muted)] tabular-nums whitespace-nowrap`}>
+                                  {formatDuration(v.durationSec)}
+                                </td>
+                              )}
+                              <td className={`px-3 ${rowPadClass} text-[var(--text-muted)] tabular-nums whitespace-nowrap hidden md:table-cell`}>
+                                {v.resolution}
+                                {showTechDetails ? ` · ${v.codec}` : ''}
+                              </td>
+                              {prefs.showColumns.size && (
+                                <td className={`px-3 ${rowPadClass} text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap`}>
+                                  {v.size}
+                                </td>
+                              )}
+                              <td className={`px-3 ${rowPadClass} text-right whitespace-nowrap`}>
+                                <div className="inline-flex items-center gap-2.5 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFavorite(v.id)}
+                                    className={`cursor-pointer ${
+                                      isFav
+                                        ? 'text-[var(--accent)] font-semibold'
+                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    {isFav ? '★' : '☆'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenVideo(v.id)}
+                                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                                  >
+                                    {lang === 'ru' ? 'Открыть' : 'Open'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="ms-card divide-y divide-[var(--border-hairline)] overflow-hidden">
+                    {grp.items.map((v) => {
+                      const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
+                      const isSelected = selectedIds.includes(v.id);
+                      const isFav = favoriteIds.includes(v.id);
+                      return (
+                        <div
+                          key={v.id}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextMenuItem({
+                              x: e.clientX,
+                              y: e.clientY,
+                              title: v.title,
+                              fullPath: v.fullPath,
+                              kind: 'video',
+                              id: v.id,
+                            });
+                          }}
+                          className={`px-3 ${rowPadClass} flex items-center gap-3 hover:bg-[var(--bg-hover)] transition-colors ${
+                            isSelected ? 'bg-[var(--bg-active)]' : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelected(v.id)}
+                            aria-label={v.title}
+                            className="accent-[var(--accent)] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenVideo(v.id)}
+                            className="min-w-0 flex-1 text-left cursor-pointer flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4"
+                          >
+                            <span className="text-xs sm:text-sm font-medium text-[var(--text-primary)] truncate">
+                              {v.title}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-x-3 text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                              {prefs.showColumns.folder && <span>{v.folder}</span>}
+                              {prefs.showColumns.date && <span className="hidden sm:inline">{v.dateIso}</span>}
+                              {pos > 5 && (
+                                <span className="text-[var(--accent)]">
+                                  {formatDuration(pos)} / {formatDuration(v.durationSec)}
+                                </span>
+                              )}
+                              {pos <= 5 && prefs.showColumns.duration && (
+                                <span>{formatDuration(v.durationSec)}</span>
+                              )}
+                              {prefs.showColumns.size && (
+                                <span className="w-14 text-right hidden md:inline">{v.size}</span>
+                              )}
+                              {v.sourceKind === 'remote' && v.sourceDevice && (
+                                <span>{v.sourceDevice}</span>
+                              )}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(v.id)}
+                            className={`text-xs px-1 cursor-pointer shrink-0 ${
+                              isFav
+                                ? 'text-[var(--accent)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                            aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
+                          >
+                            {isFav ? '★' : '☆'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Photos grid/list renderer
+  const renderPhotoCollection = (items: PhotoItem[]) => {
+    const groups = groupItems(items, currentGroup);
+    return (
+      <div className="space-y-4">
+        {groups.map((grp) => {
+          const isCollapsed = Boolean(collapsedFolders[grp.key]);
+          return (
+            <div key={grp.key} className="space-y-2.5">
+              {grp.label && (
+                <button
+                  type="button"
+                  onClick={() => toggleFolderCollapsed(grp.key)}
+                  className="w-full flex items-center gap-2 px-1 py-1 text-left cursor-pointer"
+                >
+                  <Icon
+                    name={isCollapsed ? 'chevron-right' : 'chevron-down'}
+                    size={14}
+                    className="text-[var(--text-muted)]"
+                  />
+                  <Icon
+                    name={currentGroup === 'date' ? 'calendar' : 'folder'}
+                    size={14}
+                    className="text-[var(--accent)]"
+                  />
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    {grp.label}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                    {grp.items.length}
+                  </span>
+                </button>
+              )}
+
+              {!isCollapsed &&
+                (currentView === 'grid' ? (
+                  <div className={`grid ${photoGridClass}`}>
+                    {grp.items.map((photo) => {
+                      const globalIdx = photos.findIndex((p) => p.id === photo.id);
+                      const isSelected = selectedIds.includes(photo.id);
+                      return (
+                        <article
+                          key={photo.id}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextMenuItem({
+                              x: e.clientX,
+                              y: e.clientY,
+                              title: photo.title,
+                              fullPath: photo.fullPath,
+                              kind: 'photos',
+                              id: photo.id,
+                            });
+                          }}
+                          className={`group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border transition-colors ${
+                            isSelected
+                              ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
+                              : 'border-[var(--border-hairline)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onOpenPhoto(globalIdx)}
+                            className="w-full h-full block cursor-pointer"
+                            aria-label={photo.title}
+                          >
+                            <img
+                              src={photo.src}
+                              alt={photo.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                            />
+                          </button>
+
+                          {/* Top selection checkbox + subtle remote badge only when NOT local */}
+                          <div className="absolute top-2 inset-x-2 flex items-center justify-between pointer-events-none">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelected(photo.id)}
+                              aria-label={photo.title}
+                              className={`pointer-events-auto accent-[var(--accent)] w-4 h-4 cursor-pointer transition-opacity ${
+                                isSelected
+                                  ? 'opacity-100'
+                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                            />
+                            {photo.sourceKind === 'remote' && (
+                              <span
+                                className="p-1 rounded-md bg-black/55 text-white backdrop-blur-sm"
+                                title={`${lang === 'ru' ? 'На устройстве семьи' : 'On peer'}: ${photo.sourceDevice ?? ''}`}
+                              >
+                                <Icon name="cloud" size={11} />
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Minimal hover caption — zero ".." or "Только локально" noise */}
+                          {currentSize !== 'sm' && (
+                            <div className="absolute inset-x-0 bottom-0 p-2 pt-6 bg-gradient-to-t from-black/80 via-black/35 to-transparent text-white opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none flex items-end justify-between gap-1.5">
+                              <span className="text-[11px] font-medium truncate">
+                                {photo.title}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleFavorite(photo.id);
+                                }}
+                                className={`pointer-events-auto shrink-0 cursor-pointer ${
+                                  favoriteIds.includes(photo.id)
+                                    ? 'text-[var(--accent)]'
+                                    : 'text-white/80 hover:text-white'
+                                }`}
+                                aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
+                              >
+                                <Icon name="star" size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : currentView === 'table' ? (
+                  <div className="ms-card overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] bg-[var(--bg-subtle)]/40">
+                          <th className="py-2 pl-3 pr-2 w-8">
+                            <input
+                              type="checkbox"
+                              checked={
+                                grp.items.length > 0 &&
+                                grp.items.every((p) => selectedIds.includes(p.id))
+                              }
+                              onChange={() => {
+                                const allSel = grp.items.every((p) => selectedIds.includes(p.id));
+                                setSelectedIds((prev) =>
+                                  allSel
+                                    ? prev.filter((id) => !grp.items.some((p) => p.id === id))
+                                    : Array.from(new Set([...prev, ...grp.items.map((p) => p.id)]))
+                                );
+                              }}
+                              aria-label={lang === 'ru' ? 'Выбрать все' : 'Select all'}
+                              className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                            />
+                          </th>
+                          {renderSortTh('name', lang === 'ru' ? 'Название' : 'Name')}
+                          {prefs.showColumns.folder && (
+                            <th className="py-2 px-3 font-medium whitespace-nowrap">
+                              {lang === 'ru' ? 'Папка' : 'Folder'}
+                            </th>
+                          )}
+                          {prefs.showColumns.date &&
+                            renderSortTh('date', lang === 'ru' ? 'Дата' : 'Date')}
+                          <th className="py-2 px-3 font-medium whitespace-nowrap hidden md:table-cell">
+                            {lang === 'ru' ? 'Разрешение' : 'Dimensions'}
+                          </th>
+                          {prefs.showColumns.size &&
+                            renderSortTh('size', lang === 'ru' ? 'Размер' : 'Size', 'right')}
+                          <th className="py-2 px-3 font-medium text-right whitespace-nowrap">
+                            {lang === 'ru' ? 'Доступ' : 'Access'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-hairline)]">
+                        {grp.items.map((photo) => {
+                          const globalIdx = photos.findIndex((p) => p.id === photo.id);
+                          const isSelected = selectedIds.includes(photo.id);
+                          return (
+                            <tr
+                              key={photo.id}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setContextMenuItem({
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                  title: photo.title,
+                                  fullPath: photo.fullPath,
+                                  kind: 'photos',
+                                  id: photo.id,
+                                });
+                              }}
+                              className={`hover:bg-[var(--bg-hover)] transition-colors ${
+                                isSelected ? 'bg-[var(--bg-active)]' : ''
+                              }`}
+                            >
+                              <td className={`pl-3 pr-2 ${rowPadClass}`}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleSelected(photo.id)}
+                                  aria-label={photo.title}
+                                  className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                                />
+                              </td>
+                              <td className={`px-3 ${rowPadClass} max-w-[300px]`}>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenPhoto(globalIdx)}
+                                  className="text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent)] cursor-pointer truncate block max-w-full"
+                                  title={showTechDetails && photo.fullPath ? photo.fullPath : photo.title}
+                                >
+                                  {photo.title}
+                                </button>
+                                {photo.sourceKind === 'remote' && photo.sourceDevice && (
+                                  <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                                    {photo.sourceDevice}
+                                  </div>
+                                )}
+                              </td>
+                              {prefs.showColumns.folder && (
+                                <td className={`px-3 ${rowPadClass} text-[var(--text-secondary)] whitespace-nowrap`}>
+                                  {photo.folder}
+                                </td>
+                              )}
+                              {prefs.showColumns.date && (
+                                <td className={`px-3 ${rowPadClass} text-[var(--text-muted)] tabular-nums whitespace-nowrap`}>
+                                  {photo.dateIso}
+                                </td>
+                              )}
+                              <td className={`px-3 ${rowPadClass} text-[var(--text-muted)] tabular-nums whitespace-nowrap hidden md:table-cell`}>
+                                {photo.dimensions}
+                              </td>
+                              {prefs.showColumns.size && (
+                                <td className={`px-3 ${rowPadClass} text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap`}>
+                                  {photo.size}
+                                </td>
+                              )}
+                              <td className={`px-3 ${rowPadClass} text-right whitespace-nowrap`}>
+                                <button
+                                  type="button"
+                                  onClick={() => onTogglePhotoShare(photo.id)}
+                                  className="text-[11px] font-medium cursor-pointer"
+                                  style={{
+                                    color: photo.sharedWithFamily
+                                      ? 'var(--status-ok)'
+                                      : 'var(--text-muted)',
+                                  }}
+                                >
+                                  {photo.sharedWithFamily
+                                    ? lang === 'ru'
+                                      ? 'Семья'
+                                      : 'Family'
+                                    : lang === 'ru'
+                                      ? 'Личное'
+                                      : 'Private'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="ms-card divide-y divide-[var(--border-hairline)] overflow-hidden">
+                    {grp.items.map((photo) => {
+                      const globalIdx = photos.findIndex((p) => p.id === photo.id);
+                      const isSelected = selectedIds.includes(photo.id);
+                      return (
+                        <div
+                          key={photo.id}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextMenuItem({
+                              x: e.clientX,
+                              y: e.clientY,
+                              title: photo.title,
+                              fullPath: photo.fullPath,
+                              kind: 'photos',
+                              id: photo.id,
+                            });
+                          }}
+                          className={`px-3 ${rowPadClass} flex items-center gap-3 hover:bg-[var(--bg-hover)] ${
+                            isSelected ? 'bg-[var(--bg-active)]' : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelected(photo.id)}
+                            aria-label={photo.title}
+                            className="accent-[var(--accent)] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onOpenPhoto(globalIdx)}
+                            className="min-w-0 flex-1 text-left cursor-pointer flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4"
+                          >
+                            <span className="text-xs sm:text-sm font-medium text-[var(--text-primary)] truncate">
+                              {photo.title}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-x-3 text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                              {prefs.showColumns.folder && <span>{photo.folder}</span>}
+                              {prefs.showColumns.date && <span className="hidden sm:inline">{photo.dateIso}</span>}
+                              {prefs.showColumns.size && (
+                                <span className="w-14 text-right">{photo.size}</span>
+                              )}
+                              {photo.sourceKind === 'remote' && photo.sourceDevice && (
+                                <span>{photo.sourceDevice}</span>
+                              )}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onTogglePhotoShare(photo.id)}
+                            className="text-[11px] font-medium cursor-pointer shrink-0"
+                            style={{
+                              color: photo.sharedWithFamily
+                                ? 'var(--status-ok)'
+                                : 'var(--text-muted)',
+                            }}
+                          >
+                            {photo.sharedWithFamily
+                              ? lang === 'ru'
+                                ? 'Семья'
+                                : 'Family'
+                              : lang === 'ru'
+                                ? 'Личное'
+                                : 'Private'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Music tracks renderer (list or clean 1:1 album grid)
+  const renderMusicCollection = (items: MusicTrack[]) => {
+    const groups = groupItems(items, currentGroup);
+    return (
+      <div className="space-y-4">
+        {groups.map((grp) => {
+          const isCollapsed = Boolean(collapsedFolders[grp.key]);
+          return (
+            <div key={grp.key} className="space-y-2">
+              {grp.label && (
+                <button
+                  type="button"
+                  onClick={() => toggleFolderCollapsed(grp.key)}
+                  className="w-full flex items-center gap-2 px-1 py-1 text-left cursor-pointer"
+                  title={showTechDetails ? grp.items[0]?.fullPath : grp.label}
+                >
+                  <Icon
+                    name={isCollapsed ? 'chevron-right' : 'chevron-down'}
+                    size={14}
+                    className="text-[var(--text-muted)]"
+                  />
+                  <Icon
+                    name={
+                      currentGroup === 'album'
+                        ? 'layers'
+                        : currentGroup === 'artist'
+                          ? 'headphones'
+                          : 'folder'
+                    }
+                    size={14}
+                    className="text-[var(--accent)]"
+                  />
+                  <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {grp.label}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                    {grp.items.length}
+                  </span>
+                </button>
+              )}
+
+              {!isCollapsed &&
+                (currentView === 'grid' ? (
+                  <div className={`grid ${musicGridClass}`}>
+                    {grp.items.map((track) => {
+                      const isCurrent = track.id === currentTrackId;
+                      const isSelected = selectedIds.includes(track.id);
+                      const artistLabel =
+                        track.artist.trim() ||
+                        track.folder ||
+                        (lang === 'ru' ? 'Без исполнителя' : 'Unknown artist');
+                      return (
+                        <article
+                          key={track.id}
+                          className={`ms-card p-2.5 flex flex-col gap-2.5 group ${
+                            isCurrent || isSelected ? 'border-[var(--accent)]' : ''
+                          }`}
+                        >
+                          <div className="relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                            <button
+                              type="button"
+                              onClick={() => onToggleMusicPlay(track.id)}
+                              className="w-full h-full flex items-center justify-center cursor-pointer"
+                            >
+                              {track.cover ? (
+                                <img
+                                  src={track.cover}
+                                  alt={track.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Icon name="music" size={32} className="text-[var(--text-muted)]" />
+                              )}
+                              <div
+                                className={`absolute inset-0 bg-black/35 flex items-center justify-center transition-opacity ${
+                                  isCurrent && isMusicPlaying
+                                    ? 'opacity-100'
+                                    : 'opacity-0 group-hover:opacity-100'
+                                }`}
+                              >
+                                <span className="w-10 h-10 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center shadow-lg">
+                                  <Icon
+                                    name={isCurrent && isMusicPlaying ? 'pause' : 'play'}
+                                    size={16}
+                                  />
+                                </span>
+                              </div>
+                            </button>
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelected(track.id)}
+                              aria-label={track.title}
+                              className={`accent-[var(--accent)] w-4 h-4 absolute top-2 left-2 cursor-pointer transition-opacity ${
+                                isSelected ? 'opacity-100' : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                            />
+                          </div>
+
+                          <div className="min-w-0">
+                            <div
+                              className={`text-xs font-semibold truncate ${
+                                isCurrent
+                                  ? 'text-[var(--accent)]'
+                                  : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {track.title}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1">
+                              <span className="truncate">{artistLabel}</span>
+                              {renderRemoteBadge(track.sourceKind, track.sourceDevice, true)}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : currentView === 'table' ? (
+                  <div className="ms-card overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] bg-[var(--bg-subtle)]/40">
+                          <th className="py-2 pl-3 pr-2 w-8">
+                            <input
+                              type="checkbox"
+                              checked={
+                                grp.items.length > 0 &&
+                                grp.items.every((t) => selectedIds.includes(t.id))
+                              }
+                              onChange={() => {
+                                const allSel = grp.items.every((t) => selectedIds.includes(t.id));
+                                setSelectedIds((prev) =>
+                                  allSel
+                                    ? prev.filter((id) => !grp.items.some((t) => t.id === id))
+                                    : Array.from(new Set([...prev, ...grp.items.map((t) => t.id)]))
+                                );
+                              }}
+                              aria-label={lang === 'ru' ? 'Выбрать все' : 'Select all'}
+                              className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                            />
+                          </th>
+                          {renderSortTh('name', lang === 'ru' ? 'Трек' : 'Track')}
+                          <th className="py-2 px-3 font-medium whitespace-nowrap">
+                            {lang === 'ru' ? 'Исполнитель' : 'Artist'}
+                          </th>
+                          {prefs.showColumns.folder && (
+                            <th className="py-2 px-3 font-medium whitespace-nowrap hidden sm:table-cell">
+                              {lang === 'ru' ? 'Папка' : 'Folder'}
+                            </th>
+                          )}
+                          {prefs.showColumns.duration &&
+                            renderSortTh('duration', lang === 'ru' ? 'Длительность' : 'Duration', 'right')}
+                          {prefs.showColumns.size &&
+                            renderSortTh('size', lang === 'ru' ? 'Размер' : 'Size', 'right', 'hidden md:table-cell')}
+                          <th className="py-2 px-3 font-medium text-right whitespace-nowrap">
+                            {lang === 'ru' ? 'Действия' : 'Actions'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-hairline)]">
+                        {grp.items.map((track) => {
+                          const isCurrent = track.id === currentTrackId;
+                          const isSelected = selectedIds.includes(track.id);
+                          const isFav = favoriteIds.includes(track.id);
+                          const artistLabel =
+                            track.artist.trim() ||
+                            (lang === 'ru' ? 'Без исполнителя' : 'Unknown artist');
+                          return (
+                            <tr
+                              key={track.id}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setContextMenuItem({
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                  title: track.title,
+                                  fullPath: track.fullPath,
+                                  kind: 'music',
+                                  id: track.id,
+                                });
+                              }}
+                              className={`hover:bg-[var(--bg-hover)] transition-colors ${
+                                isCurrent
+                                  ? 'bg-[var(--bg-active)]'
+                                  : isSelected
+                                    ? 'bg-[var(--accent-soft)]'
+                                    : ''
+                              }`}
+                            >
+                              <td className={`pl-3 pr-2 ${rowPadClass}`}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleSelected(track.id)}
+                                  aria-label={track.title}
+                                  className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                                />
+                              </td>
+                              <td className={`px-3 ${rowPadClass} max-w-[280px]`}>
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleMusicPlay(track.id)}
+                                  className={`text-left font-medium cursor-pointer truncate block max-w-full ${
+                                    isCurrent
+                                      ? 'text-[var(--accent)]'
+                                      : 'text-[var(--text-primary)] hover:text-[var(--accent)]'
+                                  }`}
+                                  title={showTechDetails && track.fullPath ? track.fullPath : track.title}
+                                >
+                                  {track.title}
+                                </button>
+                                {(showTechDetails || (track.sourceKind === 'remote' && track.sourceDevice)) && (
+                                  <div className="text-[10px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                                    {track.sourceKind === 'remote' && track.sourceDevice
+                                      ? track.sourceDevice
+                                      : ''}
+                                    {showTechDetails
+                                      ? `${track.sourceKind === 'remote' && track.sourceDevice ? ' · ' : ''}${track.format} ${track.bitrate}`
+                                      : ''}
+                                  </div>
+                                )}
+                              </td>
+                              <td className={`px-3 ${rowPadClass} text-[var(--text-secondary)] whitespace-nowrap max-w-[180px] truncate`}>
+                                {artistLabel}
+                              </td>
+                              {prefs.showColumns.folder && (
+                                <td className={`px-3 ${rowPadClass} text-[var(--text-muted)] whitespace-nowrap hidden sm:table-cell`}>
+                                  {track.folder}
+                                </td>
+                              )}
+                              {prefs.showColumns.duration && (
+                                <td className={`px-3 ${rowPadClass} text-right text-[var(--text-muted)] tabular-nums whitespace-nowrap`}>
+                                  {formatDuration(track.durationSec)}
+                                </td>
+                              )}
+                              {prefs.showColumns.size && (
+                                <td className={`px-3 ${rowPadClass} text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap hidden md:table-cell`}>
+                                  {track.size}
+                                </td>
+                              )}
+                              <td className={`px-3 ${rowPadClass} text-right whitespace-nowrap`}>
+                                <div className="inline-flex items-center gap-2.5 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFavorite(track.id)}
+                                    className={`cursor-pointer ${
+                                      isFav
+                                        ? 'text-[var(--accent)] font-semibold'
+                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    {isFav ? '★' : '☆'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleMusicPlay(track.id)}
+                                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                                  >
+                                    {isCurrent && isMusicPlaying
+                                      ? lang === 'ru'
+                                        ? 'Пауза'
+                                        : 'Pause'
+                                      : lang === 'ru'
+                                        ? 'Играть'
+                                        : 'Play'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="ms-card divide-y divide-[var(--border-hairline)] overflow-hidden">
+                    {grp.items.map((track) => {
+                      const isCurrent = track.id === currentTrackId;
+                      const isSelected = selectedIds.includes(track.id);
+                      const isFav = favoriteIds.includes(track.id);
+                      const artistLabel =
+                        track.artist.trim() ||
+                        (lang === 'ru' ? 'Без исполнителя' : 'Unknown artist');
+                      return (
+                        <div
+                          key={track.id}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextMenuItem({
+                              x: e.clientX,
+                              y: e.clientY,
+                              title: track.title,
+                              fullPath: track.fullPath,
+                              kind: 'music',
+                              id: track.id,
+                            });
+                          }}
+                          className={`px-3 ${rowPadClass} flex items-center gap-3 hover:bg-[var(--bg-hover)] transition-colors ${
+                            isCurrent
+                              ? 'bg-[var(--bg-active)]'
+                              : isSelected
+                                ? 'bg-[var(--accent-soft)]'
+                                : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelected(track.id)}
+                            aria-label={track.title}
+                            className="accent-[var(--accent)] w-3.5 h-3.5 shrink-0 cursor-pointer"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() => onToggleMusicPlay(track.id)}
+                            className="min-w-0 flex-1 text-left cursor-pointer flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4"
+                          >
+                            <span
+                              className={`text-xs sm:text-sm font-medium truncate ${
+                                isCurrent
+                                  ? 'text-[var(--accent)]'
+                                  : 'text-[var(--text-primary)]'
+                              }`}
+                            >
+                              {track.title}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-x-3 text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                              <span className="truncate max-w-[140px]">{artistLabel}</span>
+                              {prefs.showColumns.folder && (
+                                <span className="hidden sm:inline">{track.folder}</span>
+                              )}
+                              {prefs.showColumns.duration && (
+                                <span>{formatDuration(track.durationSec)}</span>
+                              )}
+                              {prefs.showColumns.size && (
+                                <span className="w-14 text-right hidden md:inline">{track.size}</span>
+                              )}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(track.id)}
+                            className={`text-xs px-1 cursor-pointer shrink-0 ${
+                              isFav
+                                ? 'text-[var(--accent)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                            aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
+                          >
+                            {isFav ? '★' : '☆'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Optional "Continue watching / listening" strip
+  const continueVideos = videos.filter((v) => {
+    const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
+    return pos > 15 && pos < v.durationSec - 10;
+  });
+
+  const renderBlock = (blockId: 'continue' | 'favorites' | 'library') => {
+    if (prefs.hiddenBlocks.includes(blockId)) return null;
+
+    if (blockId === 'continue') {
+      if (libTab !== 'video' || continueVideos.length === 0) return null;
+      return (
+        <section key="continue" className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-xs font-semibold text-[var(--text-secondary)]">
+              {lang === 'ru' ? 'Продолжить просмотр' : 'Continue watching'}
+            </h2>
+          </div>
+          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+            {continueVideos.map((v) => {
+              const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
+              const pct = Math.min(100, (pos / Math.max(1, v.durationSec)) * 100);
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => onOpenVideo(v.id)}
+                  className="ms-card p-2 flex items-center gap-3 w-[280px] sm:w-[320px] shrink-0 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                >
+                  <div className="relative w-24 aspect-[16/9] rounded-lg overflow-hidden bg-black shrink-0">
+                    {v.poster || !v.videoUrl ? (
+                      <img src={v.poster} alt={v.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    ) : (
+                      <VideoThumb id={v.id} src={v.videoUrl} />
+                    )}
+                    <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/25">
+                      <div className="h-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
+                      {v.title}
+                    </div>
+                    <div className="mt-1 text-[11px] text-[var(--text-muted)] tabular-nums">
+                      {formatDuration(pos)} / {formatDuration(v.durationSec)}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      );
+    }
+
+    if (blockId === 'favorites') {
+      const favCount =
+        libTab === 'photos'
+          ? photos.filter((p) => favoriteIds.includes(p.id)).length
+          : libTab === 'video'
+            ? videos.filter((v) => favoriteIds.includes(v.id)).length
+            : tracks.filter((t) => favoriteIds.includes(t.id)).length;
+      if (favCount === 0) return null;
+      return (
+        <section key="favorites" className="ms-card px-4 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <Icon name="star" size={14} className="text-[var(--accent)]" />
+            <span>
+              {lang === 'ru'
+                ? `Избранное в этом разделе: ${favCount}`
+                : `Favorites in this tab: ${favCount}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => toggleBlockHidden('favorites')}
+            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            {lang === 'ru' ? 'Скрыть' : 'Hide'}
+          </button>
+        </section>
+      );
+    }
+
+    // Main library block (with optional folder tree sidebar on desktop)
+    const content = demoError ? (
+      <div className="ms-card p-8 text-center space-y-3">
+        <div className="w-11 h-11 mx-auto rounded-xl bg-[var(--status-danger-soft)] text-[var(--status-danger)] flex items-center justify-center">
+          <Icon name="alert" size={20} />
+        </div>
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            {lang === 'ru' ? 'Не удалось прочитать папку' : 'Could not read folder'}
+          </h3>
+          <p className="text-xs text-[var(--text-secondary)]">{demoError}</p>
+        </div>
+        <button
+          type="button"
+          onClick={triggerScan}
+          className="ms-btn-primary text-xs"
+        >
+          {lang === 'ru' ? 'Повторить' : 'Retry'}
+        </button>
+      </div>
+    ) : libTab === 'photos' ? (
+      filteredPhotos.length === 0
+        ? renderEmptyState(
+            lang === 'ru' ? 'Фото не найдены' : 'No photos found',
+            lang === 'ru'
+              ? 'Добавьте снимки с этого компьютера или сбросьте фильтр поиска.'
+              : 'Add photos from your PC or clear the search filter.'
+          )
+        : renderPhotoCollection(filteredPhotos)
+    ) : libTab === 'video' ? (
+      filteredVideos.length === 0
+        ? renderEmptyState(
+            lang === 'ru' ? 'Видео не найдены' : 'No videos found',
+            lang === 'ru'
+              ? 'Добавьте видеофайлы с компьютера — они откроются в едином плеере с поддержкой PiP.'
+              : 'Add local video files — they play in the unified root player with PiP support.'
+          )
+        : renderVideoCollection(filteredVideos)
+    ) : filteredTracks.length === 0 ? (
+      renderEmptyState(
+        lang === 'ru' ? 'Треки не найдены' : 'No tracks found',
+        lang === 'ru'
+          ? 'Добавьте аудиофайлы (MP3, FLAC, WAV, Opus) с компьютера — музыка продолжит играть на всех страницах.'
+          : 'Add audio files (MP3, FLAC, WAV, Opus) — music keeps playing across all pages.'
+      )
+    ) : (
+      renderMusicCollection(filteredTracks)
+    );
+
+    if (currentGroup === 'tree') {
+      const totalCount =
+        libTab === 'photos'
+          ? photos.length
+          : libTab === 'video'
+            ? videos.length
+            : tracks.length;
+      return (
+        <div key="library" className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-3">
+            <FolderTreePanel
+              lang={lang}
+              paths={treePaths}
+              selectedPath={selectedFolderTree}
+              onSelectPath={setSelectedFolderTree}
+              totalCount={totalCount}
+              title={lang === 'ru' ? 'Дерево папок' : 'Folder tree'}
+            />
+          </div>
+          <div className="lg:col-span-9 min-w-0">{content}</div>
+        </div>
+      );
+    }
+
+    return (
+      <div key="library" className="min-w-0">
+        {content}
+      </div>
+    );
+  };
+
   return (
     <div
-      className="space-y-5"
+      className={`space-y-4 ${hasBottomMiniPlayer ? 'pb-24' : ''}`}
       onClick={() => {
         if (contextMenuItem) setContextMenuItem(null);
       }}
     >
-      {/* Header + Local Media Settings Button */}
+      {/* 1. Compact Unified Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-xl font-semibold text-[var(--text-primary)]">
             {tr(lang, 'mediaTitle')}
           </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] truncate">
             {tr(lang, 'mediaDesc')}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-start">
+        <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
+          {activeTab === 'photos' && (
+            <button type="button" onClick={onOpenPhotoFrame} className="ms-btn-secondary text-xs">
+              <Icon name="photo" size={14} />
+              <span>{lang === 'ru' ? 'Фоторамка' : 'Photo frame'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={triggerScan}
+            disabled={scanningProgress !== null}
+            className="ms-btn-secondary text-xs"
+          >
+            <Icon
+              name="sync"
+              size={14}
+              className={scanningProgress !== null ? 'animate-spin' : ''}
+            />
+            <span className="hidden sm:inline">
+              {scanningProgress !== null
+                ? `${scanningProgress}%`
+                : lang === 'ru'
+                  ? 'Сканировать'
+                  : 'Scan'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => setShowLocalSettings((v) => !v)}
-            className="ms-btn-secondary text-xs"
+            className={`ms-btn-secondary p-2 ${
+              showLocalSettings ? 'border-[var(--accent)] text-[var(--accent)]' : ''
+            }`}
+            title={tr(lang, 'mediaSettings')}
+            aria-label={tr(lang, 'mediaSettings')}
           >
             <Icon name="sliders" size={15} />
-            <span>{tr(lang, 'mediaSettings')}</span>
           </button>
         </div>
       </div>
 
-      {(activeTab === 'video' || activeTab === 'music') && (
-        <div className="space-y-4">
-          <LocalMediaPanel kind={activeTab === 'video' ? 'video' : 'audio'} lang={lang} />
-          {((activeTab === 'video' && !activeVideo) ||
-            (activeTab === 'music' && !activeTrack)) && (
-            <div className="py-8 text-center text-sm text-[var(--text-muted)] border border-dashed border-[var(--border-hairline)] rounded-xl">
-              {lang === 'ru'
-                ? 'Демо-медиатека отключена. Найденные на этом компьютере файлы доступны в панели локальных медиа выше.'
-                : 'Demo library is disabled. Files found on this computer are available in the local media panel above.'}
+      {/* Inline Scanning Progress Strip (non-blocking) */}
+      {scanningProgress !== null && (
+        <div className="ms-card px-4 py-2.5 flex items-center gap-3">
+          <Icon name="sync" size={14} className="animate-spin text-[var(--accent)] shrink-0" />
+          <div className="flex-1 min-w-0 space-y-1">
+            <div className="flex justify-between text-[11px] text-[var(--text-secondary)]">
+              <span>
+                {lang === 'ru'
+                  ? 'Сканирование локальной медиатеки…'
+                  : 'Scanning local media library…'}
+              </span>
+              <span className="tabular-nums font-medium">{scanningProgress}%</span>
             </div>
-          )}
+            <div className="h-1 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+              <div
+                className="h-full bg-[var(--accent)] transition-[width] duration-200"
+                style={{ width: `${scanningProgress}%` }}
+              />
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Per-section Media Settings Panel (synced with global Audio Output settings) */}
+      {/* Optional compact Media Settings drawer (EQ & device selection live in main Settings) */}
       {showLocalSettings && (
-        <div className="ms-card p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-1.5">
+        <div className="ms-card p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-1">
             <label className="text-xs font-medium text-[var(--text-secondary)] block">
               {tr(lang, 'openModeLabel')}
             </label>
@@ -236,32 +1988,31 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   mediaOpenMode: e.target.value as AppSettings['mediaOpenMode'],
                 })
               }
-              className="ms-select text-sm"
+              className="ms-select text-xs"
             >
               <option value="internal">{tr(lang, 'openInternal')}</option>
               <option value="external">{tr(lang, 'openExternal')}</option>
               <option value="ask">{tr(lang, 'openAsk')}</option>
             </select>
           </div>
-
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <label className="text-xs font-medium text-[var(--text-secondary)] block">
               {tr(lang, 'outputDeviceShort')}
             </label>
             <select
               value={settings.outputDeviceId}
               onChange={(e) => {
-                const chosen = audioDevices.find((d) => d.id === e.target.value);
                 onUpdateMediaSettings({ outputDeviceId: e.target.value });
-                if (chosen) {
+                const dev = audioDevices.find((d) => d.id === e.target.value);
+                if (dev) {
                   onNotify(
                     lang === 'ru'
-                      ? `Вывод звука для медиа: ${chosen.label}`
-                      : `Media audio output: ${chosen.label}`
+                      ? `Вывод звука: ${dev.label}`
+                      : `Output device: ${dev.label}`
                   );
                 }
               }}
-              className="ms-select text-sm"
+              className="ms-select text-xs"
             >
               {audioDevices
                 .filter((d) => d.kind === 'audiooutput')
@@ -272,704 +2023,673 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 ))}
             </select>
           </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <button
+              type="button"
+              onClick={onOpenAudioSettings}
+              className="ms-btn-secondary text-xs flex-1"
+            >
+              <Icon name="sliders" size={14} />
+              <span>
+                {lang === 'ru' ? `Эквалайзер · ${eqPreset}` : `EQ · ${eqPreset}`}
+                {bassBoost ? ' + Bass' : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenOrganizer('media')}
+              className="ms-btn-secondary text-xs"
+            >
+              <Icon name="folder" size={14} />
+              <span>{tr(lang, 'organizeBtn')}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-[var(--text-secondary)] block">
-              {lang === 'ru'
-                ? `Лимит скорости (${settings.speedLimitMbps === 0 ? 'без лимита' : `${settings.speedLimitMbps} Мбит/с`})`
-                : `Speed cap (${settings.speedLimitMbps === 0 ? 'Unlimited' : `${settings.speedLimitMbps} Mbps`})`}
-            </label>
+      {/* 2. Always-Pinned Top Tabs (never jump to bottom!) */}
+      <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full overflow-x-auto no-scrollbar">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => onChangeTab(tab.id)}
+            className={`px-3 sm:px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === tab.id
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Icon name={tab.icon} size={15} />
+            <span>{tab.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* 3. Single Unified Toolbar for Photos / Video / Music */}
+      {isLibraryTab && (
+        <div className="flex flex-wrap items-center gap-2 relative">
+          {/* Single local search */}
+          <div className="relative flex-1 min-w-[160px] max-w-xs">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
+              <Icon name="search" size={14} />
+            </span>
             <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={settings.speedLimitMbps}
-              onChange={(e) =>
-                onUpdateMediaSettings({ speedLimitMbps: Number(e.target.value) })
+              type="search"
+              value={mediaQuery}
+              onChange={(e) => setMediaQuery(e.target.value)}
+              placeholder={
+                libTab === 'photos'
+                  ? lang === 'ru'
+                    ? 'Поиск фото…'
+                    : 'Search photos…'
+                  : libTab === 'video'
+                    ? lang === 'ru'
+                      ? 'Поиск видео…'
+                      : 'Search videos…'
+                    : lang === 'ru'
+                      ? 'Поиск треков…'
+                      : 'Search tracks…'
               }
-              className="ms-range w-full mt-2"
+              className="ms-input pl-9 py-1.5 text-xs"
             />
           </div>
 
-          <div className="md:col-span-3 pt-3 border-t border-[var(--border-hairline)] grid grid-cols-1 md:grid-cols-2 gap-3">
-            <label className="flex items-start gap-2.5 text-xs text-[var(--text-secondary)] cursor-pointer p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-              <input
-                type="checkbox"
-                checked={settings.phoneWifiAutoBackup}
-                onChange={(e) => {
-                  onUpdateMediaSettings({ phoneWifiAutoBackup: e.target.checked });
-                  onNotify(
-                    e.target.checked
-                      ? lang === 'ru'
-                        ? 'Автосбор новых фото/видео с телефонов семьи по Wi-Fi включён'
-                        : 'Family phone Wi-Fi photo/video auto-backup enabled'
-                      : lang === 'ru'
-                        ? 'Автосбор фото с телефонов приостановлен'
-                        : 'Phone Wi-Fi auto-backup paused'
-                  );
-                }}
-                className="accent-[var(--accent)] mt-0.5"
-              />
-              <span>
-                <span className="font-semibold text-[var(--text-primary)] block">
-                  {lang === 'ru'
-                    ? 'Автосбор фото с телефонов по домашнему Wi-Fi'
-                    : 'Auto-backup phone photos over home Wi-Fi'}
-                </span>
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  {lang === 'ru'
-                    ? 'Новые кадры копируются на домашний ПК и раскладываются по шаблону без облаков.'
-                    : 'New camera shots sync directly to your home PC and follow your organizer template.'}
-                </span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-2.5 text-xs text-[var(--text-secondary)] cursor-pointer p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-              <input
-                type="checkbox"
-                checked={settings.thumbnailCacheEnabled}
-                onChange={(e) => {
-                  onUpdateMediaSettings({ thumbnailCacheEnabled: e.target.checked });
-                  onNotify(
-                    e.target.checked
-                      ? lang === 'ru'
-                        ? 'Локальный кэш миниатюр (WebP) включён для быстрой галереи'
-                        : 'Local WebP thumbnail cache enabled'
-                      : lang === 'ru'
-                        ? 'Кэш миниатюр отключён'
-                        : 'Thumbnail cache disabled'
-                  );
-                }}
-                className="accent-[var(--accent)] mt-0.5"
-              />
-              <span>
-                <span className="font-semibold text-[var(--text-primary)] block">
-                  {lang === 'ru'
-                    ? 'Локальные миниатюры для больших галерей'
-                    : 'Local thumbnail cache for large galleries'}
-                </span>
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  {lang === 'ru'
-                    ? 'Узел хранит лёгкие превью, чтобы 10 000+ фото мгновенно открывались на смартфоне.'
-                    : 'Node pre-generates lightweight previews so 10,000+ photos open smoothly on phones.'}
-                </span>
-              </span>
-            </label>
+          {/* Grouping segmented icons (desktop) */}
+          <div className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+            {groupOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updateLibPref('groupMode', opt.id)}
+                title={opt.label}
+                aria-label={opt.label}
+                className={`px-2 py-1.5 rounded-md text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  currentGroup === opt.id
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm font-medium'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon name={opt.icon} size={14} />
+                <span className="hidden xl:inline">{opt.label}</span>
+              </button>
+            ))}
           </div>
-        </div>
-      )}
 
-      {/* Segmented Navigation Tabs + Quick Media Search */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full">
-          {tabs.map((tab) => (
+          {/* View mode + S/M/L size (desktop) */}
+          <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
             <button
-              key={tab.id}
               type="button"
-              onClick={() => onChangeTab(tab.id)}
-              className={`px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-                activeTab === tab.id
+              onClick={() => updateLibPref('viewMode', 'list')}
+              title={lang === 'ru' ? 'Простой список' : 'Simple list'}
+              aria-label={lang === 'ru' ? 'Простой список' : 'Simple list'}
+              className={`p-1.5 rounded-md cursor-pointer ${
+                currentView === 'list'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <Icon name={tab.icon} size={15} />
-              <span>{tab.label}</span>
+              <Icon name="list" size={14} />
             </button>
-          ))}
-        </div>
-
-        <div className="relative w-full md:w-64">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
-            <Icon name="search" size={14} />
-          </span>
-          <input
-            type="search"
-            value={mediaQuery}
-            onChange={(e) => setMediaQuery(e.target.value)}
-            placeholder={
-              lang === 'ru'
-                ? 'Поиск фото, видео, треков...'
-                : 'Search photos, video, tracks...'
-            }
-            className="ms-input pl-9 py-1.5 text-xs"
-          />
-        </div>
-      </div>
-
-      {/* TAB 1: PHOTOS GALLERY */}
-      {activeTab === 'photos' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenPhotoFrame}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)]"
-              >
-                {lang === 'ru' ? 'Фоторамка' : 'Photo frame'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAlbumFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                  albumFilter === 'all'
-                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                    : 'bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                }`}
-              >
-                {lang === 'ru' ? `Все фото (${photos.length})` : `All Photos (${photos.length})`}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAlbumFilter('favorites')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                  albumFilter === 'favorites'
-                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                    : 'bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                }`}
-              >
-                ★ {lang === 'ru' ? 'Избранное' : 'Favorites'}
-              </button>
-              {albums.map((alb) => (
-                <button
-                  key={alb}
-                  type="button"
-                  onClick={() => setAlbumFilter(alb)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                    albumFilter === alb
-                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                      : 'bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {alb}
-                </button>
-              ))}
-            </div>
-            <span className="text-xs text-[var(--text-muted)]">
-              {lang === 'ru'
-                ? 'Нажмите на снимок для просмотра с зумом и поворотом'
-                : 'Click any photo to open fullscreen zoom & gallery viewer'}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredPhotos.length === 0 && (
-              <div className="sm:col-span-2 lg:col-span-3 py-10 text-center text-sm text-[var(--text-muted)] border border-dashed border-[var(--border-hairline)] rounded-xl">
-                {lang === 'ru'
-                  ? 'Фотографий пока нет. Настройте папки фоторамки — снимки появятся здесь автоматически.'
-                  : 'No photos yet. Configure photo-frame folders and pictures will appear here automatically.'}
-              </div>
-            )}
-            {filteredPhotos.map((photo) => {
-              const globalIdx = photos.findIndex((p) => p.id === photo.id);
-              return (
-                <article
-                  key={photo.id}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setContextMenuItem({ x: e.clientX, y: e.clientY, title: photo.title });
-                  }}
-                  className="ms-card overflow-hidden flex flex-col group"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenPhoto(globalIdx)}
-                    className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--bg-input)] cursor-pointer text-left"
-                  >
-                    <img
-                      src={photo.src}
-                      alt={photo.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3">
-                      <span className="text-xs font-medium text-white inline-flex items-center gap-1.5">
-                        <Icon name="zoom-in" size={14} />
-                        <span>{lang === 'ru' ? 'Открыть во весь экран' : 'Open Lightbox'}</span>
-                      </span>
-                    </div>
-                  </button>
-
-                  <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                        {photo.title}
-                      </h3>
-                      <div className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-                        {photo.album} · {photo.date} · {photo.size}
-                      </div>
-                      {showTechDetails && (
-                        <div className="mt-1 text-[11px] font-mono text-[var(--text-muted)] truncate">
-                          {photo.dimensions} · {photo.camera}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => onTogglePhotoShare(photo.id)}
-                        className="inline-flex items-center gap-1.5 font-medium cursor-pointer transition-colors"
-                        style={{
-                          color: photo.sharedWithFamily
-                            ? 'var(--status-ok)'
-                            : 'var(--text-secondary)',
-                        }}
-                      >
-                        <Icon name="share" size={14} />
-                        <span>
-                          {photo.sharedWithFamily
-                            ? lang === 'ru'
-                              ? 'Открыто семье'
-                              : 'Shared with family'
-                            : lang === 'ru'
-                              ? 'Только локально'
-                              : 'Private on node'}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onOpenPhoto(globalIdx)}
-                        className="text-[var(--accent)] font-medium hover:underline cursor-pointer"
-                      >
-                        {lang === 'ru' ? 'Смотреть' : 'View'}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: VIDEO PLAYER IN ACTION */}
-      {activeTab === 'video' && activeVideo && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          {/* Main Cinema Player */}
-          <div className="xl:col-span-8 ms-card overflow-hidden">
-            <div
-              className="relative min-h-[245px] sm:min-h-0 aspect-[16/9] bg-black overflow-hidden select-none"
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setContextMenuItem({ x: e.clientX, y: e.clientY, title: activeVideo.title });
-              }}
+            <button
+              type="button"
+              onClick={() => updateLibPref('viewMode', 'table')}
+              title={lang === 'ru' ? 'Таблица' : 'Table'}
+              aria-label={lang === 'ru' ? 'Таблица' : 'Table'}
+              className={`p-1.5 rounded-md cursor-pointer ${
+                currentView === 'table'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
             >
-              <img
-                src={activeVideo.poster}
-                alt={activeVideo.title}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover transition-transform duration-700"
-                style={{
-                  transform: videoPlaying ? 'scale(1.03)' : 'scale(1)',
-                  filter: videoPlaying ? 'brightness(0.95)' : 'brightness(0.75)',
-                }}
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-black/45" />
-
-              {/* Top overlay title & quality */}
-              <div className="absolute top-0 inset-x-0 p-2.5 sm:p-4 flex items-start justify-between gap-2 sm:gap-3 text-white">
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-base font-semibold truncate">
-                    {activeVideo.title}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-slate-300 truncate">
-                    {activeVideo.sourceDevice} · {videoQuality} · {activeVideo.codec}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowVideoSettings((v) => !v)}
-                  className="px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg bg-black/55 hover:bg-black/75 text-xs text-white inline-flex items-center gap-1.5 cursor-pointer border border-white/15 shrink-0"
-                >
-                  <Icon name="settings" size={14} />
-                  <span className="hidden sm:inline">{lang === 'ru' ? 'Настройки' : 'Controls'}</span>
-                </button>
-              </div>
-
-              {/* Active Subtitle Preview Line */}
-              {currentSub && currentSub.id !== 'off' && currentSub.sampleLine && (
-                <div className="absolute bottom-20 sm:bottom-24 inset-x-3 sm:inset-x-6 flex justify-center pointer-events-none">
-                  <span
-                    className={`px-3 py-1 rounded-md bg-black/75 text-white text-center leading-snug ${
-                      subSize === 'sm'
-                        ? 'text-xs'
-                        : subSize === 'lg'
-                          ? 'text-sm sm:text-lg'
-                          : 'text-xs sm:text-sm'
+              <Icon name="table" size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => updateLibPref('viewMode', 'grid')}
+              title={lang === 'ru' ? 'Сетка' : 'Grid'}
+              aria-label={lang === 'ru' ? 'Сетка' : 'Grid'}
+              className={`p-1.5 rounded-md cursor-pointer ${
+                currentView === 'grid'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon name="grid" size={14} />
+            </button>
+            {currentView === 'grid' && (
+              <div className="flex items-center pl-1 border-l border-[var(--border-hairline)] ml-0.5">
+                {(['sm', 'md', 'lg'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => updateLibPref('tileSize', sz)}
+                    className={`px-1.5 py-1 rounded text-[10px] font-semibold uppercase cursor-pointer ${
+                      currentSize === sz
+                        ? 'text-[var(--accent)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {currentSub.sampleLine}
-                  </span>
-                </div>
-              )}
-
-              {/* Bottom Player Controls */}
-              <div className="absolute bottom-0 inset-x-0 p-2.5 sm:p-4 space-y-2">
-                <div className="flex items-center gap-3 text-xs text-slate-200 tabular-nums">
-                  <span>{formatDuration(videoPos)}</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={activeVideo.durationSec}
-                    value={Math.floor(videoPos)}
-                    onChange={(e) => setVideoPos(Number(e.target.value))}
-                    className="ms-range flex-1"
-                    aria-label="Seek video"
-                  />
-                  <span>{formatDuration(activeVideo.durationSec)}</span>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-white">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setVideoPlaying((p) => !p)}
-                      className="w-9 h-9 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center cursor-pointer"
-                      aria-label={videoPlaying ? 'Pause' : 'Play'}
-                    >
-                      <Icon name={videoPlaying ? 'pause' : 'play'} size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setVideoPos((p) => Math.max(0, p - 15))}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs cursor-pointer tabular-nums"
-                    >
-                      −15s
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setVideoPos((p) => Math.min(activeVideo.durationSec, p + 15))
-                      }
-                      className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs cursor-pointer tabular-nums"
-                    >
-                      +15s
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="text-slate-300 tabular-nums">{videoSpeed}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setVideoSubId((cur) => (cur === 'off' ? 'ru' : 'off'))
-                      }
-                      className={`px-2 py-1 rounded-md cursor-pointer inline-flex items-center gap-1 ${
-                        videoSubId !== 'off'
-                          ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-medium'
-                          : 'bg-white/10 text-white'
-                      }`}
-                    >
-                      <Icon name="subtitles" size={14} />
-                      <span>CC</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onNotify(
-                          lang === 'ru'
-                            ? 'Включён режим внешнего окна / полноэкранного плеера'
-                            : 'Fullscreen / external player mode triggered'
-                        )
-                      }
-                      className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 cursor-pointer"
-                      title="Fullscreen"
-                    >
-                      <Icon name="maximize" size={14} />
-                    </button>
-                  </div>
-                </div>
+                    {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
+                  </button>
+                ))}
               </div>
-            </div>
-
-            {/* Video List below player */}
-            <div className="p-4 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row gap-3">
-              {videos.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => onSelectVideo(v.id)}
-                  className={`flex-1 p-3 rounded-xl border text-left flex items-center gap-3 transition-colors cursor-pointer ${
-                    v.id === activeVideo.id
-                      ? 'bg-[var(--bg-active)] border-[var(--accent)]/40'
-                      : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  <img
-                    src={v.poster}
-                    alt={v.title}
-                    referrerPolicy="no-referrer"
-                    className="w-16 h-11 rounded-md object-cover shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                      {v.title}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                      {v.resolution} · {v.size} · {formatDuration(v.durationSec)}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
+            )}
           </div>
 
-          {/* Right Panel: Playback & Track Settings */}
-          {showVideoSettings && (
-            <aside className="xl:col-span-4 ms-card p-5 space-y-4">
-              <div className="font-semibold text-sm text-[var(--text-primary)]">
-                {lang === 'ru' ? 'Параметры воспроизведения' : 'Playback Settings'}
-              </div>
+          {/* Sort dropdown */}
+          <div className="hidden sm:flex items-center gap-1">
+            <select
+              value={currentSort}
+              onChange={(e) => updateLibPref('sortBy', e.target.value as MediaSortBy)}
+              aria-label={lang === 'ru' ? 'Сортировка' : 'Sort by'}
+              className="ms-select py-1.5 text-xs w-auto pr-7"
+            >
+              <option value="name">{lang === 'ru' ? 'По имени' : 'Name'}</option>
+              <option value="date">{lang === 'ru' ? 'По дате' : 'Date'}</option>
+              <option value="size">{lang === 'ru' ? 'По размеру' : 'Size'}</option>
+              {libTab !== 'photos' && (
+                <option value="duration">
+                  {lang === 'ru' ? 'По длительности' : 'Duration'}
+                </option>
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={() =>
+                setPrefs((p) => ({ ...p, sortDir: p.sortDir === 'asc' ? 'desc' : 'asc' }))
+              }
+              className="ms-btn-secondary p-1.5"
+              title={
+                prefs.sortDir === 'asc'
+                  ? lang === 'ru'
+                    ? 'По возрастанию'
+                    : 'Ascending'
+                  : lang === 'ru'
+                    ? 'По убыванию'
+                    : 'Descending'
+              }
+              aria-label={lang === 'ru' ? 'Направление сортировки' : 'Sort direction'}
+            >
+              <Icon name={prefs.sortDir === 'asc' ? 'arrow-up' : 'arrow-down'} size={14} />
+            </button>
+          </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs text-[var(--text-secondary)] block">
-                  {tr(lang, 'audioTrack')}
-                </label>
-                <select
-                  value={videoAudioTrack}
-                  onChange={(e) => setVideoAudioTrack(Number(e.target.value))}
-                  className="ms-select text-xs"
-                >
-                  {activeVideo.audioTracks.map((track, idx) => (
-                    <option key={track} value={idx}>
-                      {track}
-                    </option>
-                  ))}
-                </select>
-              </div>
+          {/* Select all toggle + ⋯ View Options / Customize Layout menu */}
+          <div className="flex items-center gap-1.5 ml-auto">
+            {currentTotalVisibleIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedIds(allSelected ? [] : currentTotalVisibleIds)
+                }
+                className="ms-btn-ghost text-xs py-1.5 px-2 hidden lg:inline-flex"
+              >
+                <Icon name="check-square" size={14} />
+                <span>
+                  {allSelected
+                    ? lang === 'ru'
+                      ? 'Снять'
+                      : 'Clear'
+                    : lang === 'ru'
+                      ? 'Выбрать все'
+                      : 'Select all'}
+                </span>
+              </button>
+            )}
 
-              <div className="space-y-1.5">
-                <label className="text-xs text-[var(--text-secondary)] block">
-                  {tr(lang, 'subtitles')}
-                </label>
-                <select
-                  value={videoSubId}
-                  onChange={(e) => setVideoSubId(e.target.value)}
-                  className="ms-select text-xs"
-                >
-                  {activeVideo.subtitleTracks.map((sub) => (
-                    <option key={sub.id} value={sub.id}>
-                      {sub.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <button
+              type="button"
+              onClick={() => setViewMenuOpen((v) => !v)}
+              className={`ms-btn-secondary p-1.5 ${
+                viewMenuOpen ? 'border-[var(--accent)] text-[var(--accent)]' : ''
+              }`}
+              aria-label={lang === 'ru' ? 'Настройки вида' : 'View options'}
+              title={lang === 'ru' ? 'Вид, колонки и блоки' : 'View, columns & layout'}
+            >
+              <Icon name="more" size={16} />
+            </button>
+          </div>
 
-              <div className="space-y-1.5">
-                <div className="text-xs text-[var(--text-secondary)]">
-                  {lang === 'ru' ? 'Размер субтитров' : 'Subtitle Size'}
+          {/* View Options Popover (desktop) / Bottom Sheet (mobile) */}
+          {viewMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40 bg-black/40 sm:bg-transparent"
+                onClick={() => setViewMenuOpen(false)}
+              />
+              <div className="fixed inset-x-3 bottom-16 sm:inset-x-auto sm:bottom-auto sm:absolute sm:right-0 sm:top-11 sm:w-72 max-h-[75dvh] overflow-y-auto ms-card p-4 shadow-2xl z-50 space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    {lang === 'ru' ? 'Вид и настройка экрана' : 'View & Layout'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setViewMenuOpen(false)}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Icon name="x" size={14} />
+                  </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(['sm', 'md', 'lg'] as const).map((sz) => (
+
+                {/* Mobile quick grouping + view mode */}
+                <div className="sm:hidden space-y-2 pb-3 border-b border-[var(--border-hairline)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'ru' ? 'Группировка' : 'Grouping'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {groupOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateLibPref('groupMode', opt.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer ${
+                          currentGroup === opt.id
+                            ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-medium'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <Icon name={opt.icon} size={13} />
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 pt-1">
                     <button
-                      key={sz}
                       type="button"
-                      onClick={() => setSubSize(sz)}
-                      className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                        subSize === sz
-                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      onClick={() => updateLibPref('viewMode', 'list')}
+                      className={`py-1.5 rounded-lg text-xs cursor-pointer ${
+                        currentView === 'list'
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-medium'
                           : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                       }`}
                     >
-                      {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
+                      {lang === 'ru' ? 'Список' : 'List'}
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs text-[var(--text-secondary)] block">
-                    {tr(lang, 'quality')}
-                  </label>
+                    <button
+                      type="button"
+                      onClick={() => updateLibPref('viewMode', 'table')}
+                      className={`py-1.5 rounded-lg text-xs cursor-pointer ${
+                        currentView === 'table'
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-medium'
+                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lang === 'ru' ? 'Таблица' : 'Table'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateLibPref('viewMode', 'grid')}
+                      className={`py-1.5 rounded-lg text-xs cursor-pointer ${
+                        currentView === 'grid'
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-medium'
+                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lang === 'ru' ? 'Сетка' : 'Grid'}
+                    </button>
+                  </div>
+                  {currentView === 'grid' && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['sm', 'md', 'lg'] as const).map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => updateLibPref('tileSize', sz)}
+                          className={`py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                            currentSize === sz
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <select
-                    value={videoQuality}
-                    onChange={(e) => setVideoQuality(e.target.value)}
+                    value={currentSort}
+                    onChange={(e) => updateLibPref('sortBy', e.target.value as MediaSortBy)}
                     className="ms-select text-xs"
                   >
-                    <option value="Auto">Auto</option>
-                    <option value="4K HDR">4K HDR</option>
-                    <option value="1080p">1080p</option>
-                    <option value="720p">720p</option>
-                    <option value="Original">Original</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs text-[var(--text-secondary)] block">
-                    {tr(lang, 'speed')}
-                  </label>
-                  <select
-                    value={videoSpeed}
-                    onChange={(e) => setVideoSpeed(e.target.value)}
-                    className="ms-select text-xs"
-                  >
-                    <option value="0.5×">0.5×</option>
-                    <option value="0.75×">0.75×</option>
-                    <option value="1×">1×</option>
-                    <option value="1.25×">1.25×</option>
-                    <option value="1.5×">1.5×</option>
-                    <option value="2×">2×</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs text-[var(--text-secondary)] block">
-                  {tr(lang, 'outputDeviceShort')}
-                </label>
-                <select
-                  value={settings.outputDeviceId}
-                  onChange={(e) => {
-                    const chosen = audioDevices.find((d) => d.id === e.target.value);
-                    onUpdateMediaSettings({ outputDeviceId: e.target.value });
-                    if (chosen) {
-                      onNotify(
-                        lang === 'ru'
-                          ? `Звук видео переключён на: ${chosen.label}`
-                          : `Video audio output switched to: ${chosen.label}`
-                      );
-                    }
-                  }}
-                  className="ms-select text-xs"
-                >
-                  {audioDevices
-                    .filter((d) => d.kind === 'audiooutput')
-                    .map((dev) => (
-                      <option key={dev.id} value={dev.id}>
-                        {dev.label}
+                    <option value="name">{lang === 'ru' ? 'По имени' : 'Name'}</option>
+                    <option value="date">{lang === 'ru' ? 'По дате' : 'Date'}</option>
+                    <option value="size">{lang === 'ru' ? 'По размеру' : 'Size'}</option>
+                    {libTab !== 'photos' && (
+                      <option value="duration">
+                        {lang === 'ru' ? 'По длительности' : 'Duration'}
                       </option>
-                    ))}
-                </select>
-              </div>
+                    )}
+                  </select>
+                </div>
 
-              <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onNotify(
-                      lang === 'ru'
-                        ? `Ссылка HTTP Range скопирована для «${activeVideo.title}»`
-                        : `HTTP Range stream link copied for "${activeVideo.title}"`
-                    )
-                  }
-                  className="ms-btn-secondary text-xs flex-1"
-                >
-                  <Icon name="copy" size={14} />
-                  <span>{tr(lang, 'copyLink')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onNotify(
-                      lang === 'ru'
-                        ? 'Открытие во внешнем плеере mpv (временный токен сессии)'
-                        : 'Opening in external mpv player (temporary stream token)'
-                    )
-                  }
-                  className="ms-btn-secondary text-xs flex-1"
-                >
-                  <Icon name="maximize" size={14} />
-                  <span>mpv</span>
-                </button>
+                {/* Density */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'ru' ? 'Плотность списка' : 'List density'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['comfortable', 'compact'] as const).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setPrefs((p) => ({ ...p, density: d }))}
+                        className={`py-1.5 rounded-lg text-xs cursor-pointer ${
+                          prefs.density === d
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {d === 'comfortable'
+                          ? lang === 'ru'
+                            ? 'Обычная'
+                            : 'Normal'
+                          : lang === 'ru'
+                            ? 'Плотная'
+                            : 'Compact'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Columns */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'ru' ? 'Колонки в списке' : 'Visible columns'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 text-xs">
+                    {(['folder', 'date', 'size', 'duration'] as const).map((col) => (
+                      <label
+                        key={col}
+                        className="flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={prefs.showColumns[col]}
+                          onChange={(e) =>
+                            setPrefs((p) => ({
+                              ...p,
+                              showColumns: { ...p.showColumns, [col]: e.target.checked },
+                            }))
+                          }
+                          className="accent-[var(--accent)]"
+                        />
+                        <span>
+                          {col === 'folder'
+                            ? lang === 'ru'
+                              ? 'Папка'
+                              : 'Folder'
+                            : col === 'date'
+                              ? lang === 'ru'
+                                ? 'Дата'
+                                : 'Date'
+                              : col === 'size'
+                                ? lang === 'ru'
+                                  ? 'Размер'
+                                  : 'Size'
+                                : lang === 'ru'
+                                  ? 'Длит.'
+                                  : 'Length'}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Customize block order (drag on desktop, arrows/toggles on mobile) */}
+                <div className="space-y-1.5 pt-2 border-t border-[var(--border-hairline)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'ru'
+                      ? 'Блоки страницы (можно скрыть и переставлять)'
+                      : 'Page blocks (reorder or hide)'}
+                  </div>
+                  <div className="space-y-1">
+                    {prefs.blockOrder.map((bId, idx) => {
+                      const label =
+                        bId === 'continue'
+                          ? lang === 'ru'
+                            ? 'Продолжить просмотр'
+                            : 'Continue watching'
+                          : bId === 'favorites'
+                            ? lang === 'ru'
+                              ? 'Избранное'
+                              : 'Favorites'
+                            : lang === 'ru'
+                              ? 'Основной список'
+                              : 'Library list';
+                      const hidden = prefs.hiddenBlocks.includes(bId);
+                      const pinned = bId === 'library';
+                      return (
+                        <div
+                          key={bId}
+                          draggable
+                          onDragStart={() => setDragBlockId(bId)}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => {
+                            if (!dragBlockId || dragBlockId === bId) return;
+                            setPrefs((p) => {
+                              const arr = [...p.blockOrder];
+                              const from = arr.indexOf(dragBlockId);
+                              const to = arr.indexOf(bId);
+                              if (from < 0 || to < 0) return p;
+                              arr.splice(from, 1);
+                              arr.splice(to, 0, dragBlockId);
+                              return { ...p, blockOrder: arr };
+                            });
+                            setDragBlockId(null);
+                          }}
+                          className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs"
+                        >
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <Icon name="grip" size={13} className="text-[var(--text-muted)] hidden sm:inline cursor-grab" />
+                            <span className={hidden ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}>
+                              {label}
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveBlock(bId, -1)}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                              aria-label="Move up"
+                            >
+                              <Icon name="arrow-up" size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === prefs.blockOrder.length - 1}
+                              onClick={() => moveBlock(bId, 1)}
+                              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+                              aria-label="Move down"
+                            >
+                              <Icon name="arrow-down" size={12} />
+                            </button>
+                            {!pinned && (
+                              <button
+                                type="button"
+                                onClick={() => toggleBlockHidden(bId)}
+                                className="text-[10px] text-[var(--accent)] px-1 cursor-pointer"
+                              >
+                                {hidden
+                                  ? lang === 'ru'
+                                    ? 'Показать'
+                                    : 'Show'
+                                  : lang === 'ru'
+                                    ? 'Скрыть'
+                                    : 'Hide'}
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)] text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrefs(DEFAULT_MEDIA_PREFS);
+                      onNotify(lang === 'ru' ? 'Настройки вида сброшены' : 'Layout reset');
+                    }}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {lang === 'ru' ? 'Сбросить вид' : 'Reset layout'}
+                  </button>
+                </div>
               </div>
-            </aside>
+            </>
           )}
         </div>
       )}
 
-      {/* TAB 3: CLEAN MUSIC PLAYER + QUEUE (EQ & Output open from Settings) */}
+      {/* 4. Active Tab Content */}
+      {activeTab === 'photos' && (
+        <div className="space-y-4">
+          {prefs.blockOrder.map((b) => renderBlock(b))}
+        </div>
+      )}
+
+      {activeTab === 'video' && (
+        <div className="space-y-4">
+          {prefs.blockOrder.map((b) => renderBlock(b))}
+        </div>
+      )}
+
+      {activeTab === 'music' && !activeTrack && (
+        <div className={`space-y-4 ${hasBottomMiniPlayer ? 'pb-24' : ''}`}>{renderEmptyState(
+          lang === 'ru' ? 'Треки не найдены' : 'No tracks found',
+          lang === 'ru'
+            ? 'Найдите аудиофайлы (MP3, FLAC, M4A, Ogg) на этом компьютере — музыка продолжит играть на всех страницах.'
+            : 'Scan this computer for audio files (MP3, FLAC, M4A, Ogg) — music keeps playing across all pages.'
+        )}</div>
+      )}
+
       {activeTab === 'music' && activeTrack && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          {/* Now Playing */}
-          <div className="xl:col-span-7 ms-card p-6 space-y-6">
-            <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5">
-              <img
-                src={activeTrack.cover}
-                alt={activeTrack.title}
-                referrerPolicy="no-referrer"
-                className="w-40 h-40 rounded-2xl object-cover border border-[var(--border-hairline)] shrink-0 shadow-md"
-              />
-              <div className="flex-1 min-w-0 w-full space-y-3.5 text-center sm:text-left">
-                <div>
-                  <div className="text-xs text-[var(--accent)] font-medium">
-                    {activeTrack.format} · {activeTrack.bitrate}
+          {/* Left: Now Playing + Track Library */}
+          <div className="xl:col-span-8 space-y-4 min-w-0">
+            {/* Compact Now Playing card (never jumps above unrelated tabs!) */}
+            <div className="ms-card p-4 sm:p-5 flex flex-col sm:flex-row items-center sm:items-center gap-4">
+              {activeTrack.cover ? (
+                <img
+                  src={activeTrack.cover}
+                  alt={activeTrack.title}
+                  referrerPolicy="no-referrer"
+                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl object-cover border border-[var(--border-hairline)] shrink-0"
+                />
+              ) : (
+                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                  <Icon name="music" size={32} />
+                </div>
+              )}
+
+              <div className="flex-1 min-w-0 w-full space-y-2.5 text-center sm:text-left">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--accent)] flex items-center justify-center sm:justify-start gap-1.5">
+                    <span>
+                      {isMusicPlaying
+                        ? lang === 'ru'
+                          ? 'Сейчас играет'
+                          : 'Now playing'
+                        : lang === 'ru'
+                          ? 'На паузе'
+                          : 'Paused'}
+                    </span>
+                    {showTechDetails && (
+                      <span className="text-[var(--text-muted)] font-mono">
+                        · {activeTrack.format}
+                      </span>
+                    )}
+                    {activeTrack.isLocalFile && (
+                      <span className="text-[var(--text-muted)]">
+                        · {lang === 'ru' ? 'Файл с ПК' : 'Local PC'}
+                      </span>
+                    )}
                   </div>
-                  <h2 className="text-xl font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  <h2 className="text-base sm:text-lg font-semibold text-[var(--text-primary)] truncate">
                     {activeTrack.title}
                   </h2>
-                  <p className="text-sm text-[var(--text-secondary)]">
-                    {activeTrack.artist} · {activeTrack.album}
+                  <p className="text-xs text-[var(--text-secondary)] truncate">
+                    {activeTrack.artist.trim() ||
+                      (lang === 'ru' ? 'Без исполнителя' : 'Unknown artist')}{' '}
+                    · {activeTrack.album.trim() || activeTrack.folder}
                   </p>
                 </div>
 
-                {/* Scrubber */}
-                <div className="space-y-1">
+                {/* Seek bar */}
+                <div className="flex items-center gap-2.5 text-[11px] text-[var(--text-muted)] tabular-nums">
+                  <span className="w-9 text-right">{formatDuration(musicProgressSec)}</span>
                   <input
                     type="range"
                     min={0}
-                    max={activeTrack.durationSec}
-                    value={Math.floor(musicProgressSec)}
+                    max={Math.max(1, activeTrack.durationSec || 1)}
+                    value={Math.min(
+                      Math.max(1, activeTrack.durationSec || 1),
+                      Math.floor(musicProgressSec)
+                    )}
                     onChange={(e) => onSeekMusic(Number(e.target.value))}
-                    className="ms-range w-full"
-                    aria-label="Seek audio"
+                    className="ms-range flex-1"
+                    aria-label={lang === 'ru' ? 'Перемотка трека' : 'Seek track'}
                   />
-                  <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
-                    <span>{formatDuration(musicProgressSec)}</span>
-                    <span>{formatDuration(activeTrack.durationSec)}</span>
-                  </div>
+                  <span className="w-9">{formatDuration(activeTrack.durationSec)}</span>
                 </div>
 
-                {/* Transport controls */}
-                <div className="flex items-center justify-center sm:justify-start gap-2.5">
+                {/* Controls */}
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                  <button
+                    type="button"
+                    onClick={onToggleShuffle}
+                    className={`ms-btn-secondary p-2 ${
+                      musicShuffle ? 'border-[var(--accent)] text-[var(--accent)]' : ''
+                    }`}
+                    aria-label={lang === 'ru' ? 'Случайный порядок' : 'Shuffle'}
+                  >
+                    <Icon name="shuffle" size={14} />
+                  </button>
                   <button
                     type="button"
                     onClick={onPrevTrack}
-                    className="ms-btn-secondary p-2.5"
-                    aria-label="Previous track"
+                    className="ms-btn-secondary p-2"
+                    aria-label={lang === 'ru' ? 'Предыдущий трек' : 'Previous'}
                   >
-                    <Icon name="skip-prev" size={16} />
+                    <Icon name="skip-prev" size={15} />
                   </button>
                   <button
                     type="button"
                     onClick={() => onToggleMusicPlay()}
-                    className="ms-btn-primary px-5 py-2.5 text-sm"
+                    className="ms-btn-primary px-4 py-2 text-xs"
                   >
-                    <Icon name={isMusicPlaying ? 'pause' : 'play'} size={16} />
+                    <Icon name={isMusicPlaying ? 'pause' : 'play'} size={15} />
                     <span>
                       {isMusicPlaying
                         ? lang === 'ru'
                           ? 'Пауза'
                           : 'Pause'
                         : lang === 'ru'
-                          ? 'Слушать'
+                          ? 'Играть'
                           : 'Play'}
                     </span>
                   </button>
                   <button
                     type="button"
                     onClick={onNextTrack}
-                    className="ms-btn-secondary p-2.5"
-                    aria-label="Next track"
+                    className="ms-btn-secondary p-2"
+                    aria-label={lang === 'ru' ? 'Следующий трек' : 'Next'}
                   >
-                    <Icon name="skip-next" size={16} />
+                    <Icon name="skip-next" size={15} />
                   </button>
-
                   <button
                     type="button"
-                    onClick={() => toggleFavorite(activeTrack.id)}
-                    className={`ms-btn-secondary px-3 py-2 text-xs ${
-                      favoriteIds.includes(activeTrack.id)
-                        ? 'border-[var(--accent)] text-[var(--accent)]'
-                        : ''
+                    onClick={onCycleRepeat}
+                    className={`ms-btn-secondary p-2 ${
+                      musicRepeat !== 'off' ? 'border-[var(--accent)] text-[var(--accent)]' : ''
                     }`}
-                    title={lang === 'ru' ? 'В избранное' : 'Favorite'}
+                    aria-label={lang === 'ru' ? 'Повтор' : 'Repeat'}
                   >
-                    {favoriteIds.includes(activeTrack.id) ? '★' : '☆'}
+                    <Icon name={musicRepeat === 'one' ? 'repeat-one' : 'repeat'} size={14} />
                   </button>
 
                   <button
@@ -982,138 +2702,135 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                       onNotify(
                         next === 0
                           ? lang === 'ru'
-                            ? 'Таймер сна музыки выключен'
-                            : 'Music sleep timer off'
+                            ? 'Таймер сна выключен'
+                            : 'Sleep timer off'
                           : lang === 'ru'
-                            ? `Таймер сна: музыка остановится через ${next} мин`
-                            : `Sleep timer set for ${next} min`
+                            ? `Музыка остановится через ${next} мин`
+                            : `Sleep timer: ${next} min`
                       );
                     }}
-                    className={`ms-btn-secondary px-3 py-2 text-xs ${
-                      sleepTimerMin > 0 ? 'border-[var(--accent)] text-[var(--accent)]' : ''
+                    className={`ms-btn-ghost text-xs py-1.5 px-2 ${
+                      sleepTimerMin > 0 ? 'text-[var(--accent)]' : ''
                     }`}
+                    title={lang === 'ru' ? 'Таймер сна' : 'Sleep timer'}
                   >
-                    <Icon name="moon" size={13} />
-                    <span>
-                      {sleepTimerMin > 0
-                        ? `${sleepTimerMin} ${lang === 'ru' ? 'мин' : 'm'}`
-                        : lang === 'ru'
-                          ? 'Таймер сна'
-                          : 'Sleep'}
-                    </span>
+                    <Icon name="moon" size={14} />
+                    {sleepTimerMin > 0 && <span className="tabular-nums">{sleepTimerMin}м</span>}
                   </button>
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onNotify(
-                        lang === 'ru'
-                          ? `Трек «${activeTrack.title}» отправлен в семейный чат`
-                          : `Track "${activeTrack.title}" shared to family chat`
-                      )
-                    }
-                    className="ms-btn-ghost px-2.5 py-2 text-xs"
-                    title={lang === 'ru' ? 'Отправить в семейный чат' : 'Share to family chat'}
+                    onClick={onOpenAudioSettings}
+                    className="ms-btn-ghost text-xs py-1.5 px-2 sm:ml-auto"
+                    title={tr(lang, 'eqSettingsBtn')}
                   >
-                    <Icon name="share" size={14} />
+                    <Icon name="sliders" size={14} />
+                    <span className="hidden sm:inline">
+                      {lang === 'ru' ? 'Эквалайзер' : 'EQ'}
+                    </span>
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Clean Footer Bar: Shared Output Device + Link to Equalizer in Settings */}
-            <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <Icon name="headphones" size={15} className="text-[var(--accent)]" />
-                <select
-                  value={settings.outputDeviceId}
-                  onChange={(e) => {
-                    const chosen = audioDevices.find((d) => d.id === e.target.value);
-                    onUpdateMediaSettings({ outputDeviceId: e.target.value });
-                    if (chosen) {
-                      onNotify(
-                        lang === 'ru'
-                          ? `Вывод музыки переключён на: ${chosen.label}`
-                          : `Music output switched to: ${chosen.label}`
-                      );
-                    }
-                  }}
-                  className="ms-select py-1.5 text-xs flex-1 max-w-xs"
-                  aria-label={tr(lang, 'outputDeviceShort')}
-                >
-                  {audioDevices
-                    .filter((d) => d.kind === 'audiooutput')
-                    .map((dev) => (
-                      <option key={dev.id} value={dev.id}>
-                        {dev.label}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              <button
-                type="button"
-                onClick={onOpenAudioSettings}
-                className="ms-btn-secondary text-xs self-start sm:self-auto"
-              >
-                <Icon name="sliders" size={14} />
-                <span>
-                  {tr(lang, 'eqSettingsBtn')} · {eqPreset}
-                  {bassBoost ? ' + Bass' : ''}
-                </span>
-              </button>
-            </div>
+            {prefs.blockOrder.map((b) => renderBlock(b))}
           </div>
 
-          {/* Right: Queue */}
-          <aside className="xl:col-span-5 ms-card p-5 space-y-3">
+          {/* Right: Drag-and-Drop Queue */}
+          <aside className="xl:col-span-4 ms-card p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                {tr(lang, 'queueTitle')}
-              </h3>
+              <div className="flex items-center gap-2">
+                <Icon name="queue" size={15} className="text-[var(--accent)]" />
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                  {tr(lang, 'queueTitle')}
+                </h3>
+              </div>
               <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                {tracks.length} {lang === 'ru' ? 'треков' : 'tracks'}
+                {orderedTracks.length}
               </span>
             </div>
 
             <div className="divide-y divide-[var(--border-hairline)]">
-              {tracks.map((track) => {
+              {orderedTracks.map((track, idx) => {
                 const isCurrent = track.id === activeTrack.id;
                 return (
-                  <button
+                  <div
                     key={track.id}
-                    type="button"
-                    onClick={() => onToggleMusicPlay(track.id)}
-                    className={`w-full py-3 px-2.5 rounded-lg flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    draggable
+                    onDragStart={() => setDragQueueIdx(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragQueueIdx !== null && dragQueueIdx !== idx) {
+                        onReorderQueue(dragQueueIdx, idx);
+                      }
+                      setDragQueueIdx(null);
+                    }}
+                    className={`py-2 px-1.5 rounded-lg flex items-center gap-2 transition-colors ${
                       isCurrent ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={track.cover}
-                        alt={track.title}
-                        referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-md object-cover shrink-0"
-                      />
-                      <div className="min-w-0">
+                    <span
+                      className="text-[var(--text-muted)] cursor-grab hidden sm:inline shrink-0"
+                      title={lang === 'ru' ? 'Перетащите для изменения порядка' : 'Drag to reorder'}
+                    >
+                      <Icon name="grip" size={14} />
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleMusicPlay(track.id)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      {track.cover ? (
+                        <img
+                          src={track.cover}
+                          alt={track.title}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-md object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-md bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                          <Icon name="music" size={14} />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
                         <div
-                          className={`text-sm font-medium truncate ${
-                            isCurrent
-                              ? 'text-[var(--accent)]'
-                              : 'text-[var(--text-primary)]'
+                          className={`text-xs font-medium truncate ${
+                            isCurrent ? 'text-[var(--accent)]' : 'text-[var(--text-primary)]'
                           }`}
                         >
                           {track.title}
                         </div>
-                        <div className="text-xs text-[var(--text-muted)] truncate">
-                          {track.artist} · {track.format}
+                        <div className="text-[10px] text-[var(--text-muted)] truncate">
+                          {track.artist.trim() || track.folder}
                         </div>
                       </div>
+                    </button>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => onReorderQueue(idx, idx - 1)}
+                        className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25 cursor-pointer"
+                        aria-label="Move up"
+                      >
+                        <Icon name="arrow-up" size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === orderedTracks.length - 1}
+                        onClick={() => onReorderQueue(idx, idx + 1)}
+                        className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-25 cursor-pointer"
+                        aria-label="Move down"
+                      >
+                        <Icon name="arrow-down" size={12} />
+                      </button>
+                      <span className="text-[10px] text-[var(--text-muted)] tabular-nums ml-1 w-8 text-right">
+                        {formatDuration(track.durationSec)}
+                      </span>
                     </div>
-                    <span className="text-xs text-[var(--text-muted)] tabular-nums shrink-0">
-                      {formatDuration(track.durationSec)}
-                    </span>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1121,10 +2838,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         </div>
       )}
 
-      {/* TAB 4: EXTERNAL STREAMS & PLAYLISTS */}
+      {/* TAB 4: EXTERNAL STREAMS */}
       {activeTab === 'streams' && (
-        <div className="space-y-5">
-          <form onSubmit={handleAddStreamSubmit} className="ms-card p-5 space-y-3">
+        <div className="space-y-4">
+          <form onSubmit={handleAddStreamSubmit} className="ms-card p-4 sm:p-5 space-y-3">
             <div className="text-sm font-semibold text-[var(--text-primary)]">
               {tr(lang, 'addStream')}
             </div>
@@ -1134,37 +2851,30 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 value={streamTitle}
                 onChange={(e) => setStreamTitle(e.target.value)}
                 placeholder={lang === 'ru' ? 'Название потока' : 'Stream title'}
-                className="ms-input md:col-span-4"
+                className="ms-input md:col-span-4 text-xs"
               />
               <input
                 type="url"
                 value={streamUrl}
                 onChange={(e) => setStreamUrl(e.target.value)}
                 placeholder="https://example.local/stream/video.m3u8"
-                className="ms-input md:col-span-6"
+                className="ms-input md:col-span-6 text-xs"
               />
-              <button type="submit" className="ms-btn-primary md:col-span-2 text-sm">
-                <Icon name="plus" size={16} />
+              <button type="submit" className="ms-btn-primary md:col-span-2 text-xs">
+                <Icon name="plus" size={15} />
                 <span>{lang === 'ru' ? 'Добавить' : 'Add'}</span>
               </button>
             </div>
           </form>
 
           <div className="ms-card divide-y divide-[var(--border-hairline)]">
-            {streams.length === 0 && (
-              <div className="p-6 text-center text-sm text-[var(--text-muted)]">
-                {lang === 'ru'
-                  ? 'Внешних потоков пока нет — добавьте ссылку выше.'
-                  : 'No external streams yet — add a link above.'}
-              </div>
-            )}
             {streams.map((st) => (
               <div
                 key={st.id}
                 className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
                     {st.title}
                   </div>
                   <div className="text-xs text-[var(--text-muted)] font-mono truncate">
@@ -1174,13 +2884,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 <div className="flex items-center gap-2 self-start sm:self-auto">
                   <button
                     type="button"
-                    onClick={() =>
-                      onNotify(
-                        lang === 'ru'
-                          ? `Запуск потока: ${st.title}`
-                          : `Opening stream: ${st.title}`
-                      )
-                    }
+                    onClick={() => window.open(st.url, '_blank', 'noopener,noreferrer')}
                     className="ms-btn-secondary text-xs"
                   >
                     <Icon name="play" size={14} />
@@ -1189,7 +2893,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => onDeleteStream(st.id)}
-                    className="ms-btn-ghost text-xs text-[var(--status-warn)] hover:text-[var(--status-danger)]"
+                    className="ms-btn-ghost p-2"
                     aria-label={lang === 'ru' ? 'Удалить поток' : 'Delete stream'}
                   >
                     <Icon name="trash" size={14} />
@@ -1201,20 +2905,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         </div>
       )}
 
-      {/* TAB 5: ON-DEMAND CODEC PLUGINS */}
+      {/* TAB 5: CODEC PLUGINS */}
       {activeTab === 'plugins' && (
         <div className="ms-card divide-y divide-[var(--border-hairline)]">
-          {plugins.length === 0 && (
-            <div className="p-6 text-center text-sm text-[var(--text-muted)]">
-              {lang === 'ru'
-                ? 'Каталог кодеков пуст: компоненты ещё не опубликованы для этой сборки.'
-                : 'No codec components published for this build yet.'}
-            </div>
-          )}
           {plugins.map((pl) => (
             <div
               key={pl.id}
-              className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+              className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
             >
               <div className="space-y-1 max-w-2xl">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1247,8 +2944,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 onClick={() => onTogglePlugin(pl.id)}
                 className={
                   pl.status === 'installed'
-                    ? 'ms-btn-secondary text-xs'
-                    : 'ms-btn-primary text-xs'
+                    ? 'ms-btn-secondary text-xs self-start md:self-auto'
+                    : 'ms-btn-primary text-xs self-start md:self-auto'
                 }
               >
                 <Icon name={pl.status === 'installed' ? 'trash' : 'download'} size={14} />
@@ -1261,29 +2958,159 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         </div>
       )}
 
-      {/* Custom Right-Click Media Context Menu */}
+      {/* Floating Bulk Action Bar (NEVER shifts the list!) */}
+      {isLibraryTab && selectedIds.length > 0 && (
+        <div
+          role="region"
+          aria-label={lang === 'ru' ? 'Массовые действия' : 'Bulk actions'}
+          className={`fixed inset-x-3 lg:left-[17rem] lg:right-5 z-30 ms-card px-4 py-2.5 shadow-2xl border-[var(--accent)]/50 flex flex-wrap items-center justify-between gap-2.5 ${
+            hasBottomMiniPlayer
+              ? 'bottom-[9.5rem] lg:bottom-[5.75rem]'
+              : 'bottom-[4.25rem] lg:bottom-4'
+          }`}
+        >
+          <span className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">
+            {lang === 'ru'
+              ? `Выбрано: ${selectedIds.length}`
+              : `Selected: ${selectedIds.length}`}
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onShare(libTab, selectedIds)}
+              className="ms-btn-secondary text-xs py-1.5 px-2.5"
+            >
+              <Icon name="share" size={13} />
+              <span>{lang === 'ru' ? 'Поделиться' : 'Share'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmTrashOpen(true)}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Icon name="trash" size={13} />
+              <span>{lang === 'ru' ? 'В корзину' : 'Trash'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="ms-btn-ghost p-1.5"
+              aria-label={lang === 'ru' ? 'Снять выбор' : 'Clear selection'}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Trash Confirmation Dialog (preserves safety-first rule!) */}
+      {confirmTrashOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setConfirmTrashOpen(false)}
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="ms-card w-full max-w-sm p-5 space-y-4 shadow-2xl"
+          >
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                {lang === 'ru'
+                  ? `Переместить в корзину (${selectedIds.length})?`
+                  : `Move ${selectedIds.length} item(s) to trash?`}
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {lang === 'ru'
+                  ? `Файлы будут убраны из списка и сохранены в 30-дневном карантине (${settings.quarantineDays} дн.).`
+                  : `Items will be removed from the view and kept in ${settings.quarantineDays}-day safety quarantine.`}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmTrashOpen(false)}
+                className="ms-btn-secondary text-xs"
+              >
+                {lang === 'ru' ? 'Отмена' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmTrash}
+                className="px-3.5 py-2 rounded-lg bg-[var(--status-danger)] text-white text-xs font-semibold cursor-pointer"
+              >
+                {lang === 'ru' ? 'В корзину' : 'Move to trash'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Right-Click Context Menu */}
       {contextMenuItem && (
         <div
           style={{
-            top: Math.max(12, Math.min(contextMenuItem.y, window.innerHeight - 210)),
-            left: Math.max(12, Math.min(contextMenuItem.x, window.innerWidth - 236)),
+            top: Math.max(12, Math.min(contextMenuItem.y, window.innerHeight - 230)),
+            left: Math.max(12, Math.min(contextMenuItem.x, window.innerWidth - 240)),
           }}
           className="fixed z-50 w-56 ms-card p-1.5 shadow-2xl space-y-0.5"
         >
           <div className="px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] truncate border-b border-[var(--border-hairline)]">
             {contextMenuItem.title}
           </div>
+          {contextMenuItem.fullPath && (
+            <div className="px-2.5 py-1 text-[10px] font-mono text-[var(--text-muted)] truncate">
+              {contextMenuItem.fullPath}
+            </div>
+          )}
           {[
-            { icon: 'play' as const, label: lang === 'ru' ? 'Смотреть здесь' : 'Play here' },
-            { icon: 'maximize' as const, label: lang === 'ru' ? 'Открыть во внешнем плеере' : 'Open externally' },
-            { icon: 'download' as const, label: tr(lang, 'download') },
-            { icon: 'copy' as const, label: tr(lang, 'copyLink') },
+            {
+              icon: 'play' as const,
+              label: lang === 'ru' ? 'Открыть / играть' : 'Open / play',
+              action: () => {
+                if (contextMenuItem.kind === 'video') onOpenVideo(contextMenuItem.id);
+                else if (contextMenuItem.kind === 'music')
+                  onToggleMusicPlay(contextMenuItem.id);
+                else {
+                  const idx = photos.findIndex((p) => p.id === contextMenuItem.id);
+                  if (idx >= 0) onOpenPhoto(idx);
+                }
+              },
+            },
+            {
+              icon: 'folder' as const,
+              label: lang === 'ru' ? 'Показать в папке' : 'Reveal in folder',
+              action: () =>
+                onNotify(
+                  `${lang === 'ru' ? 'Путь' : 'Path'}: ${
+                    contextMenuItem.fullPath ?? contextMenuItem.title
+                  }`
+                ),
+            },
+            {
+              icon: 'share' as const,
+              label: lang === 'ru' ? 'Поделиться' : 'Share',
+              action: () =>
+                onNotify(
+                  `${lang === 'ru' ? 'Поделиться' : 'Share'}: ${contextMenuItem.title}`
+                ),
+            },
+            {
+              icon: 'trash' as const,
+              label: lang === 'ru' ? 'Убрать в корзину' : 'Move to trash',
+              action: () => {
+                setSelectedIds([contextMenuItem.id]);
+                setConfirmTrashOpen(true);
+              },
+            },
           ].map((item) => (
             <button
               key={item.label}
               type="button"
               onClick={() => {
-                onNotify(`${item.label}: ${contextMenuItem.title}`);
+                item.action();
                 setContextMenuItem(null);
               }}
               className="w-full text-left px-2.5 py-2 rounded-md text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"

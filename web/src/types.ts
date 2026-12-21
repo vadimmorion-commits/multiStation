@@ -24,8 +24,8 @@ export type SectionId =
   | 'files'
   | 'workspace'
   | 'network'
-  | 'backups'
   | 'devices'
+  | 'backups'
   | 'settings'
   | 'help';
 
@@ -211,32 +211,78 @@ export interface ChatThread {
   messages: ChatMessage[];
 }
 
+export type MediaSourceKind = 'local' | 'remote' | 'pc_file';
+export type MusicRepeatMode = 'off' | 'all' | 'one';
+export type MediaViewMode = 'list' | 'table' | 'grid';
+export type MediaTileSize = 'sm' | 'md' | 'lg';
+export type MediaGroupMode = 'flat' | 'folder' | 'tree' | 'date' | 'album' | 'artist';
+export type MediaSortBy = 'name' | 'date' | 'size' | 'duration';
+
+export interface MediaResumePrompt {
+  kind: 'music' | 'video';
+  itemId: string;
+  title: string;
+  reason: 'call' | 'message';
+  positionSec: number;
+}
+
+export interface MediaSectionPrefs {
+  viewMode: Record<'photos' | 'video' | 'music', MediaViewMode>;
+  tileSize: Record<'photos' | 'video' | 'music', MediaTileSize>;
+  groupMode: Record<'photos' | 'video' | 'music', MediaGroupMode>;
+  sortBy: Record<'photos' | 'video' | 'music', MediaSortBy>;
+  sortDir: 'asc' | 'desc';
+  density: 'comfortable' | 'compact';
+  showColumns: {
+    folder: boolean;
+    date: boolean;
+    size: boolean;
+    duration: boolean;
+  };
+  blockOrder: ('continue' | 'favorites' | 'library')[];
+  hiddenBlocks: ('continue' | 'favorites' | 'library')[];
+}
+
 export interface PhotoItem {
   id: string;
   title: string;
   album: string;
+  folder: string;
+  fullPath?: string;
   date: string;
+  dateIso: string;
   size: string;
+  sizeBytes: number;
   dimensions: string;
   camera: string;
   src: string;
   sharedWithFamily: boolean;
   sha256: string;
+  sourceKind?: MediaSourceKind;
+  sourceDevice?: string;
+  isLocalFile?: boolean;
 }
 
 export interface VideoItem {
   id: string;
   title: string;
   subtitle: string;
+  folder: string;
+  fullPath?: string;
+  dateIso: string;
   durationSec: number;
   progressSec: number;
   resolution: string;
   codec: string;
   size: string;
+  sizeBytes: number;
   poster: string;
+  videoUrl?: string;
   audioTracks: string[];
   subtitleTracks: { id: string; label: string; sampleLine: string }[];
   sourceDevice: string;
+  sourceKind?: MediaSourceKind;
+  isLocalFile?: boolean;
 }
 
 export interface MusicTrack {
@@ -244,11 +290,20 @@ export interface MusicTrack {
   title: string;
   artist: string;
   album: string;
+  folder: string;
+  fullPath?: string;
+  dateIso: string;
+  size: string;
+  sizeBytes: number;
   durationSec: number;
   format: string;
   bitrate: string;
   cover: string;
+  audioUrl?: string;
   baseFreq: number;
+  sourceDevice?: string;
+  sourceKind?: MediaSourceKind;
+  isLocalFile?: boolean;
 }
 
 export interface ExternalStream {
