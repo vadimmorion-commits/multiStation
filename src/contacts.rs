@@ -218,6 +218,11 @@ fn signing_key_of(key: &FamKey) -> AppResult<ed25519_dalek::SigningKey> {
 /// Адреса всех активных устройств семьи: любое из них может ответить контакту.
 fn family_addresses(node: &Node) -> Vec<String> {
     let mut out = vec![node.advertise_url.trim_end_matches('/').to_string()];
+    for a in crate::reach::extra_addresses(node) {
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
     let conn = node.db.lock().expect("db lock");
     if let Ok(mut stmt) = conn.prepare("SELECT address FROM devices WHERE status='active' AND address IS NOT NULL AND address<>''") {
         if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
@@ -349,6 +354,20 @@ fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
 
 // ---------- Подписанные запросы между семьями ----------
 
+/// Адрес из локальной сети для внешнего контакта недостижим: не ждём его долго, чтобы быстрее дойти до публичного.
+fn address_timeout(base: &str) -> u64 {
+    let host = base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or("");
+    let host = match host.rsplit_once(':') {
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    };
+    if crate::transport::transport_for_host(host) == crate::transport::Transport::Lan {
+        3
+    } else {
+        REQUEST_TIMEOUT_SECS
+    }
+}
+
 /// Подписывает запрос ключом контактов и пробует адреса по очереди до первого успеха.
 async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &str, mut body: Value) -> AppResult<reqwest::Response> {
     if body.get("addresses").is_none() {
@@ -371,7 +390,7 @@ async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &s
             .header(HEADER_NONCE, nonce)
             .header(HEADER_SIGNATURE, signature)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .timeout(std::time::Duration::from_secs(address_timeout(base)))
             .body(bytes.clone())
             .send()
             .await;

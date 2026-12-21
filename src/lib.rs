@@ -27,6 +27,7 @@ pub mod notifications;
 pub mod media_bridge;
 pub mod photos;
 pub mod platform;
+pub mod reach;
 pub mod roles;
 pub mod tls;
 pub mod update;

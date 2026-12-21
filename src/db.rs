@@ -650,6 +650,7 @@ pub struct Node {
     pub media_scan: crate::photos::MediaScanState,
     pub demo_mode: bool,
     pub parent: crate::vault::ParentSession,
+    pub reach: crate::reach::ReachState,
 }
 
 impl Node {
@@ -701,6 +702,7 @@ impl Node {
             discovered: Mutex::new(std::collections::HashMap::new()),
             media_scan: crate::photos::MediaScanState::new(),
             parent: crate::vault::ParentSession::default(),
+            reach: crate::reach::ReachState::default(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
     }
