@@ -3106,8 +3106,12 @@ async fn background_mode_is_off_by_default_and_switchable() {
     assert_eq!(c, StatusCode::BAD_REQUEST);
 }
 
+/// `DPP_TRASH_DIR` общий для процесса: тесты корзины выполняются по очереди.
+static TRASH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn local_media_can_be_trashed_in_groups_and_imported_for_sharing() {
+    let _trash_guard = TRASH_LOCK.lock().await;
     let trash = std::env::temp_dir().join(format!("dpp-trash-test-{}", dpp::crypto::random_token()));
     std::env::set_var("DPP_TRASH_DIR", &trash);
     let n = TestNode::start("N").await;
@@ -3154,5 +3158,117 @@ async fn local_media_can_be_trashed_in_groups_and_imported_for_sharing() {
     assert_eq!(c, StatusCode::FORBIDDEN);
     std::env::remove_var("DPP_TRASH_DIR");
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&trash);
+}
+
+/// Теги аудио (исполнитель, альбом, обложка, длительность) разбираются в фоне и попадают в список.
+#[tokio::test]
+async fn local_media_audio_tags_and_cover_are_indexed_in_background() {
+    let n = TestNode::start("N").await;
+    let dir = std::env::temp_dir().join(format!("dpp-tags-t-{}", dpp::crypto::random_token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    fn frame(id: &str, payload: &[u8]) -> Vec<u8> {
+        let l = payload.len() as u32;
+        let mut v = id.as_bytes().to_vec();
+        v.extend_from_slice(&[((l >> 21) & 0x7F) as u8, ((l >> 14) & 0x7F) as u8, ((l >> 7) & 0x7F) as u8, (l & 0x7F) as u8, 0, 0]);
+        v.extend_from_slice(payload);
+        v
+    }
+    let text = |id: &str, s: &str| {
+        let mut p = vec![3u8];
+        p.extend_from_slice(s.as_bytes());
+        frame(id, &p)
+    };
+    let png = [0x89u8, b'P', b'N', b'G', 9, 9, 9, 9];
+    let mut apic = vec![0u8];
+    apic.extend_from_slice(b"image/png\0");
+    apic.push(3);
+    apic.push(0);
+    apic.extend_from_slice(&png);
+    let mut frames = Vec::new();
+    frames.extend(text("TIT2", "Утренний свет"));
+    frames.extend(text("TPE1", "Тихий Дом"));
+    frames.extend(text("TALB", "Каменные тени"));
+    frames.extend(frame("APIC", &apic));
+    let l = frames.len() as u32;
+    let mut file = b"ID3\x04\x00\x00".to_vec();
+    file.extend_from_slice(&[((l >> 21) & 0x7F) as u8, ((l >> 14) & 0x7F) as u8, ((l >> 7) & 0x7F) as u8, (l & 0x7F) as u8]);
+    file.extend(frames);
+    file.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    file.extend(vec![0u8; 16_000]);
+    let tagged = dir.join("track.mp3");
+    std::fs::write(&tagged, &file).unwrap();
+    let plain = dir.join("plain.mp3");
+    std::fs::write(&plain, b"not really an mp3").unwrap();
+    for (id, f) in [("tg-1", &tagged), ("tg-2", &plain)] {
+        n.node.db.lock().unwrap().execute(
+            "INSERT INTO local_media(id,title,path,kind,size,mtime,created_at) VALUES(?1,?2,?3,'audio',100,0,'now')",
+            rusqlite::params![id, f.file_name().unwrap().to_string_lossy().to_string(), f.display().to_string()],
+        ).unwrap();
+    }
+    // Первый запрос запускает разбор; ждём, пока он закончится.
+    let mut items = Value::Null;
+    for _ in 0..50 {
+        let r = n.get("/api/media/local").await;
+        if r["tags_pending"] == 0 {
+            items = r["items"].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let find = |id: &str| items.as_array().expect("tags indexed in time").iter().find(|i| i["id"] == id).unwrap().clone();
+    let t = find("tg-1");
+    assert_eq!(t["tag_title"], "Утренний свет");
+    assert_eq!(t["artist"], "Тихий Дом");
+    assert_eq!(t["album"], "Каменные тени");
+    assert!(t["duration"].as_f64().unwrap() > 0.0);
+    assert_eq!(t["cover_url"], "/api/media/local/tg-1/cover");
+    // Файл без тегов остаётся в списке с пустыми полями, обложки нет.
+    let p = find("tg-2");
+    assert_eq!(p["artist"], "");
+    assert!(p["cover_url"].is_null());
+    // Обложка отдаётся как картинка.
+    let resp = n.client.get(format!("{}/api/media/local/tg-1/cover", n.local)).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-type"], "image/png");
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), &png);
+    let (c, _) = n.get_status("/api/media/local/tg-2/cover").await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Фото из папок фоторамки можно отправить в корзину и в «Поделиться»; чужие пути не принимаются.
+#[tokio::test]
+async fn photos_can_be_trashed_and_imported_only_inside_photo_folders() {
+    let _trash_guard = TRASH_LOCK.lock().await;
+    let trash = std::env::temp_dir().join(format!("dpp-ptrash-test-{}", dpp::crypto::random_token()));
+    std::env::set_var("DPP_TRASH_DIR", &trash);
+    let n = TestNode::start("N").await;
+    let dir = std::env::temp_dir().join(format!("dpp-photos-t-{}", dpp::crypto::random_token()));
+    let outside = std::env::temp_dir().join(format!("dpp-photos-out-{}", dpp::crypto::random_token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let inside_file = dir.join("a.jpg");
+    let outside_file = outside.join("b.jpg");
+    std::fs::write(&inside_file, [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]).unwrap();
+    std::fs::write(&outside_file, [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]).unwrap();
+    n.post("/api/photos/folders", json!({"folders": [dir.display().to_string()]})).await;
+    let frame = n.get("/api/photos/frame").await;
+    let first = &frame["photos"][0];
+    assert_eq!(first["size"], 7);
+    assert!(first["mtime"].as_u64().unwrap() > 0);
+
+    let imp = n.post("/api/photos/import", json!({"path": inside_file.display().to_string(), "share": false})).await;
+    assert_eq!(imp["name"], "a.jpg");
+    let (c, _) = n.post_status("/api/photos/import", json!({"path": outside_file.display().to_string()})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+
+    let r = n.post("/api/photos/trash", json!({"paths": [inside_file.display().to_string(), outside_file.display().to_string()]})).await;
+    assert_eq!(r["trashed"], 1);
+    assert!(!inside_file.exists());
+    assert!(outside_file.exists(), "файл вне папок фоторамки не трогается");
+    std::env::remove_var("DPP_TRASH_DIR");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_dir_all(&trash);
 }

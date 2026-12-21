@@ -668,6 +668,19 @@ impl Node {
         let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);
         let _ = conn.execute("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'", []);
         let _ = conn.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
+        // Теги аудио и длительность; `tags_done=0` — файл ещё не разобран.
+        for col in [
+            "tag_title TEXT NOT NULL DEFAULT ''",
+            "artist TEXT NOT NULL DEFAULT ''",
+            "album TEXT NOT NULL DEFAULT ''",
+            "year INTEGER",
+            "track INTEGER",
+            "duration REAL NOT NULL DEFAULT 0",
+            "has_cover INTEGER NOT NULL DEFAULT 0",
+            "tags_done INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = conn.execute(&format!("ALTER TABLE local_media ADD COLUMN {col}"), []);
+        }
         let identity = load_or_create_identity(&conn, &config.node_name)?;
         Ok(Arc::new(Node {
             db: Mutex::new(conn),

@@ -108,6 +108,64 @@ pub async fn trash(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> Ap
     Ok(Json(json!({ "results": results, "trashed": removed })))
 }
 
+/// POST /api/photos/trash {paths} — фото из папок фоторамки в корзину. Чужие пути не принимаются.
+pub async fn trash_photos(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    crate::update::require_adult_for_update(&node)?;
+    let paths: Vec<String> = body["paths"].as_array().ok_or_else(|| AppError::bad_request("paths must be a list"))?.iter().filter_map(|v| v.as_str()).map(String::from).collect();
+    if paths.is_empty() || paths.len() > MAX_IDS {
+        return Err(AppError::bad_request("paths must contain 1..1000 entries"));
+    }
+    let mut allowed: Vec<(String, String)> = Vec::new();
+    let mut results = Vec::new();
+    for p in &paths {
+        match crate::photos::allowed_photo_path(&node, p) {
+            Some(canon) => allowed.push((p.clone(), canon.to_string_lossy().trim_start_matches(r"\\?\").to_string())),
+            None => results.push(json!({ "id": p, "status": "failed" })),
+        }
+    }
+    let to_trash: Vec<String> = allowed.iter().map(|(_, c)| c.clone()).collect();
+    tokio::task::spawn_blocking(move || move_to_trash(&to_trash)).await.map_err(|e| AppError::internal(format!("trash task: {e}")))??;
+    let mut trashed = 0;
+    for (orig, canon) in &allowed {
+        if std::path::Path::new(canon).exists() {
+            results.push(json!({ "id": orig, "status": "failed" }));
+        } else {
+            trashed += 1;
+            results.push(json!({ "id": orig, "status": "trashed" }));
+        }
+    }
+    crate::applog::important(&node, "info", "media", "Фото перемещены в корзину", &format!("{trashed} из {}", paths.len()));
+    Ok(Json(json!({ "results": results, "trashed": trashed })))
+}
+
+/// POST /api/photos/import {path, share} — положить фото в хранилище файлов узла (для «Поделиться»).
+pub async fn import_photo(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    crate::update::require_adult_for_update(&node)?;
+    let share = body["share"].as_bool().unwrap_or(false);
+    let path = body["path"].as_str().ok_or_else(|| AppError::bad_request("path is required"))?;
+    let canon = crate::photos::allowed_photo_path(&node, path).ok_or_else(|| AppError::not_found("photo not found in the photo folders"))?;
+    let meta = std::fs::metadata(&canon).map_err(|_| AppError::not_found("photo is no longer on disk"))?;
+    if meta.len() > MAX_SHARE_BYTES {
+        return Err(AppError::bad_request("file is too large to share (limit 256 MB)"));
+    }
+    let name = canon.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "photo".into());
+    let n = Arc::clone(&node);
+    let uploaded = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&canon)?;
+        let mime = match canon.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            Some("gif") => "image/gif",
+            Some("bmp") => "image/bmp",
+            _ => "image/jpeg",
+        };
+        crate::files::store_file(&n, &name, mime, &bytes, share)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("import task: {e}")))??;
+    Ok(Json(json!(uploaded)))
+}
+
 fn mime_for(name: &str) -> &'static str {
     match std::path::Path::new(name).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
         Some("mp4" | "m4v") => "video/mp4",

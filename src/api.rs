@@ -130,6 +130,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/media/local/{id}/reveal", post(local_media_reveal))
         .route("/api/media/local/trash", post(crate::media_actions::trash))
         .route("/api/media/local/{id}/import", post(crate::media_actions::import_file))
+        .route("/api/photos/trash", post(crate::media_actions::trash_photos))
+        .route("/api/photos/import", post(crate::media_actions::import_photo))
         .route("/api/parent", get(parent_status))
         .route("/api/parent/password", post(parent_password))
         .route("/api/parent/unlock", post(parent_unlock))
@@ -144,6 +146,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/media/local/cleanup", post(local_media_cleanup))
         .route("/api/media/local/{id}", delete(local_media_delete))
         .route("/api/media/local/{id}/stream", get(local_media_stream))
+        .route("/api/media/local/{id}/cover", get(local_media_cover))
         .route("/api/media/local/{id}/download", get(local_media_download))
         .route("/api/media/{id}", delete(media_delete))
         .route("/api/notes", get(notes_list).post(notes_create))
@@ -1169,7 +1172,7 @@ async fn media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> 
 async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     // Полный путь файла наружу не отдаём: он остаётся только в базе узла.
-    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at, path FROM local_media ORDER BY kind, title")?;
+    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at, path, tag_title, artist, album, year, track, duration, has_cover, mtime, (SELECT position FROM media_positions WHERE media_id=local_media.id) FROM local_media ORDER BY kind, title")?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         // Папка нужна для показа и открытия в проводнике; имя файла уже есть в названии.
@@ -1188,10 +1191,26 @@ async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value
             "created_at": r.get::<_, String>(4)?,
             "stream_url": format!("/api/media/local/{id}/stream"),
             "download_url": format!("/api/media/local/{id}/download"),
+            "tag_title": r.get::<_, String>(6)?,
+            "artist": r.get::<_, String>(7)?,
+            "album": r.get::<_, String>(8)?,
+            "year": r.get::<_, Option<i64>>(9)?,
+            "track": r.get::<_, Option<i64>>(10)?,
+            "duration": r.get::<_, f64>(11)?,
+            "cover_url": if r.get::<_, i64>(12)? != 0 { Some(format!("/api/media/local/{id}/cover")) } else { None },
+            "mtime": r.get::<_, i64>(13)?,
+            "position": r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
         }))
     })?;
     let items = rows.collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(json!({ "items": items })))
+    drop(stmt);
+    drop(conn);
+    // Теги новых файлов разбираются в фоне; клиент обновляет список, пока `tags_pending` > 0.
+    let pending = crate::media_tags::pending(&node);
+    if pending > 0 {
+        crate::media_tags::spawn_backfill(Arc::clone(&node));
+    }
+    Ok(Json(json!({ "items": items, "tags_pending": pending })))
 }
 
 /// Показывает файл в проводнике (Windows) или открывает его папку: копировать файл «себе» не нужно, он уже на этом компьютере.
@@ -1327,7 +1346,7 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
                 if inserted == 0 {
                     // Пересканирование обновляет только изменившиеся файлы.
                     conn.execute(
-                        "UPDATE local_media SET title=?2, kind=?3, size=?4, mtime=?5 WHERE path=?1 AND (mtime<>?5 OR size<>?4 OR title<>?2 OR kind<>?3)",
+                        "UPDATE local_media SET title=?2, kind=?3, size=?4, mtime=?5, tags_done=0 WHERE path=?1 AND (mtime<>?5 OR size<>?4 OR title<>?2 OR kind<>?3)",
                         params![path_str, title, kind, size, mtime],
                     )?;
                 }
@@ -1342,6 +1361,7 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
                     .cancel_flag()
                     .load(std::sync::atomic::Ordering::Relaxed);
                 worker.media_scan.finish(scan.truncated, cancelled);
+                crate::media_tags::spawn_backfill(Arc::clone(&worker));
             }
             Err(e) => worker.media_scan.fail(e.message),
         }
@@ -1401,6 +1421,22 @@ fn local_media_lookup(node: &Node, id: &str) -> AppResult<(String, String)> {
     )
     .optional()?
     .ok_or_else(|| AppError::not_found("local media not found"))
+}
+
+/// Обложка из тегов файла (картинка читается из самого файла, на диске отдельно не хранится).
+async fn local_media_cover(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Response> {
+    let (_, path) = local_media_lookup(&node, &id)?;
+    if crate::media_bridge::is_content_uri(&path) {
+        return Err(AppError::not_found("no cover"));
+    }
+    let cover = tokio::task::spawn_blocking(move || crate::media_tags::read(std::path::Path::new(&path), true).and_then(|t| t.cover))
+        .await
+        .map_err(|e| AppError::internal(format!("cover task: {e}")))?
+        .ok_or_else(|| AppError::not_found("no cover"))?;
+    let mut out = HeaderMap::new();
+    out.insert(axum::http::header::CONTENT_TYPE, header_value(&cover.mime)?);
+    out.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("private, max-age=3600"));
+    Ok((out, cover.data).into_response())
 }
 
 async fn local_media_stream(
