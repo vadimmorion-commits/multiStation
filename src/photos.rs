@@ -23,6 +23,19 @@ fn configured_dirs(node: &Node) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Путь фото, который можно трогать: существующий файл-картинка внутри одной из папок фоторамки.
+pub fn allowed_photo_path(node: &Node, path: &str) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(path).ok()?;
+    if !canon.is_file() || !is_image(&canon) {
+        return None;
+    }
+    configured_dirs(node)
+        .iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .any(|d| canon.starts_with(&d))
+        .then_some(canon)
+}
+
 fn is_image(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -660,9 +673,18 @@ pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
     let photos: Vec<Value> = found
         .iter()
         .map(|p| {
+            let meta = std::fs::metadata(p).ok();
+            let mtime = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             json!({
                 "path": p.to_string_lossy().to_string(),
                 "name": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                "mtime": mtime,
             })
         })
         .collect();
