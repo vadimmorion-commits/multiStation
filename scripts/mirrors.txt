@@ -5,5 +5,5 @@
 # https://example.pages.dev/dpp
 # https://codeberg.org/OWNER/REPO/releases/download/latest
 # Зеркала релиза 0.2.4 (публикуются scripts/publish_mirrors.ps1; адреса проверяются перед выпуском):
-https://codeberg.org/Vadym_Zub/multistation/releases/download/latest
+https://codeberg.org/multistation/multistation/releases/download/latest
 https://multistation.ddrop-app.workers.dev/dpp
