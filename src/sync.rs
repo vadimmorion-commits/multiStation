@@ -725,4 +725,162 @@ pub fn missing_events_for_pull(
     Ok((events, more))
 }
 
+// ---------- Фоновая синхронизация семьи ----------
+
+pub const SYNC_INTERVAL_SETTING: &str = "sync_interval_secs";
+pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 300;
+pub const MIN_SYNC_INTERVAL_SECS: u64 = 30;
+pub const MAX_SYNC_INTERVAL_SECS: u64 = 86_400;
+/// После стольких неудач подряд с одним устройством в журнал пишется предупреждение (один раз до восстановления связи).
+const BG_SYNC_FAILURES_BEFORE_WARNING: u32 = 3;
+
+/// Состояние фоновой синхронизации узла.
+#[derive(Default)]
+pub struct BgSyncState {
+    busy: std::sync::atomic::AtomicBool,
+    /// Неудачи подряд по устройствам семьи.
+    failures: std::sync::Mutex<HashMap<String, u32>>,
+}
+
+/// Метка занятости: пока жива, фоновая синхронизация не стартует. Ручной запуск тоже берёт её,
+/// чтобы два прохода не шли одновременно; если метка уже занята фоновым проходом, ручной запуск продолжается без неё.
+pub struct BgSyncGuard<'a> {
+    state: &'a BgSyncState,
+    owned: bool,
+}
+
+impl<'a> BgSyncGuard<'a> {
+    pub fn acquire(state: &'a BgSyncState) -> Option<BgSyncGuard<'a>> {
+        use std::sync::atomic::Ordering;
+        state
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| BgSyncGuard { state, owned: true })
+    }
+
+    /// Для ручного запуска: метка берётся, если свободна; занятая не мешает.
+    pub fn acquire_or_share(state: &'a BgSyncState) -> BgSyncGuard<'a> {
+        Self::acquire(state).unwrap_or(BgSyncGuard { state, owned: false })
+    }
+}
+
+impl Drop for BgSyncGuard<'_> {
+    fn drop(&mut self) {
+        if self.owned {
+            self.state.busy.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Интервал фоновой синхронизации в секундах: 0 — выключено; по умолчанию 300, не меньше 30.
+pub fn sync_interval_secs(node: &Node) -> u64 {
+    match node.get_setting(SYNC_INTERVAL_SETTING).ok().flatten().and_then(|v| v.trim().parse::<u64>().ok()) {
+        None => DEFAULT_SYNC_INTERVAL_SECS,
+        Some(0) => 0,
+        Some(v) => v.clamp(MIN_SYNC_INTERVAL_SECS, MAX_SYNC_INTERVAL_SECS),
+    }
+}
+
+/// Пора ли запускать очередной проход: выключено при интервале 0.
+pub fn background_due(interval_secs: u64, last_run: i64, now: i64) -> bool {
+    interval_secs > 0 && now.saturating_sub(last_run) >= interval_secs as i64
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgSyncOutcome {
+    Disabled,
+    NoNetwork,
+    Busy,
+    Done { peers: usize, failed: usize, pulled: u64, pushed: u64 },
+}
+
+/// Один проход фоновой синхронизации со всеми активными устройствами семьи. Блокировка БД во время сети не держится
+/// (её берёт только `sync_all` на короткие запросы). Журнал: успех без изменений молчит, ошибки важны после серии неудач.
+pub async fn background_sync_once(node: &Node) -> BgSyncOutcome {
+    if sync_interval_secs(node) == 0 {
+        return BgSyncOutcome::Disabled;
+    }
+    if node.network_id().is_none() {
+        return BgSyncOutcome::NoNetwork;
+    }
+    let Some(_guard) = BgSyncGuard::acquire(&node.bg_sync) else { return BgSyncOutcome::Busy };
+    let results = match sync_all(node).await {
+        Ok(r) => r,
+        Err(e) => {
+            crate::applog::temp(node, "sync", "Фоновая синхронизация не запустилась", &e.message);
+            return BgSyncOutcome::NoNetwork;
+        }
+    };
+    let (mut failed, mut pulled, mut pushed) = (0usize, 0u64, 0u64);
+    for r in &results {
+        pulled += r.pulled;
+        pushed += r.pushed;
+        let short: String = r.peer_device_id.chars().take(8).collect();
+        let streak = {
+            let mut map = node.bg_sync.failures.lock().expect("bg sync lock");
+            if r.success {
+                map.remove(&r.peer_device_id).unwrap_or(0)
+            } else {
+                let c = map.entry(r.peer_device_id.clone()).or_insert(0);
+                *c += 1;
+                *c
+            }
+        };
+        if r.success {
+            if streak >= BG_SYNC_FAILURES_BEFORE_WARNING {
+                crate::applog::important(node, "info", "sync", "Связь с устройством семьи восстановлена", &short);
+            }
+        } else {
+            failed += 1;
+            let err = r.error.clone().unwrap_or_default();
+            if streak == BG_SYNC_FAILURES_BEFORE_WARNING {
+                crate::applog::important(node, "warn", "sync", "Устройство семьи не отвечает на синхронизацию", &format!("{short}: {err}"));
+            } else {
+                crate::applog::temp(node, "sync", "Синхронизация с устройством не удалась", &format!("{short}: {err}"));
+            }
+        }
+    }
+    if pulled + pushed > 0 {
+        crate::applog::temp(node, "sync", "Фоновая синхронизация", &format!("получено {pulled}, отправлено {pushed}"));
+    }
+    BgSyncOutcome::Done { peers: results.len(), failed, pulled, pushed }
+}
+
+fn require_adult_sync(node: &Arc<Node>) -> AppResult<()> {
+    if crate::location::current_role(node) != "adult" {
+        return Err(AppError::forbidden("sync settings can be changed only by an adult"));
+    }
+    Ok(())
+}
+
+fn sync_settings_json(node: &Node) -> Value {
+    let v = sync_interval_secs(node);
+    json!({
+        "sync_interval_secs": v, "enabled": v > 0,
+        "default_secs": DEFAULT_SYNC_INTERVAL_SECS, "min_secs": MIN_SYNC_INTERVAL_SECS,
+    })
+}
+
+/// GET /api/sync/settings — интервал фоновой синхронизации.
+pub async fn sync_settings_get(axum::extract::State(node): axum::extract::State<Arc<Node>>) -> AppResult<axum::Json<Value>> {
+    require_adult_sync(&node)?;
+    Ok(axum::Json(sync_settings_json(&node)))
+}
+
+/// POST/PUT /api/sync/settings {"sync_interval_secs": 300} — 0 выключает, значения 1..29 поднимаются до 30.
+pub async fn sync_settings_put(
+    axum::extract::State(node): axum::extract::State<Arc<Node>>,
+    axum::Json(body): axum::Json<Value>,
+) -> AppResult<axum::Json<Value>> {
+    require_adult_sync(&node)?;
+    let secs = body["sync_interval_secs"]
+        .as_u64()
+        .ok_or_else(|| AppError::bad_request("sync_interval_secs must be a non-negative integer"))?;
+    let stored = if secs == 0 { 0 } else { secs.clamp(MIN_SYNC_INTERVAL_SECS, MAX_SYNC_INTERVAL_SECS) };
+    node.set_setting(SYNC_INTERVAL_SETTING, &stored.to_string())?;
+    crate::applog::important(&node, "info", "sync", "Изменён интервал фоновой синхронизации", &format!("{stored} с"));
+    Ok(axum::Json(sync_settings_json(&node)))
+}
+
 pub fn _unused_map(_: &HashMap<String, String>) {}

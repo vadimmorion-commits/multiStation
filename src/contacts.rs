@@ -113,10 +113,31 @@ pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
             )?;
         }
         ("contact_message", "add") => {
+            // События прежних версий без `status`: доставленное остаётся доставленным, недоставленное считается неудачным.
+            let status = p["status"].as_str().map(str::to_string).unwrap_or_else(|| {
+                if i("delivered") == 1 { "delivered".to_string() } else { "failed".to_string() }
+            });
             conn.execute(
-                "INSERT OR IGNORE INTO family_contact_messages(message_id, contact_id, direction, body, ts, delivered)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![s("message_id"), s("contact_id"), s("direction"), s("body"), i("ts"), i("delivered")],
+                "INSERT OR IGNORE INTO family_contact_messages(message_id, contact_id, direction, body, ts, delivered,
+                                                              status, attempts, next_retry_at, last_error, deadline_at, origin_device, status_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    s("message_id"), s("contact_id"), s("direction"), s("body"), i("ts"), i("delivered"),
+                    status, i("attempts"), i("next_retry_at"), s("last_error"), i("deadline_at"), s("origin"), i("status_at"),
+                ],
+            )?;
+        }
+        ("contact_message", "state") => {
+            // Итог доставки (доставлено, не удалось, ручной повтор) доходит до остальных устройств семьи;
+            // счётчик попыток и время ближайшего повтора внутри очереди каждое устройство ведёт у себя.
+            conn.execute(
+                "UPDATE family_contact_messages SET status=?2, delivered=?3, attempts=?4, last_error=?5, next_retry_at=?6,
+                        deadline_at=?7, origin_device=?8, status_at=?9
+                 WHERE message_id=?1 AND status_at<=?9",
+                params![
+                    s("message_id"), s("status"), (s("status") == "delivered") as i64, i("attempts"), s("last_error"),
+                    i("next_retry_at"), i("deadline_at"), s("origin"), i("status_at"),
+                ],
             )?;
         }
         ("contact_share", "set") => {
@@ -796,24 +817,238 @@ pub async fn refresh(State(node): State<Arc<Node>>, Path(id): Path<String>) -> A
 
 // ---------- Сообщения ----------
 
-fn record_message(node: &Node, contact_id: &str, direction: &str, body: &str, delivered: bool) -> AppResult<()> {
-    let id = uuid::Uuid::new_v4().to_string();
+/// Сообщение хранится 7 дней в очереди повторов, потом получает статус «не удалось».
+pub const MESSAGE_TTL_SECS: i64 = 7 * 24 * 3600;
+/// Паузы между повторами: 1, 2, 5, 15 минут, дальше раз в час.
+const RETRY_DELAYS_SECS: [i64; 5] = [60, 120, 300, 900, 3600];
+/// Пока идёт попытка, сообщение «занято»: второй проход его не берёт.
+const RETRY_LEASE_SECS: i64 = 120;
+/// За один проход очереди не больше стольких попыток отправки.
+const MAX_ATTEMPTS_PER_PASS: usize = 20;
+
+fn retry_delay(attempts: i64) -> i64 {
+    let idx = (attempts.max(1) as usize - 1).min(RETRY_DELAYS_SECS.len() - 1);
+    RETRY_DELAYS_SECS[idx]
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn short_error(msg: &str) -> String {
+    msg.chars().take(200).collect()
+}
+
+/// Идентификатор сообщения от другой семьи: короткий, из букв, цифр и дефиса (UUID).
+fn valid_client_msg_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn record_incoming(node: &Node, message_id: &str, contact_id: &str, body: &str) -> AppResult<()> {
+    let t = now();
     emit(
         node,
         "contact_message",
         "add",
-        &id,
-        json!({ "message_id": id, "contact_id": contact_id, "direction": direction, "body": body, "ts": now(), "delivered": delivered as i64 }),
+        message_id,
+        json!({
+            "message_id": message_id, "contact_id": contact_id, "direction": "in", "body": body, "ts": t, "delivered": 1,
+            "status": "delivered", "attempts": 0, "next_retry_at": 0, "last_error": "", "deadline_at": 0, "origin": "", "status_at": now_ms(),
+        }),
     )
+}
+
+/// Исходящее сообщение: доставленное сразу или поставленное в очередь повторов (первая попытка уже была).
+fn record_outgoing(node: &Node, id: &str, contact_id: &str, body: &str, delivered: bool, error: &str) -> AppResult<()> {
+    let t = now();
+    emit(
+        node,
+        "contact_message",
+        "add",
+        id,
+        json!({
+            "message_id": id, "contact_id": contact_id, "direction": "out", "body": body, "ts": t, "delivered": delivered as i64,
+            "status": if delivered { "delivered" } else { "queued" }, "attempts": 1,
+            "next_retry_at": if delivered { 0 } else { t + retry_delay(1) },
+            "last_error": error, "deadline_at": t + MESSAGE_TTL_SECS, "origin": node.identity().device_id, "status_at": now_ms(),
+        }),
+    )
+}
+
+struct OutMessage {
+    id: String,
+    contact_id: String,
+    body: String,
+    status: String,
+    attempts: i64,
+    deadline_at: i64,
+}
+
+fn load_out_message(node: &Node, contact_id: &str, message_id: &str) -> AppResult<Option<OutMessage>> {
+    let conn = node.db.lock().expect("db lock");
+    Ok(conn
+        .query_row(
+            "SELECT message_id, contact_id, body, status, attempts, deadline_at FROM family_contact_messages
+             WHERE message_id=?1 AND contact_id=?2 AND direction='out'",
+            params![message_id, contact_id],
+            |r| Ok(OutMessage { id: r.get(0)?, contact_id: r.get(1)?, body: r.get(2)?, status: r.get(3)?, attempts: r.get(4)?, deadline_at: r.get(5)? }),
+        )
+        .optional()?)
+}
+
+/// Итог доставки уходит событием всем устройствам семьи.
+#[allow(clippy::too_many_arguments)]
+fn emit_state(node: &Node, message_id: &str, status: &str, attempts: i64, error: &str, next_retry_at: i64, deadline_at: i64) -> AppResult<()> {
+    emit(
+        node,
+        "contact_message",
+        "state",
+        message_id,
+        json!({
+            "message_id": message_id, "status": status, "attempts": attempts, "last_error": error,
+            "next_retry_at": next_retry_at, "deadline_at": deadline_at, "origin": node.identity().device_id, "status_at": now_ms(),
+        }),
+    )
+}
+
+/// Неудачная попытка: счётчик, причина и время следующего повтора (только на этом устройстве).
+fn note_failed_attempt(node: &Node, message_id: &str, attempts: i64, error: &str, at: i64) {
+    let conn = node.db.lock().expect("db lock");
+    let _ = conn.execute(
+        "UPDATE family_contact_messages SET attempts=?2, last_error=?3, next_retry_at=?4 WHERE message_id=?1 AND status='queued'",
+        params![message_id, attempts, short_error(error), at + retry_delay(attempts)],
+    );
+}
+
+/// Одна попытка отправить сообщение тем же путём, что и первая (подпись и шифрование ключом двух семей).
+/// Возвращает `Ok(())`, если контакт принял сообщение (повторная доставка того же `client_msg_id` им отбрасывается).
+async fn attempt_delivery(node: &Arc<Node>, c: &Contact, m: &OutMessage, at: i64) -> Result<(), String> {
+    match remote_json(node, c, "/api/peer/contact/message", json!({ "body": m.body, "client_msg_id": m.id })).await {
+        Ok(_) => {
+            let _ = emit_state(node, &m.id, "delivered", m.attempts + 1, "", 0, m.deadline_at);
+            Ok(())
+        }
+        Err(e) => {
+            note_failed_attempt(node, &m.id, m.attempts + 1, &e.message, at);
+            Err(short_error(&e.message))
+        }
+    }
+}
+
+fn mark_failed(node: &Arc<Node>, m: &OutMessage, why: &str) {
+    let _ = emit_state(node, &m.id, "failed", m.attempts, why, 0, m.deadline_at);
+    let name = load(node, &m.contact_id).ok().flatten().map(|c| c.name).unwrap_or_default();
+    let snippet: String = m.body.chars().take(60).collect();
+    crate::applog::important(node, "warn", "contacts", "Сообщение контакту не доставлено", &name);
+    let _ = crate::notifications::emit(node, "messages", "Сообщение не доставлено", &format!("{name}: {snippet}"), Some(&m.contact_id));
+}
+
+/// Исходящая очередь: сообщения этого устройства со статусом «в очереди», у которых подошёл срок повтора.
+/// Срок вышел (7 дней) — «не удалось». `at` — текущее время (параметром для проверки сроков в тестах).
+pub async fn process_queue(node: &Arc<Node>, at: i64) {
+    let me = node.identity().device_id;
+    let due: Vec<(String, String)> = {
+        let conn = node.db.lock().expect("db lock");
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT message_id, contact_id FROM family_contact_messages
+             WHERE direction='out' AND status='queued' AND origin_device=?1 AND next_retry_at<=?2
+             ORDER BY ts LIMIT 200",
+        ) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map(params![me, at], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return };
+        rows.flatten().collect()
+    };
+    let mut tried = 0usize;
+    // Контакт, который не ответил в этом проходе: остальным его сообщениям засчитывается та же неудача без новой отправки.
+    let mut unreachable: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (mid, cid) in due {
+        let Ok(Some(m)) = load_out_message(node, &cid, &mid) else { continue };
+        if m.status != "queued" {
+            continue;
+        }
+        if m.deadline_at > 0 && m.deadline_at <= at {
+            mark_failed(node, &m, "delivery period of 7 days expired");
+            continue;
+        }
+        let contact = load(node, &cid).ok().flatten();
+        let Some(c) = contact.filter(|c| !matches!(c.status.as_str(), "rejected" | "blocked")) else {
+            mark_failed(node, &m, "contact is blocked or removed");
+            continue;
+        };
+        if let Some(err) = unreachable.get(&cid) {
+            note_failed_attempt(node, &m.id, m.attempts + 1, err, at);
+            continue;
+        }
+        if tried >= MAX_ATTEMPTS_PER_PASS {
+            break;
+        }
+        if !can_message(&c) {
+            // Пробный срок истёк: ждём решения взрослого, срок доставки при этом идёт.
+            note_failed_attempt(node, &m.id, m.attempts + 1, "messages are not allowed for this contact now", at);
+            continue;
+        }
+        // Занимаем сообщение на время попытки.
+        let claimed = {
+            let conn = node.db.lock().expect("db lock");
+            conn.execute(
+                "UPDATE family_contact_messages SET next_retry_at=?3 WHERE message_id=?1 AND status='queued' AND next_retry_at<=?2",
+                params![m.id, at, at + RETRY_LEASE_SECS],
+            )
+            .unwrap_or(0)
+        };
+        if claimed != 1 {
+            continue;
+        }
+        tried += 1;
+        if let Err(e) = attempt_delivery(node, &c, &m, at).await {
+            unreachable.insert(cid, e);
+        }
+    }
+}
+
+/// POST /api/contacts/{id}/messages/{message_id}/retry — ручной повтор отправки (недоставленное или «не удалось»).
+pub async fn message_retry(State(node): State<Arc<Node>>, Path((id, message_id)): Path<(String, String)>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    let m = load_out_message(&node, &id, &message_id)?.ok_or_else(|| AppError::not_found("message not found"))?;
+    if m.status == "delivered" {
+        return Err(AppError::conflict("message is already delivered"));
+    }
+    if !can_message(&c) {
+        return Err(AppError::forbidden("messages are allowed only during the trial or for friends and neighbors"));
+    }
+    let t = now();
+    // Сообщение переходит к этому устройству и получает новый срок доставки.
+    let deadline = t + MESSAGE_TTL_SECS;
+    emit_state(&node, &m.id, "queued", m.attempts, "", t + RETRY_LEASE_SECS, deadline)?;
+    let fresh = OutMessage { deadline_at: deadline, status: "queued".into(), ..m };
+    let result = attempt_delivery(&node, &c, &fresh, t).await;
+    let after = load_out_message(&node, &id, &message_id)?.ok_or_else(|| AppError::not_found("message not found"))?;
+    Ok(Json(json!({
+        "id": after.id, "delivered": result.is_ok(), "status": after.status, "attempts": after.attempts,
+        "last_error": result.err().unwrap_or_default(),
+    })))
 }
 
 pub async fn messages_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let conn = node.db.lock().expect("db lock");
-    let mut stmt = conn.prepare("SELECT message_id, direction, body, ts, delivered FROM family_contact_messages WHERE contact_id=?1 ORDER BY ts DESC, rowid DESC LIMIT 200")?;
+    let mut stmt = conn.prepare(
+        "SELECT message_id, direction, body, ts, delivered, status, attempts, last_error, next_retry_at, deadline_at
+         FROM family_contact_messages WHERE contact_id=?1 ORDER BY ts DESC, rowid DESC LIMIT 200",
+    )?;
     let rows = stmt.query_map(params![id], |r| {
-        Ok(json!({ "id": r.get::<_, String>(0)?, "direction": r.get::<_, String>(1)?, "body": r.get::<_, String>(2)?, "ts": r.get::<_, i64>(3)?, "delivered": r.get::<_, i64>(4)? == 1 }))
+        let status: String = r.get(5)?;
+        let next: i64 = r.get(8)?;
+        Ok(json!({
+            "id": r.get::<_, String>(0)?, "direction": r.get::<_, String>(1)?, "body": r.get::<_, String>(2)?,
+            "ts": r.get::<_, i64>(3)?, "delivered": r.get::<_, i64>(4)? == 1,
+            "status": status, "attempts": r.get::<_, i64>(6)?, "last_error": r.get::<_, String>(7)?,
+            "next_retry_at": if status == "queued" { Some(next) } else { None },
+            "deadline_at": r.get::<_, i64>(9)?,
+        }))
     })?;
     let mut items: Vec<Value> = rows.collect::<Result<_, _>>()?;
     items.reverse();
@@ -830,9 +1065,17 @@ pub async fn message_send(State(node): State<Arc<Node>>, Path(id): Path<String>,
     if text.is_empty() {
         return Err(AppError::bad_request("message is empty"));
     }
-    let delivered = remote_json(&node, &c, "/api/peer/contact/message", json!({ "body": text })).await.is_ok();
-    record_message(&node, &id, "out", &text, delivered)?;
-    Ok(Json(json!({ "delivered": delivered })))
+    // Идентификатор сообщения уходит получателю: повторная доставка того же сообщения им отбрасывается.
+    let message_id = uuid::Uuid::new_v4().to_string();
+    let attempt = remote_json(&node, &c, "/api/peer/contact/message", json!({ "body": text, "client_msg_id": message_id })).await;
+    let delivered = attempt.is_ok();
+    let error = attempt.err().map(|e| short_error(&e.message)).unwrap_or_default();
+    // Не дошло: остаётся в очереди и переотправляется (1, 2, 5, 15, 60 минут, до 7 дней), см. `process_queue`.
+    record_outgoing(&node, &message_id, &id, &text, delivered, &error)?;
+    Ok(Json(json!({
+        "id": message_id, "delivered": delivered, "status": if delivered { "delivered" } else { "queued" },
+        "attempts": 1, "last_error": error,
+    })))
 }
 
 // ---------- Peer API (подписанные запросы другой семьи) ----------
@@ -911,7 +1154,23 @@ pub async fn peer_message(State(node): State<Arc<Node>>, headers: HeaderMap, bod
     if text.is_empty() {
         return Err(AppError::bad_request("message is empty"));
     }
-    record_message(&node, &c.id, "in", &text, true)?;
+    // Повтор того же сообщения (ответ не дошёл до отправителя) отбрасывается: у старых версий поля нет, тогда принимается как раньше.
+    let client_id = v["client_msg_id"].as_str().filter(|s| valid_client_msg_id(s));
+    let message_id = match client_id {
+        Some(cid) => format!("in:{}:{}", c.id, cid),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    if client_id.is_some() {
+        let seen: i64 = node
+            .db
+            .lock()
+            .expect("db lock")
+            .query_row("SELECT COUNT(*) FROM family_contact_messages WHERE message_id=?1", params![message_id], |r| r.get(0))?;
+        if seen > 0 {
+            return Ok(Json(json!({ "ok": true, "duplicate": true })));
+        }
+    }
+    record_incoming(&node, &message_id, &c.id, &text)?;
     let _ = crate::notifications::emit(&node, "messages", &c.name, &text, Some(&c.id));
     Ok(Json(json!({ "ok": true })))
 }
@@ -991,6 +1250,7 @@ fn stale_keys(node: &Node) -> Vec<String> {
 
 /// Досылает контактам смену ключа и стирает старые закрытые ключи, когда они больше не нужны.
 pub async fn maintenance(node: &Arc<Node>) {
+    process_queue(node, now()).await;
     let pending = contacts_where(node, "rotation_pending=1");
     if !pending.is_empty() {
         let Some(newest) = active_key(node) else { return };

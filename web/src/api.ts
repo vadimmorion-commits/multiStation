@@ -73,6 +73,7 @@ function mapDevice(d: any, myId: string): any {
     latencyMs: undefined,
     address: d.address || '',
     lastSync: timeOf(d.last_sync_at),
+    lastSyncAt: d.last_sync_at || undefined,
     scopes: ['messenger', 'media', 'disks'],
     isCurrent: d.device_id === myId,
   };
@@ -96,23 +97,32 @@ function mapChat(c: any): any {
   };
 }
 
-export function mapMessage(m: any, myId: string | null): any {
+export function mapMessage(m: any, myId: string | null, names?: Record<string, string>): any {
+  // Статус берём у сервера: read -> прочитано, delivery_status=delivered -> доставлено, иначе в очереди.
+  const status = m.read ? 'read' : m.delivery_status === 'delivered' ? 'delivered' : 'queued';
   return {
     id: m.message_id,
     senderId: m.sender_device_id,
-    senderName: m.sender_device_id === myId ? 'Я' : (m.sender_device_id || '').slice(0, 8),
+    senderName:
+      m.sender_device_id === myId
+        ? 'Я'
+        : names?.[m.sender_device_id] || m.sender_name || (m.sender_device_id || '').slice(0, 8),
     isMe: m.sender_device_id === myId,
     text: m.body || '',
     time: timeOf(m.created_at),
     dateGroup: (m.created_at || '').slice(0, 10),
-    status: m.read ? ('read' as const) : ('queued' as const),
+    status: status as 'read' | 'delivered' | 'queued',
     reactions: [],
   };
 }
 
-export async function fetchMessages(chatId: string, myId: string | null): Promise<any[]> {
+export async function fetchMessages(
+  chatId: string,
+  myId: string | null,
+  names?: Record<string, string>
+): Promise<any[]> {
   const res = await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/messages`);
-  return (res.messages || []).map((m: any) => mapMessage(m, myId));
+  return (res.messages || []).map((m: any) => mapMessage(m, myId, names));
 }
 
 export async function hydrate(): Promise<Hydrated> {

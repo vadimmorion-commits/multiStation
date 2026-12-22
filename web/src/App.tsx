@@ -384,21 +384,86 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!myDeviceId) return;
-    let cancelled = false;
-    fetchMessages(activeChatId, myDeviceId)
+  // Сообщения активного чата: загрузка при выборе и опрос раз в 12 с, пока открыт экран «Чаты» и вкладка видима.
+  const devicesRef = useRef<NetworkDevice[]>([]);
+  devicesRef.current = devices;
+  const pendingMsgIdsRef = useRef<Set<string>>(new Set());
+
+  const refreshMessages = (chatId: string): Promise<void> => {
+    if (!myDeviceId || !chatId || chatId.startsWith('chat-')) return Promise.resolve();
+    const names: Record<string, string> = {};
+    devicesRef.current.forEach((d) => {
+      names[d.id] = d.alias || d.name;
+    });
+    return fetchMessages(chatId, myDeviceId, names)
       .then((msgs) => {
-        if (cancelled || !msgs.length) return;
         setChats((prev) =>
-          prev.map((c) => (c.id === activeChatId ? { ...c, messages: msgs } : c))
+          prev.map((c) => {
+            if (c.id !== chatId) return c;
+            // Локальные неотправленные сообщения (в пути или с ошибкой) не теряем.
+            const keep = c.messages.filter(
+              (m) =>
+                m.id.startsWith('m-') &&
+                (m.status === 'failed' || pendingMsgIdsRef.current.has(m.id))
+            );
+            return { ...c, messages: [...(msgs as ChatThread['messages']), ...keep] };
+          })
         );
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+  };
+
+  useEffect(() => {
+    refreshMessages(activeChatId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChatId, myDeviceId]);
+
+  useEffect(() => {
+    if (section !== 'chats' || !myDeviceId || !activeChatId) return;
+    const tick = () => {
+      if (document.visibilityState === 'visible') refreshMessages(activeChatId);
+    };
+    const timer = window.setInterval(tick, 12000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, activeChatId, myDeviceId]);
+
+  const setMessageStatus = (chatId: string, msgId: string, status: ChatThread['messages'][number]['status']) =>
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id !== chatId
+          ? c
+          : { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, status } : m)) }
+      )
+    );
+
+  // Отправка на сервер: статус определяется ответом, при ошибке сообщение помечается «не удалось».
+  const deliverMessage = (chatId: string, msgId: string, text: string) => {
+    pendingMsgIdsRef.current.add(msgId);
+    apiSendMessage(chatId, text)
+      .then(() => {
+        pendingMsgIdsRef.current.delete(msgId);
+        return refreshMessages(chatId);
+      })
+      .catch((e: any) => {
+        pendingMsgIdsRef.current.delete(msgId);
+        setMessageStatus(chatId, msgId, 'failed');
+        showToast(`${tr(settings.lang, 'chat_send_failed')}: ${e?.message || e}`);
+      });
+  };
+
+  const peerLink: 'ok' | 'stale' | 'no_peers' = (() => {
+    const others = devices.filter((d) => !d.isCurrent && d.id !== myDeviceId);
+    if (!others.length) return 'no_peers';
+    const fresh = others.some(
+      (d) => d.lastSyncAt && Date.now() - Date.parse(d.lastSyncAt) < 15 * 60 * 1000
+    );
+    return fresh ? 'ok' : 'stale';
+  })();
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -1109,24 +1174,30 @@ export default function App() {
     apiRunSync()
       .then(() => hydrate())
       .then((d) => {
-        if (d.chats.length) setChats(d.chats as ChatThread[]);
+        if (!d.demo) {
+          // Список чатов обновляем, сообщения уже загруженных чатов сохраняем.
+          setChats((prev) =>
+            (d.chats as ChatThread[]).map((c) => {
+              const old = prev.find((p) => p.id === c.id);
+              return old ? { ...c, messages: old.messages, pinnedMessageId: old.pinnedMessageId } : c;
+            })
+          );
+          if (d.devices.length) setDevices(d.devices);
+        }
         if (d.notes.length) setNotes(d.notes);
         if (d.tasks.length) setTasks(d.tasks);
         if (d.files.length) setFiles(d.files);
+        return refreshMessages(activeChatId);
       })
-      .catch(() => {});
-    window.setTimeout(() => {
-      setSyncing(false);
-      setChats((prev) =>
-        prev.map((c) => ({
-          ...c,
-          messages: c.messages.map((m) =>
-            m.status === 'queued' ? { ...m, status: 'delivered' } : m
-          ),
-        }))
-      );
-      showToast(tr(settings.lang, 'syncedOk'));
-    }, 550);
+      .then(() => showToast(tr(settings.lang, 'syncedOk')))
+      .catch((e: any) =>
+        showToast(
+          settings.lang === 'ru'
+            ? `Синхронизация не удалась: ${e?.message || e}`
+            : `Sync failed: ${e?.message || e}`
+        )
+      )
+      .finally(() => setSyncing(false));
   };
 
   const handleStartCall = (
@@ -1470,6 +1541,7 @@ export default function App() {
               }}
               onSimulateIncomingCall={handleSimulateIncomingCall}
               onSimulateIncomingMessage={handleSimulateIncomingMessage}
+              showDemo={settings.showTechDetails}
             />
 
             <button
@@ -1597,14 +1669,23 @@ export default function App() {
               networkCondition={networkCondition}
               hasMiniPlayer={isMusicPlaying}
               onSelectChatId={setActiveChatId}
+              peerLink={peerLink}
+              onRetryMessage={(chatId, msgId) => {
+                const msg = chats.find((c) => c.id === chatId)?.messages.find((m) => m.id === msgId);
+                if (!msg) return;
+                setMessageStatus(chatId, msgId, 'queued');
+                deliverMessage(chatId, msgId, msg.text);
+              }}
               onSendMessage={(chatId, text, replyTo, asVoice, customAttachment) => {
-                if (!asVoice && !customAttachment && !chatId.startsWith('chat-')) {
-                  apiSendMessage(chatId, text).catch(() => {});
-                }
+                const isReal = !asVoice && !customAttachment && !chatId.startsWith('chat-');
                 const time = getNowTime();
                 const msgId = `m-${Date.now()}`;
-                const initialStatus =
-                  networkCondition === 'offline' ? 'queued' : 'sent';
+                if (isReal) deliverMessage(chatId, msgId, text);
+                const initialStatus = isReal
+                  ? 'queued'
+                  : networkCondition === 'offline'
+                    ? 'queued'
+                    : 'sent';
                 setChats((prev) =>
                   prev.map((c) =>
                     c.id === chatId
@@ -1634,8 +1715,9 @@ export default function App() {
                                     }
                                   : undefined,
                               reactions: [],
-                              transportUsed:
-                                networkCondition === 'normal'
+                              transportUsed: isReal
+                                ? undefined
+                                : networkCondition === 'normal'
                                   ? 'LAN Direct'
                                   : networkCondition === 'restricted'
                                     ? 'Yggdrasil IPv6'
@@ -1650,7 +1732,7 @@ export default function App() {
                 );
 
                 // Live receipt progression: Отправлено -> Получено -> Прочёл
-                if (networkCondition !== 'offline') {
+                if (!isReal && networkCondition !== 'offline') {
                   window.setTimeout(() => {
                     setChats((prev) =>
                       prev.map((c) =>
@@ -2197,6 +2279,14 @@ export default function App() {
           {section === 'network' && (
             <NetworkSection
               settings={settings}
+              onFamilyChanged={() => {
+                hydrate()
+                  .then((d) => {
+                    setNetworkName(d.networkName);
+                    if (d.devices.length) setDevices(d.devices);
+                  })
+                  .catch(() => {});
+              }}
               devices={devices}
               knocks={knocks}
               blacklist={blacklist}
