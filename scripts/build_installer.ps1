@@ -26,6 +26,11 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build --release failed' }
 
 $exe = Join-Path $root 'target\release\dpp.exe'
 if (-not (Test-Path $exe)) { throw "Missing $exe" }
+# В релизной сборке не должно быть переменной разработчика DPP_ALLOW_UNOFFICIAL (фича dev-unofficial).
+$needle = [System.Text.Encoding]::ASCII.GetBytes('DPP_ALLOW_UNOFFICIAL')
+$bytes = [System.IO.File]::ReadAllBytes($exe)
+$text = [System.Text.Encoding]::Latin1.GetString($bytes)
+if ($text.Contains('DPP_ALLOW_UNOFFICIAL')) { throw 'В релизном exe найдена DPP_ALLOW_UNOFFICIAL: сборка с фичей dev-unofficial запрещена. Выполните cargo clean -p dpp --release и соберите без --features.' }
 
 if (-not (Test-Path (Join-Path $root 'icons\multistation.ico'))) {
   & (Join-Path $root 'scripts\make_ico.ps1')

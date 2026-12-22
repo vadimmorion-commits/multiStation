@@ -3,6 +3,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+// Для e2e нужна сборка с фичей разработчика: cargo build --release --features dev-unofficial
+// (в ней разрешены роли без официальной подписи; релизный exe такой возможности не содержит).
 const EXE = path.resolve(process.cwd(), '../target/release/dpp.exe');
 export const STATE = path.join(tmpdir(), 'dpp-e2e-state.json');
 
