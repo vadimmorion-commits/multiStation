@@ -3408,3 +3408,45 @@ async fn friend_relay_forwards_contact_requests_to_neighbor_behind_nat() {
     assert!(intros.iter().any(|i| i == "Привет через соседа"), "{list}");
     a.stop();
 }
+
+#[tokio::test]
+async fn contact_requests_are_encrypted_and_plaintext_is_refused_afterwards() {
+    let (host, guest, gid, hid) = host_and_guest_with_request("Привет, это Иван").await;
+    host.post(&format!("/api/contacts/{gid}/accept"), json!({"trial_days": 7})).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    let sent = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "секретный текст"})).await;
+    assert_eq!(sent["delivered"], true);
+    assert!(guest.get(&format!("/api/contacts/{hid}/messages")).await.to_string().contains("секретный текст"));
+
+    // После первого шифрованного обмена хозяин помнит: гость умеет шифровать. Открытый запрос от гостя отклоняется.
+    let guest_key: String = guest
+        .node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT public_key FROM family_contact_keys WHERE retired=0 LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(dpp::contact_enc::peer_supports(&host.node, &guest_key));
+    let raw = reqwest::Client::new();
+    let plain = raw
+        .post(format!("{}/api/peer/contact/message", host.peer))
+        .header("x-dpp-device-id", &guest_key)
+        .header("content-type", "application/json")
+        .body(r#"{"body":"открытым текстом"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), StatusCode::BAD_REQUEST);
+    assert!(plain.text().await.unwrap().contains("encryption is required"));
+    // Чужой шифртекст (мусор) тоже не проходит и ничего не раскрывает.
+    let junk = raw
+        .post(format!("{}/api/peer/contact/message", host.peer))
+        .header("x-dpp-device-id", &guest_key)
+        .header("x-dpp-enc", "1")
+        .header("x-dpp-recipient", "unknown")
+        .body(vec![1u8; 64])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(junk.status(), StatusCode::BAD_REQUEST);
+}
