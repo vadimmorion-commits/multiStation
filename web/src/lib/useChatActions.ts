@@ -9,6 +9,7 @@ import { tr } from '../i18n';
 import type { ChatMessage, ChatThread, Lang, NetworkDevice } from '../types';
 import { notifyError, ToastKind } from './notify';
 import { localDateKey } from './dates';
+import { chatTitle } from './chatLabels';
 
 const isLocalChat = (id: string) => id.startsWith('chat-');
 const isLocalMessage = (id: string) => id.startsWith('m-');
@@ -28,7 +29,7 @@ interface Params {
   onNoteSaved: () => void;
 }
 
-export type SendReply = { id?: string; senderName: string; preview: string };
+export type SendReply = { id?: string; senderName: string; preview: string; senderMine?: boolean };
 
 export function useChatActions(p: Params) {
   const { setChats, setActiveChatId, myDeviceId, section, lang } = p;
@@ -182,6 +183,11 @@ export function useChatActions(p: Params) {
               lastSender: sc.lastSender,
               lastDeleted: sc.lastDeleted,
               canModerate: sc.canModerate,
+              untitled: sc.untitled,
+              muteSupported: sc.muteSupported && old.muteSupported !== false,
+              // Заглушка меняется только этим устройством: пока идёт наш запрос, не затираем её ответом списка.
+              muted: opChatRef.current.has(sc.id) ? old.muted : sc.muted,
+              mutedUntil: opChatRef.current.has(sc.id) ? old.mutedUntil : sc.mutedUntil,
               unread: readingRef.current.has(sc.id) ? 0 : sc.unread,
               pinnedMessageId: opChatRef.current.has(sc.id) ? old.pinnedMessageId : sc.pinnedMessageId,
             };
@@ -299,7 +305,7 @@ export function useChatActions(p: Params) {
         {
           id: msgId,
           senderId: 'me',
-          senderName: lang === 'ru' ? 'Вы' : 'You',
+          senderName: '',
           isMe: true,
           text,
           time,
@@ -489,7 +495,7 @@ export function useChatActions(p: Params) {
     api
       .sendMessage(targetChatId, msg.text, { forwardedFrom: from })
       .then(() => {
-        notifyRef.current(t('chat_fwd_done').replace('{name}', target.title));
+        notifyRef.current(t('chat_fwd_done').replace('{name}', chatTitle(target, lang)));
         refreshChatList();
         if (target.loaded || activeRef.current === targetChatId) refreshMessages(targetChatId);
       })
@@ -576,7 +582,40 @@ export function useChatActions(p: Params) {
       });
   };
 
+  /** Заглушить чат (until — время окончания, мс) или вернуть звук. Меняет экран сразу, при ошибке откатывает. */
+  const muteChat = (chatId: string, muted: boolean, untilMs?: number) => {
+    const chat = chatsRef.current.find((c) => c.id === chatId);
+    if (!chat || isLocalChat(chatId)) return;
+    const prev = { muted: chat.muted, mutedUntil: chat.mutedUntil };
+    opChatRef.current.add(chatId);
+    patchChat(chatId, (c) => ({ ...c, muted, mutedUntil: muted ? untilMs : undefined }));
+    api
+      .setChatMute(chatId, muted, muted && untilMs ? new Date(untilMs).toISOString() : undefined)
+      .then(() => {
+        notifyRef.current(t(muted ? 'chat_mute_done' : 'chat_unmute_done'));
+      })
+      .catch((e: any) => {
+        patchChat(chatId, (c) => ({ ...c, ...prev }));
+        const status = e && e.status;
+        const code = e && e.code;
+        if (code === 'chat_deleted' || code === 'chat_not_found') {
+          refreshChatList();
+        } else if (status === 404 || status === 405) {
+          // Узел ещё не умеет заглушать чаты: прячем кнопку.
+          setChats((all) => all.map((c) => ({ ...c, muteSupported: false })));
+          notifyRef.current(t('chat_mute_unavailable'), 'info');
+        } else {
+          notifyError(e, 'save');
+        }
+      })
+      .finally(() => {
+        opChatRef.current.delete(chatId);
+        epochRef.current += 1;
+      });
+  };
+
   return {
+    muteChat,
     refreshMessages,
     refreshChatList,
     markRead,

@@ -70,6 +70,7 @@ import { ONLINE_WINDOW_MS } from './lib/family';
 import { notifyError, onToast, markNoticesSeen, clearNotices, refreshServerNotices, useNotices, ToastKind } from './lib/notify';
 import { useDevicePresence } from './lib/presence';
 import { useChatActions } from './lib/useChatActions';
+import { isChatMuted, localizeChats } from './lib/chatLabels';
 import {
   hydrate,
   saveNote as apiSaveNote,
@@ -406,6 +407,9 @@ export default function App() {
         .catch(() => {});
     },
   });
+
+  // Подписи «Я» и «Чат» подставляются при показе, поэтому меняются сразу вместе с языком интерфейса.
+  const viewChats = useMemo(() => localizeChats(chats, settings.lang), [chats, settings.lang]);
 
   // Другие устройства семьи и сколько из них недавно синхронизировались (то же окно, что в карточках семьи).
   const peerStats = (() => {
@@ -1107,7 +1111,9 @@ export default function App() {
     );
 
     // DND: zero notifications, zero media interruption — silently accumulates in Chats!
-    if (effectivePresence === 'dnd') {
+    // Заглушённый чат так же не показывает всплывающих уведомлений (счётчик непрочитанных остаётся).
+    const targetChat = chats.find((c) => c.id === targetChatId);
+    if (effectivePresence === 'dnd' || (targetChat && isChatMuted(targetChat))) {
       return;
     }
 
@@ -1658,7 +1664,7 @@ export default function App() {
             <OverviewSection
               settings={settings}
               devices={devices}
-              chats={chats}
+              chats={viewChats}
               accessRequests={accessRequests}
               videos={videos}
               tracks={tracks}
@@ -1685,7 +1691,7 @@ export default function App() {
           {section === 'chats' && (
             <ChatsSection
               settings={settings}
-              chats={chats}
+              chats={viewChats}
               activeChatId={activeChatId}
               effectivePresence={effectivePresence}
               networkCondition={networkCondition}
@@ -1705,6 +1711,7 @@ export default function App() {
               onSaveToNotes={chat.saveToNotes}
               onClearChat={chat.clearChat}
               onDeleteChat={chat.deleteChat}
+              onMuteChat={chat.muteChat}
               onMarkChatRead={chat.markRead}
               onMarkAllRead={() => {
                 chat.markAllRead();

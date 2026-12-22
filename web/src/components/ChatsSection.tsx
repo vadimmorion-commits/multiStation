@@ -11,6 +11,7 @@ import { tr } from '../i18n';
 import { copyText } from '../lib/clipboard';
 import { useModal } from '../lib/useModal';
 import { localDateKey } from '../lib/dates';
+import { isChatMuted } from '../lib/chatLabels';
 import { Icon } from './Icons';
 import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
 import { ChatMenuAction, ChatMessageMenu } from './ChatMessageMenu';
@@ -28,7 +29,7 @@ interface ChatsSectionProps {
   onSendMessage: (
     chatId: string,
     text: string,
-    replyTo?: { id?: string; senderName: string; preview: string },
+    replyTo?: { id?: string; senderName: string; preview: string; senderMine?: boolean },
     asVoice?: boolean,
     attachment?: ChatMessage['attachment']
   ) => void;
@@ -41,6 +42,8 @@ interface ChatsSectionProps {
   onToggleStar: (chatId: string, msgId: string, starred: boolean) => Promise<boolean>;
   onForwardMessage: (msg: ChatMessage, targetChatId: string) => void;
   onSaveToNotes: (chatTitle: string, msg: ChatMessage) => void;
+  /** Заглушить чат (untilMs — время окончания, без него навсегда) или вернуть звук. Настройка этого устройства. */
+  onMuteChat?: (chatId: string, muted: boolean, untilMs?: number) => void;
   onClearChat: (chatId: string, scope: ChatScope) => void;
   onDeleteChat: (chatId: string, scope: ChatScope) => void;
   onMarkChatRead: (chatId: string) => void;
@@ -180,6 +183,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   onToggleStar,
   onForwardMessage,
   onSaveToNotes,
+  onMuteChat,
   onClearChat,
   onDeleteChat,
   onMarkChatRead,
@@ -194,7 +198,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const { lang } = settings;
   const [selectedId, setSelectedId] = useState<string>(activeChatId || chats[0]?.id || '');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [replyTo, setReplyTo] = useState<{ id?: string; senderName: string; preview: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id?: string; senderName: string; preview: string; senderMine?: boolean } | null>(null);
   const [newChatName, setNewChatName] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [inChatQuery, setInChatQuery] = useState('');
@@ -209,7 +213,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const [deleteMsgId, setDeleteMsgId] = useState<string | null>(null);
   const [forwardMsgId, setForwardMsgId] = useState<string | null>(null);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
-  const [chatDialog, setChatDialog] = useState<'clear' | 'hide' | 'delete' | null>(null);
+  const [chatDialog, setChatDialog] = useState<'clear' | 'hide' | 'delete' | 'mute' | null>(null);
   const [showStarred, setShowStarred] = useState(false);
   const [jumpTo, setJumpTo] = useState<{ chatId: string; msgId: string } | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -380,7 +384,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         label: tr(lang, 'chat_act_reply'),
         icon: 'reply',
         onSelect: () => {
-          setReplyTo({ id: msg.id, senderName: msg.senderName, preview: msg.text.slice(0, 65) });
+          setReplyTo({ id: msg.id, senderName: msg.senderName, preview: msg.text.slice(0, 65), senderMine: msg.isMe });
           close();
         },
       });
@@ -514,6 +518,19 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         },
       },
     ];
+    if (onMuteChat && activeChat.muteSupported && !isLocalChatId(activeChat.id)) {
+      const muted = isChatMuted(activeChat);
+      list.splice(1, 0, {
+        id: muted ? 'unmute' : 'mute',
+        label: tr(lang, muted ? 'chat_act_unmute' : 'chat_act_mute'),
+        icon: muted ? 'bell' : 'volume-mute',
+        onSelect: () => {
+          close();
+          if (muted) onMuteChat(activeChat.id, false);
+          else setChatDialog('mute');
+        },
+      });
+    }
     if (activeChat.canModerate) {
       list.push({
         id: 'delete-all',
@@ -564,6 +581,49 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
           cancelLabel={tr(lang, 'cancel')}
           onCancel={done}
           testId="chat-clear-dialog"
+        />
+      );
+    }
+    if (chatDialog === 'mute' && onMuteChat) {
+      const hourMs = Date.now() + 60 * 60 * 1000;
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setHours(8, 0, 0, 0);
+      return (
+        <ChatConfirmDialog
+          title={tr(lang, 'chat_mute_title')}
+          text={tr(lang, 'chat_mute_text')}
+          choices={[
+            {
+              id: 'mute-1h',
+              label: tr(lang, 'chat_mute_1h'),
+              onSelect: () => {
+                done();
+                onMuteChat(chatId, true, hourMs);
+              },
+            },
+            {
+              id: 'mute-tomorrow',
+              label: tr(lang, 'chat_mute_tomorrow'),
+              hint: tr(lang, 'chat_mute_tomorrow_hint'),
+              onSelect: () => {
+                done();
+                onMuteChat(chatId, true, tomorrow.getTime());
+              },
+            },
+            {
+              id: 'mute-forever',
+              label: tr(lang, 'chat_mute_forever'),
+              hint: tr(lang, 'chat_mute_forever_hint'),
+              onSelect: () => {
+                done();
+                onMuteChat(chatId, true);
+              },
+            },
+          ]}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={done}
+          testId="chat-mute-dialog"
         />
       );
     }
@@ -683,6 +743,20 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         </span>
       );
     }
+    if (status === 'local') {
+      return (
+        <span
+          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]"
+          data-testid="chat-msg-status"
+          data-status="local"
+          title={tr(lang, 'chat_status_local_hint')}
+          aria-label={tr(lang, 'chat_status_local_hint')}
+        >
+          <Icon name="device" size={12} />
+          <span>{tr(lang, 'chat_status_local')}</span>
+        </span>
+      );
+    }
     if (status === 'sent') {
       return (
         <span
@@ -758,6 +832,17 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
                   {chat.title}
                 </span>
+                {isChatMuted(chat) && (
+                  <span
+                    role="img"
+                    data-testid="chat-muted-icon"
+                    title={chat.mutedUntil ? tr(lang, 'chat_muted_until').replace('{time}', new Date(chat.mutedUntil).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : tr(lang, 'chat_muted_badge')}
+                    aria-label={tr(lang, 'chat_muted_badge')}
+                    className="shrink-0 text-[var(--text-muted)] inline-flex"
+                  >
+                    <Icon name="volume-mute" size={13} />
+                  </span>
+                )}
               </div>
               <div className="text-xs text-[var(--text-secondary)] truncate">
                 {lastMsg
@@ -796,7 +881,15 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   </span>
                 )}
                 {chat.unread > 0 && (
-                  <span className="min-w-[20px] h-5 px-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                  <span
+                    data-testid="chat-unread-badge"
+                    data-muted={isChatMuted(chat) ? 'true' : undefined}
+                    className={`min-w-[20px] h-5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center tabular-nums ${
+                      isChatMuted(chat)
+                        ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
+                        : 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    }`}
+                  >
                     {chat.unread}
                   </span>
                 )}
@@ -1063,6 +1156,17 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
                       {activeChat.title}
                     </span>
+                    {isChatMuted(activeChat) && (
+                      <span
+                        role="img"
+                        data-testid="chat-header-muted"
+                        title={tr(lang, 'chat_muted_badge')}
+                        aria-label={tr(lang, 'chat_muted_badge')}
+                        className="shrink-0 text-[var(--text-muted)] inline-flex"
+                      >
+                        <Icon name="volume-mute" size={13} />
+                      </span>
+                    )}
                     {headerStatus && (
                       <span
                         className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
@@ -1562,7 +1666,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] text-xs">
                     <span className="truncate text-[var(--text-secondary)]">
                       <strong className="text-[var(--text-primary)]">
-                        {tr(lang, 'replyingTo')} {replyTo.senderName}:
+                        {tr(lang, 'replyingTo')} {replyTo.senderMine ? tr(lang, 'chat_me_name') : replyTo.senderName}:
                       </strong>{' '}
                       {replyTo.preview}
                     </span>
@@ -1691,6 +1795,10 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     <li className="inline-flex items-center gap-1">
                       <Icon name="clock" size={12} />
                       <span>{tr(lang, 'chat_status_queued')}</span>
+                    </li>
+                    <li className="inline-flex items-center gap-1" data-testid="chat-legend-local">
+                      <Icon name="device" size={12} />
+                      <span>{tr(lang, 'chat_status_local')}</span>
                     </li>
                     <li className="inline-flex items-center gap-1">
                       <Icon name="check-double" size={12} />

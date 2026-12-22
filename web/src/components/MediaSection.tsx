@@ -16,6 +16,8 @@ import {
   VideoItem,
 } from '../types';
 import { tr } from '../i18n';
+import { nodeApi } from '../api';
+import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
 import { VideoThumb } from './VideoThumb';
 import {
@@ -25,6 +27,28 @@ import {
 } from './FolderTreePanel';
 
 const MEDIA_PREFS_KEY = 'multistation_media_prefs_v1';
+const FAVORITES_LEGACY_KEY = 'multistation_media_favorites_v1';
+const FAVORITES_MIGRATED_KEY = 'multistation_media_favorites_migrated';
+
+function favoritesMigrated(): boolean {
+  try {
+    return localStorage.getItem(FAVORITES_MIGRATED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Список избранного, сохранённый браузером до переноса на узел (пустой, если перенос уже сделан). */
+function readLegacyFavorites(): string[] {
+  if (favoritesMigrated()) return [];
+  try {
+    const raw = localStorage.getItem(FAVORITES_LEGACY_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
 
 const DEFAULT_MEDIA_PREFS: MediaSectionPrefs = {
   viewMode: {
@@ -198,14 +222,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [selectedFolderTree, setSelectedFolderTree] = useState<string>('__all__');
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
-  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem('multistation_media_favorites_v1');
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Избранное хранится на узле (/api/media/favorites). Старый список из браузера переносится один раз при первой загрузке.
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(readLegacyFavorites);
+  const favoritesTouched = useRef(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
@@ -243,12 +262,35 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   }, [prefs]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('multistation_media_favorites_v1', JSON.stringify(favoriteIds));
-    } catch {
-      // ignore quota errors
-    }
-  }, [favoriteIds]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await nodeApi('/api/media/favorites');
+        const server: string[] = Array.isArray(r?.ids) ? r.ids.map(String) : [];
+        let merged = server;
+        if (!favoritesMigrated()) {
+          const legacy = readLegacyFavorites();
+          const extra = legacy.filter((id) => !server.includes(id));
+          if (extra.length > 0) {
+            merged = [...server, ...extra];
+            await nodeApi('/api/media/favorites', 'PUT', { ids: merged });
+          }
+          try {
+            localStorage.setItem(FAVORITES_MIGRATED_KEY, '1');
+            localStorage.removeItem(FAVORITES_LEGACY_KEY);
+          } catch {
+            // хранилище недоступно: перенос повторится при следующей загрузке (повторы сервер убирает сам)
+          }
+        }
+        if (!cancelled && !favoritesTouched.current) setFavoriteIds(merged);
+      } catch {
+        // Узел не ответил: остаётся то, что уже показано; при отметке пользователь увидит спокойное сообщение.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Reset multi-select and tree folder filter when switching tabs
   useEffect(() => {
@@ -335,9 +377,15 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   };
 
   const toggleFavorite = (id: string) => {
-    setFavoriteIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    favoritesTouched.current = true;
+    const adding = !favoriteIds.includes(id);
+    setFavoriteIds((prev) => (adding ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
+    const path = `/api/media/favorites/${encodeURIComponent(id)}`;
+    nodeApi(path, adding ? 'POST' : 'DELETE', adding ? {} : undefined).catch((err) => {
+      // Откатываем только эту отметку, чтобы не затронуть другие, сделанные за это время.
+      setFavoriteIds((prev) => (adding ? prev.filter((x) => x !== id) : prev.includes(id) ? prev : [...prev, id]));
+      notifyError(err, 'save');
+    });
   };
 
   const toggleSelected = (id: string) => {

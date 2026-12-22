@@ -124,10 +124,10 @@ export const QrCode: React.FC<QrCodeProps> = ({ value, label, lang = 'ru', size 
         <Icon name="maximize" size={14} />
         <span>{ru ? 'Увеличить' : 'Enlarge'}</span>
       </button>
-      <p className="text-[11px] text-center text-[var(--text-muted)] leading-snug">
+      <p className="text-[11px] text-center text-[var(--text-muted)] leading-snug" data-testid="qr-note">
         {ru
-          ? 'Откройте на другом устройстве приложение MultiStation и введите код; QR удобен для приложения на телефоне.'
-          : 'Open the MultiStation app on the other device and enter the code; the QR is handy for the phone app.'}
+          ? 'Приложение на Android пока сканирует только коды контактов (dppc2.). QR семьи отсканируйте штатной камерой телефона, скопируйте код и вставьте его в «Войти в существующую семью».'
+          : 'The Android app currently scans contact codes (dppc2.) only. Scan the family QR with the phone camera, copy the code and paste it into “Join an existing family”.'}
       </p>
       {zoom && <QrZoomDialog shape={shape} label={label} closeLabel={ru ? 'Закрыть' : 'Close'} onClose={() => setZoom(false)} />}
     </div>
