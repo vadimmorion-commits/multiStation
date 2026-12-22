@@ -18,11 +18,35 @@ foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В 
 Write-Host "Публикуем версию $ver"
 $verify = @()   # адреса, которые проверим после загрузки
 
+# Текст раздела версии из CHANGELOG.md (без заголовка); $null, если раздела нет.
+function Get-ChangelogSection([string]$Path, [string]$Ver) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  $lines = [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8)
+  $start = -1; $end = $lines.Count
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($start -lt 0) { if ($lines[$i] -match ('^##\s+\[?' + [regex]::Escape($Ver) + '\]?(\s|$)')) { $start = $i + 1 } }
+    elseif ($lines[$i] -match '^##\s') { $end = $i; break }
+  }
+  if ($start -lt 0 -or $end -le $start) { return $null }
+  $text = ($lines[$start..($end - 1)] -join "`n").Trim()
+  if ($text) { return $text } else { return $null }
+}
+
 # --- GitHub Releases (нужен gh и вход через gh auth login) ---
 if ($cfg.github) {
   $repo = $cfg.github.repo; $tag = "v$ver"
   gh release view $tag --repo $repo 2>$null | Out-Null
-  if ($LASTEXITCODE -ne 0) { gh release create $tag --repo $repo --title "MultiStation $ver" --notes "Релиз $ver" --latest; if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' } }
+  if ($LASTEXITCODE -ne 0) {
+    # Заметки к релизу: раздел версии из CHANGELOG.md, если его нет, то «Релиз X.Y.Z».
+    $notes = Get-ChangelogSection (Join-Path $root 'CHANGELOG.md') $ver
+    if (-not $notes) { $notes = "Релиз $ver" }
+    $notesFile = Join-Path $env:TEMP "dpp-notes-$([guid]::NewGuid().ToString('N')).md"
+    [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding $false))
+    try {
+      gh release create $tag --repo $repo --title "MultiStation $ver" --notes-file $notesFile --latest
+      if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+    } finally { Remove-Item -LiteralPath $notesFile -Force -ErrorAction SilentlyContinue }
+  }
   $files = $names | ForEach-Object { Join-Path $dist $_ }
   gh release upload $tag @files --repo $repo --clobber
   if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
@@ -61,7 +85,12 @@ if ($cfg.codeberg) {
       git -c $auth clone -q -b pages --single-branch $remote $pagesDir
       if ($LASTEXITCODE -ne 0) { throw 'Codeberg: не склонировалась ветка pages (создайте её и webhook git-pages)' }
       Copy-Item (Join-Path $siteDir 'index.html') $pagesDir -Force
-      @{ version = $ver; sha256 = $manifest.assets.'dpp-windows-x64.exe' } | ConvertTo-Json | Set-Content (Join-Path $pagesDir 'version.json') -Encoding UTF8
+      $ver_info = [ordered]@{ version = $ver; sha256 = $manifest.assets.'dpp-windows-x64.exe' }
+      if ($apkNames.Count -gt 0) {
+        $apkFile = Join-Path $dist $apkNames[0]
+        $ver_info['apk'] = [ordered]@{ name = $apkNames[0]; sha256 = $manifest.assets.($apkNames[0]); size = (Get-Item $apkFile).Length }
+      }
+      $ver_info | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $pagesDir 'version.json') -Encoding UTF8
       Push-Location $pagesDir
       git add -A
       git diff --cached --quiet
@@ -83,7 +112,12 @@ if ($cfg.pages) {
   $site = Join-Path $stage 'dpp'
   New-Item -ItemType Directory -Force $site | Out-Null
   try {
-    foreach ($n in $names) { Copy-Item (Join-Path $dist $n) $site }
+    # Cloudflare Workers не принимает статические файлы больше 25 МиБ: крупные (APK) там не размещаются, их отдают Codeberg и GitHub.
+    foreach ($n in $names) {
+      $f = Join-Path $dist $n
+      if ((Get-Item $f).Length -gt 25MB) { Write-Host "Cloudflare: $n больше 25 МиБ, пропущен"; continue }
+      Copy-Item $f $site
+    }
     # Запускаем из пустого каталога: wrangler.jsonc из репозитория иначе подхватился бы и выложил бы админку.
     Push-Location $work
     npx wrangler deploy --assets $stage --name $cfg.pages.project --compatibility-date 2026-12-16
@@ -113,6 +147,7 @@ if ($cfg.vps) {
 $bad = 0
 foreach ($base in $verify) {
   foreach ($n in $names) {
+    if ($cfg.pages -and $base -eq $cfg.pages.url.TrimEnd('/') -and (Get-Item (Join-Path $dist $n)).Length -gt 25MB) { continue }
     $tmpFile = Join-Path $env:TEMP "dpp-verify-$([guid]::NewGuid().ToString('N'))"
     try {
       Invoke-WebRequest "$base/$n" -OutFile $tmpFile -UseBasicParsing -MaximumRedirection 5
