@@ -138,13 +138,23 @@ pub fn self_check(data_dir: &Path) -> Value {
 }
 
 /// Разрешено ли на этой сборке назначать ограниченные роли (детское устройство).
-/// Только официальная сборка; для разработки: отладочная сборка или `DPP_ALLOW_UNOFFICIAL=1`.
+/// Только официальная сборка; для разработки: отладочная сборка или сборка с фичей `dev-unofficial`
+/// и переменной `DPP_ALLOW_UNOFFICIAL=1`. В релизный exe этой переменной нет вообще.
 pub fn require_official_for_restricted(data_dir: &Path) -> crate::error::AppResult<()> {
-    let dev = cfg!(debug_assertions) || std::env::var("DPP_ALLOW_UNOFFICIAL").map(|v| v == "1").unwrap_or(false);
-    if dev {
+    if cfg!(debug_assertions) || dev_unofficial_override() {
         return Ok(());
     }
     restricted_allowed(self_check(data_dir)["state"].as_str().unwrap_or("unofficial"))
+}
+
+#[cfg(feature = "dev-unofficial")]
+fn dev_unofficial_override() -> bool {
+    std::env::var("DPP_ALLOW_UNOFFICIAL").map(|v| v == "1").unwrap_or(false)
+}
+
+#[cfg(not(feature = "dev-unofficial"))]
+fn dev_unofficial_override() -> bool {
+    false
 }
 
 fn restricted_allowed(state: &str) -> crate::error::AppResult<()> {
@@ -223,9 +233,59 @@ pub fn sign_release(version: &str, assets: &[PathBuf], key_file: &Path, out_dir:
     Ok(())
 }
 
+/// Добавляет ещё одну подпись (вторым ключом) к уже подписанному файлу (манифест релиза или статус).
+/// Повторная подпись тем же ключом не добавляется. Файл подписи переписывается целиком.
+pub fn cosign(file: &Path, sig_file: &Path, key_file: &Path) -> AppResult<String> {
+    let seed = std::fs::read_to_string(key_file)?;
+    let data = std::fs::read(file)?;
+    let mut sigs: Value = serde_json::from_slice(&std::fs::read(sig_file)?)
+        .map_err(|e| AppError::bad_request(format!("signature file is not valid JSON: {e}")))?;
+    let entry = sign_manifest(&data, &seed)?;
+    let pk = entry["public_key"].as_str().unwrap_or_default().to_string();
+    let list = sigs
+        .get_mut("signatures")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| AppError::bad_request("signature file has no `signatures` array"))?;
+    if list.iter().any(|e| e.get("public_key").and_then(|v| v.as_str()) == Some(pk.as_str())) {
+        return Err(AppError::bad_request("this key has already signed the file"));
+    }
+    list.push(entry);
+    std::fs::write(sig_file, serde_json::to_vec_pretty(&sigs).unwrap_or_default())?;
+    Ok(pk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cosign_adds_second_signature_once_and_threshold_two_works() {
+        let dir = std::env::temp_dir().join(format!("dpp-cosign-{}", crate::crypto::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (k1, p1) = key();
+        let (k2, p2) = key();
+        let (_, p3) = key();
+        let key1 = dir.join("k1");
+        let key2 = dir.join("k2");
+        std::fs::write(&key1, &k1).unwrap();
+        std::fs::write(&key2, &k2).unwrap();
+        let manifest = dir.join("release-manifest.json");
+        std::fs::write(&manifest, br#"{"version":"9.9.9","assets":{}}"#).unwrap();
+        let sig = dir.join("release-manifest.sig.json");
+        let first = sign_manifest(&std::fs::read(&manifest).unwrap(), &k1).unwrap();
+        std::fs::write(&sig, serde_json::to_vec(&json!({ "signatures": [first] })).unwrap()).unwrap();
+        let trusted = [p1.as_str(), p2.as_str(), p3.as_str()];
+        let check = |n: usize| verify_manifest(&std::fs::read(&manifest).unwrap(), &serde_json::from_slice(&std::fs::read(&sig).unwrap()).unwrap(), &trusted, n);
+        assert!(check(1) && !check(2), "одной подписи мало для порога 2");
+        assert_eq!(cosign(&manifest, &sig, &key2).unwrap(), p2);
+        assert!(check(2), "две разные подписи проходят порог 2");
+        assert!(cosign(&manifest, &sig, &key2).is_err(), "повтор тем же ключом отклоняется");
+        assert!(cosign(&manifest, &sig, &key1).is_err());
+        // подпись над другим содержимым не засчитывается
+        std::fs::write(&manifest, br#"{"version":"9.9.9","assets":{"x":"y"}}"#).unwrap();
+        assert!(!check(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn restricted_roles_need_official_build() {

@@ -74,6 +74,17 @@ enum Commands {
         out_dir: PathBuf,
         files: Vec<PathBuf>,
     },
+    /// Maintainer: add a second signature (another key) to a signed manifest or status file
+    ReleaseCosign {
+        #[arg(long)]
+        key: PathBuf,
+        /// File that was signed (release-manifest.json or release-status.json)
+        #[arg(long)]
+        file: PathBuf,
+        /// Its signature file (release-manifest.sig.json or release-status.sig.json)
+        #[arg(long)]
+        sig: PathBuf,
+    },
     /// Maintainer: write release-status.json (latest and revoked versions) and its signature
     ReleaseStatus {
         #[arg(long)]
@@ -157,6 +168,9 @@ async fn main() {
             let list: Vec<String> = revoked.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
             dpp::status::sign_status(&latest, &list, valid_days, &message, &key, &out_dir)
                 .map(|_| println!("release status written to {}", out_dir.display()))
+        }
+        Commands::ReleaseCosign { key, file, sig } => {
+            dpp::release::cosign(&file, &sig, &key).map(|pk| println!("signature added for key {pk}"))
         }
         Commands::ReleaseSign { key, version, out_dir, files } => {
             dpp::release::sign_release(&version, &files, &key, &out_dir)
