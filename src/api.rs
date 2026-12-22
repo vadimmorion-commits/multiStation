@@ -193,6 +193,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/chats/{id}/read", post(crate::chat::chat_mark_read))
         .route("/api/chats/{id}/clear", post(crate::chat::chat_clear))
         .route("/api/chats/{id}/pin", axum::routing::put(crate::chat::chat_pin))
+        .route("/api/chats/{id}/mute", axum::routing::put(crate::chat::chat_mute))
         .route("/api/messages/{id}", axum::routing::patch(crate::chat::message_edit_handler).delete(crate::chat::message_delete_handler))
         .route("/api/messages/{id}/reactions", post(crate::chat::message_reaction_add))
         .route("/api/messages/{id}/reaction", axum::routing::put(crate::chat::message_reaction_set))
@@ -2674,7 +2675,7 @@ async fn dashboard_layouts_put(
 async fn notifications_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     let mut stmt = conn.prepare(
-        "SELECT notification_id, kind, title, body, entity_id, created_at, read_at
+        "SELECT notification_id, kind, title, body, entity_id, created_at, read_at, silent
          FROM notifications ORDER BY created_at DESC LIMIT 100",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -2686,10 +2687,12 @@ async fn notifications_list(State(node): State<Arc<Node>>) -> AppResult<Json<Val
             "entity_id": r.get::<_, Option<String>>(4)?,
             "created_at": r.get::<_, String>(5)?,
             "read_at": r.get::<_, Option<String>>(6)?,
+            // Сообщение из заглушенного чата: без тоста, звука и бейджа.
+            "silent": r.get::<_, i64>(7)? != 0,
         }))
     })?;
     let items = rows.collect::<Result<Vec<_>, _>>()?;
-    let unread: i64 = conn.query_row("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL", [], |r| r.get(0))?;
+    let unread: i64 = conn.query_row("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL AND silent=0", [], |r| r.get(0))?;
     Ok(Json(json!({ "notifications": items, "unread": unread })))
 }
 

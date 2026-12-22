@@ -251,7 +251,7 @@ test('статус релизов: блок показывает состоян�
 test('выход из приложения требует подтверждения и отменяется', async ({ page }) => {
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
-  await page.getByRole('button', { name: /О программе|About/ }).first().click();
+  await page.getByRole('button', { name: /Общие|General/ }).first().click();
   const box = page.getByTestId('app-controls');
   await box.getByRole('button', { name: 'Выйти из приложения' }).click();
   await expect(box.getByTestId('app-quit-confirm')).toContainText('Закрыть приложение полностью?');
@@ -260,12 +260,14 @@ test('выход из приложения требует подтвержден
   // узел жив
   expect((await api(page, '/api/release/status')).status).toBe(200);
   // работа в фоне: по умолчанию включена, переключатель сохраняется
-  const bg = box.getByLabel('keep-background');
-  await expect(bg).toBeChecked();
-  await bg.uncheck();
-  await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(false);
-  await bg.check();
-  await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(true);
+  const bg = box.getByRole('switch', { name: 'keep-background' });
+  await expect(bg).toHaveAttribute('aria-checked', 'true');
+  await bg.click();
+  await expect(bg).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(async () => (await api(page, '/api/app/keep-running')).json.keep_running_on_close).toBe(false);
+  await bg.click();
+  await expect(bg).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(async () => (await api(page, '/api/app/keep-running')).json.keep_running_on_close).toBe(true);
 });
 
 /** Небольшой MP3 с тегами ID3v2.3 и обложкой: хватает для разбора на узле и для воспроизведения в браузере. */

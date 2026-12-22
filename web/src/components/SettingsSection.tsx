@@ -50,6 +50,7 @@ type SettingsTab =
   | 'devices'
   | 'typography'
   | 'security'
+  | 'general'
   | 'advanced'
   | 'about';
 
@@ -110,6 +111,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
     { id: 'appearance', label: tr(lang, 'setAppearance') },
     { id: 'typography', label: tr(lang, 'setTypography') },
     { id: 'security', label: tr(lang, 'setSecurity') },
+    { id: 'general', label: tr(lang, 'setGeneral') },
     { id: 'advanced', label: tr(lang, 'setAdvanced') },
     { id: 'about', label: tr(lang, 'setAbout') },
   ];
@@ -624,6 +626,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         </div>
       )}
 
+      {/* TAB 3b: GENERAL (запуск, работа в фоне, выход) */}
+      {tab === 'general' && <AppControls lang={lang} />}
+
       {/* TAB 4: ADVANCED MODE (HIDE SECTIONS + TECH DETAILS) */}
       {tab === 'advanced' && (
         <section className="ms-card p-6 space-y-5">
@@ -694,8 +699,6 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               Cargo.toml · v{APP_VERSION}
             </span>
           </div>
-
-          <AppControls lang={lang} />
 
           <OfflineUpdate lang={lang} onNotify={onNotify} />
 

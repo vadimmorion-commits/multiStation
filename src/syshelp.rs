@@ -2315,9 +2315,12 @@ pub fn computer_status(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value
         (applied, journal_count, last_snapshot, snapshot_count)
     };
     let info = crate::platform::info();
+    // Не Windows (например, Android): обычный ответ 200 с `supported: false`, без ошибок и без записи в систему.
+    let windows = ops.is_windows();
     Ok(json!({
         "os": info["os"],
-        "is_windows": cfg!(windows),
+        "supported": windows,
+        "is_windows": windows,
         "role": crate::location::current_role(node),
         "power": reading.to_json(),
         "battery_threshold": battery_threshold(node),
@@ -2327,7 +2330,7 @@ pub fn computer_status(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value
         "snapshots": snapshot_count,
         "last_snapshot_at": last_snapshot,
         "last_snapshot_age_secs": last_snapshot.map(|t| (now - t).max(0)),
-        "system_changes_available": cfg!(windows),
+        "system_changes_available": windows,
         "elevated": ops.is_elevated(),
     }))
 }

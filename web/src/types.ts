@@ -180,8 +180,10 @@ export interface ChatMessage {
   text: string;
   time: string;
   dateGroup: string;
-  status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
-  replyTo?: { id?: string; senderName: string; preview: string };
+  /** local: других активных устройств в семье нет, сообщение сохранено только на этом устройстве. */
+  status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'local';
+  /** Для своих сообщений senderName пуст (isMe): подпись «Я» подставляется при показе на языке интерфейса. */
+  replyTo?: { id?: string; senderName: string; preview: string; senderMine?: boolean };
   /** Имя автора исходного сообщения, если это пересланное сообщение. */
   forwardedFrom?: string;
   /** Удалено у всех: тело пустое, показывается серая строка. */
@@ -211,7 +213,9 @@ export interface ChatMessage {
 
 export interface ChatThread {
   id: string;
+  /** Название чата; пусто, если у чата нет названия (тогда при показе подставляется «Чат» на языке интерфейса). */
   title: string;
+  untitled?: boolean;
   kind: 'group' | 'direct';
   deviceLabel: string;
   online: boolean;
@@ -219,6 +223,10 @@ export interface ChatThread {
   pinned: boolean;
   pinnedMessageId?: string;
   muted?: boolean;
+  /** Заглушён до (мс от эпохи); без значения при muted — навсегда. */
+  mutedUntil?: number;
+  /** Узел отдаёт поле muted: кнопку «Заглушить» можно показывать. */
+  muteSupported?: boolean;
   unread: number;
   missedCalls?: number;
   lastTime: string;

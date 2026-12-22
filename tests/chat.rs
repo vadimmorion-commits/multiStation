@@ -884,3 +884,136 @@ async fn forged_upsert_cannot_take_over_chat_and_child_cannot_moderate() {
     set_child(&a).await;
     assert_eq!(a.chat(&own).await.unwrap()["can_moderate"], false, "детский профиль не модерирует даже свой чат");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_cannot_pin_or_unpin_but_adult_can() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Семья").await;
+    let msg = a.send_message(&chat, "важное").await;
+    sync_both(&a, &b).await;
+    // Взрослый закрепляет.
+    a.put(&format!("/api/chats/{chat}/pin"), json!({ "message_id": msg })).await;
+    sync_both(&a, &b).await;
+    assert_eq!(b.chat(&chat).await.unwrap()["pinned_message_id"], msg.as_str());
+
+    set_child(&b).await;
+    // Ребёнок не закрепляет и не открепляет для всей семьи.
+    for body in [json!({ "message_id": msg }), json!({ "message_id": null })] {
+        let (code, err) = b.send(reqwest::Method::PUT, &format!("/api/chats/{chat}/pin"), Some(body)).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+        assert_eq!(err["code"], "child_forbidden");
+    }
+    sync_both(&a, &b).await;
+    assert_eq!(a.chat(&chat).await.unwrap()["pinned_message_id"], msg.as_str(), "закрепление не изменилось");
+    // Взрослый открепляет.
+    a.put(&format!("/api/chats/{chat}/pin"), json!({ "message_id": null })).await;
+    assert!(a.chat(&chat).await.unwrap()["pinned_message_id"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delivery_status_is_local_until_a_second_device_syncs() {
+    let a = TestNode::start("A").await;
+    let b = TestNode::start("B").await;
+    a.post("/api/network/create", json!({ "name": "Семья" })).await;
+    let chat = a.new_chat("Семья").await;
+
+    // Других устройств нет: «только на этом устройстве», а не «в очереди».
+    let sent = a.post(&format!("/api/chats/{chat}/messages"), json!({ "body": "одиноко" })).await;
+    assert_eq!(sent["delivery_status"], "local");
+    let mid = sent["message_id"].as_str().unwrap().to_string();
+    assert_eq!(find(&a.messages(&chat).await, &mid)["delivery_status"], "local");
+
+    // Второе устройство подключено и одобрено, но синхронизации ещё не было: сообщение в очереди.
+    let code = a.post("/api/network/invite", json!({})).await["invite_code"].as_str().unwrap().to_string();
+    b.post("/api/network/join", json!({ "invite_code": code })).await;
+    a.post(&format!("/api/devices/{}/approve", b.id()), json!({})).await;
+    b.post("/api/network/join", json!({ "invite_code": code })).await;
+    let queued = a.post(&format!("/api/chats/{chat}/messages"), json!({ "body": "ждёт" })).await;
+    assert_eq!(queued["delivery_status"], "queued");
+    assert_eq!(find(&a.messages(&chat).await, &mid)["delivery_status"], "queued");
+
+    // После синхронизации обоих узлов: доставлено.
+    sync_both(&a, &b).await;
+    assert_eq!(find(&a.messages(&chat).await, &mid)["delivery_status"], "delivered");
+    assert_eq!(find(&b.messages(&chat).await, &mid)["delivery_status"], "delivered");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn muted_chat_is_local_silent_and_still_counts_unread() {
+    let (a, b) = pair().await;
+    let quiet = a.new_chat("Тихий").await;
+    let loud = a.new_chat("Громкий").await;
+    sync_both(&a, &b).await;
+
+    // Ошибки: нет чата, время в прошлом, мусор вместо времени.
+    let (code, err) = a.send(reqwest::Method::PUT, "/api/chats/nope/mute", Some(json!({ "muted": true }))).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    assert_eq!(err["code"], "chat_not_found");
+    for until in ["2000-01-01T00:00:00Z", "завтра"] {
+        let (code, err) =
+            a.send(reqwest::Method::PUT, &format!("/api/chats/{quiet}/mute"), Some(json!({ "muted": true, "until": until }))).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert_eq!(err["code"], "bad_until");
+    }
+    assert_eq!(a.chat(&quiet).await.unwrap()["muted"], false);
+
+    // Заглушаем на устройстве A; на B ничего не меняется (настройка не синхронизируется).
+    let res = a.put(&format!("/api/chats/{quiet}/mute"), json!({ "muted": true })).await;
+    assert_eq!(res["muted"], true);
+    assert!(res["muted_until"].is_null());
+    let listed = a.chat(&quiet).await.unwrap();
+    assert_eq!(listed["muted"], true);
+    assert!(listed["muted_until"].is_null());
+    sync_both(&a, &b).await;
+    assert_eq!(b.chat(&quiet).await.unwrap()["muted"], false);
+    assert_eq!(b.chat(&quiet).await.unwrap()["muted_until"], Value::Null);
+
+    // Сообщения с B: в заглушенном чате уведомление без звука и бейджа, непрочитанные считаются.
+    b.send_message(&quiet, "тихо").await;
+    b.send_message(&loud, "громко").await;
+    sync_both(&a, &b).await;
+    assert_eq!(a.chat(&quiet).await.unwrap()["unread"], 1);
+    let ntf = a.get("/api/notifications").await;
+    let items = ntf["notifications"].as_array().unwrap();
+    let quiet_ntf = items.iter().find(|n| n["entity_id"] == quiet.as_str()).expect("уведомление заглушенного чата");
+    let loud_ntf = items.iter().find(|n| n["entity_id"] == loud.as_str()).expect("уведомление обычного чата");
+    assert_eq!(quiet_ntf["silent"], true);
+    assert_eq!(loud_ntf["silent"], false);
+    let unread_all = ntf["unread"].as_i64().unwrap();
+    let unread_messages =
+        items.iter().filter(|n| n["kind"] == "message" && n["read_at"].is_null() && n["silent"] == false).count() as i64;
+    assert_eq!(unread_messages, 1);
+    assert!(unread_all >= 1);
+    assert!(
+        items.iter().filter(|n| n["read_at"].is_null() && n["silent"] == false).count() as i64 == unread_all,
+        "бейдж не считает заглушенные"
+    );
+
+    // «До времени»: в ответе то же время; истёкшая заглушка не действует.
+    let until = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let res = a.put(&format!("/api/chats/{loud}/mute"), json!({ "muted": true, "until": until })).await;
+    assert_eq!(res["muted"], true);
+    assert!(res["muted_until"].as_str().unwrap().starts_with(&until[..19]));
+    assert_eq!(a.chat(&loud).await.unwrap()["muted"], true);
+    {
+        let conn = a.node.db.lock().unwrap();
+        conn.execute("UPDATE chat_prefs SET muted_until='2001-01-01T00:00:00.000Z' WHERE conversation_id=?1", [&loud]).unwrap();
+    }
+    let expired = a.chat(&loud).await.unwrap();
+    assert_eq!(expired["muted"], false);
+    assert!(expired["muted_until"].is_null());
+
+    // Вернуть звук.
+    let res = a.put(&format!("/api/chats/{quiet}/mute"), json!({ "muted": false })).await;
+    assert_eq!(res["muted"], false);
+    assert_eq!(a.chat(&quiet).await.unwrap()["muted"], false);
+    b.send_message(&quiet, "снова громко").await;
+    sync_both(&a, &b).await;
+    let ntf = a.get("/api/notifications").await;
+    assert!(ntf["notifications"].as_array().unwrap().iter().filter(|n| n["entity_id"] == quiet.as_str()).any(|n| n["silent"] == false));
+
+    // Детский профиль управляет только своим устройством: разрешено.
+    set_child(&b).await;
+    let res = b.put(&format!("/api/chats/{quiet}/mute"), json!({ "muted": true })).await;
+    assert_eq!(res["muted"], true);
+}

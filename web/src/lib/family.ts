@@ -151,6 +151,37 @@ export function ago(iso: string | null, lang: Lang, now = Date.now()): string {
   return new Date(t).toLocaleString(ru ? 'ru-RU' : 'en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+/** Адрес узла-владельца из кода приглашения (`dpp://invite/<base64url JSON>[.ключ]`), либо null, если код не разобрать. */
+export function inviteAddress(code: string): string | null {
+  try {
+    const m = /^dpp:\/\/invite\/([A-Za-z0-9_-]+)/.exec(code.trim());
+    if (!m) return null;
+    const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+    const json = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    const url = JSON.parse(json)?.url;
+    return typeof url === 'string' && url ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Адрес виден только внутри домашней сети: 192.168.x.x, 10.x, 172.16-31.x, 169.254.x.x, localhost, имя .local. IPv6 и публичные адреса сюда не относятся. */
+export function isPrivateAddress(url: string): boolean {
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host === 'localhost' || host.endsWith('.local')) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+}
+
 /** Устройства семьи в формате карты сети (только действующие). */
 export function toMapDevices(devices: FamilyDevice[], lang: Lang): NetworkDevice[] {
   return devices

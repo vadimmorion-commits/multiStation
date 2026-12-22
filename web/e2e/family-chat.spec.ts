@@ -43,8 +43,8 @@ test('семейный чат: сообщение отображается со 
   const status = page.getByTestId('chat-msg-status').last();
   await expect(status).toBeVisible();
   if (others.length === 0) {
-    await expect(status).toHaveAttribute('data-status', 'queued');
-    await expect(status).toContainText('В очереди');
+    await expect(status).toHaveAttribute('data-status', 'local');
+    await expect(status).toContainText('Только на этом устройстве');
   } else {
     await expect(status).toHaveAttribute('data-status', /queued|delivered|read/);
   }

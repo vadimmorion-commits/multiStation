@@ -5,10 +5,11 @@ import { notifyError } from '../lib/notify';
 import { copyText } from '../lib/clipboard';
 import { NetworkDevice } from '../types';
 import { Icon } from './Icons';
+import { SoftNotice } from './SoftNotice';
 import { QrCode } from './QrCode';
 import { NetworkTopologyMap } from './NetworkTopologyMap';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
-import { ago, displayName, FamilyDevice, FamilyState, toMapDevices } from '../lib/family';
+import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isPrivateAddress, toMapDevices } from '../lib/family';
 
 interface FamilyPanelProps {
   lang: Lang;
@@ -94,6 +95,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const [joining, setJoining] = useState(false);
   const [joinPending, setJoinPending] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  // Код, с которым отправлен запрос: по нему вход завершается сам, когда владелец одобрит устройство.
+  const pendingCodeRef = useRef('');
 
   const [invite, setInvite] = useState<InviteInfo | null>(null);
   const [inviteError, setInviteError] = useState('');
@@ -149,16 +152,68 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
     }
   };
 
+  // Владелец одобрил устройство, а вход завершается повторным запросом с тем же кодом (сервер на это отвечает идемпотентно).
+  // Пока запрос «ждёт», раз в 5 секунд повторяем его сами; скрытая вкладка и уход с экрана опрос останавливают.
+  const hasNetwork = !!network;
+  // Свежие значения для таймера: родитель передаёт новые функции на каждый рендер, а опрос не должен из-за этого перезапускаться.
+  const latest = useRef({ onNotify, changed, ru });
+  latest.current = { onNotify, changed, ru };
+  useEffect(() => {
+    if (joinPending === null) return;
+    if (hasNetwork) {
+      setJoinPending(null);
+      return;
+    }
+    let stopped = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (stopped || inFlight || document.visibilityState === 'hidden') return;
+      const code = pendingCodeRef.current;
+      if (!code) return;
+      inFlight = true;
+      try {
+        const r = await nodeApi('/api/network/join', 'POST', { invite_code: code });
+        if (stopped) return;
+        if (!r?.join?.pending) {
+          stopped = true;
+          pendingCodeRef.current = '';
+          setJoinPending(null);
+          setJoinCode('');
+          latest.current.onNotify(latest.current.ru ? 'Вы в семье' : 'You are in the family');
+          await latest.current.changed();
+        }
+      } catch (err: any) {
+        if (stopped) return;
+        const status = typeof err?.status === 'number' ? err.status : 0;
+        // Нет связи с владельцем или сбой на его стороне: ждём дальше. Остальное (код истёк, устройство отклонено) окончательно.
+        if (status === 0 || status >= 500) return;
+        stopped = true;
+        pendingCodeRef.current = '';
+        setJoinPending(null);
+        notifyError(err, 'join');
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => void tick(), 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [joinPending, hasNetwork]);
+
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = joinCode.trim();
     if (!code) return;
     setJoining(true);
     setJoinPending(null);
+    pendingCodeRef.current = '';
     try {
       const r = await nodeApi('/api/network/join', 'POST', { invite_code: code });
       const join = r?.join || {};
       if (join.pending) {
+        pendingCodeRef.current = code;
         setJoinPending(String(join.network_name || ''));
         onNotify(ru ? 'Запрос отправлен владельцу семьи' : 'Request sent to the family owner');
       } else {
@@ -315,12 +370,16 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
               </button>
             </form>
             {joinPending !== null && (
-              <div className="p-3.5 rounded-xl bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex items-start gap-2.5" role="status">
-                <Icon name="info" size={16} className="mt-0.5" />
+              <div
+                className="p-3.5 rounded-xl bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex items-start gap-2.5"
+                role="status"
+                data-testid="join-pending"
+              >
+                <Icon name="sync" size={16} className="mt-0.5 animate-spin" />
                 <div>
                   {ru
-                    ? `Запрос в семью${joinPending ? ` «${joinPending}»` : ''} отправлен. Когда владелец подтвердит устройство, нажмите «Присоединиться» ещё раз с тем же кодом (код действует 24 часа).`
-                    : `Your request to join${joinPending ? ` "${joinPending}"` : ''} was sent. When the owner confirms your device, press “Join” again with the same code (valid for 24 hours).`}
+                    ? `Запрос в семью${joinPending ? ` «${joinPending}»` : ''} отправлен. Ждём, пока владелец подтвердит устройство: вход завершится сам, оставьте это окно открытым (код действует 24 часа).`
+                    : `Your request to join${joinPending ? ` "${joinPending}"` : ''} was sent. Waiting for the owner to confirm your device: joining finishes by itself, keep this window open (the code is valid for 24 hours).`}
                 </div>
               </div>
             )}
@@ -343,6 +402,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const revoked = devices.filter((d) => d.status === 'revoked');
   const mapDevices: NetworkDevice[] = toMapDevices(devices, lang);
   const qrFits = !!invite?.code && fitsInQr(invite.code);
+  const inviteUrl = invite?.code ? inviteAddress(invite.code) : null;
+  const lanOnly = !!inviteUrl && isPrivateAddress(inviteUrl);
 
   return (
     <div className="space-y-5">
@@ -382,8 +443,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
           title={ru ? 'Пригласить устройство' : 'Invite a device'}
           hint={
             ru
-              ? 'На новом устройстве откройте «Сеть и каналы» → «Войти в существующую семью» и вставьте код. QR-код удобен для приложения MultiStation на телефоне. После этого устройство появится ниже в списке «Ждут подключения».'
-              : 'On the new device open “Network” → “Join an existing family” and paste the code. The QR code is handy for the MultiStation phone app. The device then appears below in “Waiting to connect”.'
+              ? 'На новом устройстве откройте «Сеть и каналы» → «Войти в существующую семью» и вставьте код. После этого устройство появится ниже в списке «Ждут подключения».'
+              : 'On the new device open “Network” → “Join an existing family” and paste the code. The device then appears below in “Waiting to connect”.'
           }
         />
         {!isOwner ? (
@@ -424,6 +485,18 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                 </button>
               </div>
               <p className="text-xs text-[var(--text-secondary)]">{expiryText(invite.expiresAt, lang)}</p>
+              {lanOnly && (
+                <SoftNotice kind="warn" testId="invite-lan-only">
+                  <span>
+                    {ru
+                      ? 'Код работает, пока устройства в одной Wi-Fi сети. Для связи через интернет понадобится доступ снаружи (см. помощь по сети).'
+                      : 'The code works while the devices are on the same Wi-Fi network. Connecting over the internet needs outside access (see the network help).'}{' '}
+                    <button type="button" onClick={onOpenLanHelp} className="underline font-medium text-[var(--text-primary)]" data-testid="invite-lan-help">
+                      {ru ? 'Помощь по сети' : 'Network help'}
+                    </button>
+                  </span>
+                </SoftNotice>
+              )}
               <p className="text-[11px] text-[var(--text-muted)]">
                 {ru
                   ? 'Код содержит ключ шифрования семьи: передавайте его только тем, кому доверяете, не публикуйте в открытых чатах.'

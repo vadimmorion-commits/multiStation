@@ -923,24 +923,26 @@ export const HELP_CHAPTERS = [
       '1. В разделе «Сеть и каналы» скопируйте код приглашения dpp://invite/... и передайте на второе устройство семьи.',
       '2. На втором устройстве вставьте код и подтвердите вступление владельцем узла.',
       '3. Выберите удобную тему, шрифт и масштаб в разделе «Настройки» — выбор сохраняется локально.',
+      '4. Закрытие окна не останавливает приложение: оно продолжает работать в фоне, пока вы не нажмёте «Выйти из приложения» (Настройки → Общие).',
     ],
     bodyEn: [
       '1. Open Network & Channels, copy your dpp://invite/... code, and send it to a second family device.',
       '2. Paste the code on the second device and approve membership from the owner node.',
       '3. Pick your preferred light/dark theme, typography, and UI scale in Settings—all saved locally.',
+      '4. Closing the window does not stop the app: it keeps running in the background until you press “Quit the application” (Settings → General).',
     ],
   },
   {
     id: 'chats',
-    titleRu: 'Чаты и видеозвонки',
-    titleEn: 'Chats & Video Calls',
+    titleRu: 'Чаты',
+    titleEn: 'Chats',
     bodyRu: [
       'Переписка работает мгновенно в локальной сети и через резервные каналы. Если связи нет — сообщения встают в офлайн-очередь и доставляются сразу после синхронизации.',
-      'Видео- и аудиозвонки используют WebRTC напрямую между узлами, а сигнализация передаётся через подписанный журнал событий.',
+      'Если в семье пока только это устройство, сообщения помечаются «Только на этом устройстве»: они сохранены, а доставляться некому. Видео- и аудиозвонки вернутся отдельным обновлением.',
     ],
     bodyEn: [
       'Messaging delivers immediately over LAN or fallback transports. When offline, messages queue locally and sync automatically once a path opens.',
-      'Audio/video calls use peer-to-peer WebRTC with signaling exchanged via signed node events.',
+      'If this is the only device in the family so far, messages are marked “Only on this device”: they are saved, but there is nobody to deliver them to. Video and audio calls will return in a separate update.',
     ],
   },
   {

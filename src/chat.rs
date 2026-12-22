@@ -87,6 +87,9 @@ impl ChatError {
     fn wrong_chat() -> Self {
         Self::new(StatusCode::BAD_REQUEST, "wrong_chat", "Это сообщение из другого чата.")
     }
+    fn bad_until() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_until", "Не получилось понять, до какого времени заглушить чат. Выберите время в будущем.")
+    }
     fn bad_upto() -> Self {
         Self::new(StatusCode::BAD_REQUEST, "bad_upto", "Не получилось понять, до какого момента очистить. Обновите чат и попробуйте ещё раз.")
     }
@@ -165,6 +168,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     // Закрепление по причинности: seq и вектор deps события, которое закрепило.
     add_column(conn, "conversations", "pinned_seq", "INTEGER")?;
     add_column(conn, "conversations", "pinned_deps", "TEXT")?;
+    // Уведомление без звука и бейджа (сообщение пришло в заглушенный чат).
+    add_column(conn, "notifications", "silent", "INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(
         "
 CREATE TABLE IF NOT EXISTS message_hidden (
@@ -217,6 +222,12 @@ CREATE TABLE IF NOT EXISTS conversation_clears (
 -- Вложения удалённых сообщений, которые надо проверить и, если на них больше нет ссылок, удалить с диска.
 CREATE TABLE IF NOT EXISTS chat_blob_gc (
     hash TEXT PRIMARY KEY
+);
+-- Настройка «заглушить чат»: только на этом устройстве, без событий в журнале (в семью не уходит).
+CREATE TABLE IF NOT EXISTS chat_prefs (
+    conversation_id TEXT PRIMARY KEY,
+    muted           INTEGER NOT NULL DEFAULT 0,
+    muted_until     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_attachment ON messages(attachment_hash);
 CREATE VIEW IF NOT EXISTS chat_hidden_local AS
@@ -752,10 +763,12 @@ fn message_create_with(conn: &Connection, event: &Event, payload: MessagePayload
             } else {
                 body.chars().take(120).collect()
             };
+            // Заглушенный чат: запись остаётся в центре уведомлений, но без тоста, звука и бейджа.
+            let silent = mute_state(conn, &conv).0;
             conn.execute(
-                "INSERT OR IGNORE INTO notifications(notification_id, kind, title, body, entity_id, created_at)
-                 VALUES(?1, 'message', ?2, ?3, ?4, ?5)",
-                params![format!("msg:{mid}"), payload.sender_name, title, conv, payload.created_at],
+                "INSERT OR IGNORE INTO notifications(notification_id, kind, title, body, entity_id, created_at, silent)
+                 VALUES(?1, 'message', ?2, ?3, ?4, ?5, ?6)",
+                params![format!("msg:{mid}"), payload.sender_name, title, conv, payload.created_at, silent],
             )?;
         }
     }
@@ -1145,6 +1158,41 @@ fn unread_count(conn: &Connection, conv: &str, me: &str, cleared: &str, read_upt
     )
 }
 
+/// Заглушен ли чат на этом устройстве: (действует ли сейчас, до какого времени). Истёкшая заглушка не действует.
+fn mute_state(conn: &Connection, conv: &str) -> (bool, Option<String>) {
+    let row: Option<(i64, Option<String>)> = conn
+        .query_row("SELECT muted, muted_until FROM chat_prefs WHERE conversation_id=?1", params![conv], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+        .ok()
+        .flatten();
+    let Some((muted, until)) = row else { return (false, None) };
+    if muted == 0 {
+        return (false, None);
+    }
+    match until {
+        None => (true, None),
+        Some(u) => match chrono::DateTime::parse_from_rfc3339(&u) {
+            Ok(t) if t.with_timezone(&chrono::Utc) > chrono::Utc::now() => (true, Some(u)),
+            Ok(_) => (false, None),
+            // Непонятное время не должно заглушать навсегда.
+            Err(_) => (false, None),
+        },
+    }
+}
+
+/// Курсоры доставки активных устройств семьи (кроме этого): `peer_have.max_seq`, 0 если ещё ничего не получено.
+fn peer_seqs(conn: &Connection, me: &str) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(ph.max_seq, 0) FROM devices d
+         LEFT JOIN peer_have ph ON ph.peer_device_id=d.device_id AND ph.device_id=?1
+         WHERE d.status='active' AND d.device_id<>?1",
+    )?;
+    let rows = stmt.query_map(params![me], |r| r.get::<_, i64>(0))?;
+    rows.collect()
+}
+
 pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>> {
     let me = node.identity().device_id;
     // Роль читается до блокировки БД (current_role сам берёт ту же блокировку).
@@ -1196,6 +1244,7 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
             }
             None => None,
         };
+        let (muted, muted_until) = mute_state(&conn, &id);
         out.push(json!({
             "conversation_id": id,
             "title": title,
@@ -1209,6 +1258,8 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
             "last_deleted": last.as_ref().map(|l| l.2.is_some()).unwrap_or(false),
             "last_sender_name": last.as_ref().map(|l| l.3.clone()),
             "unread": unread,
+            "muted": muted,
+            "muted_until": muted_until,
             "pinned_message_id": pinned_message_id,
             "pinned_by": if pinned_message_id.is_some() { pinned_by } else { None },
             // Детский профиль не модерирует никогда, даже свой чат (API всё равно ответит child_forbidden).
@@ -1291,15 +1342,7 @@ pub async fn chat_messages(
             params![conversation_id, me],
             |r| r.get(0),
         )?;
-    let peers: Vec<i64> = {
-        let mut stmt = conn.prepare(
-            "SELECT COALESCE(ph.max_seq, 0) FROM devices d
-             LEFT JOIN peer_have ph ON ph.peer_device_id=d.device_id AND ph.device_id=?1
-             WHERE d.status='active' AND d.device_id<>?1",
-        )?;
-        let rows = stmt.query_map(params![me], |r| r.get::<_, i64>(0))?;
-        rows.collect::<Result<Vec<i64>, _>>()?
-    };
+    let peers: Vec<i64> = peer_seqs(&conn, &me)?;
     // Реакции: emoji -> (count, mine) по каждому сообщению.
     let mut reactions: BTreeMap<String, BTreeMap<String, (i64, bool)>> = BTreeMap::new();
     {
@@ -1376,7 +1419,14 @@ pub async fn chat_messages(
             "reactions": message_reactions,
             "starred": is_starred,
             "mine": is_mine,
-            "delivery_status": if delivered { "delivered" } else { "queued" },
+            // Нет других активных устройств: сообщение пока только здесь, а не «в очереди».
+            "delivery_status": if delivered {
+                "delivered"
+            } else if peers.is_empty() {
+                "local"
+            } else {
+                "queued"
+            },
             "read": read,
         }))
     })?;
@@ -1466,6 +1516,10 @@ pub async fn chat_message_create(
     }
     let message_id = uuid::Uuid::new_v4().to_string();
     let identity = node.identity();
+    let delivery_status = {
+        let conn = node.db.lock().expect("db lock");
+        if peer_seqs(&conn, &identity.device_id)?.is_empty() { "local" } else { "queued" }
+    };
     let event = create_local_event(
         &node,
         "message",
@@ -1484,7 +1538,7 @@ pub async fn chat_message_create(
             "attachment_kind": body.attachment_kind,
         }),
     )?;
-    Ok(Json(json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": "queued" })))
+    Ok(Json(json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": delivery_status })))
 }
 
 /// Сообщение, с которым работает действие: существует, видно и (если нужно) не удалено.
@@ -1739,6 +1793,10 @@ pub async fn chat_pin(
     Path(conversation_id): Path<String>,
     Json(body): Json<PinRequest>,
 ) -> ChatResult<Json<Value>> {
+    // Закрепление видят все устройства семьи, поэтому закрепить и открепить может только взрослый профиль.
+    if !is_adult(&node) {
+        return Err(ChatError::child_forbidden());
+    }
     let message_id = body.message_id.filter(|m| !m.is_empty());
     {
         let conn = node.db.lock().expect("db lock");
@@ -1768,6 +1826,49 @@ pub async fn chat_pin(
     Ok(Json(json!({
         "conversation_id": conversation_id, "pinned_message_id": message_id, "pinned_at": pinned_at, "event_id": event.event_id,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct MuteRequest {
+    muted: bool,
+    /// До какого времени заглушить (RFC 3339, в будущем). Без него заглушка действует, пока её не снимут.
+    #[serde(default)]
+    until: Option<String>,
+}
+
+/// Заглушить или вернуть звук чата. Настройка только этого устройства: события в журнале нет, в семью не уходит.
+/// Доступна любому профилю (в том числе детскому), потому что касается только этого устройства.
+pub async fn chat_mute(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+    Json(body): Json<MuteRequest>,
+) -> ChatResult<Json<Value>> {
+    let until = match body.until.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(raw) if body.muted => {
+            let t = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| ChatError::bad_until())?.with_timezone(&chrono::Utc);
+            if t <= chrono::Utc::now() {
+                return Err(ChatError::bad_until());
+            }
+            Some(t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        }
+        _ => None,
+    };
+    let conn = node.db.lock().expect("db lock");
+    match chat_row(&conn, &conversation_id)? {
+        None => return Err(ChatError::chat_not_found()),
+        Some(c) if c.deleted => return Err(ChatError::chat_deleted()),
+        Some(_) => {}
+    }
+    if body.muted {
+        conn.execute(
+            "INSERT INTO chat_prefs(conversation_id, muted, muted_until) VALUES(?1, 1, ?2)
+             ON CONFLICT(conversation_id) DO UPDATE SET muted=1, muted_until=excluded.muted_until",
+            params![conversation_id, until],
+        )?;
+    } else {
+        conn.execute("DELETE FROM chat_prefs WHERE conversation_id=?1", params![conversation_id])?;
+    }
+    Ok(Json(json!({ "conversation_id": conversation_id, "muted": body.muted, "muted_until": until })))
 }
 
 #[derive(Deserialize)]

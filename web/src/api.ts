@@ -107,7 +107,9 @@ function mapDevice(d: any, myId: string): any {
 export function mapChat(c: any): any {
   return {
     id: c.conversation_id,
-    title: c.title || tr(uiLang(), 'chat_default_title'),
+    // Пустое название и «Я» подставляются при показе (lib/chatLabels.ts), чтобы они менялись вместе с языком.
+    title: c.title || '',
+    untitled: !c.title,
     kind: c.kind === 'group' ? ('group' as const) : ('direct' as const),
     deviceLabel: '',
     // Сервер не знает, кто из семьи сейчас в сети: ничего не выдумываем (ни зелёной точки, ни «в сети»).
@@ -124,25 +126,35 @@ export function mapChat(c: any): any {
     lastSender: c.last_sender_name || '',
     lastDeleted: Boolean(c.last_deleted),
     canModerate: Boolean(c.can_moderate),
+    muted: c.muted === true,
+    mutedUntil: c.muted === true && c.muted_until ? Date.parse(c.muted_until) || undefined : undefined,
+    // Заглушка есть в узле, если он вообще отдаёт поле muted.
+    muteSupported: typeof c.muted === 'boolean',
   };
 }
 
 export function mapMessage(m: any, myId: string | null, names?: Record<string, string>): any {
-  // Статус берём у сервера: read -> прочитано, delivery_status=delivered -> доставлено, иначе в очереди.
-  const status = m.read ? 'read' : m.delivery_status === 'delivered' ? 'delivered' : 'queued';
+  // Статус берём у сервера: read -> прочитано, delivered -> доставлено, local -> только на этом устройстве, иначе в очереди.
+  const status = m.read
+    ? 'read'
+    : m.delivery_status === 'delivered'
+      ? 'delivered'
+      : m.delivery_status === 'local'
+        ? 'local'
+        : 'queued';
   const mine = typeof m.mine === 'boolean' ? m.mine : m.sender_device_id === myId;
   const createdMs = Date.parse(m.created_at || '');
   return {
     id: m.message_id,
     senderId: m.sender_device_id,
     senderName: mine
-      ? tr(uiLang(), 'chat_me_name')
+      ? ''
       : names?.[m.sender_device_id] || m.sender_name || (m.sender_device_id || '').slice(0, 8),
     isMe: mine,
     text: m.deleted ? '' : m.body || '',
     time: timeOf(m.created_at),
     dateGroup: dateKeyOfIso(m.created_at),
-    status: status as 'read' | 'delivered' | 'queued',
+    status: status as 'read' | 'delivered' | 'queued' | 'local',
     reactions: (Array.isArray(m.reactions) ? m.reactions : []).map((r: any) => ({
       label: String(r.emoji),
       count: Number(r.count) || 0,
@@ -175,7 +187,8 @@ export async function fetchMessagesFull(
     const src = byId.get(m.replyTo.id);
     m.replyTo = {
       id: m.replyTo.id,
-      senderName: src ? (src.isMe ? tr(uiLang(), 'chat_me_name') : src.senderName) : '',
+      senderName: src && !src.isMe ? src.senderName : '',
+      senderMine: src ? Boolean(src.isMe) : undefined,
       preview: src ? (src.deleted ? '' : String(src.text).slice(0, 65)) : '',
     };
   }
@@ -373,6 +386,11 @@ export async function setReaction(messageId: string, emoji: string | null): Prom
 
 export async function markChatRead(chatId: string): Promise<{ marked?: number }> {
   return fetchJson(`/api/chats/${encodeURIComponent(chatId)}/read`, 'POST', {});
+}
+
+/** Заглушить чат на этом устройстве (until — ISO-время окончания; без него до ручного включения). */
+export async function setChatMute(chatId: string, muted: boolean, until?: string): Promise<void> {
+  await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/mute`, 'PUT', muted ? (until ? { muted, until } : { muted }) : { muted });
 }
 
 export interface StarredMessage {
@@ -653,12 +671,29 @@ export async function revealLocalMedia(id: string): Promise<void> {
   await fetchJson(`/api/media/local/${id}/reveal`, 'POST', {});
 }
 
+/** Продолжает ли узел работать после закрытия окна (только взрослый: у ребёнка 403). */
 export async function fetchBackground(): Promise<boolean> {
-  return !!(await fetchJson('/api/app/background')).background;
+  return !!(await fetchJson('/api/app/keep-running')).keep_running_on_close;
 }
 
-export async function saveBackground(background: boolean): Promise<boolean> {
-  return !!(await fetchJson('/api/app/background', 'PUT', { background })).background;
+export async function saveBackground(keepRunning: boolean): Promise<boolean> {
+  return !!(await fetchJson('/api/app/keep-running', 'POST', { keep_running_on_close: keepRunning })).keep_running_on_close;
+}
+
+export interface AutostartInfo {
+  supported: boolean;
+  enabled: boolean;
+}
+
+/** Автозапуск узла при входе в систему: {supported, enabled}; только взрослый (у ребёнка 403). */
+export async function fetchAutostart(): Promise<AutostartInfo> {
+  const r = await fetchJson('/api/autostart');
+  return { supported: !!r?.supported, enabled: !!r?.enabled };
+}
+
+export async function saveAutostart(enabled: boolean): Promise<AutostartInfo> {
+  const r = await fetchJson('/api/autostart', 'POST', { enabled });
+  return { supported: !!r?.supported, enabled: !!r?.enabled };
 }
 
 export async function quitApp(): Promise<void> {

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { fetchBackground, quitApp, saveBackground } from '../api';
+import { fetchAutostart, fetchBackground, quitApp, saveAutostart, saveBackground } from '../api';
+import { notifyError } from '../lib/notify';
 
 /** Закрытие окна приложения закрывает и сам узел (если не включена работа в фоне): спрашиваем подтверждение. */
 export function CloseGuard({ lang }: { lang: string }) {
@@ -20,19 +21,88 @@ export function CloseGuard({ lang }: { lang: string }) {
   return null;
 }
 
+/** Переключатель в стиле раздела «Сеть»: название, пояснение, кнопка role=switch. */
+const SwitchRow: React.FC<{
+  label: string;
+  hint: string;
+  checked: boolean;
+  busy: boolean;
+  onChange: (on: boolean) => void;
+  testId: string;
+  ariaLabel?: string;
+}> = ({ label, hint, checked, busy, onChange, testId, ariaLabel }) => (
+  <div className="flex items-start justify-between gap-3 p-3 rounded-xl border bg-[var(--bg-surface)] border-[var(--border-hairline)]" data-testid={testId}>
+    <div className="min-w-0 space-y-0.5">
+      <div className="text-sm font-medium text-[var(--text-primary)] break-words">{label}</div>
+      <p className="text-xs text-[var(--text-secondary)]">{hint}</p>
+    </div>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel || label}
+      disabled={busy}
+      onClick={() => onChange(!checked)}
+      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
+        checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+      }`}
+    >
+      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
+    </button>
+  </div>
+);
+
 export function AppControls({ lang }: { lang: string }) {
   const ru = lang === 'ru';
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState(false);
-  const [background, setBackground] = useState(false);
+  const [background, setBackground] = useState(true);
+  const [backgroundKnown, setBackgroundKnown] = useState(false);
+  const [backgroundBusy, setBackgroundBusy] = useState(false);
+  // Автозапуск: показываем, только если система его поддерживает (на Windows) и вошёл взрослый.
+  const [autostart, setAutostart] = useState<{ supported: boolean; enabled: boolean } | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
 
   useEffect(() => {
-    fetchBackground().then(setBackground).catch(() => {});
+    let alive = true;
+    // 403 (ребёнок) и сбой связи: переключатели просто не показываются.
+    fetchBackground()
+      .then((v) => {
+        if (!alive) return;
+        setBackground(v);
+        setBackgroundKnown(true);
+      })
+      .catch(() => {});
+    fetchAutostart()
+      .then((v) => alive && setAutostart(v))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const toggleBackground = (on: boolean) => {
     setBackground(on);
-    saveBackground(on).then(setBackground).catch(() => setBackground(!on));
+    setBackgroundBusy(true);
+    saveBackground(on)
+      .then(setBackground)
+      .catch((err) => {
+        setBackground(!on);
+        notifyError(err, 'save');
+      })
+      .finally(() => setBackgroundBusy(false));
+  };
+
+  const toggleAutostart = (on: boolean) => {
+    setAutostart((a) => (a ? { ...a, enabled: on } : a));
+    setAutostartBusy(true);
+    saveAutostart(on)
+      .then((v) => setAutostart(v))
+      .catch((err) => {
+        setAutostart((a) => (a ? { ...a, enabled: !on } : a));
+        notifyError(err, 'save');
+      })
+      .finally(() => setAutostartBusy(false));
   };
 
   const quit = async () => {
@@ -45,19 +115,46 @@ export function AppControls({ lang }: { lang: string }) {
   };
 
   return (
-    <div className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-2" data-testid="app-controls">
+    <div className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-3" data-testid="app-controls">
       <div className="text-sm font-medium text-[var(--text-primary)]">{ru ? 'Работа приложения' : 'Application'}</div>
-      <p className="text-xs text-[var(--text-secondary)]">
-        {ru
-          ? 'Закрытие окна закрывает приложение целиком: синхронизация и ответы контактам останавливаются до следующего запуска.'
-          : 'Closing the window closes the whole application: sync and contact replies stop until the next launch.'}
+      <p className="text-xs text-[var(--text-secondary)]" data-testid="app-controls-note">
+        {background
+          ? ru
+            ? 'Закрытие окна не останавливает приложение: оно продолжает синхронизацию с семьёй и ответы контактам. Полностью остановить его можно кнопкой «Выйти из приложения».'
+            : 'Closing the window does not stop the app: it keeps syncing with the family and answering contacts. To stop it completely use “Quit the application”.'
+          : ru
+            ? 'Закрытие окна остановит приложение: синхронизация и ответы контактам прекратятся, пока вы не откроете его снова.'
+            : 'Closing the window will stop the app: sync and contact replies pause until you open it again.'}
       </p>
-      <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
-        <input type="checkbox" checked={background} onChange={(e) => toggleBackground(e.target.checked)} aria-label="keep-background" />
-        {ru
-          ? 'Продолжать работать в фоне после закрытия окна (синхронизация с семьёй и ответы контактам без открытого окна)'
-          : 'Keep running in the background after the window is closed (family sync and contact replies without an open window)'}
-      </label>
+      {autostart?.supported && (
+        <SwitchRow
+          testId="setting-autostart"
+          label={ru ? 'Запускать вместе с Windows' : 'Start with Windows'}
+          hint={
+            ru
+              ? 'Приложение само запустится в фоне после входа в систему, и связь с другими устройствами будет работать без ваших действий.'
+              : 'The app starts by itself in the background after you sign in, so other devices can reach this one without any action from you.'
+          }
+          checked={autostart.enabled}
+          busy={autostartBusy}
+          onChange={toggleAutostart}
+        />
+      )}
+      {backgroundKnown && (
+        <SwitchRow
+          testId="setting-keep-running"
+          ariaLabel="keep-background"
+          label={ru ? 'Продолжать работу в фоне при закрытии окна' : 'Keep running in the background when the window is closed'}
+          hint={
+            ru
+              ? 'Если выключить, закрытие окна остановит связь с другими устройствами, пока вы не откроете приложение снова.'
+              : 'If turned off, closing the window stops contact with other devices until you open the app again.'
+          }
+          checked={background}
+          busy={backgroundBusy}
+          onChange={toggleBackground}
+        />
+      )}
       {done ? (
         <div className="text-xs text-[var(--text-secondary)]" data-testid="app-quit-done">{ru ? 'Приложение остановлено. Окно можно закрыть.' : 'The application has stopped. You can close this window.'}</div>
       ) : confirming ? (
