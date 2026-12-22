@@ -79,7 +79,7 @@ export function mapLocalTrack(m: LocalMediaItem): MusicTrack {
   };
 }
 
-export function mapFramePhotoItem(p: { path?: string; name?: string; size?: number; mtime?: number }, rawUrl: (path: string) => string): PhotoItem {
+export function mapFramePhotoItem(p: { path?: string; name?: string; size?: number; mtime?: number; document?: boolean }, rawUrl: (path: string) => string): PhotoItem {
   const path = String(p?.path || '');
   const norm = path.replace(/\\/g, '/');
   const dir = norm.slice(0, Math.max(0, norm.lastIndexOf('/')));
@@ -101,5 +101,6 @@ export function mapFramePhotoItem(p: { path?: string; name?: string; size?: numb
     sha256: '',
     sourceKind: 'local',
     isLocalFile: true,
+    isDocument: Boolean(p?.document),
   };
 }

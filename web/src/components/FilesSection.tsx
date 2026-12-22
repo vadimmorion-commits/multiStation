@@ -18,7 +18,7 @@ interface FilesSectionProps {
   onNotify: (msg: string) => void;
 }
 
-type FilesTab = 'all' | 'projects' | 'swarm' | 'approvals';
+type FilesTab = 'all' | 'documents' | 'projects' | 'swarm' | 'approvals';
 
 export const FilesSection: React.FC<FilesSectionProps> = ({
   settings,
@@ -52,6 +52,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
 
   const filtered = files
     .filter((f) => {
+      if (tab === 'documents' && f.category !== 'document') return false;
       if (tab === 'projects' && selectedFolder !== 'all' && f.projectFolder !== selectedFolder) {
         return false;
       }
@@ -116,6 +117,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
         {(
           [
             { id: 'all', label: tr(lang, 'tabAllFiles') },
+            { id: 'documents', label: tr(lang, 'tabDocuments') },
             { id: 'projects', label: tr(lang, 'tabProjectsDocs') },
             { id: 'swarm', label: tr(lang, 'tabSwarm') },
             {
@@ -264,7 +266,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       )}
 
       {/* FILES TABLE (All & Projects) */}
-      {(tab === 'all' || tab === 'projects') && (
+      {(tab === 'all' || tab === 'projects' || tab === 'documents') && (
         <div className="ms-card overflow-hidden">
           <div className="p-3.5 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[200px] max-w-sm">

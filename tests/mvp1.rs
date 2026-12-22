@@ -3450,3 +3450,48 @@ async fn contact_requests_are_encrypted_and_plaintext_is_refused_afterwards() {
         .unwrap();
     assert_eq!(junk.status(), StatusCode::BAD_REQUEST);
 }
+
+/// Фото можно отправить в «Документы» (копия в файлы с меткой) и вернуть обратно; в списке фото оно помечено.
+#[tokio::test]
+async fn photo_can_be_sent_to_documents_and_marked_in_the_photo_list() {
+    let n = TestNode::start("N").await;
+    let dir = std::env::temp_dir().join(format!("dpp-photos-doc-{}", dpp::crypto::random_token()));
+    let outside = std::env::temp_dir().join(format!("dpp-photos-docout-{}", dpp::crypto::random_token()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let scan = dir.join("passport-scan.jpg");
+    let holiday = dir.join("holiday.jpg");
+    let stranger = outside.join("x.jpg");
+    for f in [&scan, &holiday, &stranger] {
+        std::fs::write(f, [0xFF, 0xD8, 0xFF, 0xE0, 9, 9, 9, f.display().to_string().len() as u8]).unwrap();
+    }
+    n.post("/api/photos/folders", json!({"folders": [dir.display().to_string()]})).await;
+    let is_doc = |frame: &Value, name: &str| frame["photos"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["document"].as_bool().unwrap();
+    let frame = n.get("/api/photos/frame").await;
+    assert!(!is_doc(&frame, "passport-scan.jpg"));
+
+    let r = n.post("/api/photos/documents", json!({"paths": [scan.display().to_string(), stranger.display().to_string()], "on": true})).await;
+    assert_eq!(r["done"], 1);
+    assert_eq!(r["failed"].as_array().unwrap().len(), 1, "фото вне папок фоторамки не принимается");
+    let frame = n.get("/api/photos/frame").await;
+    assert!(is_doc(&frame, "passport-scan.jpg"));
+    assert!(!is_doc(&frame, "holiday.jpg"));
+    assert!(scan.exists(), "оригинал остаётся на месте");
+    let files = n.get("/api/files").await;
+    let copy = files["files"].as_array().unwrap().iter().find(|f| f["name"] == "passport-scan.jpg").expect("копия в файлах");
+    assert!(copy["tags"].as_str().unwrap().split(',').any(|t| t == "document"));
+
+    // Повторная отправка ничего не дублирует.
+    n.post("/api/photos/documents", json!({"paths": [scan.display().to_string()]})).await;
+    let files = n.get("/api/files").await;
+    assert_eq!(files["files"].as_array().unwrap().iter().filter(|f| f["name"] == "passport-scan.jpg").count(), 1);
+
+    // Возврат: метка снимается и с фото, и с файла; сам файл остаётся в хранилище.
+    n.post("/api/photos/documents", json!({"paths": [scan.display().to_string()], "on": false})).await;
+    assert!(!is_doc(&n.get("/api/photos/frame").await, "passport-scan.jpg"));
+    let files = n.get("/api/files").await;
+    let copy = files["files"].as_array().unwrap().iter().find(|f| f["name"] == "passport-scan.jpg").unwrap();
+    assert!(!copy["tags"].as_str().unwrap_or("").split(',').any(|t| t == "document"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
+}

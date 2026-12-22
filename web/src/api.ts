@@ -183,7 +183,7 @@ export async function hydrate(): Promise<Hydrated> {
   out.files = (files?.files || []).map((f: any) => ({
     id: f.file_id,
     name: f.name || f.file_name || 'файл',
-    category: 'other' as const,
+    category: String(f.tags || '').split(',').map((t: string) => t.trim()).includes('document') ? ('document' as const) : ('other' as const),
     sizeBytes: Number(f.size) || 0,
     sizeLabel: fmtSize(Number(f.size) || 0),
     updatedAt: f.updated_at || '',
@@ -378,7 +378,7 @@ export async function savePhotoFolders(folders: string[]): Promise<string[]> {
   return (data && data.folders) || [];
 }
 
-export async function fetchFramePhotos(): Promise<{ path: string; name: string }[]> {
+export async function fetchFramePhotos(): Promise<{ path: string; name: string; size?: number; mtime?: number; document?: boolean }[]> {
   const data = await fetchJson('/api/photos/frame');
   return (data && data.photos) || [];
 }
@@ -484,6 +484,11 @@ export async function importLocalMedia(id: string, share: boolean): Promise<{ fi
   // Фото берутся из папок фоторамки и называются по пути: идентификатор вида `photo:<путь>`.
   if (id.startsWith('photo:')) return fetchJson('/api/photos/import', 'POST', { path: id.slice(6), share });
   return fetchJson(`/api/media/local/${id}/import`, 'POST', { share });
+}
+
+/** Отправить фото в «Документы» (копия в файлы с меткой) или вернуть обратно. Оригинал остаётся на месте. */
+export async function markPhotoDocuments(paths: string[], on: boolean): Promise<{ done: number; failed: { path: string; error: string }[] }> {
+  return fetchJson('/api/photos/documents', 'POST', { paths, on });
 }
 
 export async function trashPhotos(paths: string[]): Promise<TrashResult> {

@@ -166,6 +166,98 @@ pub async fn import_photo(State(node): State<Arc<Node>>, Json(body): Json<Value>
     Ok(Json(json!(uploaded)))
 }
 
+const DOCUMENT_TAG: &str = "document";
+
+fn tags_with(tags: Option<String>, add: bool) -> String {
+    let mut list: Vec<String> = tags.unwrap_or_default().split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && t != DOCUMENT_TAG).collect();
+    if add {
+        list.push(DOCUMENT_TAG.to_string());
+    }
+    list.join(",")
+}
+
+fn set_document_tag(node: &Node, file_id: &str, add: bool) -> AppResult<()> {
+    let conn = node.db.lock().expect("db lock");
+    let current: Option<String> = conn.query_row("SELECT tags FROM files WHERE file_id=?1", params![file_id], |r| r.get(0)).ok().flatten();
+    conn.execute("UPDATE files SET tags=?1 WHERE file_id=?2", params![tags_with(current, add), file_id])?;
+    Ok(())
+}
+
+/// Пути фото, помеченных как документы (для списка фото).
+pub fn document_paths(node: &Node) -> std::collections::HashSet<String> {
+    let conn = node.db.lock().expect("db lock");
+    let Ok(mut stmt) = conn.prepare("SELECT path FROM photo_documents") else { return Default::default() };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return Default::default() };
+    rows.flatten().collect()
+}
+
+/// POST /api/photos/documents {paths, on} — отправить фото в «Документы» (копия в файлы с меткой) или убрать метку.
+/// Оригинал остаётся на месте; убрать фото с диска можно через корзину.
+pub async fn photos_documents(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    crate::update::require_adult_for_update(&node)?;
+    let on = body["on"].as_bool().unwrap_or(true);
+    let paths: Vec<String> = body["paths"].as_array().ok_or_else(|| AppError::bad_request("paths must be a list"))?.iter().filter_map(|v| v.as_str()).map(String::from).collect();
+    if paths.is_empty() || paths.len() > MAX_IDS {
+        return Err(AppError::bad_request("paths must contain 1..1000 entries"));
+    }
+    let mut done = 0u32;
+    let mut failed: Vec<Value> = Vec::new();
+    for p in paths {
+        let existing: Option<String> = {
+            let conn = node.db.lock().expect("db lock");
+            conn.query_row("SELECT file_id FROM photo_documents WHERE path=?1", params![p], |r| r.get(0)).ok()
+        };
+        if !on {
+            if let Some(file_id) = existing {
+                set_document_tag(&node, &file_id, false)?;
+                node.db.lock().expect("db lock").execute("DELETE FROM photo_documents WHERE path=?1", params![p])?;
+            }
+            done += 1;
+            continue;
+        }
+        if existing.is_some() {
+            done += 1;
+            continue;
+        }
+        let Some(canon) = crate::photos::allowed_photo_path(&node, &p) else {
+            failed.push(json!({ "path": p, "error": "photo not found in the photo folders" }));
+            continue;
+        };
+        let size = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+        if size == 0 || size > MAX_SHARE_BYTES {
+            failed.push(json!({ "path": p, "error": "file is empty or too large (limit 256 MB)" }));
+            continue;
+        }
+        let name = canon.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "scan".into());
+        let n = Arc::clone(&node);
+        let stored = tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&canon)?;
+            let mime = match canon.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
+                Some("png") => "image/png",
+                Some("webp") => "image/webp",
+                Some("gif") => "image/gif",
+                Some("bmp") => "image/bmp",
+                _ => "image/jpeg",
+            };
+            crate::files::store_file(&n, &name, mime, &bytes, false)
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("import task: {e}")))?;
+        match stored {
+            Ok(file) => {
+                set_document_tag(&node, &file.file_id, true)?;
+                node.db.lock().expect("db lock").execute(
+                    "INSERT OR REPLACE INTO photo_documents(path, file_id, created_at) VALUES(?1, ?2, ?3)",
+                    params![p, file.file_id, crate::crypto::now_rfc3339()],
+                )?;
+                done += 1;
+            }
+            Err(e) => failed.push(json!({ "path": p, "error": e.message })),
+        }
+    }
+    Ok(Json(json!({ "done": done, "failed": failed })))
+}
+
 fn mime_for(name: &str) -> &'static str {
     match std::path::Path::new(name).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
         Some("mp4" | "m4v") => "video/mp4",

@@ -650,6 +650,7 @@ pub async fn set_folders(
 
 /// GET /api/photos/frame — все изображения из сохранённых папок (до 2000).
 pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let docs = crate::media_actions::document_paths(&node);
     if crate::media_bridge::enabled() {
         let folders: Vec<String> = configured_dirs(&node)
             .into_iter()
@@ -659,7 +660,7 @@ pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
         items.truncate(2000);
         let photos: Vec<Value> = items
             .iter()
-            .map(|i| json!({ "path": i.uri, "name": i.name }))
+            .map(|i| json!({ "path": i.uri, "name": i.name, "document": docs.contains(&i.uri) }))
             .collect();
         return Ok(Json(json!({ "photos": photos })));
     }
@@ -680,8 +681,10 @@ pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let path = p.to_string_lossy().to_string();
             json!({
-                "path": p.to_string_lossy().to_string(),
+                "document": docs.contains(&path),
+                "path": path,
                 "name": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
                 "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
                 "mtime": mtime,
