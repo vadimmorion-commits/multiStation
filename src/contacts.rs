@@ -354,22 +354,34 @@ fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
 
 // ---------- Подписанные запросы между семьями ----------
 
-/// Адрес из локальной сети для внешнего контакта недостижим: не ждём его долго, чтобы быстрее дойти до публичного.
-fn address_timeout(base: &str) -> u64 {
-    let host = base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or("");
-    let host = match host.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => h,
-        _ => host,
-    };
-    if crate::transport::transport_for_host(host) == crate::transport::Transport::Lan {
-        3
-    } else {
-        REQUEST_TIMEOUT_SECS
+/// Адрес из локальной сети для внешнего контакта недостижим: проверяем только соединение (3 с), чтобы быстрее дойти до
+/// публичного адреса. Сам запрос после этого идёт с обычным сроком, медленный ответ не считается недоступностью.
+async fn reachable_quickly(base: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base) else { return true };
+    let Some(host) = url.host_str() else { return true };
+    if crate::transport::transport_for_host(host.trim_matches(|c| c == '[' || c == ']')) != crate::transport::Transport::Lan {
+        return true;
     }
+    let port = url.port_or_known_default().unwrap_or(80);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::TcpStream::connect((host.trim_matches(|c| c == '[' || c == ']'), port))).await,
+        Ok(Ok(_))
+    )
 }
 
 /// Подписывает запрос ключом контактов и пробует адреса по очереди до первого успеха.
-async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &str, mut body: Value) -> AppResult<reqwest::Response> {
+async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &str, body: Value) -> AppResult<reqwest::Response> {
+    fam_post_timeout(node, key, addresses, path, body, None).await
+}
+
+async fn fam_post_timeout(
+    node: &Arc<Node>,
+    key: &FamKey,
+    addresses: &[String],
+    path: &str,
+    mut body: Value,
+    timeout_secs: Option<u64>,
+) -> AppResult<reqwest::Response> {
     if body.get("addresses").is_none() {
         body["addresses"] = json!(family_addresses(node));
     }
@@ -378,6 +390,10 @@ async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &s
     let mut last: Option<reqwest::Response> = None;
     let mut last_err: Option<AppError> = None;
     for base in addresses {
+        if timeout_secs.is_none() && addresses.len() > 1 && !reachable_quickly(base).await {
+            last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {base}")));
+            continue;
+        }
         let timestamp = crypto::now_unix();
         let nonce = uuid::Uuid::new_v4().to_string();
         let input = crypto::request_signing_input("POST", path, timestamp, &nonce, &bytes);
@@ -390,7 +406,7 @@ async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &s
             .header(HEADER_NONCE, nonce)
             .header(HEADER_SIGNATURE, signature)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .timeout(std::time::Duration::from_secs(address_timeout(base)))
+            .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS)))
             .body(bytes.clone())
             .send()
             .await;
@@ -482,6 +498,44 @@ fn known_contact(node: &Arc<Node>, headers: &HeaderMap, path: &str, body: &Bytes
         save(node, &c)?;
     }
     Ok((c, v))
+}
+
+// ---------- Посредник из друзей и соседей ----------
+
+/// Подписанный запрос от контакта, которому можно доверить пользование посредником (друг или сосед).
+pub(crate) fn authenticate_relay_user(node: &Arc<Node>, headers: &HeaderMap, path: &str, body: &Bytes) -> AppResult<(String, String)> {
+    let (c, _) = known_contact(node, headers, path, body)?;
+    if !trusted_for_updates(&c) {
+        return Err(AppError::forbidden("only friends and neighbors can use this relay"));
+    }
+    Ok((c.id, c.name))
+}
+
+/// Друзья и соседи, у которых можно искать посредника: (id контакта, их основные адреса без туннельных).
+pub(crate) fn relay_candidates(node: &Node) -> Vec<(String, Vec<String>)> {
+    let conn = node.db.lock().expect("db lock");
+    let Ok(mut stmt) = conn.prepare(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE status IN ('friend','neighbor')")) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], row_contact) else { return Vec::new() };
+    rows.flatten()
+        .map(|c| (c.id, c.addresses.into_iter().filter(|a| !a.contains("/t/")).collect::<Vec<_>>()))
+        .filter(|(_, a)| !a.is_empty())
+        .collect()
+}
+
+/// Подписанный запрос ключом нашей семьи к одному адресу контакта.
+pub(crate) async fn post_to(
+    node: &Arc<Node>,
+    contact_id: &str,
+    base: &str,
+    path: &str,
+    body: Value,
+    timeout_secs: Option<u64>,
+) -> AppResult<reqwest::Response> {
+    let c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    let key = key_for(node, &c)?;
+    fam_post_timeout(node, &key, &[base.to_string()], path, body, timeout_secs).await
 }
 
 // ---------- Локальный API (только взрослый) ----------
