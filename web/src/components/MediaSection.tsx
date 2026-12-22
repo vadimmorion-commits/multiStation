@@ -1835,14 +1835,19 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     // Main library block (with optional folder tree sidebar on desktop)
     const content = demoError ? (
       <div className="ms-card p-8 text-center space-y-3">
-        <div className="w-11 h-11 mx-auto rounded-xl bg-[var(--status-danger-soft)] text-[var(--status-danger)] flex items-center justify-center">
+        <div className="w-11 h-11 mx-auto rounded-xl bg-[var(--status-warn-soft)] text-[var(--status-warn)] flex items-center justify-center">
           <Icon name="alert" size={20} />
         </div>
         <div className="space-y-1">
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-            {lang === 'ru' ? 'Не удалось прочитать папку' : 'Could not read folder'}
+            {lang === 'ru' ? 'Не получилось прочитать папку' : 'Could not read the folder'}
           </h3>
-          <p className="text-xs text-[var(--text-secondary)]">{demoError}</p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {lang === 'ru'
+              ? 'Проверьте, что папка доступна, и попробуйте ещё раз.'
+              : 'Check that the folder is available and try again.'}
+            {showTechDetails ? ` (${demoError})` : ''}
+          </p>
         </div>
         <button
           type="button"

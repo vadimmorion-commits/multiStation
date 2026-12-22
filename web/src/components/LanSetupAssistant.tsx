@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Lang } from '../types';
 import { Icon } from './Icons';
 import { fetchLanInfo, LanInfo } from '../api';
+import { copyText } from '../lib/clipboard';
 
 interface LanSetupAssistantProps {
   lang: Lang;
-  onPairLanDevice?: (name: string, address: string) => void;
   onNotify: (msg: string) => void;
+  /** Переход на вкладку «Семья и устройства», где вводится код приглашения. */
+  onOpenFamily?: () => void;
 }
 
 interface CheckStep {
@@ -90,8 +92,8 @@ function buildChecks(info: LanInfo, lang: Lang, scanning: boolean): CheckStep[] 
 
 export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
   lang,
-  onPairLanDevice,
   onNotify,
+  onOpenFamily,
 }) => {
   const [scanning, setScanning] = useState(false);
   const [autoRunning, setAutoRunning] = useState(false);
@@ -153,22 +155,23 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
     }
   };
 
-  const handleAutoFix = (id: string) => {
-    if (id !== 'firewall' || !info) return;
-    navigator.clipboard?.writeText(info.firewall_command).catch(() => {});
+  const copyWithNotice = async (text: string, okRu: string, okEn: string) => {
+    const ok = await copyText(text);
     onNotify(
-      lang === 'ru'
-        ? 'Команда Firewall скопирована — выполните её в PowerShell от имени администратора'
-        : 'Firewall command copied — run it in an elevated PowerShell'
+      ok
+        ? lang === 'ru' ? okRu : okEn
+        : lang === 'ru'
+          ? 'Не получилось скопировать, выделите текст вручную'
+          : 'Could not copy, please select the text and copy it manually'
     );
   };
 
-  const handlePairDiscovered = (peer: DiscoveredLanPeer) => {
-    onPairLanDevice?.(peer.name, peer.address);
-    onNotify(
-      lang === 'ru'
-        ? `Запрос на связывание с «${peer.name}» (${peer.address}) отправлен`
-        : `Pairing request to "${peer.name}" (${peer.address}) sent`
+  const handleAutoFix = (id: string) => {
+    if (id !== 'firewall' || !info) return;
+    void copyWithNotice(
+      info.firewall_command,
+      'Команда Firewall скопирована — выполните её в PowerShell от имени администратора',
+      'Firewall command copied — run it in an elevated PowerShell'
     );
   };
 
@@ -182,14 +185,14 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
               <Icon name="wifi" size={18} className="text-[var(--accent)]" />
               <h2 className="text-base font-semibold text-[var(--text-primary)]">
                 {lang === 'ru'
-                  ? 'Первая настройка локальной сети и автообъединение устройств'
-                  : 'First-Time LAN Setup & Automatic Multi-Device Pairing'}
+                  ? 'Первая настройка локальной сети и поиск устройств'
+                  : 'First-Time LAN Setup & Device Discovery'}
               </h2>
             </div>
             <p className="text-xs text-[var(--text-secondary)]">
               {lang === 'ru'
-                ? 'Если MultiStation установлен на всех домашних компьютерах и телефонах, система автоматически настроит порты, найдёт узлы и свяжет их без ручного ввода IP.'
-                : 'When MultiStation is installed on all home PCs and phones, the assistant configures firewall rules, discovers nodes, and pairs them automatically.'}
+                ? 'Если MultiStation установлен на всех домашних компьютерах и телефонах, система проверит сеть, подскажет настройку брандмауэра и найдёт узлы без ручного ввода IP. Добавить устройство в семью можно кодом приглашения.'
+                : 'When MultiStation is installed on all home PCs and phones, the assistant checks the network, shows the firewall setup and discovers nodes with no IP typing. Add a device to your family with an invite code.'}
             </p>
           </div>
 
@@ -207,8 +210,8 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                     ? 'Настраиваем LAN...'
                     : 'Auto-configuring...'
                   : lang === 'ru'
-                    ? 'Автоматически настроить и найти узлы'
-                    : 'Auto-Configure & Discover LAN'}
+                    ? 'Проверить сеть и найти узлы'
+                    : 'Check network & find nodes'}
               </span>
             </button>
             <button
@@ -239,18 +242,18 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
               titleRu: 'Запустите автонастройку выше',
               titleEn: 'Run one-click auto-setup above',
               descRu:
-                'Система сама проверит подсеть, откроет порты TCP 4000 / UDP 43100 в брандмауэре и найдёт соседние узлы.',
+                'Система проверит подсеть, подготовит команду для брандмауэра (порты TCP 4000 / UDP 43100) и найдёт соседние узлы.',
               descEn:
-                'Automatically checks subnet, adds TCP 4000 / UDP 43100 firewall rule, and discovers nearby nodes.',
+                'Checks the subnet, prepares the firewall command (TCP 4000 / UDP 43100) and discovers nearby nodes.',
             },
             {
               step: 'Шаг 3',
-              titleRu: 'Подтвердите PIN или QR-код',
-              titleEn: 'Confirm 6-digit PIN or QR',
+              titleRu: 'Введите код приглашения',
+              titleEn: 'Enter the invite code',
               descRu:
-                'Нажмите «Связать» рядом с найденным устройством или откройте LAN-адрес справа на телефоне в той же Wi-Fi сети.',
+                'На вкладке «Семья и устройства» создайте код приглашения и введите его на новом устройстве. Либо откройте LAN-адрес справа в браузере телефона в той же Wi-Fi сети.',
               descEn:
-                'Click Pair next to a discovered device or open the LAN URL on the right on a phone on the same Wi-Fi.',
+                'On the "Family & devices" tab create an invite code and enter it on the new device. Or open the LAN URL on the right in a phone browser on the same Wi-Fi.',
             },
           ].map((item) => (
             <div
@@ -282,11 +285,31 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
             </h3>
             <p className="text-xs text-[var(--text-muted)]">
               {lang === 'ru'
-                ? 'Обнаружены автоматически по UDP 43100 / mDNS — можно объединить в семейную сеть в 1 клик.'
-                : 'Auto-detected via UDP 43100 / mDNS — pair into your family mesh in one click.'}
+                ? 'Найдены автоматически по локальной сети. Чтобы добавить устройство в семью, введите на нём код приглашения.'
+                : 'Found automatically on the local network. To add a device to your family, enter an invite code on it.'}
             </p>
           </div>
         </div>
+
+        {discoveredPeers.some((p) => !p.paired) && (
+          <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-1.5">
+            <span>
+              {lang === 'ru'
+                ? 'Введите код приглашения на вкладке «Семья и устройства».'
+                : 'Enter the invite code on the "Family & devices" tab.'}
+            </span>
+            {onOpenFamily && (
+              <button
+                type="button"
+                data-testid="lan-open-family"
+                onClick={onOpenFamily}
+                className="text-[var(--accent)] hover:underline cursor-pointer font-medium"
+              >
+                {lang === 'ru' ? 'Открыть вкладку' : 'Open the tab'}
+              </button>
+            )}
+          </p>
+        )}
 
         {discoveredPeers.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">
@@ -318,13 +341,9 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                     ✓ {lang === 'ru' ? 'Объединён' : 'Paired'}
                   </span>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => handlePairDiscovered(peer)}
-                    className="ms-btn-primary text-xs py-1.5 px-3 shrink-0"
-                  >
-                    {lang === 'ru' ? 'Связать' : 'Pair'}
-                  </button>
+                  <span className="text-[11px] text-[var(--text-muted)] shrink-0 max-w-[9rem] text-right leading-snug">
+                    {lang === 'ru' ? 'Ещё не в семье' : 'Not in your family yet'}
+                  </span>
                 )}
               </div>
             ))}
@@ -379,14 +398,7 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                     <span className="truncate">{step.commandHint}</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(step.commandHint!).catch(() => {});
-                        onNotify(
-                          lang === 'ru'
-                            ? 'Команда Firewall скопирована'
-                            : 'Firewall command copied'
-                        );
-                      }}
+                      onClick={() => void copyWithNotice(step.commandHint!, 'Команда Firewall скопирована', 'Firewall command copied')}
                       className="text-[var(--accent)] hover:underline shrink-0 cursor-pointer"
                     >
                       {lang === 'ru' ? 'Копировать' : 'Copy'}
@@ -420,8 +432,8 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
           </div>
           <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
             {lang === 'ru'
-              ? 'Откройте камеру на телефоне в той же домашней сети Wi-Fi — откроется локальный интерфейс узла без облака и интернета.'
-              : 'Scan with a phone on the same home Wi-Fi to open your local node directly with zero cloud.'}
+              ? 'Откройте этот адрес в браузере телефона, подключённого к той же домашней сети Wi-Fi: откроется локальный интерфейс узла без облака и интернета.'
+              : 'Open this address in the browser of a phone on the same home Wi-Fi: it opens your local node directly with zero cloud.'}
           </p>
 
           <div className="p-3 rounded-lg bg-[var(--bg-input)] border border-[var(--border-hairline)] text-center font-mono text-xs text-[var(--accent)] break-all">
@@ -437,14 +449,7 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
             disabled={!info}
             onClick={() => {
               if (!info) return;
-              navigator.clipboard
-                ?.writeText(info.advertise_url)
-                .catch(() => {});
-              onNotify(
-                lang === 'ru'
-                  ? 'Локальный адрес узла скопирован'
-                  : 'Local node LAN URL copied'
-              );
+              void copyWithNotice(info.advertise_url, 'Локальный адрес узла скопирован', 'Local node LAN URL copied');
             }}
             className="ms-btn-secondary text-xs w-full"
           >

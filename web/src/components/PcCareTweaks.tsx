@@ -1,0 +1,740 @@
+import React, { useMemo, useState } from 'react';
+import { nodeApi, ApiError } from '../api';
+import { techDetailsOn } from '../lib/humanError';
+import { notifyError } from '../lib/notify';
+import type { Lang } from '../types';
+import { SoftNotice } from './SoftNotice';
+
+// Вкладка «Мой ПК»: твики Windows с обязательным предпросмотром, откатом отдельного твика и целой сессии.
+// Состояние по умолчанию: «только показать». Ничего не меняется, пока пользователь сам не нажал «Применить»
+// после предпросмотра. Тексты ошибок и отказов спокойные: без кодов, красного цвета и сырых серверных строк.
+
+type Any = any;
+
+const BATTERY_RE = /батаре|battery/i;
+
+/** 409 с упоминанием батареи: сервер просит подтвердить работу от батареи. */
+export const isBatteryConflict = (e: unknown): boolean =>
+  e instanceof ApiError && e.status === 409 && BATTERY_RE.test(e.serverText);
+
+const pick = (lang: Lang, ru: string, en: string) => (lang === 'en' ? en : ru);
+
+/** Поле сервера на языке интерфейса: `title` / `title_en`. */
+const loc = (o: Any, key: string, lang: Lang): string => {
+  if (!o) return '';
+  const en = o[`${key}_en`];
+  const ru = o[key];
+  return lang === 'en' ? en || ru || '' : ru || en || '';
+};
+
+const fmtDate = (secs: number, lang: Lang) =>
+  new Date(secs * 1000).toLocaleString(lang === 'en' ? 'en-GB' : 'ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+const riskLabel = (risk: string, lang: Lang) => {
+  const ru: Record<string, string> = { low: 'низкий', medium: 'средний', high: 'высокий' };
+  const en: Record<string, string> = { low: 'low', medium: 'medium', high: 'high' };
+  return (lang === 'en' ? en : ru)[risk] || risk;
+};
+
+const Pill: React.FC<{ tone?: 'ok' | 'warn' | 'muted'; children: React.ReactNode; testId?: string }> = ({
+  tone = 'muted',
+  children,
+  testId,
+}) => {
+  const cls =
+    tone === 'ok'
+      ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
+      : tone === 'warn'
+        ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
+  return (
+    <span data-testid={testId} className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${cls}`}>
+      {children}
+    </span>
+  );
+};
+
+// ------------------------------------------------------------ полоска прав
+
+/** Полоска в шапке вкладки: обычные права или права администратора. */
+export const ElevatedStrip: React.FC<{ elevated: boolean | undefined; lang: Lang }> = ({ elevated, lang }) => {
+  if (elevated === undefined) return null;
+  if (elevated)
+    return (
+      <div data-testid="pc-elevated-ok" className="text-xs text-[var(--text-secondary)]">
+        {pick(lang, 'Права администратора: доступны все настройки.', 'Administrator rights: all settings are available.')}
+      </div>
+    );
+  return (
+    <SoftNotice kind="warn" testId="pc-elevated-strip">
+      <b className="text-[var(--text-primary)]">
+        {pick(lang, 'Обычные права: часть настроек недоступна.', 'Standard rights: some settings are unavailable.')}
+      </b>{' '}
+      {pick(
+        lang,
+        'Настройки системного уровня можно будет применить, если запустить DPP от имени администратора. Остальное работает как обычно.',
+        'System-level settings can be applied after running DPP as administrator. Everything else works as usual.',
+      )}
+    </SoftNotice>
+  );
+};
+
+// ------------------------------------------------------------ подтверждение батареи
+
+/** Спокойное подтверждение внутри приложения вместо window.confirm. */
+export const BatteryConfirm: React.FC<{
+  lang: Lang;
+  onContinue: () => void;
+  onCancel: () => void;
+  busy?: boolean;
+}> = ({ lang, onContinue, onCancel, busy }) => (
+  <div
+    data-testid="pc-battery-confirm"
+    className="rounded-lg bg-[var(--status-warn-soft)] px-3 py-3 text-xs text-[var(--text-secondary)] space-y-2"
+  >
+    <div className="text-[var(--text-primary)] font-medium">
+      {pick(lang, 'Компьютер работает от батареи', 'The computer is running on battery')}
+    </div>
+    <div>
+      {pick(
+        lang,
+        'Действие может занять время и разрядить батарею. Лучше подключить зарядку. Продолжить сейчас?',
+        'This may take a while and drain the battery. It is better to plug in the charger. Continue now?',
+      )}
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" data-testid="pc-battery-continue" className="ms-btn-primary" disabled={busy} onClick={onContinue}>
+        {pick(lang, 'Продолжить', 'Continue')}
+      </button>
+      <button type="button" data-testid="pc-battery-cancel" className="ms-btn-ghost" onClick={onCancel}>
+        {pick(lang, 'Отмена', 'Cancel')}
+      </button>
+    </div>
+  </div>
+);
+
+// ------------------------------------------------------------ предпросмотр
+
+const canApplyPreview = (p: Any) => !!p && p.can_apply === true && p.would_change === true && !p.already_applied;
+
+const BeforeAfter: React.FC<{ p: Any; lang: Lang }> = ({ p, lang }) => (
+  <div className="grid grid-cols-2 gap-2 text-xs">
+    <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 min-w-0">
+      <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Было', 'Now')}</div>
+      <div className="text-[var(--text-primary)] break-words">
+        {p.before ?? (p.before_missing ? pick(lang, 'значения нет', 'no value') : '—')}
+      </div>
+    </div>
+    <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 min-w-0">
+      <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Станет', 'Will become')}</div>
+      <div className="text-[var(--text-primary)] break-words">{p.after ?? '—'}</div>
+    </div>
+  </div>
+);
+
+const NeedsAdminNote: React.FC<{ lang: Lang; testId?: string }> = ({ lang, testId }) => (
+  <SoftNotice kind="warn" testId={testId}>
+    <b className="text-[var(--text-primary)]">
+      {pick(lang, 'Нужны права администратора.', 'Administrator rights are needed.')}
+    </b>{' '}
+    {pick(
+      lang,
+      'Сейчас DPP запущен с обычными правами, поэтому это изменение пока недоступно, и в системе ничего не поменялось. Запустите DPP от имени администратора и откройте раздел снова.',
+      'DPP is running with standard rights, so this change is not available yet and nothing was changed. Run DPP as administrator and open this section again.',
+    )}
+  </SoftNotice>
+);
+
+const PreviewDetails: React.FC<{
+  p: Any;
+  tweak?: Any;
+  lang: Lang;
+  onBattery: boolean;
+  onClose: () => void;
+}> = ({ p, tweak, lang, onBattery, onClose }) => {
+  const caveat = loc(p, 'caveat', lang);
+  const riskNote = loc(p, 'risk_note', lang);
+  const benefit = loc(tweak, 'benefit', lang);
+  return (
+    <div
+      data-testid={`pc-preview-${p.tweak_id}`}
+      data-status={p.status}
+      className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-[var(--text-primary)] font-medium">
+          {pick(lang, 'Предпросмотр: пока ничего не изменено', 'Preview: nothing has been changed yet')}
+        </div>
+        <button type="button" className="ms-btn-ghost" onClick={onClose}>
+          {pick(lang, 'Скрыть', 'Hide')}
+        </button>
+      </div>
+      {p.status === 'already_applied' && (
+        <SoftNotice kind="info">{pick(lang, 'Это уже применено. Менять нечего.', 'Already applied. Nothing to change.')}</SoftNotice>
+      )}
+      {p.status === 'unreadable' && (
+        <SoftNotice kind="warn">
+          {pick(
+            lang,
+            'Не удалось прочитать текущее значение, поэтому применять не будем: в системе ничего не изменится.',
+            'Could not read the current value, so nothing will be applied: the system stays as it is.',
+          )}
+          {techDetailsOn() && p.read_error ? ` (${p.read_error})` : ''}
+        </SoftNotice>
+      )}
+      {p.status !== 'already_applied' && <BeforeAfter p={p} lang={lang} />}
+      {p.status === 'preview' && p.would_change === false && (
+        <div className="text-xs text-[var(--text-secondary)]">
+          {pick(lang, 'Значение уже такое, менять нечего.', 'The value is already like this, nothing to change.')}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+        <Pill tone={p.risk === 'low' ? 'ok' : 'warn'}>
+          {pick(lang, 'риск', 'risk')}: {riskLabel(p.risk, lang)}
+        </Pill>
+        {p.needs_admin && <Pill>{pick(lang, 'нужны права администратора', 'needs administrator')}</Pill>}
+      </div>
+      {benefit && <div className="text-xs text-[var(--text-secondary)]">{benefit}</div>}
+      {riskNote && <div className="text-xs text-[var(--text-secondary)]">{riskNote}</div>}
+      {caveat && <SoftNotice kind="info">{caveat}</SoftNotice>}
+      {p.needs_admin && !p.elevated && <NeedsAdminNote lang={lang} testId={`pc-needs-admin-${p.tweak_id}`} />}
+      {onBattery && canApplyPreview(p) && (
+        <div className="text-xs text-[var(--text-secondary)]">
+          {pick(
+            lang,
+            'Компьютер сейчас от батареи: перед применением приложение попросит подтвердить.',
+            'The computer is on battery: the app will ask you to confirm before applying.',
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ------------------------------------------------------------ главный блок
+
+interface Props {
+  lang: Lang;
+  catalog: Any;
+  status: Any;
+  journal: Any[];
+  reload: () => void;
+  onNotify: (m: string) => void;
+}
+
+interface Notice {
+  kind: 'info' | 'warn';
+  text: string;
+}
+
+export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, reload, onNotify }) => {
+  const [previews, setPreviews] = useState<Record<string, Any>>({});
+  const [pkgPreview, setPkgPreview] = useState<Any>(null);
+  const [pkgResult, setPkgResult] = useState<Any>(null);
+  const [rbResult, setRbResult] = useState<Any>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [battery, setBattery] = useState<((confirm: boolean) => Promise<void>) | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const elevated: boolean = catalog?.elevated ?? status?.elevated ?? false;
+  const onBattery = status?.power?.source === 'battery';
+  const tweaks: Any[] = catalog?.tweaks || [];
+  const byId = useMemo(() => {
+    const m: Record<string, Any> = {};
+    tweaks.forEach((t) => (m[t.id] = t));
+    return m;
+  }, [tweaks]);
+  const titleOf = (id: string) => loc(byId[id], 'title', lang) || id;
+
+  const applied = useMemo(
+    () => new Set(journal.filter((j) => j.action === 'apply' && !j.rolled_back).map((j) => j.tweak_id as string)),
+    [journal],
+  );
+
+  /** Выполнить действие; на просьбу подтвердить батарею спрашиваем внутри приложения, а не через window.confirm. */
+  const guard = async (fn: (confirmBattery: boolean) => Promise<void>, confirmBattery = false) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await fn(confirmBattery);
+      setBattery(null);
+    } catch (e) {
+      if (!confirmBattery && isBatteryConflict(e)) {
+        setBattery(() => (confirm: boolean) => guard(fn, confirm));
+      } else if (e instanceof ApiError && e.status === 409) {
+        setNotice({
+          kind: 'info',
+          text: pick(
+            lang,
+            'Это действие сейчас нельзя выполнить автоматически: прежнее состояние неизвестно или оно изменилось. В системе ничего не тронуто.',
+            'This cannot be done automatically right now: the previous state is unknown or has changed. Nothing was touched.',
+          ),
+        });
+        setBattery(null);
+      } else {
+        notifyError(e, 'generic');
+        setBattery(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const withConfirm = (body: Any, c: boolean) => (c ? { ...body, confirm_battery: true } : body);
+
+  // ---- предпросмотр одного твика
+  const previewOne = async (id: string) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const r = await nodeApi('/api/syshelp/tweaks/apply', 'POST', { id, dry_run: true });
+      setPreviews((p) => ({ ...p, [id]: { ...r, tweak_id: r.tweak_id || id } }));
+    } catch (e) {
+      notifyError(e, 'load');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const closePreview = (id: string) =>
+    setPreviews((p) => {
+      const n = { ...p };
+      delete n[id];
+      return n;
+    });
+
+  // ---- применить один твик (только после предпросмотра)
+  const applyOne = (id: string) =>
+    guard(async (c) => {
+      const r = await nodeApi('/api/syshelp/tweaks/apply', 'POST', withConfirm({ id }, c));
+      if (r.status === 'needs_admin') {
+        setNotice({ kind: 'warn', text: loc(r, 'message', lang) });
+        return;
+      }
+      closePreview(id);
+      onNotify(
+        r.status === 'already_applied'
+          ? pick(lang, 'Это уже было применено', 'Already applied')
+          : pick(lang, 'Применено. Откатить можно в любой момент', 'Applied. You can roll it back at any time'),
+      );
+      reload();
+    });
+
+  // ---- откат одного твика
+  const rollbackOne = (id: string) =>
+    guard(async (c) => {
+      const r = await nodeApi('/api/syshelp/tweaks/rollback', 'POST', withConfirm({ id }, c));
+      if (r.status === 'needs_admin' || r.rolled_back === false) {
+        setNotice({ kind: 'warn', text: loc(r, 'message', lang) || pick(lang, 'Откат пока недоступен.', 'Rollback is not available yet.') });
+        return;
+      }
+      onNotify(pick(lang, 'Откат выполнен', 'Rolled back'));
+      reload();
+    });
+
+  // ---- пакет
+  const previewPackage = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      setPkgResult(null);
+      setRbResult(null);
+      setPkgPreview(await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', { dry_run: true }));
+    } catch (e) {
+      notifyError(e, 'load');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const applyPackage = () =>
+    guard(async (c) => {
+      const r = await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', withConfirm({}, c));
+      setPkgResult(r);
+      setRbResult(null);
+      setPkgPreview(null);
+      if ((r.applied || []).length > 0) onNotify(pick(lang, 'Пакет применён', 'Package applied'));
+      reload();
+    });
+
+  // ---- откат сессии
+  const rollbackSession = (sessionId: string) =>
+    guard(async (c) => {
+      const r = await nodeApi('/api/syshelp/tweaks/session/rollback', 'POST', withConfirm({ session_id: sessionId }, c));
+      setRbResult(r);
+      if ((r.rolled_back || []).length > 0) onNotify(pick(lang, 'Откат сессии выполнен', 'Session rolled back'));
+      reload();
+    });
+
+  // ---- история сессий из журнала
+  const sessions = useMemo(() => {
+    const map = new Map<string, { id: string; at: number; items: Any[]; active: number; rolled: number }>();
+    for (const j of journal) {
+      if (!j.session_id) continue;
+      let s = map.get(j.session_id);
+      if (!s) {
+        s = { id: j.session_id, at: j.applied_at, items: [], active: 0, rolled: 0 };
+        map.set(j.session_id, s);
+      }
+      if (j.action === 'apply') {
+        s.items.push(j);
+        s.at = Math.min(s.at, j.applied_at);
+        if (j.rolled_back) s.rolled += 1;
+        else s.active += 1;
+      }
+    }
+    return [...map.values()].filter((s) => s.items.length > 0).sort((a, b) => b.at - a.at);
+  }, [journal]);
+
+  const pkgItems: Any[] = pkgPreview?.items || [];
+  const pkgApplicable = pkgItems.filter(canApplyPreview).length;
+
+  const renderFailed = (f: Any, action: 'apply' | 'rollback') => (
+    <li key={f.tweak_id} className="text-xs text-[var(--text-secondary)]" data-reason={f.reason}>
+      <span className="text-[var(--text-primary)]">{loc(f, 'title', lang)}</span>
+      {' — '}
+      {f.reason === 'needs_admin'
+        ? pick(lang, 'пропущено: нужны права администратора', 'skipped: administrator rights needed')
+        : f.reason === 'refused'
+          ? loc(f, 'message', lang)
+          : action === 'apply'
+            ? pick(lang, 'не получилось применить, прежнее состояние сохранено', 'could not apply, the previous state is kept')
+            : pick(lang, 'не получилось откатить, останется как есть', 'could not roll back, it stays as it is')}
+      {techDetailsOn() && f.reason === 'error' && f.message ? ` (${f.message})` : ''}
+    </li>
+  );
+
+  const pkgHeadline = (s: string) =>
+    s === 'applied'
+      ? pick(lang, 'Пакет применён', 'Package applied')
+      : s === 'partial'
+        ? pick(lang, 'Применено частично', 'Partly applied')
+        : s === 'needs_admin'
+          ? pick(lang, 'Пока ничего не изменено: нужны права администратора', 'Nothing changed yet: administrator rights are needed')
+          : pick(lang, 'Пакет не применился, система осталась как была', 'The package was not applied, the system is unchanged');
+
+  const rbHeadline = (s: string) =>
+    s === 'rolled_back'
+      ? pick(lang, 'Сессия откачена: всё вернулось как было', 'Session rolled back: everything is back as it was')
+      : s === 'partial'
+        ? pick(lang, 'Откат частичный', 'Partial rollback')
+        : s === 'needs_admin'
+          ? pick(lang, 'Откат пока недоступен: нужны права администратора', 'Rollback is not available yet: administrator rights are needed')
+          : pick(lang, 'Откат не удался, всё осталось как было', 'Rollback did not work, everything stays as it was');
+
+  return (
+    <>
+      <section className="ms-card p-5 space-y-3" data-testid="pc-tweaks">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{pick(lang, 'Оптимизация Windows', 'Windows tuning')}</h2>
+          <button
+            type="button"
+            data-testid="pc-package-preview"
+            className="ms-btn-secondary"
+            disabled={busy}
+            onClick={previewPackage}
+          >
+            {pick(lang, 'Пакет для слабого ПК', 'Package for a slow PC')}
+          </button>
+        </div>
+        <div data-testid="pc-view-only">
+          {applied.size === 0 && (pkgResult?.applied || []).length === 0 ? (
+            <Pill tone="ok">{pick(lang, 'Режим «только показать»', 'View-only mode')}</Pill>
+          ) : (
+            <Pill tone="muted">{pick(lang, 'Предпросмотр обязателен', 'Preview is required')}</Pill>
+          )}
+        </div>
+        <p className="text-xs text-[var(--text-secondary)]">
+          {pick(
+            lang,
+            'Сначала смотрим предпросмотр «было → станет». В системе ничего не меняется, пока вы сами не нажмёте «Применить». Каждое изменение можно откатить.',
+            'First look at the preview "now → will become". Nothing in the system changes until you press "Apply". Every change can be rolled back.',
+          )}
+        </p>
+
+        {notice && (
+          <SoftNotice kind={notice.kind} testId="pc-notice">
+            {notice.text}
+          </SoftNotice>
+        )}
+        {battery && (
+          <BatteryConfirm
+            lang={lang}
+            busy={busy}
+            onContinue={() => void battery(true)}
+            onCancel={() => setBattery(null)}
+          />
+        )}
+
+        {pkgPreview && (
+          <div data-testid="pc-package-preview-card" className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-[var(--text-primary)] font-medium">
+                {pick(lang, 'Предпросмотр пакета: пока ничего не изменено', 'Package preview: nothing has been changed yet')}
+              </div>
+              <button type="button" className="ms-btn-ghost" onClick={() => setPkgPreview(null)}>
+                {pick(lang, 'Скрыть', 'Hide')}
+              </button>
+            </div>
+            <ul className="space-y-2">
+              {pkgItems.map((it) => {
+                const cav = loc(it, 'caveat', lang);
+                const tone = canApplyPreview(it) ? 'ok' : 'muted';
+                return (
+                  <li key={it.tweak_id} className="text-xs space-y-0.5" data-status={it.status}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[var(--text-primary)] font-medium min-w-0 break-words">{loc(it, 'title', lang)}</span>
+                      <Pill tone={tone}>
+                        {it.already_applied
+                          ? pick(lang, 'уже применено', 'already applied')
+                          : it.status === 'needs_admin'
+                            ? pick(lang, 'нужны права администратора', 'needs administrator')
+                            : it.status === 'unreadable'
+                              ? pick(lang, 'не прочитать, пропустим', 'unreadable, will skip')
+                              : it.would_change
+                                ? pick(lang, 'будет применено', 'will be applied')
+                                : pick(lang, 'менять нечего', 'nothing to change')}
+                      </Pill>
+                    </div>
+                    {!it.already_applied && it.status !== 'unreadable' && (
+                      <div className="text-[var(--text-secondary)] break-words">
+                        {it.before ?? (it.before_missing ? pick(lang, 'значения нет', 'no value') : '—')} → {it.after ?? '—'} ·{' '}
+                        {pick(lang, 'риск', 'risk')}: {riskLabel(it.risk, lang)}
+                      </div>
+                    )}
+                    {cav && <div className="text-[var(--text-secondary)]">{cav}</div>}
+                  </li>
+                );
+              })}
+            </ul>
+            {pkgPreview.needs_admin && (
+              <NeedsAdminNote lang={lang} testId="pc-package-needs-admin" />
+            )}
+            {pkgPreview.needs_admin && pkgApplicable > 0 && (
+              <div className="text-xs text-[var(--text-secondary)]">
+                {pick(
+                  lang,
+                  `Пакет применит только то, что доступно сейчас (${pkgApplicable}). Остальное будет пропущено без ошибок.`,
+                  `The package will apply only what is available now (${pkgApplicable}). The rest is skipped without errors.`,
+                )}
+              </div>
+            )}
+            {onBattery && pkgApplicable > 0 && (
+              <div className="text-xs text-[var(--text-secondary)]">
+                {pick(
+                  lang,
+                  'Компьютер сейчас от батареи: перед применением приложение попросит подтвердить.',
+                  'The computer is on battery: the app will ask you to confirm before applying.',
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="pc-package-apply"
+                className="ms-btn-primary"
+                disabled={busy || pkgApplicable === 0}
+                onClick={applyPackage}
+              >
+                {pick(lang, 'Применить пакет', 'Apply package')}
+              </button>
+              {pkgApplicable === 0 && (
+                <span className="text-xs text-[var(--text-secondary)] self-center">
+                  {pick(lang, 'Сейчас применять нечего', 'Nothing to apply right now')}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {pkgResult && (
+          <div
+            data-testid="pc-package-result"
+            data-status={pkgResult.status}
+            className="rounded-lg bg-[var(--bg-subtle)] p-3 space-y-2"
+          >
+            <div className="text-xs text-[var(--text-primary)] font-medium">{pkgHeadline(pkgResult.status)}</div>
+            {(pkgResult.applied || []).length > 0 && (
+              <div className="space-y-1" data-testid="pc-package-applied">
+                <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Применено', 'Applied')}</div>
+                <ul className="space-y-0.5">
+                  {pkgResult.applied.map((a: Any) => (
+                    <li key={a.tweak_id} className="text-xs text-[var(--text-secondary)] break-words">
+                      <span className="text-[var(--text-primary)]">{loc(a, 'title', lang)}</span>
+                      {a.status === 'already_applied' ? ` — ${pick(lang, 'уже было', 'already was')}` : ` — ${a.before ?? pick(lang, 'значения не было', 'no value')} → ${a.after ?? '—'}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {(pkgResult.failed || []).some((f: Any) => f.reason === 'needs_admin') && (
+              <div className="space-y-1" data-testid="pc-package-skipped">
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {pick(lang, 'Пропущено: нужны права администратора', 'Skipped: administrator rights needed')}
+                </div>
+                <ul className="space-y-0.5">
+                  {pkgResult.failed.filter((f: Any) => f.reason === 'needs_admin').map((f: Any) => renderFailed(f, 'apply'))}
+                </ul>
+              </div>
+            )}
+            {(pkgResult.failed || []).some((f: Any) => f.reason !== 'needs_admin') && (
+              <div className="space-y-1" data-testid="pc-package-failed">
+                <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Не применилось', 'Not applied')}</div>
+                <ul className="space-y-0.5">
+                  {pkgResult.failed.filter((f: Any) => f.reason !== 'needs_admin').map((f: Any) => renderFailed(f, 'apply'))}
+                </ul>
+              </div>
+            )}
+            {pkgResult.needs_admin && <NeedsAdminNote lang={lang} />}
+            {pkgResult.warning && (
+              <div className="text-xs text-[var(--text-secondary)]">
+                {pick(lang, 'Компьютер работал от батареи.', 'The computer was running on battery.')}
+              </div>
+            )}
+            {pkgResult.can_rollback && !rbResult && (
+              <button
+                type="button"
+                data-testid="pc-session-rollback"
+                className="ms-btn-secondary"
+                disabled={busy}
+                onClick={() => rollbackSession(pkgResult.session_id)}
+              >
+                {pick(lang, 'Откатить всю сессию', 'Roll back the whole session')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {rbResult && (
+          <div
+            data-testid="pc-rollback-result"
+            data-status={rbResult.status}
+            className="rounded-lg bg-[var(--bg-subtle)] p-3 space-y-2"
+          >
+            <div className="text-xs text-[var(--text-primary)] font-medium">{rbHeadline(rbResult.status)}</div>
+            {(rbResult.rolled_back || []).length > 0 && (
+              <ul className="space-y-0.5">
+                {rbResult.rolled_back.map((r: Any) => (
+                  <li key={r.tweak_id} className="text-xs text-[var(--text-secondary)]">
+                    {loc(r, 'title', lang)} — {pick(lang, 'возвращено', 'restored')}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(rbResult.failed || []).length > 0 && (
+              <ul className="space-y-0.5">{rbResult.failed.map((f: Any) => renderFailed(f, 'rollback'))}</ul>
+            )}
+            {rbResult.needs_admin && <NeedsAdminNote lang={lang} />}
+          </div>
+        )}
+
+        <ul className="space-y-3">
+          {tweaks.map((t) => {
+            const pv = previews[t.id];
+            const isApplied = applied.has(t.id);
+            const adminLocked = t.needs_admin && !elevated;
+            return (
+              <li key={t.id} className="text-xs space-y-1" data-testid={`pc-tweak-${t.id}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[var(--text-primary)] font-medium min-w-0 break-words">
+                    {loc(t, 'title', lang)}{' '}
+                    <span className="text-[var(--text-secondary)]">
+                      · {pick(lang, 'риск', 'risk')}: {riskLabel(t.risk, lang)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isApplied ? (
+                      <>
+                        <Pill tone="ok">{pick(lang, 'применено', 'applied')}</Pill>
+                        <button
+                          type="button"
+                          data-testid={`pc-rollback-${t.id}`}
+                          className="ms-btn-secondary"
+                          disabled={busy}
+                          onClick={() => rollbackOne(t.id)}
+                        >
+                          {pick(lang, 'Откатить', 'Roll back')}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`pc-preview-btn-${t.id}`}
+                          className="ms-btn-secondary"
+                          disabled={busy}
+                          onClick={() => previewOne(t.id)}
+                        >
+                          {pick(lang, 'Предпросмотр', 'Preview')}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`pc-apply-${t.id}`}
+                          className="ms-btn-primary"
+                          disabled={busy || !canApplyPreview(pv)}
+                          title={pv ? undefined : pick(lang, 'Сначала посмотрите предпросмотр', 'Look at the preview first')}
+                          onClick={() => applyOne(t.id)}
+                        >
+                          {pick(lang, 'Применить', 'Apply')}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="text-[var(--text-secondary)]">{loc(t, 'description', lang)}</div>
+                {adminLocked && !isApplied && (
+                  <div className="text-[var(--text-secondary)]" data-testid={`pc-admin-tag-${t.id}`}>
+                    {pick(lang, 'Нужны права администратора', 'Needs administrator rights')}
+                  </div>
+                )}
+                {pv && !isApplied && (
+                  <PreviewDetails p={pv} tweak={t} lang={lang} onBattery={onBattery} onClose={() => closePreview(t.id)} />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      {sessions.length > 0 && (
+        <section className="ms-card p-5 space-y-2" data-testid="pc-history">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{pick(lang, 'Журнал изменений', 'Change history')}</h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {pick(lang, 'Изменения сгруппированы по сессиям. Сессию можно откатить целиком.', 'Changes are grouped by session. A session can be rolled back as a whole.')}
+          </p>
+          <ul className="space-y-3">
+            {sessions.slice(0, 8).map((s) => (
+              <li key={s.id} data-testid={`pc-history-session-${s.id}`} className="text-xs space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[var(--text-primary)]">
+                    {fmtDate(s.at, lang)} · {pick(lang, 'изменений', 'changes')}: {s.items.length}
+                    {s.rolled > 0 && ` · ${pick(lang, 'откачено', 'rolled back')}: ${s.rolled}`}
+                  </div>
+                  {s.active > 0 ? (
+                    <button
+                      type="button"
+                      data-testid={`pc-history-rollback-${s.id}`}
+                      className="ms-btn-secondary"
+                      disabled={busy}
+                      onClick={() => rollbackSession(s.id)}
+                    >
+                      {pick(lang, 'Откатить сессию', 'Roll back session')}
+                    </button>
+                  ) : (
+                    <Pill>{pick(lang, 'всё откачено', 'all rolled back')}</Pill>
+                  )}
+                </div>
+                <div className="text-[var(--text-secondary)] break-words">
+                  {s.items.map((j) => titleOf(j.tweak_id)).join(', ')}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+};

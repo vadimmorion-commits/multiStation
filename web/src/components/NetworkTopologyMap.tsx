@@ -222,8 +222,8 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
           </h2>
           <p className="text-xs text-[var(--text-muted)] tabular-nums">
             {lang === 'ru'
-              ? `Семья на связи: ${onlineFamilyCount} из ${familyPeers.length}`
-              : `Family reachable: ${onlineFamilyCount}/${familyPeers.length}`}
+              ? `Семья, недавно синхронизировалось: ${onlineFamilyCount} из ${familyPeers.length}`
+              : `Family synced recently: ${onlineFamilyCount}/${familyPeers.length}`}
             {showFriends
               ? lang === 'ru'
                 ? ` · Друзья на связи: ${onlineFriendsCount} из ${friendPeers.length}`

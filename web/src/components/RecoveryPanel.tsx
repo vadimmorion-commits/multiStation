@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { notifyError } from '../lib/notify';
+import { techDetailsOn } from '../lib/humanError';
+import { SoftNotice } from './SoftNotice';
+import { ChatConfirmDialog } from './ChatConfirmDialog';
 
 /** Диагностика базы, ремонт на месте и мастер переноса на другой ПК. */
 export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
@@ -7,10 +11,12 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [diag, setDiag] = useState<any>(null);
   const [guide, setGuide] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmRepair, setConfirmRepair] = useState(false);
 
   const check = useCallback(() => {
-    nodeApi('/api/backups/diagnostics').then(setDiag).catch((e) => onNotify(String(e.message || e)));
-  }, [onNotify]);
+    // Проверка при открытии экрана идёт молча: если узел недоступен, панель просто остаётся пустой.
+    nodeApi('/api/backups/diagnostics').then(setDiag).catch(() => {});
+  }, []);
   useEffect(check, [check]);
 
   const run = (p: Promise<any>, ok: (r: any) => string, after?: (r: any) => void) => {
@@ -20,7 +26,7 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
       after?.(r);
       check();
     })
-      .catch((e) => onNotify(String(e.message || e)))
+      .catch((e) => notifyError(e, 'restore'))
       .finally(() => setBusy(false));
   };
 
@@ -33,15 +39,22 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
         <div className="text-xs text-[var(--text-secondary)] space-y-1">
           <div>
             {ru ? 'База: ' : 'Database: '}
-            <b className={diag.healthy ? 'text-[var(--status-ok,#22c55e)]' : 'text-red-400'}>
-              {diag.healthy ? (ru ? 'в порядке' : 'healthy') : ru ? 'повреждена' : 'damaged'}
+            <b className={diag.healthy ? 'text-[var(--status-ok)]' : 'text-[var(--status-warn)]'}>
+              {diag.healthy ? (ru ? 'в порядке' : 'healthy') : ru ? 'нужна проверка' : 'needs a check'}
             </b>
             {' · '}
             {ru ? `сообщений: ${diag.messages}, файлов: ${diag.files}, копий: ${diag.backups}` : `messages: ${diag.messages}, files: ${diag.files}, backups: ${diag.backups}`}
           </div>
-          {(diag.issues || []).map((i: string) => (
-            <div key={i} className="text-red-400">{i}</div>
-          ))}
+          {!diag.healthy && (
+            <SoftNotice kind="warn">
+              {ru
+                ? 'Нашли неполадки в базе. Нажмите «Восстановить из копии» — данные вернутся из последней проверенной копии.'
+                : 'We found problems in the database. Press "Repair from backup" to restore from the latest verified copy.'}
+              {techDetailsOn() && (diag.issues || []).length > 0 && (
+                <span className="block mt-1 font-mono text-[11px] text-[var(--text-muted)]">{(diag.issues || []).join('; ')}</span>
+              )}
+            </SoftNotice>
+          )}
         </div>
       )}
       <div className="flex flex-wrap gap-2">
@@ -52,10 +65,8 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
           type="button"
           className="ms-btn-secondary text-xs"
           disabled={busy || !diag || diag.healthy}
-          onClick={() =>
-            window.confirm(ru ? 'Восстановить базу из последней проверенной копии?' : 'Restore from the latest verified backup?') &&
-            run(nodeApi('/api/backups/repair', 'POST', {}), (r) => (r.repaired ? (ru ? 'База восстановлена из копии' : 'Restored') : ru ? 'Ремонт не нужен' : 'No repair needed'))
-          }
+          data-testid="recovery-repair"
+          onClick={() => setConfirmRepair(true)}
         >
           {ru ? 'Восстановить из копии' : 'Repair from backup'}
         </button>
@@ -80,6 +91,32 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
           ))}
           <li className="font-mono break-all">{guide.backup_id}</li>
         </ol>
+      )}
+      {confirmRepair && (
+        <ChatConfirmDialog
+          testId="recovery-repair-dialog"
+          title={ru ? 'Восстановить базу из копии?' : 'Restore the database from a backup?'}
+          text={
+            ru
+              ? 'Текущая база на этом устройстве будет заменена последней проверенной копией. Сообщения и файлы, появившиеся после создания копии, здесь пропадут; часть из них может вернуться с других устройств семьи при синхронизации. Отменить это действие нельзя.'
+              : 'The current database on this device will be replaced by the latest verified backup. Messages and files added after the backup was made will disappear here; some may come back from your other family devices at the next sync. This cannot be undone.'
+          }
+          choices={[
+            {
+              id: 'repair-confirm',
+              label: ru ? 'Да, восстановить из копии' : 'Yes, restore from backup',
+              danger: true,
+              onSelect: () => {
+                setConfirmRepair(false);
+                run(nodeApi('/api/backups/repair', 'POST', {}), (r) =>
+                  r.repaired ? (ru ? 'База восстановлена из копии' : 'Restored') : ru ? 'Ремонт не нужен' : 'No repair needed'
+                );
+              },
+            },
+          ]}
+          cancelLabel={ru ? 'Отмена' : 'Cancel'}
+          onCancel={() => setConfirmRepair(false)}
+        />
       )}
     </section>
   );

@@ -42,7 +42,6 @@ interface NetworkSectionProps {
   onManualBlacklist?: (peerId: string, displayName: string, reason: string) => void;
   onUnblockPeer?: (entryId: string) => void;
   onSimulateKnock?: () => void;
-  onPairLanDevice?: (name: string, address: string) => void;
   onJoinNetwork?: (inviteCode: string) => void;
 }
 
@@ -144,7 +143,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
         </div>
       )}
 
-      {tab === 'lan_help' && <LanSetupAssistant lang={lang} onNotify={onNotify} />}
+      {tab === 'lan_help' && <LanSetupAssistant lang={lang} onNotify={onNotify} onOpenFamily={() => setTab('family')} />}
 
       {tab === 'blacklist' && <BlacklistPanel lang={lang} onNotify={onNotify} />}
 

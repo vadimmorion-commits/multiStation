@@ -106,6 +106,10 @@ pub struct PullRequest {
     pub limit: u64,
     #[serde(default)]
     pub listen_url: String,
+    /// Возможности протокола запрашивающего узла (например, [`crate::events::CAP_REDACTED`]).
+    /// Старые версии поле не шлют.
+    #[serde(default)]
+    pub caps: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,6 +118,9 @@ pub struct PullResponse {
     pub more: bool,
     pub have: BTreeMap<String, u64>,
     pub peers: Vec<PeerInfo>,
+    /// Возможности протокола отвечающего узла. У старых версий пусто.
+    #[serde(default)]
+    pub caps: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -560,6 +567,7 @@ async fn sync_peer_inner(
     let mut pulled_total = 0u64;
     let mut pushed_total = 0u64;
     let mut peer_have: BTreeMap<String, u64> = BTreeMap::new();
+    let mut peer_redacted_ok = false;
     for _round in 0..100 {
         let have = {
             let conn = node.db.lock().expect("db lock");
@@ -574,6 +582,7 @@ async fn sync_peer_inner(
                     "have": have,
                     "limit": 200,
                     "listen_url": node.advertise_url,
+                    "caps": [crate::events::CAP_REDACTED],
                 }),
             )
             .await?,
@@ -582,12 +591,14 @@ async fn sync_peer_inner(
         let response: PullResponse = serde_json::from_value(response)?;
         let events = response.events.clone();
         let more = response.more;
+        peer_redacted_ok = response.caps.iter().any(|c| c == crate::events::CAP_REDACTED);
         peer_have = response.have.clone();
         remember_peer_have(node, peer_device_id, &peer_have);
         remember_peers(node, &response.peers);
-        for event in &events {
-            apply_one(node, event)?;
-        }
+        let applied = events.iter().try_for_each(|event| apply_one(node, event));
+        // Вычищенное при применении (удалено у всех): вложения и WAL.
+        crate::chat::flush_redactions(node);
+        applied?;
         pulled_total += events.len() as u64;
         if !more {
             break;
@@ -604,7 +615,15 @@ async fn sync_peer_inner(
                 "SELECT {EVENT_COLUMNS} FROM events WHERE device_id=?1 AND seq>?2 ORDER BY seq LIMIT 500"
             ))?;
             let rows = stmt.query_map(params![local_device_id, known_seq as i64], event_from_row)?;
-            rows.collect::<Result<Vec<_>, _>>()?
+            let mut events = rows.collect::<Result<Vec<_>, _>>()?;
+            // Старая версия не примет вычищенное событие (подпись v1 не сходится): отдаём только то, что до него.
+            // Она догонит после обновления; ошибок и обрыва синхронизации нет.
+            if !peer_redacted_ok {
+                if let Some(pos) = events.iter().position(|e| e.redacted) {
+                    events.truncate(pos);
+                }
+            }
+            events
         };
         if events.is_empty() {
             break;
@@ -700,20 +719,31 @@ fn remember_peers(node: &Node, peers: &[PeerInfo]) {
     }
 }
 
+/// События, которых нет у запрашивающего. `redacted_ok=false` (старая версия без [`crate::events::CAP_REDACTED`]):
+/// вычищенное событие и всё после него от того же устройства не отдаются — старая версия отвергла бы его
+/// подпись и остановила бы синхронизацию; остальное идёт как обычно.
 pub fn missing_events_for_pull(
     conn: &Connection,
     network_id: &str,
     have: &BTreeMap<String, u64>,
     limit: u64,
+    redacted_ok: bool,
 ) -> AppResult<(Vec<Event>, bool)> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events WHERE network_id=?1 ORDER BY rowid"
     ))?;
     let rows = stmt.query_map(params![network_id], event_from_row)?;
     let mut events = Vec::new();
+    let mut held_back: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in rows {
         let event = row?;
         let known = have.get(&event.device_id).copied().unwrap_or(0);
+        if !redacted_ok && (event.redacted || held_back.contains(&event.device_id)) {
+            if event.seq > known {
+                held_back.insert(event.device_id.clone());
+            }
+            continue;
+        }
         if event.seq > known {
             events.push(event);
             if events.len() as u64 >= limit {

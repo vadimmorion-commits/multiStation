@@ -41,8 +41,10 @@ pub mod vault;
 pub mod server;
 pub mod desktop;
 pub mod autostart;
+pub mod chat;
 pub mod media_actions;
 pub mod media_tags;
+pub mod organizer;
 #[cfg(target_os = "android")]
 pub mod android;
 

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
 
 interface BlockedItem {
@@ -70,7 +71,7 @@ export const BlacklistPanel: React.FC<{ lang: Lang; onNotify: (m: string) => voi
         onNotify(okText);
         load();
       })
-      .catch((e) => onNotify(String(e?.message || e)));
+      .catch((e) => notifyError(e, 'save'));
 
   const saveLimit = () => {
     const value = Math.min(100, Math.max(1, Math.round(limit) || 1));

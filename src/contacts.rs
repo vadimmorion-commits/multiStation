@@ -59,6 +59,11 @@ fn fingerprint(public_key: &str) -> String {
 
 // ---------- Проекции событий (применяются на всех устройствах семьи) ----------
 
+/// Заглушка вместо тела скрытого или очищенного сообщения контакта (в журнале событий).
+fn contact_stub(message_id: &str, contact_id: &str) -> Value {
+    json!({ "redacted": "hidden", "message_id": message_id, "contact_id": contact_id })
+}
+
 /// Применяет событие контактов к локальным таблицам. Вызывается из `events.rs`.
 pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
     let p = &event.payload;
@@ -113,6 +118,19 @@ pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
             )?;
         }
         ("contact_message", "add") => {
+            // Удалённое «у меня» (у всей семьи) не возвращается, даже если событие пришло позже удаления;
+            // текст такого события не остаётся и в журнале.
+            if crate::db::tombstone_of(conn, "contact_message", &s("message_id"))?.is_some() {
+                crate::events::redact_event_id(conn, &event.event_id, &contact_stub(&s("message_id"), &s("contact_id")))?;
+                return Ok(());
+            }
+            let cleared: Option<i64> = conn
+                .query_row("SELECT upto FROM family_contact_cleared WHERE contact_id=?1", params![s("contact_id")], |r| r.get(0))
+                .optional()?;
+            if cleared.map(|upto| i("ts") <= upto).unwrap_or(false) {
+                crate::events::redact_event_id(conn, &event.event_id, &contact_stub(&s("message_id"), &s("contact_id")))?;
+                return Ok(());
+            }
             // События прежних версий без `status`: доставленное остаётся доставленным, недоставленное считается неудачным.
             let status = p["status"].as_str().map(str::to_string).unwrap_or_else(|| {
                 if i("delivered") == 1 { "delivered".to_string() } else { "failed".to_string() }
@@ -138,6 +156,33 @@ pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
                     s("message_id"), s("status"), (s("status") == "delivered") as i64, i("attempts"), s("last_error"),
                     i("next_retry_at"), i("deadline_at"), s("origin"), i("status_at"),
                 ],
+            )?;
+        }
+        // «Удалить у меня»: убирается на всех устройствах своей семьи; у собеседника остаётся.
+        ("contact_message", "hide") => {
+            crate::db::upsert_tombstone(conn, "contact_message", &s("message_id"), event, &event.created_at)?;
+            conn.execute("DELETE FROM family_contact_messages WHERE message_id=?1", params![s("message_id")])?;
+            let stub = contact_stub(&s("message_id"), &s("contact_id"));
+            crate::events::redact_events(conn, "contact_message", &["add"], &s("message_id"), None, &stub, false)?;
+        }
+        ("contact_message", "clear") => {
+            // Тела очищенных сообщений вычищаются из журнала (события add с entity_id = message_id).
+            let ids: Vec<String> = {
+                let mut stmt = conn.prepare("SELECT message_id FROM family_contact_messages WHERE contact_id=?1 AND ts<=?2")?;
+                let mapped = stmt.query_map(params![s("contact_id"), i("upto")], |r| r.get::<_, String>(0))?;
+                mapped.collect::<Result<_, _>>()?
+            };
+            for mid in ids {
+                crate::events::redact_events(conn, "contact_message", &["add"], &mid, None, &contact_stub(&mid, &s("contact_id")), false)?;
+            }
+            conn.execute(
+                "INSERT INTO family_contact_cleared(contact_id, upto) VALUES(?1, ?2)
+                 ON CONFLICT(contact_id) DO UPDATE SET upto=MAX(upto, excluded.upto)",
+                params![s("contact_id"), i("upto")],
+            )?;
+            conn.execute(
+                "DELETE FROM family_contact_messages WHERE contact_id=?1 AND ts<=?2",
+                params![s("contact_id"), i("upto")],
             )?;
         }
         ("contact_share", "set") => {
@@ -1076,6 +1121,45 @@ pub async fn message_send(State(node): State<Arc<Node>>, Path(id): Path<String>,
         "id": message_id, "delivered": delivered, "status": if delivered { "delivered" } else { "queued" },
         "attempts": 1, "last_error": error,
     })))
+}
+
+/// `DELETE /api/contacts/{id}/messages/{message_id}`: удалить сообщение у себя (на всех устройствах своей семьи).
+/// Собеседнику запрос на удаление пока не отправляется (`remote: false`), это отдельная волна.
+/// Сообщение, которое ещё стояло в очереди, больше не переотправляется.
+pub async fn message_hide(
+    State(node): State<Arc<Node>>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    let exists: i64 = node.db.lock().expect("db lock").query_row(
+        "SELECT COUNT(*) FROM family_contact_messages WHERE message_id=?1 AND contact_id=?2",
+        params![message_id, id],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(Json(json!({ "id": message_id, "deleted": true, "scope": "me", "remote": false, "already": true })));
+    }
+    emit(&node, "contact_message", "hide", &message_id, json!({ "message_id": message_id, "contact_id": id }))?;
+    crate::chat::flush_redactions(&node);
+    Ok(Json(json!({ "id": message_id, "deleted": true, "scope": "me", "remote": false })))
+}
+
+/// `POST /api/contacts/{id}/clear`: очистить переписку с контактом у себя (на всех устройствах своей семьи).
+pub async fn messages_clear(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    let (count, upto): (i64, Option<i64>) = node.db.lock().expect("db lock").query_row(
+        "SELECT COUNT(*), MAX(ts) FROM family_contact_messages WHERE contact_id=?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let Some(upto) = upto else {
+        return Ok(Json(json!({ "contact_id": id, "cleared": 0, "scope": "me", "remote": false })));
+    };
+    emit(&node, "contact_message", "clear", &id, json!({ "contact_id": id, "upto": upto }))?;
+    crate::chat::flush_redactions(&node);
+    Ok(Json(json!({ "contact_id": id, "cleared": count, "scope": "me", "remote": false })))
 }
 
 // ---------- Peer API (подписанные запросы другой семьи) ----------

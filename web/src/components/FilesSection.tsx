@@ -37,6 +37,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   const { lang, showTechDetails } = settings;
   const [tab, setTab] = useState<FilesTab>('all');
   const [query, setQuery] = useState('');
+  const [confirmDelId, setConfirmDelId] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'name' | 'size'>('name');
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
   const [newFileName, setNewFileName] = useState('');
@@ -399,14 +400,41 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                         >
                           <Icon name="share" size={15} />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteFile(f.id)}
-                          className="ms-btn-ghost p-1.5 hover:text-[var(--status-danger)]"
-                          title={tr(lang, 'delete')}
-                        >
-                          <Icon name="trash" size={15} />
-                        </button>
+                        {confirmDelId === f.id ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]" role="group" aria-label={tr(lang, 'msg_confirm_delete')}>
+                            {tr(lang, 'msg_confirm_delete')}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDelId(null);
+                                onDeleteFile(f.id);
+                              }}
+                              className="ms-btn-ghost p-1 text-[var(--status-danger)]"
+                              aria-label={tr(lang, 'msg_confirm_yes')}
+                              title={tr(lang, 'msg_confirm_yes')}
+                            >
+                              <Icon name="check" size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelId(null)}
+                              className="ms-btn-ghost p-1"
+                              aria-label={tr(lang, 'msg_confirm_no')}
+                              title={tr(lang, 'msg_confirm_no')}
+                            >
+                              <Icon name="x" size={14} />
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelId(f.id)}
+                            className="ms-btn-ghost p-1.5 hover:text-[var(--status-danger)]"
+                            title={tr(lang, 'delete')}
+                          >
+                            <Icon name="trash" size={15} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

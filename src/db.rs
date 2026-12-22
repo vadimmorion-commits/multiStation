@@ -670,7 +670,18 @@ impl Node {
         std::fs::create_dir_all(config.data_dir.join("backups"))?;
         let conn = Connection::open(config.data_dir.join("platform.db"))?;
         conn.execute_batch(SCHEMA)?;
+        // Удалённое у всех (тела сообщений, вычищенные события) затирается нулями в файле БД, а не остаётся
+        // в свободных страницах.
+        conn.execute_batch("PRAGMA secure_delete = ON;")?;
+        // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
+        crate::events::migrate(&conn)?;
+        // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).
+        crate::organizer::migrate(&conn)?;
+        // Чаты: удаление и правка сообщений, закрепление, избранное, прочитано, локальные скрытия.
+        crate::chat::migrate(&conn)?;
         let _ = conn.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
+        // Журнал твиков: статус записи (`failed_restore` — применение сорвалось и вернуть сразу не удалось).
+        let _ = conn.execute("ALTER TABLE syshelp_journal ADD COLUMN status TEXT", []);
         let _ = conn.execute("ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'", []);
         let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
@@ -711,6 +722,13 @@ impl Node {
             let _ = conn.execute(&format!("ALTER TABLE family_contact_messages ADD COLUMN {col}"), []);
         }
         let identity = load_or_create_identity(&conn, &config.node_name)?;
+        // Один раз после обновления: заново применить события чатов, которые прежняя версия пропустила,
+        // и вычистить из журнала тела уже удалённых сообщений.
+        if let Err(e) = crate::chat::startup(&conn) {
+            eprintln!("chat startup migration failed: {}", e.message);
+        }
+        // Карантин упорядочивания: записи «moving», оставшиеся после сбоя процесса.
+        crate::organizer::io::quarantine_recover(&conn, crypto::now_unix());
         Ok(Arc::new(Node {
             db: Mutex::new(conn),
             identity: RwLock::new(identity),

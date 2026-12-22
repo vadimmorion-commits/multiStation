@@ -115,7 +115,8 @@ export type PresenceMode =
   | 'in_call'
   | 'away';
 
-export type PeerPresenceStatus = 'online' | 'in_call' | 'away' | 'dnd' | 'offline';
+/** 'unknown': присутствие собеседника неизвестно (серверные чаты семьи не знают, кто сейчас в сети). */
+export type PeerPresenceStatus = 'online' | 'in_call' | 'away' | 'dnd' | 'offline' | 'unknown';
 
 export interface IncomingCallEvent {
   id: string;
@@ -180,7 +181,17 @@ export interface ChatMessage {
   time: string;
   dateGroup: string;
   status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
-  replyTo?: { senderName: string; preview: string };
+  replyTo?: { id?: string; senderName: string; preview: string };
+  /** Имя автора исходного сообщения, если это пересланное сообщение. */
+  forwardedFrom?: string;
+  /** Удалено у всех: тело пустое, показывается серая строка. */
+  deleted?: boolean;
+  /** Время правки (ISO), если сообщение изменено. */
+  editedAt?: string;
+  /** В избранном у этого устройства. */
+  starred?: boolean;
+  /** Время создания, мс от эпохи (для «Отменить отправку»). */
+  createdMs?: number;
   attachment?: {
     type: 'photo' | 'file' | 'voice';
     title: string;
@@ -192,6 +203,10 @@ export interface ChatMessage {
   transportUsed?: string;
   isSystem?: boolean;
   edited?: boolean;
+  /** У сообщения есть вложение, которое браузер пока не умеет показывать: рисуется серая заглушка «Вложение». */
+  hasAttachment?: boolean;
+  /** Тип вложения с сервера (photo, file, voice…), если указан. */
+  attachmentKind?: string;
 }
 
 export interface ChatThread {
@@ -209,6 +224,17 @@ export interface ChatThread {
   lastTime: string;
   members: string[];
   messages: ChatMessage[];
+  /** Можно очистить историю и удалить чат у всех (создатель чата). */
+  canModerate?: boolean;
+  /** Последнее сообщение удалено у всех (для строки в списке). */
+  lastDeleted?: boolean;
+  /** Текст и автор последнего сообщения с сервера (для списка, пока сообщения чата не загружены). */
+  lastBody?: string;
+  lastSender?: string;
+  /** Сообщения с сервера уже загружались (иначе пустой список означает «ещё не загружено»). */
+  loaded?: boolean;
+  /** Чат удалён у всех на другом устройстве. */
+  chatDeleted?: boolean;
 }
 
 export type MediaSourceKind = 'local' | 'remote' | 'pc_file';
