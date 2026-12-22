@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { nodeApi, Lang } from '../api';
+import { nodeApi, stageUpdateFile, ApiError, Lang } from '../api';
+import { errorText, techDetailsOn } from '../lib/humanError';
+import { notifyError } from '../lib/notify';
+import { SoftNotice } from './SoftNotice';
 
 type Kind = 'asset' | 'manifest' | 'signature';
 
@@ -12,10 +15,23 @@ function kindOf(name: string): Kind | null {
   return null;
 }
 
-async function stage(kind: Kind, file: File): Promise<void> {
-  const res = await fetch(`/api/update/stage?kind=${kind}`, { method: 'POST', body: file });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+const stage = (kind: Kind, file: File): Promise<void> => stageUpdateFile(kind, file);
+
+/** Понятная причина отказа обновления вместо английского текста сервера (код и текст видны только с техническими подробностями). */
+export function updateError(e: unknown, ru: boolean, ctx: 'update' | 'install' = 'update'): string {
+  const raw = e instanceof ApiError ? e.serverText : '';
+  let text: string | null = null;
+  if (/not newer/i.test(raw)) {
+    text = ru ? 'Эта версия не новее установленной: обновление не нужно.' : 'This version is not newer than the installed one: no update needed.';
+  } else if (/not match|mismatch|hash|sha-?256|signature|signed|подпис/i.test(raw)) {
+    text = ru
+      ? 'Файлы обновления не прошли проверку подлинности. Получите их заново из надёжного источника.'
+      : 'The update files failed the authenticity check. Get them again from a trusted source.';
+  } else if (e instanceof ApiError && e.status === 400 && /https?|url|mirror|адрес|зеркал/i.test(raw)) {
+    text = ru ? 'Адрес зеркала должен начинаться с http:// или https://' : 'A mirror address must start with http:// or https://';
+  }
+  if (!text) return errorText(e, ctx);
+  return techDetailsOn() && raw ? `${text} (${raw})` : text;
 }
 
 /** Установка обновления из файла: без интернета, подлинность определяет только подпись владельца. */
@@ -42,7 +58,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
     try {
       setRel(await nodeApi('/api/update/status/refresh', 'POST', {}));
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
     } finally {
       setBusy(false);
     }
@@ -65,7 +81,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
         setMirrorText((r.custom || []).join('\n'));
         onNotify(ru ? 'Список зеркал сохранён' : 'Mirror list saved');
       })
-      .catch((e) => setError(String(e.message || e)));
+      .catch((e) => setError(updateError(e, ru)));
   };
 
   const checkMirrors = async () => {
@@ -75,7 +91,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
     try {
       setProbe(await nodeApi('/api/update/mirrors/check', 'POST', {}));
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
     } finally {
       setBusy(false);
     }
@@ -88,7 +104,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       const r = await nodeApi('/api/update/mirrors/fetch', 'POST', { source });
       setVerified({ version: r.version });
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
     } finally {
       setBusy(false);
     }
@@ -99,7 +115,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
   }, []);
 
   const saveShare = (patch: Partial<{ family: boolean; contacts: boolean }>) =>
-    nodeApi('/api/update/share-settings', 'PUT', patch).then(setShare).catch((e) => onNotify(String(e.message || e)));
+    nodeApi('/api/update/share-settings', 'PUT', patch).then(setShare).catch((e) => notifyError(e, 'save'));
 
   const findPeers = async () => {
     setVerified(null);
@@ -109,7 +125,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       const r = await nodeApi('/api/update/peers/check', 'POST', {});
       setOffers(r.offers || []);
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
     } finally {
       setBusy(false);
     }
@@ -122,7 +138,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       const r = await nodeApi('/api/update/peers/fetch', 'POST', { kind: o.kind, id: o.id });
       setVerified({ version: r.version });
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
     } finally {
       setBusy(false);
     }
@@ -150,7 +166,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       const r = await nodeApi('/api/update/verify-staged', 'POST', {});
       setVerified({ version: r.version });
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
     } finally {
       setBusy(false);
     }
@@ -162,13 +178,13 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       await nodeApi('/api/update/install-staged', 'POST', {});
       onNotify(ru ? 'Обновление устанавливается, приложение перезапустится' : 'Installing, the app will restart');
     } catch (e: any) {
-      setError(String(e.message || e));
+      setError(updateError(e, ru));
       setBusy(false);
     }
   };
 
   return (
-    <div className="space-y-2 border-t border-[var(--border)] pt-4" data-testid="offline-update">
+    <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4" data-testid="offline-update">
       <h3 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Обновление из файла (без интернета)' : 'Update from files (offline)'}</h3>
       <p className="text-xs text-[var(--text-secondary)]">
         {ru
@@ -194,8 +210,12 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       <div className="space-y-1" data-testid="release-status">
         <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Статус релизов' : 'Release status'}</div>
         {rel && (
-          <div className={`text-xs ${rel.state === 'revoked' ? 'text-red-400' : 'text-[var(--text-secondary)]'}`} data-state={rel.state}>
-            {rel.state === 'revoked' && (ru ? `Установленная версия ${rel.current} отозвана владельцем. ${rel.message || ''} Обновитесь.` : `Installed version ${rel.current} was revoked by its owner. ${rel.message || ''} Please update.`)}
+          <div
+            className={`text-xs ${rel.state === 'revoked' ? 'text-[var(--status-danger)] font-semibold rounded-lg bg-[var(--status-danger-soft)] px-3 py-2' : 'text-[var(--text-secondary)]'}`}
+            data-state={rel.state}
+            role={rel.state === 'revoked' ? 'alert' : undefined}
+          >
+            {rel.state === 'revoked' && (ru ? `Версия ${rel.current} отозвана владельцем: пользоваться ею небезопасно. Обновитесь как можно скорее.${rel.message ? ' Причина: ' + rel.message : ''}` : `Version ${rel.current} was revoked by its owner: it is not safe to keep using. Update as soon as possible.${rel.message ? ' Reason: ' + rel.message : ''}`)}
             {rel.state === 'ok' && (ru ? `Отзывов нет. Последняя версия: ${rel.latest}.` : `No revocations. Latest version: ${rel.latest}.`)}
             {rel.state === 'stale' && (ru ? `Статус устарел (последняя версия ${rel.latest}). Обновите проверку.` : `Status is out of date (latest ${rel.latest}). Check again.`)}
             {rel.state === 'unknown' && (ru ? 'Статус неизвестен: источники недоступны. Это не мешает работе программы.' : 'Status unknown: sources unreachable. The app keeps working.')}
@@ -224,8 +244,8 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
             {probe.sources.map((p: any) => (
               <li key={p.source} className="flex flex-wrap items-center gap-2" data-status={p.status}>
                 <span className="font-mono text-[var(--text-primary)]">{p.source}</span>
-                <span className={p.status === 'ok' ? 'text-emerald-400' : 'text-[var(--text-secondary)]'}>
-                  {{ ok: ru ? `новая версия ${p.version}` : `new version ${p.version}`, not_newer: ru ? `версия ${p.version}, не новее` : `version ${p.version}, not newer`, unavailable: ru ? 'недоступно' : 'unavailable', invalid_signature: ru ? 'подпись не верна' : 'invalid signature' }[p.status as string] || p.status}
+                <span className={p.status === 'ok' ? 'text-[var(--status-ok)]' : 'text-[var(--text-secondary)]'}>
+                  {{ ok: ru ? `новая версия ${p.version}` : `new version ${p.version}`, not_newer: ru ? `версия ${p.version}, не новее` : `version ${p.version}, not newer`, unavailable: ru ? 'недоступно' : 'unavailable', invalid_signature: ru ? 'не прошло проверку подлинности' : 'failed the authenticity check' }[p.status as string] || p.status}
                 </span>
                 {p.status === 'ok' && (
                   <button type="button" className="ms-btn-primary text-xs" onClick={() => fetchMirror(p.source)} disabled={busy}>{ru ? 'Получить' : 'Get'}</button>
@@ -251,7 +271,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       {names.length > 0 && <div className="text-[11px] text-[var(--text-secondary)]">{names.join(', ')}</div>}
       {verified && (
         <div className="space-y-2">
-          <div className="text-xs text-emerald-400" data-testid="update-verified">
+          <div className="text-xs text-[var(--status-ok)]" data-testid="update-verified">
             {ru ? `Подпись верна. Версия ${verified.version} готова к установке.` : `Signature valid. Version ${verified.version} is ready.`}
           </div>
           <button type="button" className="ms-btn-primary text-xs" onClick={install} disabled={busy}>
@@ -259,7 +279,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
           </button>
         </div>
       )}
-      {error && <div role="alert" className="text-xs text-red-400" data-testid="update-error">{error}</div>}
+      {error && <SoftNotice testId="update-error">{error}</SoftNotice>}
     </div>
   );
 };

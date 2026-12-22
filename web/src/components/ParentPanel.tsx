@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { notifyError } from '../lib/notify';
 
 /** Родительский режим: пароль в отдельном хранилище, вход/выход, роль устройства. */
 export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
@@ -23,7 +24,7 @@ export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
         onNotify(ok);
         load();
       })
-      .catch((e) => onNotify(String(e.message || e)));
+      .catch((e) => notifyError(e, 'save'));
 
   if (!st) return null;
   return (
@@ -38,7 +39,7 @@ export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
         {st.unlocked ? (ru ? 'вы вошли как родитель' : 'parent signed in') : ru ? 'родитель не вошёл' : 'parent signed out'}
       </p>
       {st.vault_missing && (
-        <p className="text-xs text-red-400">
+        <p className="text-xs text-[var(--status-warn)]">
           {ru
             ? 'Хранилище пароля пропало. Восстановите его с другого устройства семьи; без него роль не меняется.'
             : 'The password vault is missing. Restore it from another family device.'}

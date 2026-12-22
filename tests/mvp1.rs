@@ -1993,9 +1993,17 @@ fn urlencode(s: &str) -> String {
 }
 
 struct FakeOps {
-    regs: std::sync::Mutex<std::collections::HashMap<(String, String, String), String>>,
+    regs: std::sync::Mutex<std::collections::HashMap<(String, String, String), dpp::syshelp::RegValue>>,
     cmds: std::sync::Mutex<Vec<String>>,
     power: std::sync::Mutex<dpp::syshelp::PowerReading>,
+    elevated: std::sync::atomic::AtomicBool,
+    writes: std::sync::atomic::AtomicUsize,
+    /// Имена значений реестра, чтение которых «падает» (нет доступа).
+    fail_read: std::sync::Mutex<Vec<String>>,
+    /// Имена значений реестра, запись которых «падает».
+    fail_write: std::sync::Mutex<Vec<String>>,
+    services: std::sync::Mutex<std::collections::HashMap<String, dpp::syshelp::ServiceInfo>>,
+    hibernate: std::sync::Mutex<bool>,
 }
 
 impl FakeOps {
@@ -2004,20 +2012,44 @@ impl FakeOps {
             regs: std::sync::Mutex::new(std::collections::HashMap::new()),
             cmds: std::sync::Mutex::new(Vec::new()),
             power: std::sync::Mutex::new(power),
+            elevated: std::sync::atomic::AtomicBool::new(true),
+            writes: std::sync::atomic::AtomicUsize::new(0),
+            fail_read: std::sync::Mutex::new(Vec::new()),
+            fail_write: std::sync::Mutex::new(Vec::new()),
+            services: std::sync::Mutex::new(std::collections::HashMap::new()),
+            hibernate: std::sync::Mutex::new(true),
         }
     }
+    fn set_elevated(&self, v: bool) {
+        self.elevated.store(v, std::sync::atomic::Ordering::SeqCst);
+    }
     fn set_reg(&self, hive: &str, path: &str, name: &str, value: &str) {
+        self.set_reg_typed(hive, path, name, dpp::syshelp::RegValue::new(dpp::syshelp::RegKind::Dword, value));
+    }
+    fn set_reg_typed(&self, hive: &str, path: &str, name: &str, value: dpp::syshelp::RegValue) {
         self.regs
             .lock()
             .unwrap()
-            .insert((hive.to_string(), path.to_string(), name.to_string()), value.to_string());
+            .insert((hive.to_string(), path.to_string(), name.to_string()), value);
     }
-    fn reg(&self, hive: &str, path: &str, name: &str) -> Option<String> {
+    fn reg_value(&self, hive: &str, path: &str, name: &str) -> Option<dpp::syshelp::RegValue> {
         self.regs
             .lock()
             .unwrap()
             .get(&(hive.to_string(), path.to_string(), name.to_string()))
             .cloned()
+    }
+    fn reg(&self, hive: &str, path: &str, name: &str) -> Option<String> {
+        self.reg_value(hive, path, name).map(|v| v.data)
+    }
+    fn set_service(&self, name: &str, start: dpp::syshelp::ServiceStart, running: bool) {
+        self.services
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), dpp::syshelp::ServiceInfo { start, running });
+    }
+    fn service(&self, name: &str) -> dpp::syshelp::ServiceInfo {
+        *self.services.lock().unwrap().get(name).expect("service")
     }
 }
 
@@ -2025,22 +2057,25 @@ impl dpp::syshelp::SystemOps for FakeOps {
     fn is_windows(&self) -> bool {
         true
     }
-    fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<String>, String> {
-        Ok(self.reg(hive, path, name))
+    fn is_elevated(&self) -> bool {
+        self.elevated.load(std::sync::atomic::Ordering::SeqCst)
     }
-    fn write_registry(
-        &self,
-        hive: &str,
-        path: &str,
-        name: &str,
-        _kind: dpp::syshelp::RegKind,
-        value: Option<&str>,
-    ) -> Result<(), String> {
+    fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<dpp::syshelp::RegValue>, String> {
+        if self.fail_read.lock().unwrap().iter().any(|n| n == name) {
+            return Err(format!("нет доступа к {name}"));
+        }
+        Ok(self.reg_value(hive, path, name))
+    }
+    fn write_registry(&self, hive: &str, path: &str, name: &str, value: Option<&dpp::syshelp::RegValue>) -> Result<(), String> {
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_write.lock().unwrap().iter().any(|n| n == name) {
+            return Err(format!("запись {name} не удалась"));
+        }
         let key = (hive.to_string(), path.to_string(), name.to_string());
         let mut regs = self.regs.lock().unwrap();
         match value {
             Some(v) => {
-                regs.insert(key, v.to_string());
+                regs.insert(key, v.clone());
             }
             None => {
                 regs.remove(&key);
@@ -2050,7 +2085,30 @@ impl dpp::syshelp::SystemOps for FakeOps {
     }
     fn run_command(&self, argv: &[&str]) -> Result<(), String> {
         self.cmds.lock().unwrap().push(argv.join(" "));
+        let mut services = self.services.lock().unwrap();
+        match argv {
+            ["sc.exe", "config", name, "start=", mode] => {
+                let svc = services.get_mut(*name).ok_or("service not found")?;
+                svc.start = match *mode {
+                    "auto" => dpp::syshelp::ServiceStart::Auto,
+                    "delayed-auto" => dpp::syshelp::ServiceStart::AutoDelayed,
+                    "demand" => dpp::syshelp::ServiceStart::Demand,
+                    "disabled" => dpp::syshelp::ServiceStart::Disabled,
+                    other => return Err(format!("bad start type {other}")),
+                };
+            }
+            ["sc.exe", "stop", name] => services.get_mut(*name).ok_or("service not found")?.running = false,
+            ["sc.exe", "start", name] => services.get_mut(*name).ok_or("service not found")?.running = true,
+            ["powercfg.exe", "/h", mode] => *self.hibernate.lock().unwrap() = *mode == "on",
+            _ => {}
+        }
         Ok(())
+    }
+    fn service_info(&self, name: &str) -> Result<dpp::syshelp::ServiceInfo, String> {
+        self.services.lock().unwrap().get(name).copied().ok_or_else(|| format!("служба {name} не найдена"))
+    }
+    fn hibernate_enabled(&self) -> Result<bool, String> {
+        Ok(*self.hibernate.lock().unwrap())
     }
     fn battery(&self) -> dpp::syshelp::PowerReading {
         self.power.lock().unwrap().clone()
@@ -2098,7 +2156,7 @@ async fn syshelp_tweaks_power_journal_rollback_and_disk() {
     );
     let journal = a.get("/api/syshelp/journal").await;
     assert_eq!(journal["items"][0]["action"], "apply");
-    assert_eq!(journal["items"][0]["before_value"], "1");
+    assert_eq!(journal["items"][0]["before_value"], "dword:1");
     assert_eq!(journal["applied"].as_array().unwrap().len(), 1);
 
     let rolled = syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap();
@@ -2227,6 +2285,279 @@ async fn syshelp_tweaks_power_journal_rollback_and_disk() {
     assert_eq!(status["tweaks_applied"], 0);
     assert!(status["journal_entries"].as_i64().unwrap() >= 4);
     assert_eq!(status["snapshots"], 3);
+}
+
+fn syshelp_ac() -> dpp::syshelp::PowerReading {
+    dpp::syshelp::PowerReading {
+        source: "ac".to_string(),
+        percent: Some(80.0),
+        health_percent: Some(100.0),
+        ..Default::default()
+    }
+}
+
+const SYSHELP_CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const SYSHELP_DO: &str = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization";
+const SYSHELP_TELEMETRY: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
+
+#[tokio::test]
+async fn syshelp_without_admin_applies_only_user_tweaks_and_reports_needs_admin() {
+    use dpp::syshelp;
+
+    let a = TestNode::start("A").await;
+    let ops = FakeOps::new(syshelp_ac());
+    ops.set_elevated(false);
+    ops.set_reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed", "1");
+
+    // Каталог сообщает, каким твикам нужны права.
+    let catalog = a.get("/api/syshelp/catalog").await;
+    let tweaks = catalog["tweaks"].as_array().unwrap();
+    let flag = |id: &str| tweaks.iter().find(|t| t["id"] == id).unwrap()["needs_admin"].as_bool().unwrap();
+    assert!(flag("disable_telemetry_policy") && flag("disable_diagtrack") && flag("disable_hibernation"));
+    assert!(!flag("disable_consumer_features") && !flag("disable_game_bar"));
+    // Тексты: телеметрия названа верно, оговорки на месте, есть английский.
+    let diag = tweaks.iter().find(|t| t["id"] == "disable_diagtrack").unwrap();
+    assert!(diag["title"].as_str().unwrap().contains("Connected User Experiences and Telemetry"));
+    assert!(!diag["title"].as_str().unwrap().contains("Совместимость приложений"));
+    let telemetry = tweaks.iter().find(|t| t["id"] == "disable_telemetry_policy").unwrap();
+    assert!(telemetry["caveat"].as_str().unwrap().contains("Enterprise/Education"));
+    assert!(telemetry["caveat_en"].as_str().unwrap().contains("Home/Pro"));
+    let cortana = tweaks.iter().find(|t| t["id"] == "disable_cortana_policy").unwrap();
+    assert!(cortana["caveat"].as_str().unwrap().contains("Windows 11"));
+    assert!(tweaks.iter().all(|t| !t["title_en"].as_str().unwrap().is_empty()));
+
+    // Одиночные твики, которым нужны права: статус needs_admin, система не тронута.
+    for id in ["disable_telemetry_policy", "disable_diagtrack", "disable_hibernation"] {
+        let r = syshelp::apply_tweak(&a.node, &ops, id, false, None).unwrap();
+        assert_eq!(r["status"], "needs_admin", "{id}: {r}");
+        assert_eq!(r["needs_admin"], true);
+        assert_eq!(r["applied"], false);
+        assert!(r["message"].as_str().unwrap().contains("от имени администратора"));
+        assert!(r["message_en"].as_str().unwrap().contains("as administrator"));
+    }
+    assert!(ops.cmds.lock().unwrap().is_empty());
+    assert_eq!(ops.writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Пакет: HKCU-твики применяются первыми, остальные получают needs_admin, сессия сохраняется.
+    let pkg = syshelp::apply_package(&a.node, &ops, false).unwrap();
+    let session = pkg["session_id"].as_str().unwrap().to_string();
+    assert_eq!(pkg["status"], "partial");
+    assert_eq!(pkg["needs_admin"], true);
+    let applied: Vec<&str> = pkg["applied"].as_array().unwrap().iter().map(|v| v["tweak_id"].as_str().unwrap()).collect();
+    assert_eq!(applied.len(), 5, "{pkg}");
+    assert_eq!(applied[0], "disable_consumer_features", "user (HKCU) tweaks go first");
+    let failed = pkg["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 3);
+    assert!(failed.iter().all(|f| f["status"] == "needs_admin" && f["needs_admin"] == true));
+    assert_eq!(ops.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("0"));
+    assert_eq!(ops.reg("HKLM", SYSHELP_TELEMETRY, "AllowTelemetry"), None);
+
+    // Повторное применение безопасно и не затирает прежнее значение в журнале.
+    let again = syshelp::apply_tweak(&a.node, &ops, "disable_consumer_features", false, None).unwrap();
+    assert_eq!(again["status"], "already_applied");
+    assert_eq!(again["before"], "1");
+
+    // Откат сессии идёт без прав (все применённые шаги в HKCU).
+    let back = syshelp::rollback_session(&a.node, &ops, &session, false).unwrap();
+    assert_eq!(back["rolled_back"].as_array().unwrap().len(), 5);
+    assert!(back["failed"].as_array().unwrap().is_empty());
+    assert_eq!(ops.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
+
+    // Откат HKLM-твика без прав: needs_admin, состояние в журнале сохраняется.
+    ops.set_elevated(true);
+    syshelp::apply_tweak(&a.node, &ops, "disable_delivery_optimization", false, None).unwrap();
+    ops.set_elevated(false);
+    let r = syshelp::rollback_tweak(&a.node, &ops, "disable_delivery_optimization", false).unwrap();
+    assert_eq!(r["status"], "needs_admin");
+    assert_eq!(ops.reg("HKLM", SYSHELP_DO, "DODownloadMode").as_deref(), Some("0"));
+    ops.set_elevated(true);
+    syshelp::rollback_tweak(&a.node, &ops, "disable_delivery_optimization", false).unwrap();
+    assert_eq!(ops.reg("HKLM", SYSHELP_DO, "DODownloadMode"), None);
+}
+
+#[tokio::test]
+async fn syshelp_rollback_restores_real_previous_state() {
+    use dpp::syshelp::{self, RegKind, RegValue, ServiceStart};
+
+    let a = TestNode::start("A").await;
+    let ops = FakeOps::new(syshelp_ac());
+
+    // Служба возвращается к исходному типу запуска (а не всегда к demand).
+    for (start, running) in [(ServiceStart::Auto, true), (ServiceStart::Demand, false), (ServiceStart::AutoDelayed, true), (ServiceStart::Disabled, false)] {
+        ops.set_service("DiagTrack", start, running);
+        ops.cmds.lock().unwrap().clear();
+        syshelp::apply_tweak(&a.node, &ops, "disable_diagtrack", false, None).unwrap();
+        let info = ops.service("DiagTrack");
+        assert_eq!((info.start, info.running), (ServiceStart::Disabled, false));
+        syshelp::rollback_tweak(&a.node, &ops, "disable_diagtrack", false).unwrap();
+        let info = ops.service("DiagTrack");
+        assert_eq!((info.start, info.running), (start, running), "service state is restored exactly");
+        let started = ops.cmds.lock().unwrap().iter().any(|c| c == "sc.exe start DiagTrack");
+        assert_eq!(started, running, "service is started only if it was running");
+    }
+
+    // Гибернация: откат возвращает прежнее состояние.
+    *ops.hibernate.lock().unwrap() = true;
+    syshelp::apply_tweak(&a.node, &ops, "disable_hibernation", false, None).unwrap();
+    assert!(!*ops.hibernate.lock().unwrap());
+    syshelp::rollback_tweak(&a.node, &ops, "disable_hibernation", false).unwrap();
+    assert!(*ops.hibernate.lock().unwrap());
+    // Если гибернация уже была выключена, откат не включает её.
+    *ops.hibernate.lock().unwrap() = false;
+    ops.cmds.lock().unwrap().clear();
+    syshelp::apply_tweak(&a.node, &ops, "disable_hibernation", false, None).unwrap();
+    syshelp::rollback_tweak(&a.node, &ops, "disable_hibernation", false).unwrap();
+    assert!(!*ops.hibernate.lock().unwrap(), "hibernation stays off as it was");
+    assert!(ops.cmds.lock().unwrap().is_empty(), "no powercfg calls for a no-op");
+
+    // Тип значения реестра сохраняется при откате (было строкой, станет числом, вернётся строкой).
+    ops.set_reg_typed("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed", RegValue::new(RegKind::Sz, "1  two spaces"));
+    syshelp::apply_tweak(&a.node, &ops, "disable_consumer_features", false, None).unwrap();
+    assert_eq!(ops.reg_value("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed"), Some(RegValue::dword(0)));
+    syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap();
+    assert_eq!(
+        ops.reg_value("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed"),
+        Some(RegValue::new(RegKind::Sz, "1  two spaces"))
+    );
+
+    // Прежнее состояние неизвестно (запись старой версии без «до» у службы): откат отказывает, ничего не угадывая.
+    ops.set_service("DiagTrack", ServiceStart::Auto, true);
+    {
+        let conn = a.node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO syshelp_journal(tweak_id, session_id, action, risk, before_value, after_value, applied_at, rolled_back)
+             VALUES('disable_diagtrack', 'legacy', 'apply', 'high', NULL, 'enabled', 1, 0)",
+            [],
+        )
+        .unwrap();
+        let jid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO syshelp_tweaks_state(tweak_id, enabled, journal_id, updated_at) VALUES('disable_diagtrack', 1, ?1, 1)
+             ON CONFLICT(tweak_id) DO UPDATE SET enabled = 1, journal_id = excluded.journal_id",
+            rusqlite::params![jid],
+        )
+        .unwrap();
+    }
+    ops.cmds.lock().unwrap().clear();
+    let err = syshelp::rollback_tweak(&a.node, &ops, "disable_diagtrack", false).unwrap_err();
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert!(err.message.contains("прежнее состояние"), "{}", err.message);
+    assert!(ops.cmds.lock().unwrap().is_empty(), "nothing is run when the previous state is unknown");
+}
+
+#[tokio::test]
+async fn syshelp_read_error_changes_nothing_and_partial_failure_keeps_session() {
+    use dpp::syshelp;
+
+    let a = TestNode::start("A").await;
+    let ops = FakeOps::new(syshelp_ac());
+
+    // Ошибка чтения «до»: твик не применяется, значение не меняется и не удаляется.
+    ops.set_reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed", "1");
+    ops.fail_read.lock().unwrap().push("ContentDeliveryAllowed".to_string());
+    let err = syshelp::apply_tweak(&a.node, &ops, "disable_consumer_features", false, None).unwrap_err();
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(err.message.contains("ничего не изменено"), "{}", err.message);
+    assert_eq!(ops.writes.load(std::sync::atomic::Ordering::SeqCst), 0, "no write after a failed read");
+    let err = syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST, "nothing was applied, so nothing to roll back");
+    assert_eq!(ops.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
+    ops.fail_read.lock().unwrap().clear();
+
+    // Частичный сбой пакета: ответ содержит session_id, applied и failed; применённое откатывается.
+    ops.set_reg("HKCU", SYSHELP_CDM, "SubscribedContent-338389Enabled", "1");
+    ops.fail_write.lock().unwrap().push("AllowTelemetry".to_string());
+    let pkg = syshelp::apply_package(&a.node, &ops, false).unwrap();
+    let session = pkg["session_id"].as_str().unwrap().to_string();
+    assert_eq!(pkg["status"], "partial");
+    assert_eq!(pkg["applied"].as_array().unwrap().len(), 7, "{pkg}");
+    let failed = pkg["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["tweak_id"], "disable_telemetry_policy");
+    assert_eq!(failed[0]["reason"], "error");
+    assert_eq!(failed[0]["needs_admin"], false);
+    assert!(failed[0]["message"].as_str().unwrap().contains("AllowTelemetry"));
+    assert_eq!(pkg["can_rollback"], true);
+    assert_eq!(ops.reg("HKLM", SYSHELP_TELEMETRY, "AllowTelemetry"), None, "failed step leaves no trace");
+    // Упавший шаг не числится применённым.
+    let journal = syshelp::journal(&a.node, 50).unwrap();
+    assert!(journal["applied"].as_array().unwrap().iter().all(|v| v["tweak_id"] != "disable_telemetry_policy"));
+    // Откат применённых шагов по номеру сессии.
+    let back = syshelp::rollback_session(&a.node, &ops, &session, false).unwrap();
+    assert_eq!(back["rolled_back"].as_array().unwrap().len(), 7);
+    assert!(back["failed"].as_array().unwrap().is_empty());
+    assert_eq!(ops.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
+    assert_eq!(ops.reg("HKCU", SYSHELP_CDM, "SubscribedContent-338389Enabled").as_deref(), Some("1"));
+    assert_eq!(ops.reg("HKLM", SYSHELP_DO, "DODownloadMode"), None);
+    let status = syshelp::computer_status(&a.node, &ops).unwrap();
+    assert_eq!(status["tweaks_applied"], 0);
+    assert_eq!(status["elevated"], true);
+
+    // Службы нет в системе: прежнее состояние не прочитать, ничего не меняется.
+    ops.services.lock().unwrap().remove("DiagTrack");
+    ops.cmds.lock().unwrap().clear();
+    let err = syshelp::apply_tweak(&a.node, &ops, "disable_diagtrack", false, None).unwrap_err();
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(err.message.contains("не найдена"), "{}", err.message);
+    assert!(ops.cmds.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn syshelp_dry_run_writes_nothing_and_child_is_forbidden() {
+    use dpp::syshelp;
+
+    let a = TestNode::start("A").await;
+    let ops = FakeOps::new(syshelp_ac());
+    ops.set_reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed", "1");
+    ops.set_service("DiagTrack", syshelp::ServiceStart::Auto, true);
+    ops.set_elevated(false);
+
+    let one = syshelp::preview_tweak(&a.node, &ops, "disable_consumer_features").unwrap();
+    assert_eq!(one["dry_run"], true);
+    assert_eq!(one["before"], "1");
+    assert_eq!(one["after"], "0");
+    assert_eq!(one["would_change"], true);
+    assert_eq!(one["needs_admin"], false);
+    assert_eq!(one["can_apply"], true);
+    assert_eq!(one["risk"], "medium");
+
+    let diag = syshelp::preview_tweak(&a.node, &ops, "disable_diagtrack").unwrap();
+    assert_eq!(diag["status"], "needs_admin");
+    assert_eq!(diag["needs_admin"], true);
+    assert_eq!(diag["can_apply"], false);
+    assert_eq!(diag["before"], "auto, running");
+    assert_eq!(diag["after"], "disabled, stopped");
+    assert_eq!(diag["risk"], "high");
+
+    let missing = syshelp::preview_tweak(&a.node, &ops, "disable_ads_id").unwrap();
+    assert_eq!(missing["before"], serde_json::Value::Null);
+    assert_eq!(missing["before_missing"], true);
+
+    let pkg = syshelp::preview_package(&a.node, &ops).unwrap();
+    assert_eq!(pkg["dry_run"], true);
+    assert_eq!(pkg["items"].as_array().unwrap().len(), syshelp::weak_pc_package().len());
+    assert_eq!(pkg["needs_admin_count"], 3);
+    assert!(pkg["session_id"].is_null());
+
+    // Ничего не записано и не запущено, журнал пуст.
+    assert_eq!(ops.writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(ops.cmds.lock().unwrap().is_empty());
+    assert_eq!(ops.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
+    let journal = syshelp::journal(&a.node, 50).unwrap();
+    assert!(journal["items"].as_array().unwrap().is_empty());
+
+    // Неизвестный id и детский профиль.
+    let err = syshelp::preview_tweak(&a.node, &ops, "format_c").unwrap_err();
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    a.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (code, _) = a.post_status("/api/syshelp/tweaks/apply", json!({"id": "disable_game_bar", "dry_run": true})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = a.post_status("/api/syshelp/tweaks/package/apply", json!({"dry_run": true})).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(syshelp::preview_tweak(&a.node, &ops, "disable_game_bar").unwrap_err().status, StatusCode::FORBIDDEN);
+    assert_eq!(syshelp::preview_package(&a.node, &ops).unwrap_err().status, StatusCode::FORBIDDEN);
+    assert_eq!(syshelp::apply_tweak(&a.node, &ops, "disable_game_bar", false, None).unwrap_err().status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -3715,8 +4046,14 @@ async fn background_sync_pulls_family_changes_and_does_not_overlap_manual_runs()
 #[tokio::test]
 async fn autostart_and_keep_running_are_adult_only_and_report_the_real_state() {
     let file = std::env::temp_dir().join(format!("dpp-autostart-test-{}.txt", dpp::crypto::random_token()));
-    // Подмена реестра работает только в отладочной сборке (тесты); реестр Windows тест не трогает.
+    // Подмена реестра работает только в отладочной сборке или с `--features test-hooks`; реестр Windows тест не трогает.
     std::env::set_var("DPP_TEST_AUTOSTART_FILE", &file);
+    if !dpp::platform::autostart_test_override_active() {
+        // Например, `cargo test --release` без test-hooks: включение записало бы в настоящий HKCU\...\Run.
+        std::env::remove_var("DPP_TEST_AUTOSTART_FILE");
+        eprintln!("SKIP autostart test: registry override is not active in this build (use debug or --features test-hooks)");
+        return;
+    }
     let n = TestNode::start("N").await;
     let v = n.get("/api/autostart").await;
     assert_eq!((v["supported"].as_bool(), v["enabled"].as_bool(), v["autostart_enabled"].as_bool()), (Some(true), Some(false), Some(false)));
@@ -3752,4 +4089,102 @@ async fn autostart_and_keep_running_are_adult_only_and_report_the_real_state() {
     let (c, _) = n.post_status("/api/app/keep-running", json!({"keep_running_on_close": false})).await;
     assert_eq!(c, StatusCode::FORBIDDEN);
     std::env::remove_var("DPP_TEST_AUTOSTART_FILE");
+}
+
+/// Обёртка над FakeOps с задержкой чтения и записи реестра: окно гонки шире, чем в настоящей системе.
+/// `mode`: 0 — как FakeOps; 1 — следующая запись кладёт неверное значение (проверка после записи падает),
+/// затем режим 2 — все записи падают (вернуть прежнее не удаётся).
+struct SlowOps {
+    inner: FakeOps,
+    mode: std::sync::atomic::AtomicU8,
+}
+
+impl dpp::syshelp::SystemOps for SlowOps {
+    fn is_windows(&self) -> bool {
+        true
+    }
+    fn is_elevated(&self) -> bool {
+        self.inner.is_elevated()
+    }
+    fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<dpp::syshelp::RegValue>, String> {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        self.inner.read_registry(hive, path, name)
+    }
+    fn write_registry(&self, hive: &str, path: &str, name: &str, value: Option<&dpp::syshelp::RegValue>) -> Result<(), String> {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        use std::sync::atomic::Ordering::SeqCst;
+        match self.mode.load(SeqCst) {
+            1 => {
+                self.mode.store(2, SeqCst);
+                let wrong = dpp::syshelp::RegValue::new(dpp::syshelp::RegKind::Dword, "5");
+                self.inner.write_registry(hive, path, name, Some(&wrong))
+            }
+            2 => Err(format!("запись {name} не удалась")),
+            _ => self.inner.write_registry(hive, path, name, value),
+        }
+    }
+    fn run_command(&self, argv: &[&str]) -> Result<(), String> {
+        self.inner.run_command(argv)
+    }
+    fn service_info(&self, name: &str) -> Result<dpp::syshelp::ServiceInfo, String> {
+        self.inner.service_info(name)
+    }
+    fn hibernate_enabled(&self) -> Result<bool, String> {
+        self.inner.hibernate_enabled()
+    }
+    fn battery(&self) -> dpp::syshelp::PowerReading {
+        self.inner.battery()
+    }
+    fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String> {
+        self.inner.problem_devices()
+    }
+}
+
+#[tokio::test]
+async fn syshelp_concurrent_apply_keeps_the_original_before_and_failed_restore_stays_in_journal() {
+    use dpp::syshelp;
+
+    let a = TestNode::start("A").await;
+    let ops = SlowOps { inner: FakeOps::new(syshelp_ac()), mode: std::sync::atomic::AtomicU8::new(0) };
+    ops.inner.set_reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed", "1");
+
+    // Двойной клик и пакет одновременно: прежнее «до» (1) не теряется.
+    std::thread::scope(|s| {
+        for i in 0..6 {
+            let (node, ops) = (&a.node, &ops);
+            s.spawn(move || {
+                if i == 0 {
+                    syshelp::apply_package(node, ops, false).unwrap();
+                } else {
+                    syshelp::apply_tweak(node, ops, "disable_consumer_features", false, None).unwrap();
+                }
+            });
+        }
+    });
+    let journal = a.get("/api/syshelp/journal").await;
+    let applies: Vec<&Value> = journal["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["tweak_id"] == "disable_consumer_features" && i["action"] == "apply")
+        .collect();
+    assert_eq!(applies.len(), 1, "одно применение, остальные — already_applied: {applies:?}");
+    assert_eq!(applies[0]["before_value"], "dword:1");
+    syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap();
+    assert_eq!(ops.inner.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
+
+    // Применение изменило значение не так, а вернуть сразу не удалось: запись с «до» остаётся, откат доступен.
+    ops.mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    let err = syshelp::apply_tweak(&a.node, &ops, "disable_consumer_features", false, None).unwrap_err();
+    assert!(err.message.contains("откат можно повторить"), "{}", err.message);
+    assert_eq!(ops.inner.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("5"));
+    let journal = a.get("/api/syshelp/journal").await;
+    let last = &journal["items"][0];
+    assert_eq!((last["action"].as_str(), last["status"].as_str()), (Some("apply"), Some("failed_restore")));
+    assert_eq!(last["before_value"], "dword:1");
+    assert!(journal["applied"].as_array().unwrap().iter().any(|x| x["tweak_id"] == "disable_consumer_features"));
+    ops.mode.store(0, std::sync::atomic::Ordering::SeqCst);
+    let rolled = syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap();
+    assert_eq!(rolled["rolled_back"], true);
+    assert_eq!(ops.inner.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
 }

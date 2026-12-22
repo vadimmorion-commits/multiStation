@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchFramePhotos, fetchPhotoFolders, fetchScanSuggestions, photoRawUrl, savePhotoFolders } from '../api';
 import { Icon } from './Icons';
+import { errorText } from '../lib/humanError';
 
 type FrameEffect = 'fade' | 'zoom' | 'slide' | 'kenburns';
 
@@ -61,7 +62,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
         setPhotos(list);
         setPos(0);
       })
-      .catch((err) => setError(String(err?.message || err)))
+      .catch((err) => setError(errorText(err, 'load')))
       .finally(() => setLoading(false));
   }, []);
 
@@ -136,7 +137,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
     const folders = foldersText.split('\n').map((s) => s.trim()).filter(Boolean);
     savePhotoFolders(folders)
       .then(() => load())
-      .catch((err) => setError(String(err?.message || err)));
+      .catch((err) => setError(errorText(err, 'save')));
   };
 
   return (
@@ -183,7 +184,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
                   ? 'Укажите пути к папкам на этом компьютере — приложение будет показывать снимки по кругу в полноэкранном режиме.'
                   : 'Set folder paths on this computer — the app will cycle through photos full-screen.'}
               </p>
-              {error && <p className="text-red-400 text-xs">{error}</p>}
+              {error && <p className="text-[var(--status-warn)] text-xs">{error}</p>}
               <button
                 type="button"
                 onClick={() => setShowSettings(true)}
@@ -325,7 +326,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
               ? `Найдено фото: ${photos.length}. Стрелки ← → переключают, Esc закрывает.`
               : `Photos found: ${photos.length}. ← → switch, Esc closes.`}
           </div>
-          {error && <div className="text-red-400 text-[11px] break-words">{error}</div>}
+          {error && <div className="text-[var(--status-warn)] text-[11px] break-words">{error}</div>}
         </div>
       )}
 

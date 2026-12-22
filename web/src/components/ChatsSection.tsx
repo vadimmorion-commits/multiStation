@@ -8,7 +8,14 @@ import {
   PresenceMode,
 } from '../types';
 import { tr } from '../i18n';
+import { copyText } from '../lib/clipboard';
+import { useModal } from '../lib/useModal';
+import { localDateKey } from '../lib/dates';
 import { Icon } from './Icons';
+import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
+import { ChatMenuAction, ChatMessageMenu } from './ChatMessageMenu';
+import { ChatStarredPanel } from './ChatStarredPanel';
+import type { ChatScope, StarredMessage } from '../api';
 
 interface ChatsSectionProps {
   settings: AppSettings;
@@ -21,37 +28,66 @@ interface ChatsSectionProps {
   onSendMessage: (
     chatId: string,
     text: string,
-    replyTo?: { senderName: string; preview: string },
+    replyTo?: { id?: string; senderName: string; preview: string },
     asVoice?: boolean,
     attachment?: ChatMessage['attachment']
   ) => void;
   onCreateChat: (title: string) => void;
   onToggleReaction: (chatId: string, msgId: string, label: string) => void;
   onTogglePinMessage: (chatId: string, msgId: string) => void;
-  onToggleMuteChat: (chatId: string) => void;
   onEditMessage: (chatId: string, msgId: string, newText: string) => void;
-  onDeleteMessage: (chatId: string, msgId: string) => void;
+  /** scope «me»: убрать у себя; «all»: удалить у всех (только своё сообщение). */
+  onDeleteMessage: (chatId: string, msgId: string, scope: ChatScope, undo?: boolean) => void;
+  onToggleStar: (chatId: string, msgId: string, starred: boolean) => Promise<boolean>;
+  onForwardMessage: (msg: ChatMessage, targetChatId: string) => void;
+  onSaveToNotes: (chatTitle: string, msg: ChatMessage) => void;
+  onClearChat: (chatId: string, scope: ChatScope) => void;
+  onDeleteChat: (chatId: string, scope: ChatScope) => void;
   onMarkChatRead: (chatId: string) => void;
   onMarkAllRead: () => void;
   onStartCall: (peerName: string, peerDevice: string, mode: 'video' | 'audio') => void;
   /** Состояние связи с другими устройствами семьи (по времени последней синхронизации). */
   peerLink?: 'ok' | 'stale' | 'no_peers';
+  /** Сколько других устройств семьи недавно синхронизировались и сколько их всего (для шапки чата). */
+  peerStats?: { recent: number; total: number };
   onRetryMessage?: (chatId: string, msgId: string) => void;
   onOpenPhotoLightbox: (src: string) => void;
   onNotify: (msg: string) => void;
 }
 
-// Реальных звонков и передачи вложений/голоса через чат пока нет (сервер: вложения требуют
-// загрузки файла и скачивания по attachment_hash). Код оставлен под флагами.
+// Реальных звонков из чата пока нет (вызовы смотрим отдельно); вложения и голос в чате не отправляются
+// (нужны загрузка файла и скачивание по attachment_hash), поэтому кнопок и имитаций для них нет.
 const SHOW_CALL_BUTTONS = false;
-const SHOW_ATTACHMENTS = false;
-const SHOW_VOICE = false;
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👏', '🙏'];
+const MAX_LEN = 4000;
+/** Отменить отправку (удалить у всех одним нажатием) можно в первые минуты после отправки. */
+const UNDO_WINDOW_MS = 5 * 60 * 1000;
+const LONG_PRESS_MS = 450;
+
+const isLocalChatId = (id: string) => id.startsWith('chat-');
+const isUnsentId = (id: string) => id.startsWith('m-');
+
+/** «Сегодня», «Вчера» или дата; строки не в формате ГГГГ-ММ-ДД показываются как есть. */
+function formatDay(group: string, lang: 'ru' | 'en'): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(group)) return group;
+  const now = new Date();
+  const today = localDateKey(now);
+  const yesterday = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  if (group === today) return lang === 'ru' ? 'Сегодня' : 'Today';
+  if (group === yesterday) return lang === 'ru' ? 'Вчера' : 'Yesterday';
+  return new Date(`${group}T12:00:00`).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', {
+    day: 'numeric',
+    month: 'long',
+    year: now.getFullYear() === Number(group.slice(0, 4)) ? undefined : 'numeric',
+  });
+}
 const COMPOSER_EMOJIS = ['😊', '👍', '❤️', '😂', '🔥', '🎉', '🙏', '👌', '🤝', '📌'];
 
-function getPeerStatusMeta(status: PeerPresenceStatus, lang: 'ru' | 'en') {
-  const map: Record<PeerPresenceStatus, { labelRu: string; labelEn: string; color: string }> = {
+/** Подпись и цвет присутствия собеседника; null, если присутствие неизвестно (серверные чаты семьи). */
+function getPeerStatusMeta(status: PeerPresenceStatus, lang: 'ru' | 'en'): { color: string; label: string } | null {
+  if (status === 'unknown') return null;
+  const map: Record<Exclude<PeerPresenceStatus, 'unknown'>, { labelRu: string; labelEn: string; color: string }> = {
     online: { labelRu: 'в сети', labelEn: 'online', color: 'var(--status-ok)' },
     in_call: {
       labelRu: 'в звонке · занят',
@@ -80,6 +116,53 @@ function getChatInitials(title: string): string {
   return title.slice(0, 2).toUpperCase();
 }
 
+/** Выбор чата для пересылки сообщения. */
+const ForwardDialog: React.FC<{
+  title: string;
+  emptyText: string;
+  cancelLabel: string;
+  targets: { id: string; title: string }[];
+  onClose: () => void;
+  onPick: (chatId: string) => void;
+}> = ({ title, emptyText, cancelLabel, targets, onClose, onPick }) => {
+  const modal = useModal(onClose, title);
+  return (
+    <div
+      {...modal}
+      data-testid="chat-forward-dialog"
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4 outline-none"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ms-card w-full max-w-sm p-4 space-y-3 shadow-2xl max-h-[80dvh] flex flex-col"
+      >
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
+        <div className="min-h-0 overflow-y-auto divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
+          {targets.length === 0 && <div className="p-3 text-xs text-[var(--text-secondary)]">{emptyText}</div>}
+          {targets.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              data-testid="chat-forward-target"
+              onClick={() => onPick(c.id)}
+              className="w-full text-left px-3 py-2.5 text-sm text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer truncate"
+            >
+              {c.title}
+            </button>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <button type="button" data-autofocus onClick={onClose} className="ms-btn-ghost text-xs">
+            {cancelLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+
 export const ChatsSection: React.FC<ChatsSectionProps> = ({
   settings,
   chats,
@@ -92,13 +175,18 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   onCreateChat,
   onToggleReaction,
   onTogglePinMessage,
-  onToggleMuteChat,
   onEditMessage,
   onDeleteMessage,
+  onToggleStar,
+  onForwardMessage,
+  onSaveToNotes,
+  onClearChat,
+  onDeleteChat,
   onMarkChatRead,
   onMarkAllRead,
   onStartCall,
   peerLink = 'ok',
+  peerStats,
   onRetryMessage,
   onOpenPhotoLightbox,
   onNotify,
@@ -106,21 +194,31 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const { lang } = settings;
   const [selectedId, setSelectedId] = useState<string>(activeChatId || chats[0]?.id || '');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [replyTo, setReplyTo] = useState<{ senderName: string; preview: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{ id?: string; senderName: string; preview: string } | null>(null);
   const [newChatName, setNewChatName] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [inChatQuery, setInChatQuery] = useState('');
   const [showInChatSearch, setShowInChatSearch] = useState(false);
-  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [showNewChatForm, setShowNewChatForm] = useState(false);
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [openPickerMsgId, setOpenPickerMsgId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
-  const [showAttachPicker, setShowAttachPicker] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  const [menuMsgId, setMenuMsgId] = useState<string | null>(null);
+  const [deleteMsgId, setDeleteMsgId] = useState<string | null>(null);
+  const [forwardMsgId, setForwardMsgId] = useState<string | null>(null);
+  const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const [chatDialog, setChatDialog] = useState<'clear' | 'hide' | 'delete' | null>(null);
+  const [showStarred, setShowStarred] = useState(false);
+  const [jumpTo, setJumpTo] = useState<{ chatId: string; msgId: string } | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const stickRef = useRef(true);
+  const lastChatRef = useRef('');
+  const pressTimerRef = useRef<number | null>(null);
+  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (activeChatId) {
@@ -144,16 +242,62 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
       : activeChat.messages
     : [];
 
-  // Auto-scroll message feed to latest message when switching chats or receiving/sending messages
+  // К последнему сообщению прокручиваем при смене чата и пока пользователь у нижнего края; читающего историю не дёргаем.
   useEffect(() => {
-    if (feedRef.current) {
+    const switched = lastChatRef.current !== (activeChat?.id ?? '');
+    lastChatRef.current = activeChat?.id ?? '';
+    if (feedRef.current && (switched || stickRef.current)) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      stickRef.current = true;
     }
   }, [activeChat?.id, activeChat?.messages.length]);
 
-  const pinnedMsg = activeChat?.pinnedMessageId
-    ? activeChat.messages.find((m) => m.id === activeChat.pinnedMessageId)
-    : undefined;
+  const pinnedMsg =
+    activeChat?.pinnedMessageId
+      ? activeChat.messages.find((m) => m.id === activeChat.pinnedMessageId && !m.deleted)
+      : undefined;
+  const showPinnedBar = Boolean(
+    activeChat?.pinnedMessageId && (pinnedMsg || (!activeChat.loaded && !isLocalChatId(activeChat.id)))
+  );
+
+  const scrollToMessage = (msgId: string) => {
+    const el = feedRef.current?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(msgId)}"]`);
+    if (!el) return false;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    stickRef.current = false;
+    setHighlightId(msgId);
+    window.setTimeout(() => setHighlightId((cur) => (cur === msgId ? null : cur)), 1800);
+    return true;
+  };
+
+  // Переход к сообщению из избранного: ждём, пока чат и его сообщения появятся на экране.
+  useEffect(() => {
+    if (!jumpTo) return;
+    // Чата уже нет в списке (удалён или скрыт): переход невозможен, не ждём вечно.
+    if (!chats.some((c) => c.id === jumpTo.chatId)) {
+      setJumpTo(null);
+      onNotify(tr(lang, 'chat_err_chat_not_found'));
+      return;
+    }
+    // Страховка: если чат так и не открылся или сообщение не появилось, ожидание снимается.
+    const guard = window.setTimeout(() => setJumpTo(null), 8000);
+    return () => window.clearTimeout(guard);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpTo, chats]);
+
+  useEffect(() => {
+    if (!jumpTo || !activeChat || activeChat.id !== jumpTo.chatId) return;
+    if (activeChat.messages.some((m) => m.id === jumpTo.msgId)) {
+      if (inChatQuery) setInChatQuery('');
+      const target = jumpTo.msgId;
+      setJumpTo(null);
+      window.setTimeout(() => scrollToMessage(target), 60);
+    } else if (activeChat.loaded) {
+      setJumpTo(null);
+      onNotify(tr(lang, 'chat_err_message_not_found'));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpTo, activeChat?.id, activeChat?.messages, activeChat?.loaded]);
 
   const currentDraft = activeChat ? drafts[activeChat.id] ?? '' : '';
 
@@ -165,26 +309,23 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     setMobileListOpen(false);
     setShowInChatSearch(false);
     setInChatQuery('');
+    setShowStarred(false);
+    setMenuMsgId(null);
+    setEditingMsgId(null);
     onMarkChatRead(id);
   };
 
   const handleSend = () => {
     if (!activeChat || !currentDraft.trim()) return;
+    if (currentDraft.trim().length > MAX_LEN) {
+      onNotify(tr(lang, 'chat_text_too_long'));
+      return;
+    }
+    stickRef.current = true;
     onSendMessage(activeChat.id, currentDraft.trim(), replyTo ?? undefined);
     setDrafts((prev) => ({ ...prev, [activeChat.id]: '' }));
     setReplyTo(null);
     setShowComposerEmoji(false);
-  };
-
-  const handleSendVoice = () => {
-    if (!activeChat) return;
-    onSendMessage(
-      activeChat.id,
-      lang === 'ru' ? 'Голосовая заметка (Opus)' : 'Voice note (Opus)',
-      replyTo ?? undefined,
-      true
-    );
-    setReplyTo(null);
   };
 
   const handleCreate = (e: React.FormEvent) => {
@@ -194,6 +335,289 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     setNewChatName('');
     setShowNewChatForm(false);
     setMobileListOpen(false);
+  };
+
+  // ---------- меню сообщения, удаление, пересылка, меню чата ----------
+
+  const menuMsg = activeChat && menuMsgId ? activeChat.messages.find((m) => m.id === menuMsgId) : undefined;
+  const deleteMsg = activeChat && deleteMsgId ? activeChat.messages.find((m) => m.id === deleteMsgId) : undefined;
+  const forwardMsg = activeChat && forwardMsgId ? activeChat.messages.find((m) => m.id === forwardMsgId) : undefined;
+  const forwardTargets = chats.filter((c) => !isLocalChatId(c.id));
+
+  const startPress = (msgId: string, e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse' || editingMsgId === msgId) return;
+    pressStartRef.current = { x: e.clientX, y: e.clientY };
+    if (pressTimerRef.current) window.clearTimeout(pressTimerRef.current);
+    pressTimerRef.current = window.setTimeout(() => {
+      pressTimerRef.current = null;
+      setMenuMsgId(msgId);
+    }, LONG_PRESS_MS);
+  };
+  const movePress = (e: React.PointerEvent) => {
+    const st = pressStartRef.current;
+    if (!st || !pressTimerRef.current) return;
+    if (Math.abs(e.clientX - st.x) > 8 || Math.abs(e.clientY - st.y) > 8) endPress();
+  };
+  function endPress() {
+    if (pressTimerRef.current) window.clearTimeout(pressTimerRef.current);
+    pressTimerRef.current = null;
+  }
+
+  const copyMessageText = (text: string) => {
+    void copyText(text).then((ok) => onNotify(tr(lang, ok ? 'chat_copied' : 'chat_copy_failed')));
+  };
+
+  const buildMessageActions = (msg: ChatMessage): ChatMenuAction[] => {
+    if (!activeChat) return [];
+    const chatId = activeChat.id;
+    const real = !isLocalChatId(chatId) && !isUnsentId(msg.id);
+    const hasText = msg.text.trim().length > 0;
+    const close = () => setMenuMsgId(null);
+    const list: ChatMenuAction[] = [];
+    if (real) {
+      list.push({
+        id: 'reply',
+        label: tr(lang, 'chat_act_reply'),
+        icon: 'reply',
+        onSelect: () => {
+          setReplyTo({ id: msg.id, senderName: msg.senderName, preview: msg.text.slice(0, 65) });
+          close();
+        },
+      });
+    }
+    if (real && hasText && forwardTargets.length > 1) {
+      list.push({
+        id: 'forward',
+        label: tr(lang, 'chat_act_forward'),
+        icon: 'share',
+        onSelect: () => {
+          close();
+          setForwardMsgId(msg.id);
+        },
+      });
+    }
+    if (hasText) {
+      list.push({
+        id: 'copy',
+        label: tr(lang, 'chat_act_copy'),
+        icon: 'copy',
+        onSelect: () => {
+          copyMessageText(msg.text);
+          close();
+        },
+      });
+    }
+    if (real) {
+      list.push({
+        id: 'star',
+        label: tr(lang, msg.starred ? 'chat_act_unstar' : 'chat_act_star'),
+        icon: 'star',
+        active: msg.starred,
+        onSelect: () => {
+          onToggleStar(chatId, msg.id, !msg.starred);
+          close();
+        },
+      });
+    }
+    if (hasText) {
+      list.push({
+        id: 'note',
+        label: tr(lang, 'chat_act_note'),
+        icon: 'note',
+        onSelect: () => {
+          onSaveToNotes(activeChat.title, msg);
+          close();
+        },
+      });
+    }
+    if (real) {
+      const pinned = activeChat.pinnedMessageId === msg.id;
+      list.push({
+        id: 'pin',
+        label: tr(lang, pinned ? 'chat_act_unpin' : 'chat_act_pin'),
+        icon: 'pin',
+        active: pinned,
+        onSelect: () => {
+          onTogglePinMessage(chatId, msg.id);
+          close();
+        },
+      });
+    }
+    if (real && msg.isMe && hasText && !msg.attachment) {
+      list.push({
+        id: 'edit',
+        label: tr(lang, 'chat_act_edit'),
+        icon: 'pencil',
+        onSelect: () => {
+          setEditingMsgId(msg.id);
+          setEditDraft(msg.text);
+          close();
+        },
+      });
+    }
+    if (real && msg.isMe && msg.createdMs && Date.now() - msg.createdMs < UNDO_WINDOW_MS) {
+      list.push({
+        id: 'undo',
+        label: tr(lang, 'chat_act_undo'),
+        icon: 'rotate',
+        danger: true,
+        onSelect: () => {
+          onDeleteMessage(chatId, msg.id, 'all', true);
+          close();
+        },
+      });
+    }
+    list.push({
+      id: 'delete',
+      label: tr(lang, 'chat_act_delete'),
+      icon: 'trash',
+      danger: true,
+      onSelect: () => {
+        close();
+        // Сообщение, которое ещё не дошло до узла, убирается без вопросов: у других его нет.
+        if (!real) onDeleteMessage(chatId, msg.id, 'me');
+        else setDeleteMsgId(msg.id);
+      },
+    });
+    return list;
+  };
+
+  const buildChatMenuActions = (): ChatMenuAction[] => {
+    if (!activeChat) return [];
+    const close = () => setChatMenuOpen(false);
+    const list: ChatMenuAction[] = [
+      {
+        id: 'starred',
+        label: tr(lang, 'chat_starred_open_btn'),
+        icon: 'star',
+        onSelect: () => {
+          close();
+          setShowStarred(true);
+        },
+      },
+      {
+        id: 'clear',
+        label: tr(lang, 'chat_clear'),
+        icon: 'trash',
+        onSelect: () => {
+          close();
+          setChatDialog('clear');
+        },
+      },
+      {
+        id: 'hide',
+        label: tr(lang, 'chat_hide'),
+        icon: 'x',
+        onSelect: () => {
+          close();
+          setChatDialog('hide');
+        },
+      },
+    ];
+    if (activeChat.canModerate) {
+      list.push({
+        id: 'delete-all',
+        label: tr(lang, 'chat_delete_all'),
+        icon: 'trash',
+        danger: true,
+        onSelect: () => {
+          close();
+          setChatDialog('delete');
+        },
+      });
+    }
+    return list;
+  };
+
+  const buildChatDialog = () => {
+    if (!activeChat || !chatDialog) return null;
+    const chatId = activeChat.id;
+    const done = () => setChatDialog(null);
+    if (chatDialog === 'clear') {
+      const choices: ChatDialogChoice[] = [
+        {
+          id: 'clear-me',
+          label: tr(lang, 'chat_clear_me'),
+          hint: tr(lang, 'chat_clear_me_hint'),
+          onSelect: () => {
+            done();
+            onClearChat(chatId, 'me');
+          },
+        },
+      ];
+      if (activeChat.canModerate) {
+        choices.push({
+          id: 'clear-all',
+          label: tr(lang, 'chat_clear_all'),
+          hint: tr(lang, 'chat_clear_all_hint'),
+          danger: true,
+          onSelect: () => {
+            done();
+            onClearChat(chatId, 'all');
+          },
+        });
+      }
+      return (
+        <ChatConfirmDialog
+          title={tr(lang, 'chat_clear_title')}
+          choices={choices}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={done}
+          testId="chat-clear-dialog"
+        />
+      );
+    }
+    if (chatDialog === 'hide') {
+      return (
+        <ChatConfirmDialog
+          title={tr(lang, 'chat_hide_title')}
+          text={tr(lang, 'chat_hide_hint')}
+          choices={[
+            {
+              id: 'hide',
+              label: tr(lang, 'chat_hide_confirm'),
+              onSelect: () => {
+                done();
+                onDeleteChat(chatId, 'me');
+              },
+            },
+          ]}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={done}
+          testId="chat-hide-dialog"
+        />
+      );
+    }
+    return (
+      <ChatConfirmDialog
+        title={tr(lang, 'chat_delete_all_title')}
+        text={tr(lang, 'chat_delete_all_hint')}
+        choices={[
+          {
+            id: 'delete-chat-all',
+            label: tr(lang, 'chat_delete_all_confirm'),
+            danger: true,
+            onSelect: () => {
+              done();
+              onDeleteChat(chatId, 'all');
+            },
+          },
+        ]}
+        cancelLabel={tr(lang, 'cancel')}
+        onCancel={done}
+        testId="chat-delete-dialog"
+      />
+    );
+  };
+
+  const openStarredMessage = (chatId: string, msgId: string) => {
+    if (!chats.some((c) => c.id === chatId)) {
+      onNotify(tr(lang, 'chat_err_chat_not_found'));
+      return;
+    }
+    setShowStarred(false);
+    if (chatId !== activeChat?.id) handleSelectChat(chatId);
+    setJumpTo({ chatId, msgId });
   };
 
   const handleCallAttempt = (mode: 'video' | 'audio') => {
@@ -217,11 +641,17 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     onStartCall(activeChat.title, activeChat.deviceLabel, mode);
   };
 
+  const headerStatus = activeChat ? getPeerStatusMeta(activeChat.peerStatus, lang) : null;
+  const headerPeers =
+    activeChat && !isLocalChatId(activeChat.id) && peerStats && peerStats.total > 0
+      ? tr(lang, 'chat_peers_recent').replace('{n}', String(peerStats.recent)).replace('{total}', String(peerStats.total))
+      : '';
+
   const renderStatusReceipt = (status: ChatMessage['status'], msgId?: string) => {
     if (status === 'failed') {
       return (
         <span
-          className="inline-flex items-center gap-1.5 text-[11px] text-[var(--status-danger)] font-medium"
+          className="inline-flex items-center gap-1.5 text-[11px] text-[var(--status-warn)] font-medium"
           data-testid="chat-msg-status"
           data-status="failed"
         >
@@ -231,7 +661,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
               type="button"
               data-testid="chat-retry"
               onClick={() => onRetryMessage(activeChat.id, msgId)}
-              className="ms-btn-secondary text-[11px] py-0.5 px-2"
+              className="ms-btn-secondary text-[11px] py-0.5 px-2.5 min-h-9 sm:min-h-0"
             >
               {tr(lang, 'chat_retry')}
             </button>
@@ -245,45 +675,52 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
           className="inline-flex items-center gap-1 text-[11px] text-[var(--status-warn)] font-medium"
           data-testid="chat-msg-status"
           data-status="queued"
-          title={lang === 'ru' ? 'Ожидает доставки на другие устройства' : 'Waiting to be delivered to other devices'}
+          title={tr(lang, 'chat_status_queued_hint')}
+          aria-label={tr(lang, 'chat_status_queued_hint')}
         >
-          <span>{lang === 'ru' ? 'В очереди' : 'Queued'}</span>
+          <Icon name="clock" size={12} />
+          <span>{tr(lang, 'chat_status_queued')}</span>
         </span>
       );
     }
     if (status === 'sent') {
       return (
         <span
-          className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)]"
-          title={lang === 'ru' ? 'Отправлено с вашего узла' : 'Sent from your node'}
+          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]"
+          data-testid="chat-msg-status"
+          data-status="sent"
+          title={tr(lang, 'chat_status_sent_hint')}
+          aria-label={tr(lang, 'chat_status_sent_hint')}
         >
           <Icon name="check" size={13} />
-          <span className="hidden sm:inline">{lang === 'ru' ? 'Отправлено' : 'Sent'}</span>
+          <span>{tr(lang, 'chat_status_sent')}</span>
         </span>
       );
     }
     if (status === 'delivered') {
       return (
         <span
-          className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-secondary)]"
+          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]"
           data-testid="chat-msg-status"
           data-status="delivered"
-          title={lang === 'ru' ? 'Получено на устройстве собеседника' : 'Delivered to peer device'}
+          title={tr(lang, 'chat_status_delivered_hint')}
+          aria-label={tr(lang, 'chat_status_delivered_hint')}
         >
           <Icon name="check-double" size={13} />
-          <span className="hidden sm:inline">{lang === 'ru' ? 'Получено' : 'Delivered'}</span>
+          <span>{tr(lang, 'chat_status_delivered')}</span>
         </span>
       );
     }
     return (
       <span
-        className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)] font-medium"
+        className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] font-medium"
         data-testid="chat-msg-status"
         data-status="read"
-        title={lang === 'ru' ? 'Собеседник прочёл сообщение' : 'Read by recipient'}
+        title={tr(lang, 'chat_status_read_hint')}
+        aria-label={tr(lang, 'chat_status_read_hint')}
       >
-        <Icon name="check-double" size={13} />
-        <span className="hidden sm:inline">{lang === 'ru' ? 'Прочёл' : 'Read'}</span>
+        <Icon name="eye" size={13} />
+        <span>{tr(lang, 'chat_status_read')}</span>
       </span>
     );
   };
@@ -298,6 +735,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
           <button
             key={chat.id}
             type="button"
+            data-testid="chat-list-item"
             onClick={() => handleSelectChat(chat.id)}
             className={`w-full text-left p-3.5 transition-colors cursor-pointer flex items-start justify-between gap-3 ${
               isSelected
@@ -307,11 +745,13 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
           >
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-1.5">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: statusMeta.color }}
-                  title={statusMeta.label}
-                />
+                {statusMeta && (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: statusMeta.color }}
+                    title={statusMeta.label}
+                  />
+                )}
                 {chat.pinned && (
                   <Icon name="pin" size={12} className="text-[var(--text-muted)] shrink-0" />
                 )}
@@ -321,16 +761,24 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
               </div>
               <div className="text-xs text-[var(--text-secondary)] truncate">
                 {lastMsg
-                  ? `${lastMsg.isMe ? (lang === 'ru' ? 'Вы: ' : 'You: ') : lastMsg.isSystem ? '' : `${lastMsg.senderName}: `}${lastMsg.text}`
-                  : lang === 'ru'
-                    ? 'Нет сообщений'
-                    : 'No messages'}
+                  ? lastMsg.deleted
+                    ? tr(lang, 'chat_last_deleted')
+                    : `${lastMsg.isMe ? (lang === 'ru' ? 'Вы: ' : 'You: ') : lastMsg.isSystem ? '' : `${lastMsg.senderName}: `}${lastMsg.text}`
+                  : chat.lastDeleted
+                    ? tr(lang, 'chat_last_deleted')
+                    : chat.lastBody
+                      ? `${chat.lastSender ? `${chat.lastSender}: ` : ''}${chat.lastBody}`
+                      : lang === 'ru'
+                        ? 'Нет сообщений'
+                        : 'No messages'}
               </div>
-              <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1.5">
-                <span style={{ color: statusMeta.color }}>{statusMeta.label}</span>
-                <span>·</span>
-                <span className="truncate">{chat.deviceLabel}</span>
-              </div>
+              {(statusMeta || chat.deviceLabel) && (
+                <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1.5">
+                  {statusMeta && <span style={{ color: statusMeta.color }}>{statusMeta.label}</span>}
+                  {statusMeta && chat.deviceLabel && <span>·</span>}
+                  {chat.deviceLabel && <span className="truncate">{chat.deviceLabel}</span>}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -361,6 +809,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   );
 
   return (
+    <>
     <div
       className={`${
         hasMiniPlayer ? 'h-[calc(100dvh-11.25rem)]' : 'h-[calc(100dvh-7rem)]'
@@ -474,10 +923,12 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
               >
                 <span className="relative w-6 h-6 rounded-lg bg-[var(--bg-subtle)] text-[10px] font-bold text-[var(--text-primary)] flex items-center justify-center shrink-0">
                   {getChatInitials(shortTitle)}
-                  <span
-                    className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-surface)]"
-                    style={{ backgroundColor: statusMeta.color }}
-                  />
+                  {statusMeta && (
+                    <span
+                      className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-surface)]"
+                      style={{ backgroundColor: statusMeta.color }}
+                    />
+                  )}
                 </span>
                 <span className="max-w-[92px] truncate">{shortTitle}</span>
                 {chat.unread > 0 && (
@@ -504,6 +955,19 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
             aria-label={lang === 'ru' ? 'Все чаты и поиск' : 'All chats & search'}
           >
             <Icon name={mobileListOpen ? 'x' : 'search'} size={15} />
+          </button>
+          <button
+            type="button"
+            data-testid="chat-starred-btn-mobile"
+            onClick={() => {
+              setShowStarred(true);
+              setMobileListOpen(false);
+            }}
+            className="p-2 rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+            title={tr(lang, 'chat_starred_open_btn')}
+            aria-label={tr(lang, 'chat_starred_open_btn')}
+          >
+            <Icon name="star" size={15} />
           </button>
           <button
             type="button"
@@ -553,8 +1017,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
 
         {/* Desktop Left Sidebar: Chat List (hidden on mobile because mobile has the instant top strip + overlay) */}
         <aside className="hidden lg:flex lg:col-span-4 lg:border-r border-[var(--border-hairline)] flex-col min-h-0">
-          <div className="p-3 border-b border-[var(--border-hairline)]">
-            <div className="relative">
+          <div className="p-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
+            <div className="relative flex-1">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
                 <Icon name="search" size={15} />
               </span>
@@ -566,6 +1030,16 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 className="ms-input pl-9 py-2 text-sm"
               />
             </div>
+            <button
+              type="button"
+              data-testid="chat-starred-btn"
+              onClick={() => setShowStarred(true)}
+              className={`ms-btn-ghost p-2 ${showStarred ? 'text-[var(--accent)]' : ''}`}
+              title={tr(lang, 'chat_starred_open_btn')}
+              aria-label={tr(lang, 'chat_starred_open_btn')}
+            >
+              <Icon name="star" size={16} />
+            </button>
           </div>
 
           {renderChatListRows()}
@@ -573,7 +1047,14 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
 
         {/* Active Conversation Pane (Always immediately visible on both Mobile & Desktop!) */}
         <section className="flex-1 min-h-0 lg:col-span-8 flex flex-col bg-[var(--bg-elevated)]/40">
-          {activeChat ? (
+          {showStarred ? (
+            <ChatStarredPanel
+              lang={lang}
+              onOpen={openStarredMessage}
+              onUnstar={(item: StarredMessage) => onToggleStar(item.chatId, item.id, false)}
+              onClose={() => setShowStarred(false)}
+            />
+          ) : activeChat ? (
             <>
               {/* Compact Adaptive Chat Header */}
               <div className="px-3 py-2.5 lg:px-5 lg:py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
@@ -582,55 +1063,23 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
                       {activeChat.title}
                     </span>
-                    <span
-                      className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
-                      style={{
-                        color: getPeerStatusMeta(activeChat.peerStatus, lang).color,
-                      }}
-                    >
+                    {headerStatus && (
                       <span
-                        className="w-1.5 h-1.5 rounded-full"
-                        style={{
-                          backgroundColor: getPeerStatusMeta(activeChat.peerStatus, lang).color,
-                        }}
-                      />
-                      <span className="hidden sm:inline">
-                        {getPeerStatusMeta(activeChat.peerStatus, lang).label}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
+                        style={{ color: headerStatus.color }}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: headerStatus.color }} />
+                        <span className="hidden sm:inline">{headerStatus.label}</span>
                       </span>
-                    </span>
+                    )}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate">
-                    <span className="sm:hidden">
-                      {getPeerStatusMeta(activeChat.peerStatus, lang).label} ·{' '}
-                    </span>
-                    {activeChat.members.join(' · ')}
+                  <div className="text-[11px] text-[var(--text-muted)] truncate" data-testid="chat-header-sub">
+                    {headerStatus && <span className="sm:hidden">{headerStatus.label} · </span>}
+                    {[activeChat.members.join(' · '), headerPeers].filter(Boolean).join(' · ')}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onToggleMuteChat(activeChat.id)}
-                    className={`ms-btn-ghost p-2 text-xs ${
-                      activeChat.muted ? 'text-[var(--status-warn)]' : ''
-                    }`}
-                    title={
-                      activeChat.muted
-                        ? lang === 'ru'
-                          ? 'Включить звук этого чата'
-                          : 'Unmute this chat'
-                        : lang === 'ru'
-                          ? 'Заглушить только этот чат'
-                          : 'Mute only this chat'
-                    }
-                  >
-                    <Icon name="bell" size={15} />
-                    {activeChat.muted && (
-                      <span className="hidden sm:inline ml-1 text-[10px]">
-                        {lang === 'ru' ? 'выкл' : 'muted'}
-                      </span>
-                    )}
-                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -639,9 +1088,19 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     }}
                     className={`ms-btn-ghost p-2 ${showInChatSearch ? 'text-[var(--accent)]' : ''}`}
                     title={lang === 'ru' ? 'Поиск в чате' : 'Search in chat'}
-                    aria-label="Search in chat"
+                    aria-label={lang === 'ru' ? 'Поиск в чате' : 'Search in chat'}
                   >
                     <Icon name="search" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="chat-menu-btn"
+                    onClick={() => setChatMenuOpen(true)}
+                    className="ms-btn-ghost p-2"
+                    title={tr(lang, 'chat_chat_menu')}
+                    aria-label={tr(lang, 'chat_chat_menu')}
+                  >
+                    <Icon name="more" size={16} />
                   </button>
                   {SHOW_CALL_BUTTONS && (
                     <>
@@ -692,23 +1151,37 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 </div>
               )}
 
-              {/* Pinned Message Bar */}
-              {pinnedMsg && (
-                <div className="px-3 lg:px-5 py-1.5 bg-[var(--bg-subtle)]/70 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 text-xs shrink-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Icon name="pin" size={12} className="text-[var(--accent)] shrink-0" />
-                    <span className="font-semibold text-[var(--text-primary)] shrink-0">
-                      {pinnedMsg.senderName}:
-                    </span>
-                    <span className="text-[var(--text-secondary)] truncate">
-                      {pinnedMsg.text}
-                    </span>
-                  </div>
+              {/* Pinned Message Bar: общий на чат, клик ведёт к сообщению */}
+              {showPinnedBar && (
+                <div
+                  data-testid="chat-pinned-bar"
+                  className="px-3 lg:px-5 py-1.5 bg-[var(--bg-subtle)]/70 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 text-xs shrink-0"
+                >
                   <button
                     type="button"
-                    onClick={() => onTogglePinMessage(activeChat.id, pinnedMsg.id)}
-                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-                    title={lang === 'ru' ? 'Открепить' : 'Unpin'}
+                    data-testid="chat-pinned-open"
+                    onClick={() => pinnedMsg && scrollToMessage(pinnedMsg.id)}
+                    className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer flex-1"
+                    title={tr(lang, 'chat_pinned_open')}
+                  >
+                    <Icon name="pin" size={12} className="text-[var(--accent)] shrink-0" />
+                    <span className="font-semibold text-[var(--text-primary)] shrink-0">
+                      {pinnedMsg ? `${pinnedMsg.senderName}:` : tr(lang, 'chat_pinned_label')}
+                    </span>
+                    <span className="text-[var(--text-secondary)] truncate">
+                      {pinnedMsg ? pinnedMsg.text : tr(lang, 'chat_pinned_unavailable')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="chat-unpin"
+                    onClick={() =>
+                      activeChat.pinnedMessageId &&
+                      onTogglePinMessage(activeChat.id, activeChat.pinnedMessageId)
+                    }
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 p-1 min-h-9 min-w-9 sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center"
+                    title={tr(lang, 'chat_act_unpin')}
+                    aria-label={tr(lang, 'chat_act_unpin')}
                   >
                     <Icon name="x" size={13} />
                   </button>
@@ -736,6 +1209,11 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
               {/* Independent Scrollable Message Feed */}
               <div
                 ref={feedRef}
+                data-testid="chat-feed"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
                 className="flex-1 min-h-0 px-3 py-3 lg:p-5 space-y-3 lg:space-y-4 overflow-y-auto"
               >
                 {visibleMessages.length === 0 && !inChatQuery.trim() && (
@@ -753,8 +1231,6 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 {visibleMessages.map((msg, idx) => {
                   const showDate =
                     idx === 0 || visibleMessages[idx - 1].dateGroup !== msg.dateGroup;
-                  const isVoicePlaying = playingVoiceId === msg.id;
-                  const isPinned = activeChat.pinnedMessageId === msg.id;
 
                   if (msg.isSystem) {
                     return (
@@ -768,29 +1244,64 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     );
                   }
 
+                  const highlighted = highlightId === msg.id;
+                  const dateRow = showDate && (
+                    <div className="flex items-center gap-3 my-1.5">
+                      <div className="h-px flex-1 bg-[var(--border-hairline)]" />
+                      <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                        {formatDay(msg.dateGroup, lang)}
+                      </span>
+                      <div className="h-px flex-1 bg-[var(--border-hairline)]" />
+                    </div>
+                  );
+
+                  // Удалено у всех: серая строка вместо текста, без меню и реакций.
+                  if (msg.deleted) {
+                    return (
+                      <React.Fragment key={msg.id}>
+                        {dateRow}
+                        <div
+                          data-msg-id={msg.id}
+                          data-testid="chat-msg-deleted"
+                          className={`flex ${msg.isMe ? 'justify-end' : 'justify-start'}`}
+                        >
+                          <div className="px-3 py-1.5 rounded-2xl border border-dashed border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 text-xs italic text-[var(--text-muted)] flex items-center gap-2">
+                            <Icon name="trash" size={12} />
+                            <span>{tr(lang, 'chat_msg_deleted')}</span>
+                            <span className="not-italic tabular-nums">{msg.time}</span>
+                          </div>
+                        </div>
+                      </React.Fragment>
+                    );
+                  }
+
                   return (
                     <React.Fragment key={msg.id}>
-                      {showDate && (
-                        <div className="flex items-center gap-3 my-1.5">
-                          <div className="h-px flex-1 bg-[var(--border-hairline)]" />
-                          <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                            {msg.dateGroup}
-                          </span>
-                          <div className="h-px flex-1 bg-[var(--border-hairline)]" />
-                        </div>
-                      )}
+                      {dateRow}
 
                       <div
+                        data-msg-id={msg.id}
+                        data-testid="chat-msg"
                         className={`flex flex-col ${
                           msg.isMe ? 'items-end' : 'items-start'
                         }`}
                       >
                         <div
-                          className={`relative max-w-[90%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 lg:px-4 lg:py-3 border ${
+                          onPointerDown={(e) => startPress(msg.id, e)}
+                          onPointerMove={movePress}
+                          onPointerUp={endPress}
+                          onPointerCancel={endPress}
+                          onPointerLeave={endPress}
+                          onContextMenu={(e) => {
+                            if (editingMsgId === msg.id) return;
+                            e.preventDefault();
+                            setMenuMsgId(msg.id);
+                          }}
+                          className={`relative max-w-[90%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 lg:px-4 lg:py-3 border transition-shadow [-webkit-touch-callout:none] ${
                             msg.isMe
                               ? 'bg-[var(--accent-soft)] border-[var(--accent)]/30 text-[var(--text-primary)]'
                               : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-primary)]'
-                          }`}
+                          } ${highlighted ? 'ring-2 ring-[var(--accent)]' : ''}`}
                         >
                           {!msg.isMe && (
                             <div className="text-xs font-semibold text-[var(--accent)] mb-1">
@@ -798,12 +1309,48 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                             </div>
                           )}
 
-                          {msg.replyTo && (
-                            <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] text-xs text-[var(--text-secondary)] border-l-2 border-[var(--accent)]">
-                              <span className="font-semibold text-[var(--text-primary)]">
-                                {msg.replyTo.senderName}:{' '}
+                          {msg.forwardedFrom && (
+                            <div
+                              data-testid="chat-forwarded"
+                              className="mb-1.5 text-[11px] text-[var(--text-muted)] flex items-center gap-1"
+                            >
+                              <Icon name="share" size={11} />
+                              <span className="truncate">
+                                {tr(lang, 'chat_forwarded_from')} {msg.forwardedFrom}
                               </span>
-                              <span className="truncate">{msg.replyTo.preview}</span>
+                            </div>
+                          )}
+
+                          {msg.replyTo && (
+                            <button
+                              type="button"
+                              data-testid="chat-reply-quote"
+                              onClick={() => msg.replyTo?.id && scrollToMessage(msg.replyTo.id)}
+                              className="mb-2 w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] text-xs text-[var(--text-secondary)] border-l-2 border-[var(--accent)] cursor-pointer"
+                            >
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                {msg.replyTo.senderName ? `${msg.replyTo.senderName}: ` : ''}
+                              </span>
+                              <span className="line-clamp-2 break-words">
+                                {msg.replyTo.preview || tr(lang, 'chat_msg_deleted')}
+                              </span>
+                            </button>
+                          )}
+
+                          {/* Вложение, которое браузер пока не показывает: серая заглушка вместо пустого пузыря */}
+                          {msg.hasAttachment && !msg.attachment && (
+                            <div
+                              data-testid="chat-attachment-placeholder"
+                              title={tr(lang, 'chat_attachment_hint')}
+                              className="mb-2 p-2.5 rounded-lg bg-[var(--bg-subtle)] flex items-center gap-2.5 text-[var(--text-secondary)]"
+                            >
+                              <Icon name="paperclip" size={16} className="text-[var(--text-muted)]" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold">
+                                  {tr(lang, msg.attachmentKind === 'photo' || msg.attachmentKind === 'image' ? 'chat_attachment_photo' : msg.attachmentKind === 'file' ? 'chat_attachment_file' : msg.attachmentKind === 'voice' || msg.attachmentKind === 'audio' ? 'chat_attachment_voice' : 'chat_attachment')}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)]">{tr(lang, 'chat_attachment_hint')}</div>
+                              </div>
                             </div>
                           )}
 
@@ -843,53 +1390,29 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                             </div>
                           )}
 
-                          {msg.attachment && msg.attachment.type === 'voice' && (
-                            <div className="mb-2 p-2.5 rounded-lg bg-[var(--bg-subtle)] flex items-center gap-3">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPlayingVoiceId(isVoicePlaying ? null : msg.id)
-                                }
-                                className="w-8 h-8 rounded-lg bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center cursor-pointer shrink-0"
-                                aria-label={isVoicePlaying ? 'Pause' : 'Play'}
-                              >
-                                <Icon name={isVoicePlaying ? 'pause' : 'play'} size={14} />
-                              </button>
-                              <div className="flex-1 flex items-center gap-1 h-6">
-                                {[35, 65, 90, 50, 80, 45, 95, 70, 40, 85, 60, 30, 75, 55, 45].map(
-                                  (h, i) => (
-                                    <span
-                                      key={i}
-                                      className="flex-1 rounded-full transition-colors"
-                                      style={{
-                                        height: `${h}%`,
-                                        backgroundColor:
-                                          isVoicePlaying && i < 8
-                                            ? 'var(--accent)'
-                                            : 'var(--border-strong)',
-                                      }}
-                                    />
-                                  )
-                                )}
-                              </div>
-                              <span className="text-xs font-mono tabular-nums text-[var(--text-secondary)]">
-                                {msg.attachment.duration}
-                              </span>
-                            </div>
-                          )}
-
                           {editingMsgId === msg.id ? (
                             <div className="space-y-2">
                               <textarea
                                 rows={2}
+                                maxLength={MAX_LEN}
+                                data-testid="chat-edit-input"
                                 value={editDraft}
                                 onChange={(e) => setEditDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') setEditingMsgId(null);
+                                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                    e.preventDefault();
+                                    if (editDraft.trim()) onEditMessage(activeChat.id, msg.id, editDraft.trim());
+                                    setEditingMsgId(null);
+                                  }
+                                }}
                                 className="ms-textarea w-full text-sm resize-none"
                                 autoFocus
                               />
                               <div className="flex items-center gap-2">
                                 <button
                                   type="button"
+                                  data-testid="chat-edit-save"
                                   onClick={() => {
                                     if (editDraft.trim()) {
                                       onEditMessage(activeChat.id, msg.id, editDraft.trim());
@@ -902,22 +1425,23 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  data-testid="chat-edit-cancel"
                                   onClick={() => setEditingMsgId(null)}
                                   className="ms-btn-ghost text-[11px] py-1 px-2"
                                 >
                                   {tr(lang, 'cancel')}
                                 </button>
+                                <span className="hidden sm:inline text-[10px] text-[var(--text-muted)]">
+                                  {tr(lang, 'chat_edit_hint')}
+                                </span>
                               </div>
                             </div>
                           ) : (
-                            <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                              {msg.text}
-                              {msg.edited && (
-                                <span className="ml-1.5 text-[10px] text-[var(--text-muted)]">
-                                  ({lang === 'ru' ? 'изм.' : 'edited'})
-                                </span>
-                              )}
-                            </p>
+                            msg.text && (
+                              <p className="text-sm leading-relaxed whitespace-pre-wrap break-words" data-testid="chat-msg-text">
+                                {msg.text}
+                              </p>
+                            )
                           )}
 
                           {/* Emoji Reactions Row */}
@@ -927,6 +1451,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                                 <button
                                   key={r.label}
                                   type="button"
+                                  data-testid="chat-reaction"
+                                  data-mine={r.reacted ? 'true' : 'false'}
                                   onClick={() =>
                                     onToggleReaction(activeChat.id, msg.id, r.label)
                                   }
@@ -943,19 +1469,21 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                             </div>
                           )}
 
-                          {/* Message Footer: Compact Actions + Timestamp + Delivery/Read Status */}
+                          {/* Message Footer: реакция, меню «⋯», время, «изменено» и статус доставки */}
                           <div className="mt-1.5 pt-1.5 border-t border-[var(--border-hairline)]/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                             <div className="flex items-center gap-2 relative">
                               <button
                                 type="button"
+                                data-testid="chat-add-reaction"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setOpenPickerMsgId(
                                     openPickerMsgId === msg.id ? null : msg.id
                                   );
                                 }}
-                                className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-0.5"
-                                title={lang === 'ru' ? 'Добавить реакцию' : 'Add emoji reaction'}
+                                className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center justify-center gap-0.5 min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
+                                title={tr(lang, 'chat_add_reaction')}
+                                aria-label={tr(lang, 'chat_add_reaction')}
                               >
                                 <span>+😊</span>
                               </button>
@@ -972,6 +1500,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                                     <button
                                       key={emoji}
                                       type="button"
+                                      data-testid="chat-emoji-option"
                                       onClick={() => {
                                         onToggleReaction(activeChat.id, msg.id, emoji);
                                         setOpenPickerMsgId(null);
@@ -986,84 +1515,35 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
 
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setReplyTo({
-                                    senderName: msg.senderName,
-                                    preview: msg.text.slice(0, 65),
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
-                                title={lang === 'ru' ? 'Ответить' : 'Reply'}
-                              >
-                                <Icon name="reply" size={12} />
-                                <span className="hidden sm:inline">
-                                  {lang === 'ru' ? 'Ответить' : 'Reply'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => onTogglePinMessage(activeChat.id, msg.id)}
-                                className={`inline-flex items-center cursor-pointer ${
-                                  isPinned
-                                    ? 'text-[var(--accent)]'
-                                    : 'hover:text-[var(--text-primary)]'
-                                }`}
-                                title={
-                                  isPinned
-                                    ? lang === 'ru'
-                                      ? 'Открепить'
-                                      : 'Unpin'
-                                    : lang === 'ru'
-                                      ? 'Закрепить в чате'
-                                      : 'Pin in chat'
-                                }
-                              >
-                                <Icon name="pin" size={11} />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard?.writeText(msg.text).catch(() => {});
-                                  onNotify(
-                                    lang === 'ru' ? 'Текст скопирован' : 'Message copied'
-                                  );
+                                data-testid="chat-msg-menu-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMenuMsgId(msg.id);
                                 }}
-                                className="hover:text-[var(--text-primary)] cursor-pointer"
-                                title={lang === 'ru' ? 'Копировать текст' : 'Copy text'}
+                                className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center justify-center p-0.5 min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
+                                title={tr(lang, 'chat_msg_menu')}
+                                aria-label={tr(lang, 'chat_msg_menu')}
                               >
-                                <Icon name="copy" size={11} />
+                                <Icon name="more" size={15} />
                               </button>
-
-                              {msg.isMe && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingMsgId(msg.id);
-                                      setEditDraft(msg.text);
-                                    }}
-                                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                                    title={lang === 'ru' ? 'Редактировать' : 'Edit'}
-                                  >
-                                    <Icon name="note" size={11} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onDeleteMessage(activeChat.id, msg.id)}
-                                    className="hover:text-[var(--status-danger)] cursor-pointer"
-                                    title={lang === 'ru' ? 'Удалить сообщение' : 'Delete message'}
-                                  >
-                                    <Icon name="trash" size={11} />
-                                  </button>
-                                </>
+                              {activeChat.pinnedMessageId === msg.id && (
+                                <Icon name="pin" size={11} className="text-[var(--accent)]" />
+                              )}
+                              {msg.starred && (
+                                <span data-testid="chat-msg-starred" className="inline-flex text-[var(--accent)]">
+                                  <Icon name="star" size={11} />
+                                </span>
                               )}
                             </div>
 
                             <div className="flex items-center gap-1.5 tabular-nums ml-auto">
                               {settings.showTechDetails && msg.transportUsed && (
                                 <span className="hidden sm:inline">{msg.transportUsed} ·</span>
+                              )}
+                              {msg.edited && (
+                                <span data-testid="chat-msg-edited" className="text-[10px]">
+                                  {tr(lang, 'chat_edited')}
+                                </span>
                               )}
                               <span>{msg.time}</span>
                               {msg.isMe && renderStatusReceipt(msg.status, msg.id)}
@@ -1116,91 +1596,11 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   </div>
                 )}
 
-                {SHOW_ATTACHMENTS && showAttachPicker && (
-                  <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      {lang === 'ru'
-                        ? 'Прикрепить с локального узла:'
-                        : 'Attach from local node:'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSendMessage(
-                          activeChat.id,
-                          lang === 'ru'
-                            ? 'Отправил фото с узла (оригинал без сжатия)'
-                            : 'Shared full-resolution photo from node',
-                          replyTo ?? undefined,
-                          false,
-                          {
-                            type: 'photo',
-                            title: 'Маяк на закате у побережья.jpg',
-                            meta: '4.8 МБ · SHA-256 проверен',
-                            imageSrc:
-                              '/src/assets/images/photo_coastal_sunset_1797595160014.jpg',
-                          }
-                        );
-                        setShowAttachPicker(false);
-                        setReplyTo(null);
-                      }}
-                      className="ms-btn-secondary text-[11px] py-1 px-2.5"
-                    >
-                      <Icon name="photo" size={13} />
-                      <span>{lang === 'ru' ? 'Фото (оригинал)' : 'Photo (Original)'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSendMessage(
-                          activeChat.id,
-                          lang === 'ru'
-                            ? 'Отправил документ напрямую с диска'
-                            : 'Shared document directly from disk',
-                          replyTo ?? undefined,
-                          false,
-                          {
-                            type: 'file',
-                            title: 'Чертёж_веранды_v3.dwg',
-                            meta: '17.8 МБ · Чанки 256 КБ',
-                          }
-                        );
-                        setShowAttachPicker(false);
-                        setReplyTo(null);
-                      }}
-                      className="ms-btn-secondary text-[11px] py-1 px-2.5"
-                    >
-                      <Icon name="files" size={13} />
-                      <span>{lang === 'ru' ? 'Файл / Документ' : 'File / Doc'}</span>
-                    </button>
-                  </div>
-                )}
-
                 {/* Mobile Single-Row Sticky Input Bar (< sm) */}
                 <div className="flex sm:hidden items-center gap-1.5">
-                  {SHOW_ATTACHMENTS && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowAttachPicker((v) => !v);
-                      setShowComposerEmoji(false);
-                    }}
-                    className={`p-2 rounded-lg shrink-0 cursor-pointer transition-colors ${
-                      showAttachPicker
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                    }`}
-                    aria-label={lang === 'ru' ? 'Прикрепить файл' : 'Attach file'}
-                  >
-                    <Icon name="paperclip" size={16} />
-                  </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowComposerEmoji((v) => !v);
-                      setShowAttachPicker(false);
-                    }}
+                    onClick={() => setShowComposerEmoji((v) => !v)}
                     className={`p-2 rounded-lg shrink-0 cursor-pointer text-sm leading-none transition-colors ${
                       showComposerEmoji
                         ? 'bg-[var(--accent-soft)]'
@@ -1223,28 +1623,19 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                       }
                     }}
                     placeholder={lang === 'ru' ? 'Сообщение...' : 'Message...'}
+                    maxLength={MAX_LEN}
+                    data-testid="chat-input-mobile"
                     className="ms-input py-2 px-3 text-sm flex-1 min-w-0"
                   />
-                  {currentDraft.trim() || !SHOW_VOICE ? (
-                    <button
-                      type="button"
-                      onClick={handleSend}
-                      disabled={!currentDraft.trim()}
-                      className="ms-btn-primary p-2.5 shrink-0 disabled:opacity-50"
-                      aria-label={tr(lang, 'send')}
-                    >
-                      <Icon name="send" size={16} />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleSendVoice}
-                      className="ms-btn-secondary p-2.5 shrink-0"
-                      aria-label={tr(lang, 'voiceMsg')}
-                    >
-                      <Icon name="mic" size={16} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleSend}
+                    disabled={!currentDraft.trim()}
+                    className="ms-btn-primary p-2.5 shrink-0 disabled:opacity-50"
+                    aria-label={tr(lang, 'send')}
+                  >
+                    <Icon name="send" size={16} />
+                  </button>
                 </div>
 
                 {/* Desktop / Tablet Composer (sm+) */}
@@ -1263,53 +1654,23 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                         }
                       }}
                       placeholder={tr(lang, 'messagePlaceholder')}
+                      maxLength={MAX_LEN}
                       className="ms-textarea w-full resize-none"
                     />
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => {
-                            setShowComposerEmoji((v) => !v);
-                            setShowAttachPicker(false);
-                          }}
+                          onClick={() => setShowComposerEmoji((v) => !v)}
                           className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-1"
                         >
                           <span>😊</span>
                           <span>{lang === 'ru' ? 'Эмодзи' : 'Emoji'}</span>
                         </button>
-                        {SHOW_ATTACHMENTS && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowAttachPicker((v) => !v);
-                            setShowComposerEmoji(false);
-                          }}
-                          className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <Icon name="paperclip" size={12} />
-                          <span>{lang === 'ru' ? 'Прикрепить файл' : 'Attach file'}</span>
-                        </button>
-                        )}
                       </div>
-                      <span>
-                        {lang === 'ru'
-                          ? '✓ Отправлено · ✓✓ Получено · акцентные ✓✓ Прочёл'
-                          : '✓ Sent · ✓✓ Delivered · colored ✓✓ Read'}
-                      </span>
                     </div>
                   </div>
                   <div className="flex flex-col justify-end gap-2 shrink-0">
-                    {SHOW_VOICE && (
-                    <button
-                      type="button"
-                      onClick={handleSendVoice}
-                      className="ms-btn-secondary text-xs py-2 px-3"
-                    >
-                      <Icon name="mic" size={15} />
-                      <span>{tr(lang, 'voiceMsg')}</span>
-                    </button>
-                    )}
                     <button
                       type="button"
                       onClick={handleSend}
@@ -1320,11 +1681,106 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {!isLocalChatId(activeChat.id) && (
+                  <ul
+                    data-testid="chat-status-legend"
+                    aria-label={tr(lang, 'chat_status_legend')}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-muted)]"
+                  >
+                    <li className="inline-flex items-center gap-1">
+                      <Icon name="clock" size={12} />
+                      <span>{tr(lang, 'chat_status_queued')}</span>
+                    </li>
+                    <li className="inline-flex items-center gap-1">
+                      <Icon name="check-double" size={12} />
+                      <span>{tr(lang, 'chat_status_delivered_hint')}</span>
+                    </li>
+                    <li className="inline-flex items-center gap-1 text-[var(--accent)]">
+                      <Icon name="eye" size={12} />
+                      <span>{tr(lang, 'chat_status_read')}</span>
+                    </li>
+                  </ul>
+                )}
               </div>
             </>
           ) : null}
         </section>
       </div>
     </div>
+
+      {menuMsg && (
+        <ChatMessageMenu
+          title={tr(lang, 'chat_msg_menu')}
+          actions={buildMessageActions(menuMsg)}
+          emojis={!isLocalChatId(activeChat?.id ?? '') && !isUnsentId(menuMsg.id) ? QUICK_EMOJIS : undefined}
+          myEmoji={menuMsg.reactions.find((r) => r.reacted)?.label}
+          onReact={(emoji) => {
+            if (activeChat) onToggleReaction(activeChat.id, menuMsg.id, emoji);
+            setMenuMsgId(null);
+          }}
+          onClose={() => setMenuMsgId(null)}
+        />
+      )}
+
+      {chatMenuOpen && activeChat && (
+        <ChatMessageMenu
+          title={tr(lang, 'chat_chat_menu')}
+          actions={buildChatMenuActions()}
+          onClose={() => setChatMenuOpen(false)}
+          testId="chat-chat-menu"
+        />
+      )}
+
+      {deleteMsg && activeChat && (
+        <ChatConfirmDialog
+          title={tr(lang, 'chat_del_title')}
+          choices={[
+            {
+              id: 'delete-me',
+              label: tr(lang, 'chat_del_me'),
+              hint: tr(lang, 'chat_del_me_hint'),
+              onSelect: () => {
+                setDeleteMsgId(null);
+                onDeleteMessage(activeChat.id, deleteMsg.id, 'me');
+              },
+            },
+            ...(deleteMsg.isMe
+              ? [
+                  {
+                    id: 'delete-all',
+                    label: tr(lang, 'chat_del_all'),
+                    hint: tr(lang, 'chat_del_all_hint'),
+                    danger: true,
+                    onSelect: () => {
+                      setDeleteMsgId(null);
+                      onDeleteMessage(activeChat.id, deleteMsg.id, 'all');
+                    },
+                  },
+                ]
+              : []),
+          ]}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={() => setDeleteMsgId(null)}
+          testId="chat-delete-msg-dialog"
+        />
+      )}
+
+      {forwardMsg && activeChat && (
+        <ForwardDialog
+          title={tr(lang, 'chat_fwd_title')}
+          emptyText={tr(lang, 'chat_fwd_empty')}
+          cancelLabel={tr(lang, 'cancel')}
+          targets={forwardTargets.filter((c) => c.id !== activeChat.id)}
+          onClose={() => setForwardMsgId(null)}
+          onPick={(chatId) => {
+            setForwardMsgId(null);
+            onForwardMessage(forwardMsg, chatId);
+          }}
+        />
+      )}
+
+      {buildChatDialog()}
+    </>
   );
 };

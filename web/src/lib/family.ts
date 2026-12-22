@@ -35,7 +35,7 @@ export interface FamilyState {
 }
 
 /** Сколько без успешной синхронизации устройство ещё считается «на связи» (фоновая синхронизация идёт раз в 1–5 минут). */
-const ONLINE_WINDOW_MS = 15 * 60 * 1000;
+export const ONLINE_WINDOW_MS = 15 * 60 * 1000;
 
 const EMPTY: FamilyState = {
   loaded: false,

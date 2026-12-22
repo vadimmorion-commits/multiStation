@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { errorText } from '../lib/humanError';
+import { notifyError } from '../lib/notify';
+import { copyText } from '../lib/clipboard';
 import { NetworkDevice } from '../types';
 import { Icon } from './Icons';
 import { QrCode } from './QrCode';
@@ -30,26 +33,6 @@ const CAPABILITY_LABEL: Record<string, { ru: string; en: string }> = {
   streaming: { ru: 'Видео и музыка', en: 'Video & music' },
   calls: { ru: 'Звонки', en: 'Calls' },
 };
-
-/** Копирование с запасным путём для WebView, где navigator.clipboard недоступен. */
-async function copyText(text: string, fallbackEl: HTMLInputElement | null): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // пробуем запасной путь
-  }
-  if (!fallbackEl) return false;
-  fallbackEl.focus();
-  fallbackEl.select();
-  try {
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  }
-}
 
 function expiryText(expiresAt: number, lang: Lang): string {
   const ru = lang === 'ru';
@@ -110,6 +93,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const [joinCode, setJoinCode] = useState('');
   const [joining, setJoining] = useState(false);
   const [joinPending, setJoinPending] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   const [invite, setInvite] = useState<InviteInfo | null>(null);
   const [inviteError, setInviteError] = useState('');
@@ -135,7 +119,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       setInvite({ code: String(r.invite_code || ''), expiresAt: Number(r.expires_at) || 0 });
     } catch (e: any) {
       setInvite(null);
-      setInviteError(String(e?.message || e));
+      setInviteError(errorText(e, 'load'));
     } finally {
       setInviteBusy(false);
     }
@@ -159,7 +143,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       onNotify(ru ? `Семья «${name}» создана` : `Family "${name}" created`);
       await changed();
     } catch (err: any) {
-      onNotify(String(err?.message || err));
+      notifyError(err, 'save');
     } finally {
       setCreating(false);
     }
@@ -183,7 +167,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
         await changed();
       }
     } catch (err: any) {
-      onNotify(String(err?.message || err));
+      notifyError(err, 'join');
     } finally {
       setJoining(false);
     }
@@ -195,7 +179,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
     onNotify(
       done
         ? ru ? 'Код приглашения скопирован' : 'Invite code copied'
-        : ru ? 'Не удалось скопировать: выделите код и скопируйте вручную' : 'Could not copy: select the code and copy it manually'
+        : ru ? 'Не получилось скопировать: выделите код и скопируйте вручную' : 'Could not copy: select the code and copy it manually'
     );
   };
 
@@ -207,7 +191,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       setConfirmRevokeId(null);
       await changed();
     } catch (err: any) {
-      onNotify(String(err?.message || err));
+      notifyError(err, 'save');
     } finally {
       setBusyId(null);
     }
@@ -221,7 +205,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       setEditingId(null);
       await reload();
     } catch (err: any) {
-      onNotify(String(err?.message || err));
+      notifyError(err, 'save');
     }
   };
 
@@ -236,9 +220,43 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
           : { state: 'fail', text: ru ? 'Не отвечает по известному адресу' : 'Not responding at its known address' },
       }));
     } catch (err: any) {
-      setProbe((p) => ({ ...p, [d.id]: { state: 'fail', text: String(err?.message || err) } }));
+      setProbe((p) => ({ ...p, [d.id]: { state: 'fail', text: errorText(err, 'connect') } }));
     }
   };
+
+  // ---------- Первый запрос не удался: не знаем, есть ли семья, поэтому «Создать семью» не предлагаем ----------
+  if (family.loaded && family.failed && !network) {
+    return (
+      <div className="ms-card p-6 sm:p-8 text-center space-y-3" data-testid="family-offline" role="status">
+        <div className="mx-auto w-10 h-10 rounded-xl bg-[var(--status-warn-soft)] text-[var(--status-warn)] flex items-center justify-center">
+          <Icon name="alert" size={20} />
+        </div>
+        <div className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Нет связи с узлом' : 'No connection to the node'}</div>
+        <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
+          {ru
+            ? 'Не получилось узнать, создана ли семья. Проверьте, что приложение запущено, и повторите.'
+            : 'Could not find out whether a family exists. Check that the app is running and try again.'}
+        </p>
+        <button
+          type="button"
+          data-testid="family-retry"
+          disabled={retrying}
+          onClick={async () => {
+            setRetrying(true);
+            try {
+              await reload();
+            } finally {
+              setRetrying(false);
+            }
+          }}
+          className="ms-btn-secondary text-xs disabled:opacity-60"
+        >
+          <Icon name="sync" size={14} className={retrying ? 'animate-spin' : ''} />
+          <span>{ru ? 'Повторить' : 'Retry'}</span>
+        </button>
+      </div>
+    );
+  }
 
   // ---------- Сети ещё нет ----------
   if (family.loaded && !network) {
@@ -280,8 +298,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
               title={ru ? 'Войти в существующую семью' : 'Join an existing family'}
               hint={
                 ru
-                  ? 'Попросите владельца семьи показать код приглашения (или QR-код) на его компьютере и вставьте код сюда. Владелец подтвердит ваше устройство.'
-                  : 'Ask the family owner to show the invite code (or QR code) on their computer and paste it here. The owner then confirms your device.'
+                  ? 'Попросите владельца семьи показать код приглашения на его компьютере и вставьте код сюда. Владелец подтвердит ваше устройство.'
+                  : 'Ask the family owner to show the invite code on their computer and paste it here. The owner then confirms your device.'
               }
             />
             <form onSubmit={handleJoin} className="space-y-3">
@@ -331,7 +349,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       {family.failed && (
         <div className="p-3.5 rounded-xl bg-[var(--status-warn-soft)] text-xs text-[var(--status-warn)] flex items-start gap-2.5" role="status">
           <Icon name="alert" size={16} className="mt-0.5" />
-          <span>{ru ? 'Не удалось обновить данные узла: показано последнее известное состояние.' : 'Could not refresh node data: showing the last known state.'}</span>
+          <span>{ru ? 'Нет связи с узлом. Показано последнее известное состояние.' : 'No connection to the node. Showing the last known state.'}</span>
         </div>
       )}
 
@@ -364,8 +382,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
           title={ru ? 'Пригласить устройство' : 'Invite a device'}
           hint={
             ru
-              ? 'На новом устройстве откройте «Сеть и каналы» → «Войти в существующую семью» и вставьте код или отсканируйте QR-код. После этого устройство появится ниже в списке «Ждут подключения».'
-              : 'On the new device open “Network” → “Join an existing family” and paste the code or scan the QR code. The device then appears below in “Waiting to connect”.'
+              ? 'На новом устройстве откройте «Сеть и каналы» → «Войти в существующую семью» и вставьте код. QR-код удобен для приложения MultiStation на телефоне. После этого устройство появится ниже в списке «Ждут подключения».'
+              : 'On the new device open “Network” → “Join an existing family” and paste the code. The QR code is handy for the MultiStation phone app. The device then appears below in “Waiting to connect”.'
           }
         />
         {!isOwner ? (
@@ -373,7 +391,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
             {ru ? 'Приглашать новые устройства может владелец семьи.' : 'Only the family owner can invite new devices.'}
           </p>
         ) : inviteError ? (
-          <div className="p-3.5 rounded-xl bg-[var(--status-danger-soft)] text-xs text-[var(--status-danger)] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="p-3.5 rounded-xl bg-[var(--status-warn-soft)] text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2.5">
             <span className="min-w-0 break-words">{inviteError}</span>
             <button type="button" onClick={loadInvite} className="ms-btn-secondary text-xs">
               {ru ? 'Повторить' : 'Retry'}
@@ -412,13 +430,10 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                   : 'The code contains the family encryption key: share it only with people you trust, never in public chats.'}
               </p>
             </div>
-            <div className="w-full max-w-[208px] md:w-[208px] space-y-1.5 justify-self-center md:justify-self-end">
+            <div className="w-full md:w-[380px] space-y-1.5 justify-self-center md:justify-self-end">
               {qrFits ? (
                 <>
-                  <QrCode value={invite.code} testId="invite-qr" label={ru ? 'QR-код приглашения' : 'Invite QR code'} />
-                  <div className="text-[11px] text-center text-[var(--text-muted)]">
-                    {ru ? 'Тот же код в виде QR' : 'The same code as a QR'}
-                  </div>
+                  <QrCode value={invite.code} testId="invite-qr" label={ru ? 'QR-код приглашения' : 'Invite QR code'} lang={lang} />
                 </>
               ) : (
                 <div className="p-3 rounded-xl bg-[var(--status-warn-soft)] text-[11px] text-[var(--status-warn)]" data-testid="invite-qr-too-long">
@@ -525,17 +540,17 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
               d.reach === 'self'
                 ? ru ? 'Это устройство' : 'This device'
                 : d.reach === 'online'
-                  ? ru ? 'На связи' : 'Online'
+                  ? ru ? 'Недавно синхронизировалось' : 'Synced recently'
                   : d.reach === 'error'
-                    ? ru ? 'Нет связи' : 'Unreachable'
+                    ? ru ? 'Нет связи' : 'No connection'
                     : d.reach === 'stale'
-                      ? ru ? 'Давно не отвечало' : 'Not seen for a while'
+                      ? ru ? 'Давно не синхронизировалось' : 'Not synced for a while'
                       : ru ? 'Ещё не синхронизировалось' : 'Not synced yet';
             const statusColor =
               d.reach === 'self' || d.reach === 'online'
                 ? 'var(--status-ok)'
                 : d.reach === 'error'
-                  ? 'var(--status-danger)'
+                  ? 'var(--status-warn)'
                   : 'var(--text-muted)';
             return (
               <div key={d.id} className="ms-card p-4 sm:p-5 space-y-3" data-testid="family-device">
@@ -583,7 +598,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                       {showTechDetails ? ` · ID ${d.id.slice(0, 11)}` : ''}
                     </div>
                     {showTechDetails && d.lastSyncError && (
-                      <div className="text-[11px] text-[var(--status-danger)] break-words">{d.lastSyncError}</div>
+                      <div className="text-[11px] text-[var(--status-warn)] break-words">{d.lastSyncError}</div>
                     )}
                   </div>
                 </div>

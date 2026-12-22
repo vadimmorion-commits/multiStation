@@ -1,11 +1,15 @@
 import { AnalyticsPanel } from './AnalyticsPanel';
 import { AppLogPanel } from './AppLogPanel';
 import { ReleaseBadge } from './ReleaseBadge';
-import { OfflineUpdate } from './OfflineUpdate';
+import { OfflineUpdate, updateError as updateErrorText } from './OfflineUpdate';
 import { AppControls } from './AppControls';
 import { ParentPanel } from './ParentPanel';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
+import { ApiError } from '../api';
+import { errorText, techDetailsOn } from '../lib/humanError';
+import { notifyError, ToastKind } from '../lib/notify';
+import { SoftNotice } from './SoftNotice';
 import {
   AppSettings,
   AudioDeviceOption,
@@ -34,7 +38,7 @@ interface SettingsSectionProps {
   onUpdate: (patch: Partial<AppSettings>) => void;
   onScanDevices: () => void;
   onTestSpeaker: (deviceId: string) => void;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, kind?: ToastKind) => void;
   onSetPassword: (newPassword: string) => Promise<void>;
   onDisablePassword: () => Promise<void>;
   onEnableTotp: (code: string) => Promise<void>;
@@ -78,6 +82,15 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string>('');
   const [updateApplying, setUpdateApplying] = useState(false);
+  /** Проверка обновлений ходит в интернет: при сбое спокойно объясняем причину, без кодов. */
+  const updateMessage = (err: unknown): string => {
+    if (err instanceof ApiError && err.status === 0) return errorText(err, 'update');
+    const base =
+      lang === 'ru'
+        ? 'Не получилось проверить обновления. Возможно, нет интернета. Попробуйте позже'
+        : 'Could not check for updates. There may be no internet connection. Try again later';
+    return techDetailsOn() && err instanceof ApiError ? `${base} (HTTP ${err.status}${err.serverText ? ': ' + err.serverText : ''})` : base;
+  };
   const [newPassword, setNewPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
 
@@ -468,7 +481,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                   type="button"
                   onClick={() => {
                     if (newPassword.length < 8) {
-                      onNotify(lang === 'ru' ? 'Пароль должен быть не короче 8 символов' : 'Password must be at least 8 chars');
+                      onNotify(tr(lang, 'msg_pw_short'), 'warn');
                       return;
                     }
                     onSetPassword(newPassword)
@@ -476,7 +489,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                         setNewPassword('');
                         onNotify(lang === 'ru' ? 'Пароль узла обновлён' : 'Node password updated');
                       })
-                      .catch((err) => onNotify(String(err?.message || err)));
+                      .catch((err) => notifyError(err, 'password'));
                   }}
                   className="ms-btn-primary text-xs"
                 >
@@ -489,7 +502,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                     onClick={() =>
                     onDisablePassword()
                       .then(() => onNotify(lang === 'ru' ? 'Пароль узла отключён' : 'Node password disabled'))
-                      .catch((err) => onNotify(String(err?.message || err)))
+                      .catch((err) => notifyError(err, 'password'))
                   }
                     className="ms-btn-secondary text-xs"
                   >
@@ -538,11 +551,11 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const action = settings.twoFactorEnabled
-                      ? onDisableTotp()
-                      : totpCode.trim().length === 6
-                        ? onEnableTotp(totpCode.trim())
-                        : Promise.reject(new Error(lang === 'ru' ? 'Введите 6-значный код TOTP' : 'Enter a 6-digit TOTP code'));
+                    if (!settings.twoFactorEnabled && totpCode.trim().length !== 6) {
+                      onNotify(tr(lang, 'msg_totp_len'), 'warn');
+                      return;
+                    }
+                    const action = settings.twoFactorEnabled ? onDisableTotp() : onEnableTotp(totpCode.trim());
                     action
                       .then(() => {
                         setTotpCode('');
@@ -556,7 +569,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                               : '2FA (TOTP) verified and enabled'
                         );
                       })
-                      .catch((err) => onNotify(String(err?.message || err)));
+                      .catch((err) => notifyError(err, 'code'));
                   }}
                   className="ms-btn-primary text-xs"
                 >
@@ -700,7 +713,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                     setUpdateError('');
                     checkUpdate()
                       .then((info) => setUpdateInfo(info))
-                      .catch((err) => setUpdateError(String(err?.message || err)))
+                      .catch((err) => setUpdateError(updateMessage(err)))
                       .finally(() => setUpdateChecking(false));
                   }}
                   className="ms-btn-secondary text-xs disabled:opacity-50"
@@ -726,7 +739,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                         })
                         .catch((err) => {
                           setUpdateApplying(false);
-                          setUpdateError(String(err?.message || err));
+                          setUpdateError(updateErrorText(err, lang === 'ru', 'install'));
                         });
                     }}
                     className="ms-btn-primary text-xs disabled:opacity-50"
@@ -752,12 +765,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 {updateInfo.available && updateInfo.notes ? `\n${updateInfo.notes.slice(0, 400)}` : ''}
               </p>
             )}
-            {updateError && (
-              <p className="text-xs text-[var(--danger,#ef4444)] break-words">
-                {lang === 'ru' ? 'Не удалось проверить/обновить: ' : 'Update failed: '}
-                {updateError}
-              </p>
-            )}
+            {updateError && <SoftNotice>{updateError}</SoftNotice>}
           </div>
 
           <div className="pt-4 border-t border-[var(--border-hairline)] space-y-4">

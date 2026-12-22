@@ -1,5 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { nodeApi, Lang } from '../api';
+import { notifyError } from '../lib/notify';
+import { getTechLog, subscribeTechLog, techDetailsOn, uiLang } from '../lib/humanError';
+import { tr } from '../i18n';
 
 interface Entry {
   id: number;
@@ -38,9 +41,13 @@ export const AppLogPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
         onNotify(ru ? 'Сроки хранения сохранены' : 'Retention saved');
         load();
       })
-      .catch((e) => onNotify(String(e.message || e)));
+      .catch((e) => notifyError(e, 'save'));
 
-  const tone = (l: string) => (l === 'error' ? 'text-red-400' : l === 'warn' ? 'text-amber-400' : 'text-[var(--text-secondary)]');
+  const techLog = useSyncExternalStore(subscribeTechLog, getTechLog, getTechLog);
+  const showTech = techDetailsOn();
+
+  const tone = (l: string) =>
+    l === 'error' || l === 'warn' ? 'text-[var(--status-warn)]' : 'text-[var(--text-secondary)]';
 
   return (
     <section className="ms-card p-6 space-y-4" data-testid="app-log">
@@ -66,7 +73,7 @@ export const AppLogPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
         </label>
         <button type="button" onClick={load} className="ms-btn-primary text-xs">{ru ? 'Обновить' : 'Refresh'}</button>
       </div>
-      <ul className="max-h-80 overflow-y-auto divide-y divide-[var(--border)] text-xs" data-testid="app-log-list">
+      <ul className="max-h-80 overflow-y-auto divide-y divide-[var(--border-hairline)] text-xs" data-testid="app-log-list">
         {entries.length === 0 && <li className="py-2 text-[var(--text-secondary)]">{ru ? 'Записей нет' : 'No entries'}</li>}
         {entries.map((e) => (
           <li key={e.id} className="py-1.5 flex gap-2" data-important={e.important}>
@@ -79,6 +86,20 @@ export const AppLogPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
           </li>
         ))}
       </ul>
+      {showTech && (
+        <div className="space-y-1.5" data-testid="ui-failures">
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">{tr(uiLang(), 'msg_tech_log_title')}</h3>
+          <ul className="max-h-40 overflow-y-auto divide-y divide-[var(--border-hairline)] text-[11px] font-mono text-[var(--text-secondary)]">
+            {techLog.length === 0 && <li className="py-1.5">{tr(uiLang(), 'msg_tech_log_empty')}</li>}
+            {techLog.map((r) => (
+              <li key={r.at + r.detail} className="py-1 break-words">
+                {new Date(r.at).toLocaleTimeString()} {r.context && `[${r.context}] `}
+                {r.detail}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   );
 };
@@ -91,12 +112,21 @@ export const BuildWarning: React.FC<{ lang: Lang }> = ({ lang }) => {
     nodeApi('/api/release/status').then(setSt).catch(() => {});
   }, []);
   if (!st || st.state === 'official') return null;
-  const text =
-    st.state === 'modified'
-      ? ru ? 'Файлы программы изменены. Не вводите пароли и не используйте это устройство как детское.' : 'Program files were modified. Do not enter passwords here.'
-      : ru ? 'Неофициальная сборка: подлинность не подтверждена подписью.' : 'Unofficial build: authenticity is not confirmed by a signature.';
+  const modified = st.state === 'modified';
+  const text = modified
+    ? ru ? 'Файлы программы изменены. Не вводите пароли и не используйте это устройство как детское.' : 'Program files were modified. Do not enter passwords here and do not use this device as a child device.'
+    : ru ? 'Неофициальная сборка: подлинность не подтверждена подписью.' : 'Unofficial build: authenticity is not confirmed by a signature.';
   return (
-    <div role="alert" data-testid="build-warning" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-300">
+    <div
+      role="alert"
+      data-testid="build-warning"
+      data-state={st.state}
+      className={`mb-4 rounded-lg border px-4 py-2 text-xs text-[var(--text-primary)] ${
+        modified
+          ? 'border-[var(--status-danger)]/60 bg-[var(--status-danger-soft)] font-semibold'
+          : 'border-[var(--status-warn)]/40 bg-[var(--status-warn-soft)]'
+      }`}
+    >
       {text}
     </div>
   );

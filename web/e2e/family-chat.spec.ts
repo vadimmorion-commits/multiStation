@@ -37,9 +37,20 @@ test('семейный чат: сообщение отображается со 
   await page.locator('textarea').fill(text);
   await page.getByRole('button', { name: 'Отправить' }).click();
   await expect(page.getByText(text).last()).toBeVisible();
-  // статус приходит с сервера: без других устройств это «В очереди», не «Прочёл»
+  // статус приходит с сервера: без других устройств семьи это строго «В очереди», не «Доставлено» и не «Прочитано»
+  const st = await page.evaluate(async () => (await fetch('/api/status')).json());
+  const others = (st.devices || []).filter((d: any) => d.status === 'active' && d.device_id !== st.identity?.device_id);
   const status = page.getByTestId('chat-msg-status').last();
   await expect(status).toBeVisible();
-  await expect(status).toHaveAttribute('data-status', /queued|delivered|read/);
-  await expect(page.getByTestId('chat-msg-status').filter({ hasText: 'Прочёл' })).toHaveCount(0);
+  if (others.length === 0) {
+    await expect(status).toHaveAttribute('data-status', 'queued');
+    await expect(status).toContainText('В очереди');
+  } else {
+    await expect(status).toHaveAttribute('data-status', /queued|delivered|read/);
+  }
+  await expect(page.getByTestId('chat-msg-status').filter({ hasText: 'Прочитано' })).toHaveCount(0);
+  // легенда статусов видна и на узком экране, подписи словами
+  await expect(page.getByTestId('chat-status-legend')).toContainText('Доставлено на другие устройства семьи');
+  // присутствие собеседников не выдумывается: «в сети» в списке и шапке нет
+  await expect(page.getByTestId('chat-list-item').filter({ hasText: /в сети/ })).toHaveCount(0);
 });

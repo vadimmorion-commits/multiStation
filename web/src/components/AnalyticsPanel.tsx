@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { errorText } from '../lib/humanError';
+import { notifyError } from '../lib/notify';
+import { SoftNotice } from './SoftNotice';
 
 interface AnalyticsStatus {
   enabled: boolean;
@@ -20,7 +23,7 @@ function useAnalytics() {
         setStatus(s);
         setError('');
       })
-      .catch((e) => setError(String(e.message || e)));
+      .catch((e) => setError(errorText(e, 'load')));
   }, []);
   useEffect(load, [load]);
   return { status, error, reload: load };
@@ -71,13 +74,13 @@ export const AnalyticsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => voi
         onNotify(enabled ? (ru ? 'Статистика включена' : 'Statistics on') : ru ? 'Статистика отключена' : 'Statistics off');
         reload();
       })
-      .catch((e) => onNotify(String(e.message || e)));
+      .catch((e) => notifyError(e, 'save'));
   return (
     <section className="ms-card p-6 space-y-3">
       <h2 className="text-sm font-semibold text-[var(--text-primary)]">
         {ru ? 'Обезличенная статистика' : 'Anonymous statistics'}
       </h2>
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {error && <SoftNotice>{error}</SoftNotice>}
       {status && (
         <>
           <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">

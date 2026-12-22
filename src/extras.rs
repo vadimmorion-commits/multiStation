@@ -42,27 +42,10 @@ pub async fn proxy_set(State(node): State<Arc<Node>>, Json(body): Json<ProxyRequ
 
 pub async fn bundle_export(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn(&node);
-    let mut stmt = conn.prepare(
-        "SELECT event_id, network_id, device_id, seq, entity_type, op, entity_id, payload, created_at, deps, signature FROM events ORDER BY seq",
-    )?;
+    // Вычищенные события (удалено у всех) идут с заглушкой вместо тела и `payload_hash`.
+    let mut stmt = conn.prepare(&format!("SELECT {} FROM events ORDER BY seq", crate::events::EVENT_COLUMNS))?;
     let rows: Vec<Value> = stmt
-        .query_map([], |row| {
-            let payload: String = row.get(7)?;
-            let deps: String = row.get(9)?;
-            Ok(json!({
-                "event_id": row.get::<_, String>(0)?,
-                "network_id": row.get::<_, String>(1)?,
-                "device_id": row.get::<_, String>(2)?,
-                "seq": row.get::<_, i64>(3)? as u64,
-                "entity_type": row.get::<_, String>(4)?,
-                "op": row.get::<_, String>(5)?,
-                "entity_id": row.get::<_, String>(6)?,
-                "payload": serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),
-                "created_at": row.get::<_, String>(8)?,
-                "deps": serde_json::from_str::<Value>(&deps).unwrap_or(json!({})),
-                "signature": row.get::<_, String>(10)?,
-            }))
-        })?
+        .query_map([], |row| crate::events::event_from_row(row).map(|e| crate::events::json_event(&e)))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(json!({ "format": "dpp-bundle-v1", "exported_at": now(), "events": rows })))
 }
@@ -98,6 +81,7 @@ pub async fn bundle_import(State(node): State<Arc<Node>>, Json(body): Json<Bundl
             }
         }
     }
+    crate::chat::flush_redactions(&node);
     Ok(Json(json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors })))
 }
 
@@ -121,6 +105,7 @@ pub async fn chat_search(State(node): State<Arc<Node>>, Query(q): Query<SearchQu
         let mut stmt = conn.prepare(
             "SELECT message_id, conversation_id, sender_device_id, sender_name, body, created_at, reply_to \
              FROM messages WHERE body LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR conversation_id = ?2) \
+             AND deleted_at IS NULL AND message_id NOT IN (SELECT message_id FROM chat_hidden_local) \
              ORDER BY created_at DESC LIMIT 100",
         )?;
         let mapped = stmt.query_map(params![pattern, q.conversation_id], |r| {

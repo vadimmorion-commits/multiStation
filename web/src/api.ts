@@ -2,14 +2,26 @@
 // Ответы сервера читаются свободно (any) и приводятся к типам types.ts;
 // при пустом ответе интерфейс продолжает показывать демо-данные seedData.
 
+import { ApiError, uiLang } from './lib/humanError';
+import { dateKeyOfIso } from './lib/dates';
+import { tr } from './i18n';
+
 export type Lang = 'ru' | 'en';
 
-async function fetchJson(path: string, method?: string, body?: unknown): Promise<any> {
-  const res = await fetch(path, {
-    method: method || 'GET',
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+export { ApiError };
+
+/**
+ * Единая обёртка запросов к узлу. Сбой сети и ответы не 2xx превращаются в ApiError (status, текст сервера);
+ * показывать пользователю такую ошибку нужно через humanizeError/notifyError, а не сырой текст.
+ */
+async function request(path: string, init: RequestInit): Promise<any> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch (e: any) {
+    if (e && (e.name === 'AbortError' || e.name === 'TimeoutError')) throw e;
+    throw new ApiError(0, String(e?.message || ''), path);
+  }
   let data: any = null;
   try {
     data = await res.json();
@@ -17,9 +29,22 @@ async function fetchJson(path: string, method?: string, body?: unknown): Promise
     // пустой ответ
   }
   if (!res.ok) {
-    throw new Error((data && data.error) || `HTTP ${res.status}`);
+    throw new ApiError(
+      res.status,
+      (data && typeof data.error === 'string' && data.error) || '',
+      path,
+      (data && typeof data.code === 'string' && data.code) || '',
+    );
   }
   return data;
+}
+
+async function fetchJson(path: string, method?: string, body?: unknown): Promise<any> {
+  return request(path, {
+    method: method || 'GET',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
 }
 
 /** Прямой вызов API узла для новых экранов (положение, помощь с ОС, аналитика). */
@@ -79,41 +104,82 @@ function mapDevice(d: any, myId: string): any {
   };
 }
 
-function mapChat(c: any): any {
+export function mapChat(c: any): any {
   return {
     id: c.conversation_id,
-    title: c.title || 'Чат',
-    kind: 'direct' as const,
+    title: c.title || tr(uiLang(), 'chat_default_title'),
+    kind: c.kind === 'group' ? ('group' as const) : ('direct' as const),
     deviceLabel: '',
-    online: true,
-    peerStatus: 'online' as const,
+    // Сервер не знает, кто из семьи сейчас в сети: ничего не выдумываем (ни зелёной точки, ни «в сети»).
+    online: false,
+    peerStatus: 'unknown' as const,
     pinned: false,
-    unread: 0,
+    pinnedMessageId: c.pinned_message_id || undefined,
+    unread: Number(c.unread) || 0,
     lastTime: timeOf(c.last_at),
     members: [],
     messages: [],
     messageCount: c.message_count || 0,
     lastBody: c.last_body || '',
+    lastSender: c.last_sender_name || '',
+    lastDeleted: Boolean(c.last_deleted),
+    canModerate: Boolean(c.can_moderate),
   };
 }
 
 export function mapMessage(m: any, myId: string | null, names?: Record<string, string>): any {
   // Статус берём у сервера: read -> прочитано, delivery_status=delivered -> доставлено, иначе в очереди.
   const status = m.read ? 'read' : m.delivery_status === 'delivered' ? 'delivered' : 'queued';
+  const mine = typeof m.mine === 'boolean' ? m.mine : m.sender_device_id === myId;
+  const createdMs = Date.parse(m.created_at || '');
   return {
     id: m.message_id,
     senderId: m.sender_device_id,
-    senderName:
-      m.sender_device_id === myId
-        ? 'Я'
-        : names?.[m.sender_device_id] || m.sender_name || (m.sender_device_id || '').slice(0, 8),
-    isMe: m.sender_device_id === myId,
-    text: m.body || '',
+    senderName: mine
+      ? tr(uiLang(), 'chat_me_name')
+      : names?.[m.sender_device_id] || m.sender_name || (m.sender_device_id || '').slice(0, 8),
+    isMe: mine,
+    text: m.deleted ? '' : m.body || '',
     time: timeOf(m.created_at),
-    dateGroup: (m.created_at || '').slice(0, 10),
+    dateGroup: dateKeyOfIso(m.created_at),
     status: status as 'read' | 'delivered' | 'queued',
-    reactions: [],
+    reactions: (Array.isArray(m.reactions) ? m.reactions : []).map((r: any) => ({
+      label: String(r.emoji),
+      count: Number(r.count) || 0,
+      reacted: Boolean(r.mine),
+    })),
+    deleted: Boolean(m.deleted),
+    edited: Boolean(m.edited_at) && !m.deleted,
+    editedAt: m.edited_at || undefined,
+    starred: Boolean(m.starred),
+    forwardedFrom: m.forwarded_from || undefined,
+    // Цитату (replyTo.senderName и preview) достраивает fetchMessages по списку сообщений.
+    replyTo: m.reply_to ? { id: String(m.reply_to), senderName: '', preview: '' } : undefined,
+    createdMs: Number.isNaN(createdMs) ? undefined : createdMs,
+    hasAttachment: !m.deleted && Boolean(m.attachment_hash || m.attachment_kind),
+    attachmentKind: m.deleted ? undefined : m.attachment_kind || undefined,
   };
+}
+
+/** Сообщения чата с признаком «чат удалён у всех». Цитаты ответов достраиваются по загруженному списку. */
+export async function fetchMessagesFull(
+  chatId: string,
+  myId: string | null,
+  names?: Record<string, string>
+): Promise<{ messages: any[]; chatDeleted: boolean }> {
+  const res = await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/messages`);
+  const list: any[] = (res?.messages || []).map((m: any) => mapMessage(m, myId, names));
+  const byId = new Map<string, any>(list.map((m) => [m.id, m]));
+  for (const m of list) {
+    if (!m.replyTo) continue;
+    const src = byId.get(m.replyTo.id);
+    m.replyTo = {
+      id: m.replyTo.id,
+      senderName: src ? (src.isMe ? tr(uiLang(), 'chat_me_name') : src.senderName) : '',
+      preview: src ? (src.deleted ? '' : String(src.text).slice(0, 65)) : '',
+    };
+  }
+  return { messages: list, chatDeleted: Boolean(res?.chat_deleted) };
 }
 
 export async function fetchMessages(
@@ -121,8 +187,13 @@ export async function fetchMessages(
   myId: string | null,
   names?: Record<string, string>
 ): Promise<any[]> {
-  const res = await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/messages`);
-  return (res.messages || []).map((m: any) => mapMessage(m, myId, names));
+  return (await fetchMessagesFull(chatId, myId, names)).messages;
+}
+
+/** Список чатов с непрочитанными, закреплённым сообщением и правами (без сообщений). */
+export async function fetchChatList(): Promise<any[]> {
+  const res = await fetchJson('/api/chats');
+  return (res?.chats || []).map(mapChat);
 }
 
 export async function hydrate(): Promise<Hydrated> {
@@ -250,12 +321,88 @@ export async function deleteEvent(id: string): Promise<void> {
   await fetchJson(`/api/calendar/${encodeURIComponent(id)}`, 'DELETE');
 }
 
-export async function sendMessage(chatId: string, text: string): Promise<void> {
-  await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/messages`, 'POST', { body: text });
+export async function sendMessage(
+  chatId: string,
+  text: string,
+  opts?: { replyTo?: string | null; forwardedFrom?: string | null }
+): Promise<{ message_id?: string }> {
+  return fetchJson(`/api/chats/${encodeURIComponent(chatId)}/messages`, 'POST', {
+    body: text,
+    reply_to: opts?.replyTo || null,
+    forwarded_from: opts?.forwardedFrom || null,
+  });
 }
 
-export async function createChat(title: string): Promise<void> {
-  await fetchJson('/api/chats', 'POST', { title });
+export async function createChat(title: string): Promise<string> {
+  const res = await fetchJson('/api/chats', 'POST', { title });
+  return String(res?.conversation_id || '');
+}
+
+// ---------- Действия над сообщениями и чатами ----------
+// Все ошибки приходят как ApiError с `code` (см. docs/chat-api.md); показывать их нужно через notifyError.
+
+export type ChatScope = 'me' | 'all';
+
+export async function editMessage(messageId: string, body: string): Promise<{ edited_at?: string }> {
+  return fetchJson(`/api/messages/${encodeURIComponent(messageId)}`, 'PATCH', { body });
+}
+
+export async function deleteMessage(messageId: string, scope: ChatScope): Promise<void> {
+  await fetchJson(`/api/messages/${encodeURIComponent(messageId)}?scope=${scope}`, 'DELETE');
+}
+
+export async function clearChat(chatId: string, scope: ChatScope): Promise<void> {
+  await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/clear`, 'POST', { scope });
+}
+
+export async function deleteChat(chatId: string, scope: ChatScope): Promise<void> {
+  await fetchJson(`/api/chats/${encodeURIComponent(chatId)}?scope=${scope}`, 'DELETE');
+}
+
+export async function pinMessage(chatId: string, messageId: string | null): Promise<void> {
+  await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/pin`, 'PUT', { message_id: messageId });
+}
+
+export async function starMessage(messageId: string, starred: boolean): Promise<void> {
+  await fetchJson(`/api/messages/${encodeURIComponent(messageId)}/star`, 'PUT', { starred });
+}
+
+export async function setReaction(messageId: string, emoji: string | null): Promise<void> {
+  await fetchJson(`/api/messages/${encodeURIComponent(messageId)}/reaction`, 'PUT', { emoji });
+}
+
+export async function markChatRead(chatId: string): Promise<{ marked?: number }> {
+  return fetchJson(`/api/chats/${encodeURIComponent(chatId)}/read`, 'POST', {});
+}
+
+export interface StarredMessage {
+  id: string;
+  chatId: string;
+  chatTitle: string;
+  senderName: string;
+  body: string;
+  createdAt: string;
+  editedAt?: string;
+  starredAt: string;
+  /** Есть вложение (в избранном показывается серая заглушка «Вложение»). */
+  hasAttachment?: boolean;
+  attachmentKind?: string;
+}
+
+export async function listStarred(): Promise<StarredMessage[]> {
+  const res = await fetchJson('/api/starred');
+  return (res?.messages || []).map((m: any) => ({
+    id: m.message_id,
+    chatId: m.conversation_id,
+    chatTitle: m.conversation_title || '',
+    senderName: m.sender_name || '',
+    body: m.body || '',
+    createdAt: m.created_at || '',
+    editedAt: m.edited_at || undefined,
+    starredAt: m.starred_at || '',
+    hasAttachment: Boolean(m.attachment_hash || m.attachment_kind),
+    attachmentKind: m.attachment_kind || undefined,
+  }));
 }
 
 // ---------- Заметки ----------
@@ -318,13 +465,10 @@ export async function deleteLibraryEntry(id: string): Promise<void> {
 // ---------- Файлы ----------
 
 export async function uploadFile(file: File, share: boolean): Promise<any> {
-  const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}&share=${share}`, {
+  return request(`/api/files?name=${encodeURIComponent(file.name)}&share=${share}`, {
     method: 'POST',
     body: file,
   });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
-  return data;
 }
 
 export async function setFileShare(id: string, shareMode: string): Promise<void> {
@@ -614,6 +758,11 @@ export interface UpdateInfo {
 
 export async function checkUpdate(): Promise<UpdateInfo> {
   return fetchJson('/api/update/check');
+}
+
+/** Загрузка одного файла офлайн-обновления (программа, манифест или подпись) в промежуточную папку узла. */
+export async function stageUpdateFile(kind: string, file: File): Promise<void> {
+  await request(`/api/update/stage?kind=${encodeURIComponent(kind)}`, { method: 'POST', body: file });
 }
 
 export async function applyUpdate(): Promise<void> {

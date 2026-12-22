@@ -191,7 +191,7 @@ test('обновление из файла: настоящий подписан�
     path.join(dist, 'release-manifest.json'),
     path.join(dist, 'release-manifest.sig.json'),
   ]);
-  await expect(box.getByTestId('update-error')).toContainText('not newer', { timeout: 60000 });
+  await expect(box.getByTestId('update-error')).toContainText('не новее', { timeout: 60000 });
   await expect(box.getByTestId('update-verified')).toHaveCount(0);
 
   // Подменённая программа тоже отклоняется (здесь раньше срабатывает проверка версии; хэш проверяет юнит-тест).
@@ -202,7 +202,7 @@ test('обновление из файла: настоящий подписан�
     path.join(dist, 'release-manifest.json'),
     path.join(dist, 'release-manifest.sig.json'),
   ]);
-  await expect(box.getByTestId('update-error')).toContainText(/not newer|not match/i, { timeout: 60000 });
+  await expect(box.getByTestId('update-error')).toContainText(/не новее|не прошли проверку/, { timeout: 60000 });
   await expect(box.getByTestId('update-verified')).toHaveCount(0);
   fs.rmSync(fake, { force: true });
 });

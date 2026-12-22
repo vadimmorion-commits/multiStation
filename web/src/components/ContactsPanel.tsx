@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { notifyError } from '../lib/notify';
+import { tr } from '../i18n';
+import { ChatConfirmDialog } from './ChatConfirmDialog';
 
 interface Contact {
   contact_id: string;
@@ -50,7 +53,7 @@ const ContactFiles: React.FC<{ contact: Contact; ru: boolean; onNotify: (m: stri
           <li key={f.file_id} className="flex items-center gap-2">
             <span className="text-[var(--text-primary)]">{f.name}</span>
             {incoming ? (
-              <button type="button" className="ms-btn-primary text-xs" onClick={() => nodeApi(`${base}/shares/${enc(f.file_id)}`, 'DELETE').then(() => { onNotify(ru ? 'Файл закрыт' : 'Closed'); load(); }).catch((e) => onNotify(String(e.message || e)))}>
+              <button type="button" className="ms-btn-primary text-xs" onClick={() => nodeApi(`${base}/shares/${enc(f.file_id)}`, 'DELETE').then(() => { onNotify(ru ? 'Файл закрыт' : 'Closed'); load(); }).catch((e) => notifyError(e, 'save'))}>
                 {ru ? 'Закрыть' : 'Close'}
               </button>
             ) : (
@@ -65,7 +68,7 @@ const ContactFiles: React.FC<{ contact: Contact; ru: boolean; onNotify: (m: stri
             <option value="">{ru ? 'Выберите файл' : 'Choose a file'}</option>
             {mine.map((f) => (<option key={f.file_id} value={f.file_id}>{f.name}</option>))}
           </select>
-          <button type="button" className="ms-btn-primary text-xs" disabled={!pick} onClick={() => nodeApi(`${base}/shares`, 'POST', { file_id: pick }).then(() => { setPick(''); onNotify(ru ? 'Файл открыт' : 'Shared'); load(); }).catch((e) => onNotify(String(e.message || e)))}>
+          <button type="button" className="ms-btn-primary text-xs" disabled={!pick} onClick={() => nodeApi(`${base}/shares`, 'POST', { file_id: pick }).then(() => { setPick(''); onNotify(ru ? 'Файл открыт' : 'Shared'); load(); }).catch((e) => notifyError(e, 'share'))}>
             {ru ? 'Открыть' : 'Share'}
           </button>
         </div>
@@ -87,6 +90,9 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [filesFor, setFilesFor] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<any[]>([]);
   const [text, setText] = useState('');
+  // Удаление переписки с контактом: только у себя, собеседник свою копию сохраняет (честная подпись в диалоге).
+  const [delMsg, setDelMsg] = useState<{ contactId: string; id: string } | null>(null);
+  const [clearFor, setClearFor] = useState<string | null>(null);
 
   const load = useCallback(() => {
     nodeApi('/api/contacts')
@@ -103,7 +109,7 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
     p.then(() => {
       onNotify(ok);
       load();
-    }).catch((e) => onNotify(String(e.message || e)));
+    }).catch((e) => notifyError(e, 'save'));
 
   const openChat = (id: string) => {
     setOpen(id);
@@ -138,7 +144,7 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
 
       <div className="space-y-2">
         <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Дать код гостю' : 'Give a code to a guest'}</div>
-        <button type="button" className={btn} onClick={() => nodeApi('/api/contacts/code').then((r) => setMyCode(r.code)).catch((e) => onNotify(String(e.message || e)))}>
+        <button type="button" className={btn} onClick={() => nodeApi('/api/contacts/code').then((r) => setMyCode(r.code)).catch((e) => notifyError(e, 'generic'))}>
           {ru ? 'Показать код' : 'Show code'}
         </button>
         <button type="button" className={`${btn} ml-2`} onClick={() => act(nodeApi('/api/contacts/code/rotate', 'POST', {}).then((r) => setMyCode(r.code)), ru ? 'Код заменён, старый не работает' : 'Code replaced')}>
@@ -172,7 +178,7 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
         </button>
       </div>
 
-      <ul className="divide-y divide-[var(--border)]" data-testid="contacts-list">
+      <ul className="divide-y divide-[var(--border-hairline)]" data-testid="contacts-list">
         {items.length === 0 && <li className="py-2 text-xs text-[var(--text-secondary)]">{ru ? 'Контактов пока нет' : 'No contacts yet'}</li>}
         {items.map((c) => (
           <li key={c.contact_id} className="py-3 space-y-2 text-xs" data-status={c.status}>
@@ -214,9 +220,24 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
                   {msgs.map((m) => (
                     <li key={m.id} className={m.direction === 'out' ? 'text-right' : ''}>
                       <span className="inline-block rounded-lg px-2 py-1 bg-[var(--bg-elevated,rgba(255,255,255,0.06))] text-[var(--text-primary)]">{m.body}{m.direction === 'out' && !m.delivered ? ' ⚠' : ''}</span>
+                      <button
+                        type="button"
+                        data-testid="contact-msg-delete"
+                        className="ml-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        title={tr(lang, 'chat_del_me')}
+                        aria-label={tr(lang, 'chat_del_me')}
+                        onClick={() => setDelMsg({ contactId: c.contact_id, id: m.id })}
+                      >
+                        ×
+                      </button>
                     </li>
                   ))}
                 </ul>
+                {msgs.length > 0 && (
+                  <button type="button" data-testid="contact-clear" className="text-[11px] text-[var(--text-muted)] underline cursor-pointer" onClick={() => setClearFor(c.contact_id)}>
+                    {tr(lang, 'chat_clear_me')}
+                  </button>
+                )}
                 <div className="flex gap-2">
                   <input value={text} onChange={(e) => setText(e.target.value)} className="ms-input flex-1 text-xs" aria-label="contact-message" />
                   <button
@@ -225,7 +246,7 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
                     onClick={() =>
                       nodeApi(`/api/contacts/${enc(c.contact_id)}/messages`, 'POST', { body: text })
                         .then(() => { setText(''); openChat(c.contact_id); })
-                        .catch((e) => onNotify(String(e.message || e)))
+                        .catch((e) => notifyError(e, 'send'))
                     }
                   >
                     {ru ? 'Отправить' : 'Send'}
@@ -236,6 +257,57 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
           </li>
         ))}
       </ul>
+
+      {delMsg && (
+        <ChatConfirmDialog
+          title={tr(lang, 'chat_del_title')}
+          text={tr(lang, 'chat_del_me_contact_hint')}
+          choices={[
+            {
+              id: 'contact-delete-me',
+              label: tr(lang, 'chat_del_me'),
+              onSelect: () => {
+                const { contactId, id } = delMsg;
+                setDelMsg(null);
+                nodeApi(`/api/contacts/${enc(contactId)}/messages/${enc(id)}`, 'DELETE')
+                  .then(() => {
+                    onNotify(tr(lang, 'chat_del_done_me'));
+                    openChat(contactId);
+                  })
+                  .catch((e) => notifyError(e, 'delete'));
+              },
+            },
+          ]}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={() => setDelMsg(null)}
+          testId="contact-delete-dialog"
+        />
+      )}
+      {clearFor && (
+        <ChatConfirmDialog
+          title={tr(lang, 'chat_clear_title')}
+          text={tr(lang, 'chat_del_me_contact_hint')}
+          choices={[
+            {
+              id: 'contact-clear-me',
+              label: tr(lang, 'chat_clear_me'),
+              onSelect: () => {
+                const contactId = clearFor;
+                setClearFor(null);
+                nodeApi(`/api/contacts/${enc(contactId)}/clear`, 'POST', {})
+                  .then(() => {
+                    onNotify(tr(lang, 'chat_clear_done_me'));
+                    openChat(contactId);
+                  })
+                  .catch((e) => notifyError(e, 'delete'));
+              },
+            },
+          ]}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={() => setClearFor(null)}
+          testId="contact-clear-dialog"
+        />
+      )}
     </section>
   );
 };

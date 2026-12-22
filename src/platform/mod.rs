@@ -34,14 +34,21 @@ pub const AUTOSTART_NAME: &str = "MultiStation";
 #[cfg(windows)]
 const RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
-/// Только в отладочной сборке (тесты): файл вместо реестра, чтобы тесты не трогали систему.
-/// В релизной сборке переменная игнорируется.
+/// Только в отладочной сборке или со свойством `test-hooks` (тесты): файл вместо реестра, чтобы тесты не
+/// трогали систему. В релизной сборке без `test-hooks` переменная игнорируется.
 fn autostart_test_file() -> Option<PathBuf> {
-    if cfg!(debug_assertions) {
+    if cfg!(any(debug_assertions, feature = "test-hooks")) {
         std::env::var_os("DPP_TEST_AUTOSTART_FILE").filter(|v| !v.is_empty()).map(PathBuf::from)
     } else {
         None
     }
+}
+
+/// Подмена автозапуска файлом действует в этом процессе: тест, который включает автозапуск, обязан проверить
+/// это до первого вызова, иначе (например, `cargo test --release` без `test-hooks`) он записал бы в настоящий
+/// `HKCU\...\Run`.
+pub fn autostart_test_override_active() -> bool {
+    autostart_test_file().is_some()
 }
 
 #[cfg(windows)]

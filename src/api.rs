@@ -114,6 +114,30 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/bundle/import", post(crate::extras::bundle_import))
         .route("/api/chats/search", get(crate::extras::chat_search))
         .route("/api/media/{id}/position", get(crate::extras::media_position_get).post(crate::extras::media_position_set))
+        .route("/api/media/favorites", get(crate::organizer::favorites::list).put(crate::organizer::favorites::replace))
+        .route(
+            "/api/media/favorites/{id}",
+            post(crate::organizer::favorites::add).delete(crate::organizer::favorites::remove),
+        )
+        .route(
+            "/api/organizer/profiles",
+            get(crate::organizer::api::profiles_list).post(crate::organizer::api::profile_create),
+        )
+        .route(
+            "/api/organizer/profiles/{id}",
+            get(crate::organizer::api::profile_get)
+                .put(crate::organizer::api::profile_update)
+                .delete(crate::organizer::api::profile_delete),
+        )
+        .route("/api/organizer/preview", post(crate::organizer::api::preview))
+        .route("/api/organizer/preview/cancel", post(crate::organizer::api::preview_cancel))
+        .route(
+            "/api/organizer/batches/{id}",
+            get(crate::organizer::api::batch_get).delete(crate::organizer::api::batch_discard),
+        )
+        .route("/api/organizer/batches/{id}/ops", get(crate::organizer::api::batch_ops))
+        .route("/api/organizer/batches/{id}/apply", post(crate::organizer::api::batch_apply))
+        .route("/api/organizer/templates/examples", get(crate::organizer::api::template_examples))
         .route("/api/playlists", get(crate::extras::playlists_list).post(crate::extras::playlist_create))
         .route("/api/playlists/{id}", get(crate::extras::playlist_get))
         .route("/api/playlists/{id}/items", post(crate::extras::playlist_add_item))
@@ -163,10 +187,17 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/tasks/{id}", axum::routing::patch(task_update).delete(task_delete))
         .route("/api/library", get(library_list).post(library_create))
         .route("/api/library/{id}", axum::routing::patch(library_update).delete(library_delete))
-        .route("/api/chats", get(chats_list).post(chat_create))
-        .route("/api/chats/{id}/messages", get(chat_messages).post(chat_message_create))
-        .route("/api/messages/{id}/reactions", post(message_reaction))
-        .route("/api/chats/{id}/read", post(chat_mark_read))
+        .route("/api/chats", get(crate::chat::chats_list).post(crate::chat::chat_create))
+        .route("/api/chats/{id}", delete(crate::chat::chat_delete))
+        .route("/api/chats/{id}/messages", get(crate::chat::chat_messages).post(crate::chat::chat_message_create))
+        .route("/api/chats/{id}/read", post(crate::chat::chat_mark_read))
+        .route("/api/chats/{id}/clear", post(crate::chat::chat_clear))
+        .route("/api/chats/{id}/pin", axum::routing::put(crate::chat::chat_pin))
+        .route("/api/messages/{id}", axum::routing::patch(crate::chat::message_edit_handler).delete(crate::chat::message_delete_handler))
+        .route("/api/messages/{id}/reactions", post(crate::chat::message_reaction_add))
+        .route("/api/messages/{id}/reaction", axum::routing::put(crate::chat::message_reaction_set))
+        .route("/api/messages/{id}/star", axum::routing::put(crate::chat::message_star))
+        .route("/api/starred", get(crate::chat::starred_list))
         .route("/api/files", get(files_list).post(file_upload))
         .route("/api/files/{id}/download", get(file_download))
         .route("/api/files/{id}/stream", get(file_stream))
@@ -204,6 +235,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/contacts/{id}/refresh", post(crate::contacts::refresh))
         .route("/api/contacts/{id}/messages", get(crate::contacts::messages_list).post(crate::contacts::message_send))
         .route("/api/contacts/{id}/messages/{message_id}/retry", post(crate::contacts::message_retry))
+        .route("/api/contacts/{id}/messages/{message_id}", delete(crate::contacts::message_hide))
+        .route("/api/contacts/{id}/clear", post(crate::contacts::messages_clear))
         .route("/api/contacts/{id}/shares", get(crate::contacts::shares_list).post(crate::contacts::share_add))
         .route("/api/contacts/{id}/shares/{file_id}", axum::routing::delete(crate::contacts::share_remove))
         .route("/api/contacts/{id}/shared", get(crate::contacts::remote_shared))
@@ -1832,209 +1865,7 @@ async fn library_delete(State(node): State<Arc<Node>>, Path(item_id): Path<Strin
     Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
 }
 
-// Chats and messages
-
-#[derive(Deserialize)]
-struct ChatCreateRequest {
-    title: String,
-    #[serde(default = "default_chat_kind")]
-    kind: String,
-    #[serde(default)]
-    members: Vec<String>,
-}
-fn default_chat_kind() -> String { "group".to_string() }
-
-async fn chats_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let conn = conn_lock(&node);
-    let mut stmt = conn.prepare(
-        "SELECT c.conversation_id, c.title, c.kind, c.members, c.created_at,
-                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.conversation_id) as message_count,
-                (SELECT m.body FROM messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.created_at DESC LIMIT 1) as last_body,
-                (SELECT m.created_at FROM messages m WHERE m.conversation_id=c.conversation_id ORDER BY m.created_at DESC LIMIT 1) as last_at
-         FROM conversations c ORDER BY c.created_at",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(json!({
-            "conversation_id": r.get::<_, String>(0)?,
-            "title": r.get::<_, String>(1)?,
-            "kind": r.get::<_, String>(2)?,
-            "members": r.get::<_, String>(3)?,
-            "created_at": r.get::<_, String>(4)?,
-            "message_count": r.get::<_, i64>(5)?,
-            "last_body": r.get::<_, Option<String>>(6)?,
-            "last_at": r.get::<_, Option<String>>(7)?,
-        }))
-    })?;
-    Ok(Json(json!({ "chats": rows.collect::<Result<Vec<_>, _>>()? })))
-}
-
-async fn chat_create(State(node): State<Arc<Node>>, Json(body): Json<ChatCreateRequest>) -> AppResult<Json<Value>> {
-    let conversation_id = uuid::Uuid::new_v4().to_string();
-    let event = create_local_event(
-        &node,
-        "conversation",
-        "upsert",
-        &conversation_id,
-        json!({
-            "conversation_id": conversation_id,
-            "title": body.title,
-            "kind": body.kind,
-            "members": body.members,
-            "created_at": now_str(),
-        }),
-    )?;
-    Ok(Json(json!({ "conversation_id": conversation_id, "event_id": event.event_id })))
-}
-
-#[derive(Deserialize)]
-struct MessageCreateRequest {
-    body: String,
-    #[serde(default)]
-    reply_to: Option<String>,
-    #[serde(default)]
-    attachment_hash: Option<String>,
-    #[serde(default)]
-    attachment_kind: Option<String>,
-    #[serde(default)]
-    forwarded_from: Option<String>,
-}
-
-async fn chat_messages(
-    State(node): State<Arc<Node>>,
-    Path(conversation_id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let identity = node.identity();
-    let conn = conn_lock(&node);
-    let mut stmt = conn.prepare(
-        "SELECT m.message_id, m.conversation_id, m.sender_device_id, m.sender_name, m.body,
-                m.created_at, m.reply_to, m.forwarded_from, m.attachment_hash, m.attachment_kind,
-                (SELECT GROUP_CONCAT(r.device_id || ':' || r.emoji, ',') FROM message_reactions r WHERE r.message_id=m.message_id),
-                e.seq,
-                (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id=?1 AND ms.read_at IS NOT NULL),
-                (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id<>?1 AND ms.read_at IS NOT NULL)
-         FROM messages m LEFT JOIN events e ON e.entity_id=m.message_id AND e.device_id=m.sender_device_id
-         WHERE m.conversation_id=?2 ORDER BY m.created_at",
-    )?;
-    let peers: Vec<i64> = {
-        let mut stmt = conn.prepare(
-            "SELECT COALESCE(ph.max_seq, 0) FROM devices d
-             LEFT JOIN peer_have ph ON ph.peer_device_id=d.device_id AND ph.device_id=?1
-             WHERE d.status='active' AND d.device_id<>?1",
-        )?;
-        let rows = stmt.query_map(params![identity.device_id], |r| r.get::<_, i64>(0))?;
-        rows.collect::<Result<Vec<i64>, _>>()?
-    };
-    let rows = stmt.query_map(params![identity.device_id, conversation_id], |r| {
-        let message_id: String = r.get(0)?;
-        let sender_device_id: String = r.get(2)?;
-        let created_at: String = r.get(5)?;
-        let seq: Option<i64> = r.get(11).ok().flatten();
-        let is_mine = sender_device_id == identity.device_id;
-        let delivered = !is_mine
-            || seq
-                .map(|seq| !peers.is_empty() && peers.iter().all(|p| *p >= seq))
-                .unwrap_or(false);
-        let own_read = r.get::<_, i64>(12)? > 0;
-        let other_read = r.get::<_, i64>(13)? > 0;
-        let read = if is_mine { other_read } else { own_read };
-        Ok(json!({
-            "message_id": message_id,
-            "conversation_id": r.get::<_, String>(1)?,
-            "sender_device_id": sender_device_id,
-            "sender_name": r.get::<_, String>(3)?,
-            "body": r.get::<_, String>(4)?,
-            "created_at": created_at,
-            "reply_to": r.get::<_, Option<String>>(6)?,
-            "forwarded_from": r.get::<_, Option<String>>(7)?,
-            "attachment_hash": r.get::<_, Option<String>>(8)?,
-            "attachment_kind": r.get::<_, Option<String>>(9)?,
-            "reactions": r.get::<_, Option<String>>(10)?,
-            "delivery_status": if delivered { "delivered" } else { "queued" },
-            "read": read,
-        }))
-    })?;
-    Ok(Json(json!({ "messages": rows.collect::<Result<Vec<_>, _>>()? })))
-}
-
-async fn chat_mark_read(
-    State(node): State<Arc<Node>>,
-    Path(conversation_id): Path<String>,
-) -> AppResult<Json<Value>> {
-    let identity = node.identity();
-    let now = now_str();
-    let ids: Vec<String> = {
-        let conn = conn_lock(&node);
-        let mut stmt = conn.prepare("SELECT message_id FROM messages WHERE conversation_id=?1")?;
-        let rows = stmt.query_map(params![conversation_id], |r| r.get::<_, String>(0))?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    let mut marked = 0usize;
-    for message_id in ids {
-        let event = create_local_event(
-            &node,
-            "message_status",
-            "read",
-            &format!("{message_id}:{}", identity.device_id),
-            json!({
-                "message_id": message_id,
-                "device_id": identity.device_id,
-                "read_at": now,
-            }),
-        );
-        if event.is_ok() {
-            marked += 1;
-        }
-    }
-    Ok(Json(json!({ "conversation_id": conversation_id, "marked": marked })))
-}
-
-async fn chat_message_create(
-    State(node): State<Arc<Node>>,
-    Path(conversation_id): Path<String>,
-    Json(body): Json<MessageCreateRequest>,
-) -> AppResult<Json<Value>> {
-    let message_id = uuid::Uuid::new_v4().to_string();
-    let identity = node.identity();
-    let event = create_local_event(
-        &node,
-        "message",
-        "create",
-        &message_id,
-        json!({
-            "message_id": message_id,
-            "conversation_id": conversation_id,
-            "sender_device_id": identity.device_id,
-            "sender_name": identity.name,
-            "body": body.body,
-            "created_at": now_str(),
-            "reply_to": body.reply_to,
-            "forwarded_from": body.forwarded_from,
-            "attachment_hash": body.attachment_hash,
-            "attachment_kind": body.attachment_kind,
-        }),
-    )?;
-    Ok(Json(json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": "queued" })))
-}
-
-#[derive(Deserialize)]
-struct ReactionRequest {
-    emoji: String,
-}
-
-async fn message_reaction(
-    State(node): State<Arc<Node>>,
-    Path(message_id): Path<String>,
-    Json(body): Json<ReactionRequest>,
-) -> AppResult<Json<Value>> {
-    let event = create_local_event(
-        &node,
-        "reaction",
-        "add",
-        &message_id,
-        json!({ "message_id": message_id, "emoji": body.emoji }),
-    )?;
-    Ok(Json(json!({ "event_id": event.event_id })))
-}
+// Chats and messages: см. src/chat.rs
 
 // Files
 
@@ -2582,16 +2413,27 @@ fn syshelp_require_adult(node: &Arc<Node>) -> AppResult<()> {
     Ok(())
 }
 
+/// reg.exe, sc.exe, powershell и обход диска блокируют поток на секунды: такие вызовы идут в пуле
+/// блокирующих задач, а не в рабочих потоках tokio.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::internal(format!("background task failed: {e}")))?
+}
+
 async fn syshelp_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    Ok(Json(crate::syshelp::computer_status(&node, crate::syshelp::real_ops())?))
+    Ok(Json(blocking(move || crate::syshelp::computer_status(&node, crate::syshelp::real_ops())).await?))
 }
 
 async fn syshelp_catalog(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
     let tweaks: Vec<Value> = crate::syshelp::catalog().iter().map(crate::syshelp::tweak_json).collect();
+    // Первое определение прав запускает whoami.exe.
+    let elevated = blocking(|| Ok(crate::syshelp::SystemOps::is_elevated(crate::syshelp::real_ops()))).await?;
     Ok(Json(json!({
         "is_windows": cfg!(windows),
         "system_changes_available": cfg!(windows),
+        "elevated": elevated,
         "tweaks": tweaks,
         "package_weak_pc": crate::syshelp::weak_pc_package(),
         "note": "применяются только твики из этого каталога; произвольные команды не принимаются",
@@ -2641,39 +2483,53 @@ async fn syshelp_tweak_apply(State(node): State<Arc<Node>>, Json(body): Json<Val
     let id = body
         .get("id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?;
+        .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?
+        .to_string();
+    if body.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+        // Предпросмотр: «было → станет», права, риск; ничего не пишет.
+        return Ok(Json(blocking(move || crate::syshelp::preview_tweak(&node, crate::syshelp::real_ops(), &id)).await?));
+    }
     let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    let session = body.get("session_id").and_then(|v| v.as_str());
-    Ok(Json(crate::syshelp::apply_tweak(&node, crate::syshelp::real_ops(), id, confirm, session)?))
+    let session = body.get("session_id").and_then(|v| v.as_str()).map(str::to_string);
+    Ok(Json(
+        blocking(move || crate::syshelp::apply_tweak(&node, crate::syshelp::real_ops(), &id, confirm, session.as_deref())).await?,
+    ))
 }
 
 async fn syshelp_tweak_rollback(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     let id = body
         .get("id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?;
+        .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?
+        .to_string();
     let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Json(crate::syshelp::rollback_tweak(&node, crate::syshelp::real_ops(), id, confirm)?))
+    Ok(Json(blocking(move || crate::syshelp::rollback_tweak(&node, crate::syshelp::real_ops(), &id, confirm)).await?))
 }
 
 async fn syshelp_package_apply(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+    if body.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Ok(Json(blocking(move || crate::syshelp::preview_package(&node, crate::syshelp::real_ops())).await?));
+    }
     let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Json(crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm)?))
+    Ok(Json(blocking(move || crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm)).await?))
 }
 
 async fn syshelp_session_rollback(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     let session = body
         .get("session_id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::bad_request("session_id is required"))?;
+        .ok_or_else(|| AppError::bad_request("session_id is required"))?
+        .to_string();
     let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Json(crate::syshelp::rollback_session(&node, crate::syshelp::real_ops(), session, confirm)?))
+    Ok(Json(
+        blocking(move || crate::syshelp::rollback_session(&node, crate::syshelp::real_ops(), &session, confirm)).await?,
+    ))
 }
 
 async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-    let reading = crate::syshelp::current_power(crate::syshelp::real_ops());
+    let reading = blocking(|| Ok(crate::syshelp::current_power(crate::syshelp::real_ops()))).await?;
     let threshold = crate::syshelp::battery_threshold(&node);
     if !force && !crate::syshelp::background_allowed(&reading, threshold) {
         return Err(AppError::conflict(format!(
@@ -2681,7 +2537,8 @@ async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value
         )));
     }
     let root = crate::syshelp::resolve_root(body.get("root").and_then(|v| v.as_str()));
-    let entries = crate::syshelp::scan_disk(&root, crate::syshelp::MAX_SCAN_ENTRIES)?;
+    let scan_root = root.clone();
+    let entries = blocking(move || crate::syshelp::scan_disk(&scan_root, crate::syshelp::MAX_SCAN_ENTRIES)).await?;
     let min_size = body.get("min_size").and_then(|v| v.as_u64()).unwrap_or(10 * 1024 * 1024);
     let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
     Ok(Json(json!({
@@ -2697,7 +2554,9 @@ async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value
 async fn syshelp_disk_snapshot(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let root = crate::syshelp::resolve_root(body.get("root").and_then(|v| v.as_str()));
-    Ok(Json(crate::syshelp::snapshot_with_battery_check(&node, crate::syshelp::real_ops(), &root, force)?))
+    Ok(Json(
+        blocking(move || crate::syshelp::snapshot_with_battery_check(&node, crate::syshelp::real_ops(), &root, force)).await?,
+    ))
 }
 
 async fn syshelp_disk_changes(
@@ -2711,7 +2570,7 @@ async fn syshelp_disk_changes(
 
 async fn syshelp_drivers(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    Ok(Json(crate::syshelp::driver_recommendations(crate::syshelp::real_ops())?))
+    Ok(Json(blocking(|| crate::syshelp::driver_recommendations(crate::syshelp::real_ops())).await?))
 }
 
 async fn blacklist_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -2874,7 +2733,9 @@ async fn search(State(node): State<Arc<Node>>, QueryExtractor(q): QueryExtractor
     let conn = conn_lock(&node);
     let mut stmt = conn.prepare(
         "SELECT entity_type, entity_id, title, snippet(search_fts, 2, '', '', '…', 12)
-         FROM search_fts WHERE search_fts MATCH ?1 ORDER BY rank LIMIT 50",
+         FROM search_fts WHERE search_fts MATCH ?1
+           AND NOT (entity_type='message' AND entity_id IN (SELECT message_id FROM chat_hidden_local))
+         ORDER BY rank LIMIT 50",
     )?;
     let rows = stmt.query_map(params![match_expr], |r| {
         Ok(json!({
@@ -2911,20 +2772,8 @@ struct EventsQuery {
 }
 
 fn event_to_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    let event = event_from_row(row)?;
-    Ok(json!({
-        "event_id": event.event_id,
-        "network_id": event.network_id,
-        "device_id": event.device_id,
-        "seq": event.seq,
-        "entity_type": event.entity_type,
-        "op": event.op,
-        "entity_id": event.entity_id,
-        "payload": event.payload,
-        "created_at": event.created_at,
-        "deps": event.deps,
-        "signature": event.signature,
-    }))
+    // Вычищенное событие отдаётся с заглушкой, `payload_hash` и `redacted: true`.
+    Ok(crate::events::json_event(&event_from_row(row)?))
 }
 
 // Backups
@@ -3345,7 +3194,9 @@ async fn peer_pull(
     }
     let (events, more, have, peers) = {
         let conn = conn_lock(&node);
-        let (events, more) = missing_events_for_pull(&conn, &auth.network_id, &request.have, request.limit.clamp(1, 1000))?;
+        let redacted_ok = request.caps.iter().any(|c| c == crate::events::CAP_REDACTED);
+        let (events, more) =
+            missing_events_for_pull(&conn, &auth.network_id, &request.have, request.limit.clamp(1, 1000), redacted_ok)?;
         let have = state_vector(&conn)?;
         let mut stmt = conn.prepare(
             "SELECT device_id, name, public_key, COALESCE(address, '') FROM devices
@@ -3367,6 +3218,7 @@ async fn peer_pull(
         "more": more,
         "have": have,
         "peers": peers,
+        "caps": [crate::events::CAP_REDACTED],
     })))
 }
 
@@ -3423,6 +3275,7 @@ async fn peer_push(
             }
         }
     }
+    crate::chat::flush_redactions(&node);
     Ok(Json(json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors })))
 }
 

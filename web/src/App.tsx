@@ -66,11 +66,12 @@ import { VideoPipWindow } from './components/VideoPipWindow';
 import { VideoModalPlayer } from './components/VideoModalPlayer';
 import { MediaShareDialog } from './components/MediaShareDialog';
 import { mapLocalTrack, mapLocalVideo, mapFramePhotoItem } from './mediaMap';
+import { ONLINE_WINDOW_MS } from './lib/family';
+import { notifyError, onToast, markNoticesSeen, clearNotices, refreshServerNotices, useNotices, ToastKind } from './lib/notify';
+import { useDevicePresence } from './lib/presence';
+import { useChatActions } from './lib/useChatActions';
 import {
   hydrate,
-  fetchMessages,
-  sendMessage as apiSendMessage,
-  createChat as apiCreateChat,
   saveNote as apiSaveNote,
   saveTask as apiSaveTask,
   toggleTask as apiToggleTask,
@@ -168,7 +169,8 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
+  const { notices, unread: unreadNotices } = useNotices();
 
   // Domain state (rich working states out-of-the-box)
   const [networkCondition, setNetworkCondition] = useState<NetworkCondition>('normal');
@@ -384,94 +386,79 @@ export default function App() {
     };
   }, []);
 
-  // Сообщения активного чата: загрузка при выборе и опрос раз в 12 с, пока открыт экран «Чаты» и вкладка видима.
-  const devicesRef = useRef<NetworkDevice[]>([]);
-  devicesRef.current = devices;
-  const pendingMsgIdsRef = useRef<Set<string>>(new Set());
+  // Чаты: загрузка, опрос и действия над сообщениями живут в useChatActions (запросы к узлу с откатом при ошибке).
+  const chat = useChatActions({
+    chats,
+    setChats,
+    activeChatId,
+    setActiveChatId,
+    myDeviceId,
+    selfName: devices.find((d) => d.isCurrent)?.alias || nodeName || (settings.lang === 'ru' ? 'Я' : 'Me'),
+    devices,
+    section,
+    lang: settings.lang,
+    notify: (msg, kind) => showToast(msg, kind),
+    onNoteSaved: () => {
+      hydrate()
+        .then((d) => {
+          if (d.notes.length) setNotes(d.notes);
+        })
+        .catch(() => {});
+    },
+  });
 
-  const refreshMessages = (chatId: string): Promise<void> => {
-    if (!myDeviceId || !chatId || chatId.startsWith('chat-')) return Promise.resolve();
-    const names: Record<string, string> = {};
-    devicesRef.current.forEach((d) => {
-      names[d.id] = d.alias || d.name;
-    });
-    return fetchMessages(chatId, myDeviceId, names)
-      .then((msgs) => {
-        setChats((prev) =>
-          prev.map((c) => {
-            if (c.id !== chatId) return c;
-            // Локальные неотправленные сообщения (в пути или с ошибкой) не теряем.
-            const keep = c.messages.filter(
-              (m) =>
-                m.id.startsWith('m-') &&
-                (m.status === 'failed' || pendingMsgIdsRef.current.has(m.id))
-            );
-            return { ...c, messages: [...(msgs as ChatThread['messages']), ...keep] };
-          })
-        );
-      })
-      .catch(() => {});
-  };
-
-  useEffect(() => {
-    refreshMessages(activeChatId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeChatId, myDeviceId]);
-
-  useEffect(() => {
-    if (section !== 'chats' || !myDeviceId || !activeChatId) return;
-    const tick = () => {
-      if (document.visibilityState === 'visible') refreshMessages(activeChatId);
-    };
-    const timer = window.setInterval(tick, 12000);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', tick);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, activeChatId, myDeviceId]);
-
-  const setMessageStatus = (chatId: string, msgId: string, status: ChatThread['messages'][number]['status']) =>
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id !== chatId
-          ? c
-          : { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, status } : m)) }
-      )
-    );
-
-  // Отправка на сервер: статус определяется ответом, при ошибке сообщение помечается «не удалось».
-  const deliverMessage = (chatId: string, msgId: string, text: string) => {
-    pendingMsgIdsRef.current.add(msgId);
-    apiSendMessage(chatId, text)
-      .then(() => {
-        pendingMsgIdsRef.current.delete(msgId);
-        return refreshMessages(chatId);
-      })
-      .catch((e: any) => {
-        pendingMsgIdsRef.current.delete(msgId);
-        setMessageStatus(chatId, msgId, 'failed');
-        showToast(`${tr(settings.lang, 'chat_send_failed')}: ${e?.message || e}`);
-      });
-  };
-
-  const peerLink: 'ok' | 'stale' | 'no_peers' = (() => {
+  // Другие устройства семьи и сколько из них недавно синхронизировались (то же окно, что в карточках семьи).
+  const peerStats = (() => {
     const others = devices.filter((d) => !d.isCurrent && d.id !== myDeviceId);
-    if (!others.length) return 'no_peers';
-    const fresh = others.some(
-      (d) => d.lastSyncAt && Date.now() - Date.parse(d.lastSyncAt) < 15 * 60 * 1000
-    );
-    return fresh ? 'ok' : 'stale';
+    const recent = others.filter((d) => d.lastSyncAt && Date.now() - Date.parse(d.lastSyncAt) < ONLINE_WINDOW_MS).length;
+    return { recent, total: others.length };
   })();
+  const peerLink: 'ok' | 'stale' | 'no_peers' = peerStats.total === 0 ? 'no_peers' : peerStats.recent > 0 ? 'ok' : 'stale';
 
-  const showToast = (msg: string) => {
-    setToast(msg);
+  const showToast = (msg: string, kind: ToastKind = 'success') => {
+    setToast({ msg, kind });
   };
 
+  // Тосты из компонентов и фоновых проверок (notifyError, «устройство вышло из сети») приходят через общий канал.
+  const dndRef = useRef(false);
+  useEffect(
+    () =>
+      onToast((msg, kind, opts) => {
+        // В режиме «Не беспокоить» фоновые уведомления не всплывают: они ждут в колокольчике.
+        if (opts?.quiet && dndRef.current) return;
+        setToast({ msg, kind });
+      }),
+    [],
+  );
+
+  // Список уведомлений узла: раз в минуту и при возвращении на вкладку; при недоступном узле интервал растёт.
+  useEffect(() => {
+    let stop = false;
+    let timer = 0;
+    let delay = 60000;
+    const tick = async () => {
+      if (stop) return;
+      if (document.visibilityState !== 'hidden') {
+        const ok = await refreshServerNotices();
+        delay = ok ? 60000 : Math.min(delay * 2, 10 * 60000);
+      }
+      if (!stop) timer = window.setTimeout(tick, delay);
+    };
+    void tick();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  // Спокойное уведомление, когда устройство семьи перестало отвечать или вернулось.
+  useDevicePresence(settings.lang);
+
+  // Мягкие тосты исчезают сами: чем важнее сообщение, тем дольше оно на экране.
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3200);
+    const ms = toast.kind === 'success' ? 3200 : toast.kind === 'info' ? 4500 : 6500;
+    const t = window.setTimeout(() => setToast(null), ms);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -663,7 +650,7 @@ export default function App() {
       const r = await scanLocalMedia();
       if (!r.started && !r.running) return;
     } catch (e: any) {
-      showToast(ru ? `Не удалось запустить поиск: ${e?.message || e}` : `Scan failed: ${e?.message || e}`);
+      notifyError(e, 'scan');
       return;
     }
     for (let i = 0; i < 3000; i++) {
@@ -676,7 +663,8 @@ export default function App() {
       setScanStatus(st);
       if (!st.running) {
         if (st.error) {
-          showToast(st.error);
+          // Текст ошибки поиска приходит с узла и может быть техническим: показываем спокойную фразу.
+          showToast(tr(settings.lang, 'msg_ctx_scan'), 'warn');
           return;
         }
         let pending = await reloadLocalMedia();
@@ -712,14 +700,14 @@ export default function App() {
       showToast(
         failed
           ? ru
-            ? `В корзину перемещено: ${res.trashed}, не удалось: ${failed}`
-            : `Moved ${res.trashed} to trash, ${failed} failed`
+            ? `В корзину перемещено: ${res.trashed}, не перенесено: ${failed}`
+            : `Moved ${res.trashed} to trash, ${failed} left in place`
           : ru
             ? `Перемещено в корзину: ${res.trashed}`
             : `Moved ${res.trashed} item(s) to trash`,
       );
     } catch (e: any) {
-      showToast(ru ? `Не удалось удалить: ${e?.message || e}` : `Delete failed: ${e?.message || e}`);
+      notifyError(e, 'delete');
     }
   };
 
@@ -737,8 +725,8 @@ export default function App() {
       showToast(
         failed
           ? ru
-            ? `Готово: ${res.done}, не удалось: ${failed}`
-            : `Done: ${res.done}, failed: ${failed}`
+            ? `Готово: ${res.done}, пропущено: ${failed}`
+            : `Done: ${res.done}, skipped: ${failed}`
           : on
             ? ru
               ? `Отправлено в «Документы»: ${res.done}`
@@ -748,7 +736,7 @@ export default function App() {
               : `Removed from Documents: ${res.done}`,
       );
     } catch (e: any) {
-      showToast(ru ? `Не получилось: ${e?.message || e}` : `Failed: ${e?.message || e}`);
+      notifyError(e, 'generic');
     }
   };
 
@@ -771,7 +759,7 @@ export default function App() {
       files = localMedia.filter((m) => ids.includes(m.id));
     }
     if (!files.length) {
-      showToast(ru ? 'Выбранные файлы нельзя отправить с этого устройства' : 'Selected files cannot be shared from this device');
+      showToast(ru ? 'Эти файлы нельзя отправить с этого устройства' : 'These files cannot be shared from this device', 'info');
       return;
     }
     setShareFiles(files);
@@ -889,6 +877,7 @@ export default function App() {
         settings.presenceMode !== 'in_call'
       ? 'away'
       : settings.presenceMode;
+  dndRef.current = effectivePresence === 'dnd';
 
   // Automatic idle detection -> transitions to 'away' when device is unoccupied
   useEffect(() => {
@@ -1179,7 +1168,7 @@ export default function App() {
           setChats((prev) =>
             (d.chats as ChatThread[]).map((c) => {
               const old = prev.find((p) => p.id === c.id);
-              return old ? { ...c, messages: old.messages, pinnedMessageId: old.pinnedMessageId } : c;
+              return old ? { ...c, messages: old.messages, loaded: old.loaded } : c;
             })
           );
           if (d.devices.length) setDevices(d.devices);
@@ -1187,16 +1176,10 @@ export default function App() {
         if (d.notes.length) setNotes(d.notes);
         if (d.tasks.length) setTasks(d.tasks);
         if (d.files.length) setFiles(d.files);
-        return refreshMessages(activeChatId);
+        return chat.refreshMessages(activeChatId);
       })
       .then(() => showToast(tr(settings.lang, 'syncedOk')))
-      .catch((e: any) =>
-        showToast(
-          settings.lang === 'ru'
-            ? `Синхронизация не удалась: ${e?.message || e}`
-            : `Sync failed: ${e?.message || e}`
-        )
-      )
+      .catch((e: any) => notifyError(e, 'sync'))
       .finally(() => setSyncing(false));
   };
 
@@ -1217,7 +1200,8 @@ export default function App() {
       showToast(
         settings.lang === 'ru'
           ? 'Нет сети для звонка — запишите голосовое сообщение в чате'
-          : 'Offline — record a voice message in chat instead'
+          : 'Offline — record a voice message in chat instead',
+        'info'
       );
       return;
     }
@@ -1546,14 +1530,17 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setNotifOpen((v) => !v)}
+              onClick={() => {
+                if (!notifOpen) markNoticesSeen();
+                setNotifOpen((v) => !v);
+              }}
               className="ms-btn-secondary p-2 relative"
               aria-label={tr(settings.lang, 'notifications')}
             >
               <Icon name="bell" size={16} />
-              {pendingApprovalsCount > 0 && effectivePresence !== 'dnd' && (
+              {pendingApprovalsCount + unreadNotices > 0 && effectivePresence !== 'dnd' && (
                 <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {pendingApprovalsCount}
+                  {pendingApprovalsCount + unreadNotices}
                 </span>
               )}
             </button>
@@ -1579,7 +1566,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  {pendingApprovalsCount === 0 ? (
+                  {pendingApprovalsCount === 0 && notices.length === 0 ? (
                     <div className="py-4 text-center text-xs text-[var(--text-muted)]">
                       {tr(settings.lang, 'noNotifications')}
                     </div>
@@ -1613,6 +1600,41 @@ export default function App() {
                             </div>
                           </div>
                         ))}
+                    </div>
+                  )}
+
+                  {notices.length > 0 && (
+                    <div className="space-y-2" data-testid="notice-list">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          {tr(settings.lang, 'msg_notices_title')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => clearNotices()}
+                          className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {tr(settings.lang, 'msg_notices_clear')}
+                        </button>
+                      </div>
+                      <ul className="divide-y divide-[var(--border-hairline)]">
+                        {notices.map((n) => (
+                          <li key={n.id} className="py-2 flex items-start gap-2">
+                            <Icon
+                              name={n.kind === 'warn' ? 'alert' : 'info'}
+                              size={13}
+                              className={`mt-0.5 shrink-0 ${n.kind === 'warn' ? 'text-[var(--status-warn)]' : 'text-[var(--text-secondary)]'}`}
+                            />
+                            <div className="min-w-0 text-xs">
+                              <div className="text-[var(--text-primary)] break-words">{n.text}</div>
+                              {n.hint && <div className="text-[11px] text-[var(--text-muted)] break-words">{n.hint}</div>}
+                              <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                {new Date(n.at).toLocaleTimeString(settings.lang === 'ru' ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit' })}
+                              </div>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                 </div>
@@ -1670,235 +1692,22 @@ export default function App() {
               hasMiniPlayer={isMusicPlaying}
               onSelectChatId={setActiveChatId}
               peerLink={peerLink}
-              onRetryMessage={(chatId, msgId) => {
-                const msg = chats.find((c) => c.id === chatId)?.messages.find((m) => m.id === msgId);
-                if (!msg) return;
-                setMessageStatus(chatId, msgId, 'queued');
-                deliverMessage(chatId, msgId, msg.text);
-              }}
-              onSendMessage={(chatId, text, replyTo, asVoice, customAttachment) => {
-                const isReal = !asVoice && !customAttachment && !chatId.startsWith('chat-');
-                const time = getNowTime();
-                const msgId = `m-${Date.now()}`;
-                if (isReal) deliverMessage(chatId, msgId, text);
-                const initialStatus = isReal
-                  ? 'queued'
-                  : networkCondition === 'offline'
-                    ? 'queued'
-                    : 'sent';
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id === chatId
-                      ? {
-                          ...c,
-                          lastTime: time,
-                          messages: [
-                            ...c.messages,
-                            {
-                              id: msgId,
-                              senderId: 'me',
-                              senderName: settings.lang === 'ru' ? 'Вы' : 'You',
-                              isMe: true,
-                              text,
-                              time,
-                              dateGroup: settings.lang === 'ru' ? 'Сегодня' : 'Today',
-                              status: initialStatus,
-                              replyTo,
-                              attachment: customAttachment
-                                ? customAttachment
-                                : asVoice
-                                  ? {
-                                      type: 'voice',
-                                      title: 'Voice Note',
-                                      meta: 'Opus · 32 KB',
-                                      duration: '0:12',
-                                    }
-                                  : undefined,
-                              reactions: [],
-                              transportUsed: isReal
-                                ? undefined
-                                : networkCondition === 'normal'
-                                  ? 'LAN Direct'
-                                  : networkCondition === 'restricted'
-                                    ? 'Yggdrasil IPv6'
-                                    : networkCondition === 'lan_only'
-                                      ? 'LAN Direct'
-                                      : 'Offline Queue',
-                            },
-                          ],
-                        }
-                      : c
-                  )
-                );
-
-                // Live receipt progression: Отправлено -> Получено -> Прочёл
-                if (!isReal && networkCondition !== 'offline') {
-                  window.setTimeout(() => {
-                    setChats((prev) =>
-                      prev.map((c) =>
-                        c.id !== chatId
-                          ? c
-                          : {
-                              ...c,
-                              messages: c.messages.map((m) =>
-                                m.id === msgId ? { ...m, status: 'delivered' } : m
-                              ),
-                            }
-                      )
-                    );
-                  }, 900);
-
-                  window.setTimeout(() => {
-                    setChats((prev) =>
-                      prev.map((c) =>
-                        c.id !== chatId
-                          ? c
-                          : {
-                              ...c,
-                              messages: c.messages.map((m) =>
-                                m.id === msgId ? { ...m, status: 'read' } : m
-                              ),
-                            }
-                      )
-                    );
-                  }, 2400);
-                }
-              }}
-              onCreateChat={(title) => {
-                apiCreateChat(title)
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.chats.length) {
-                      setChats(d.chats as ChatThread[]);
-                      setActiveChatId(d.chats[0].id);
-                    }
-                  })
-                  .catch(() => {});
-                const newId = `chat-${Date.now()}`;
-                setChats((prev) => [
-                  {
-                    id: newId,
-                    title,
-                    kind: 'group',
-                    deviceLabel: 'LAN + Yggdrasil',
-                    online: true,
-                    peerStatus: 'online',
-                    pinned: false,
-                    unread: 0,
-                    missedCalls: 0,
-                    lastTime: 'Сейчас',
-                    members: ['Вы (Мой ПК)'],
-                    messages: [],
-                  },
-                  ...prev,
-                ]);
-                setActiveChatId(newId);
-                showToast(
-                  settings.lang === 'ru' ? `Чат «${title}» создан` : `Chat "${title}" created`
-                );
-              }}
-              onToggleReaction={(chatId, msgId, label) => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id !== chatId
-                      ? c
-                      : {
-                          ...c,
-                          messages: c.messages.map((m) => {
-                            if (m.id !== msgId) return m;
-                            const existing = m.reactions.find((r) => r.label === label);
-                            if (existing) {
-                              return {
-                                ...m,
-                                reactions: m.reactions
-                                  .map((r) =>
-                                    r.label === label
-                                      ? {
-                                          ...r,
-                                          reacted: !r.reacted,
-                                          count: r.reacted ? r.count - 1 : r.count + 1,
-                                        }
-                                      : r
-                                  )
-                                  .filter((r) => r.count > 0),
-                              };
-                            }
-                            return {
-                              ...m,
-                              reactions: [...m.reactions, { label, count: 1, reacted: true }],
-                            };
-                          }),
-                        }
-                  )
-                );
-              }}
-              onTogglePinMessage={(chatId, msgId) => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id !== chatId
-                      ? c
-                      : {
-                          ...c,
-                          pinnedMessageId: c.pinnedMessageId === msgId ? undefined : msgId,
-                        }
-                  )
-                );
-              }}
-              onToggleMuteChat={(chatId) => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id === chatId ? { ...c, muted: !c.muted } : c
-                  )
-                );
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Звук уведомлений для этого чата переключён'
-                    : 'Chat mute setting toggled'
-                );
-              }}
-              onEditMessage={(chatId, msgId, newText) => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id !== chatId
-                      ? c
-                      : {
-                          ...c,
-                          messages: c.messages.map((m) =>
-                            m.id === msgId ? { ...m, text: newText, edited: true } : m
-                          ),
-                        }
-                  )
-                );
-                showToast(
-                  settings.lang === 'ru' ? 'Сообщение изменено' : 'Message edited'
-                );
-              }}
-              onDeleteMessage={(chatId, msgId) => {
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id !== chatId
-                      ? c
-                      : {
-                          ...c,
-                          messages: c.messages.filter((m) => m.id !== msgId),
-                        }
-                  )
-                );
-                showToast(
-                  settings.lang === 'ru' ? 'Сообщение удалено' : 'Message deleted'
-                );
-              }}
-              onMarkChatRead={(chatId) =>
-                setChats((prev) =>
-                  prev.map((c) =>
-                    c.id === chatId ? { ...c, unread: 0, missedCalls: 0 } : c
-                  )
-                )
-              }
+              peerStats={peerStats}
+              onRetryMessage={chat.retryMessage}
+              onSendMessage={chat.sendMessage}
+              onCreateChat={chat.createChat}
+              onToggleReaction={chat.toggleReaction}
+              onTogglePinMessage={chat.togglePin}
+              onEditMessage={chat.editMessage}
+              onDeleteMessage={chat.deleteMessage}
+              onToggleStar={chat.toggleStar}
+              onForwardMessage={(msg, targetChatId) => chat.forwardMessage(msg, targetChatId)}
+              onSaveToNotes={chat.saveToNotes}
+              onClearChat={chat.clearChat}
+              onDeleteChat={chat.deleteChat}
+              onMarkChatRead={chat.markRead}
               onMarkAllRead={() => {
-                setChats((prev) =>
-                  prev.map((c) => ({ ...c, unread: 0, missedCalls: 0 }))
-                );
+                chat.markAllRead();
                 showToast(
                   settings.lang === 'ru'
                     ? 'Все чаты отмечены прочитанными'
@@ -2005,24 +1814,12 @@ export default function App() {
                         : `Stream "${title}" added`
                     );
                   })
-                  .catch((err) =>
-                    showToast(
-                      settings.lang === 'ru'
-                        ? `Не удалось добавить поток: ${err && err.message ? err.message : err}`
-                        : `Failed to add stream: ${err && err.message ? err.message : err}`
-                    )
-                  );
+                  .catch((err) => notifyError(err, 'add'));
               }}
               onDeleteStream={(id) => {
                 deleteMediaSource(id)
                   .then(() => setStreams((prev) => prev.filter((s) => s.id !== id)))
-                  .catch(() =>
-                    showToast(
-                      settings.lang === 'ru'
-                        ? 'Не удалось удалить поток'
-                        : 'Failed to delete stream'
-                    )
-                  );
+                  .catch((err) => notifyError(err, 'delete'));
               }}
               onTogglePlugin={(id) => {
                 const target = plugins.find((pl) => pl.id === id);
@@ -2044,13 +1841,7 @@ export default function App() {
                           : 'Codec plugin removed'
                     );
                   })
-                  .catch((err) =>
-                    showToast(
-                      settings.lang === 'ru'
-                        ? `Ошибка плагина: ${err && err.message ? err.message : err}`
-                        : `Plugin error: ${err && err.message ? err.message : err}`
-                    )
-                  );
+                  .catch((err) => notifyError(err, installing ? 'install' : 'delete'));
               }}
               onUpdateMediaSettings={updateSettings}
               onNotify={showToast}
@@ -2093,7 +1884,7 @@ export default function App() {
                   .then((d) => {
                     if (d.files.length) setFiles(d.files);
                   })
-                  .catch(() => {});
+                  .catch((e) => notifyError(e, 'upload'));
                 showToast(
                   settings.lang === 'ru'
                     ? `Файл «${file.name}» загружается на узел…`
@@ -2101,9 +1892,20 @@ export default function App() {
                 );
               }}
               onDeleteFile={(id) => {
-                apiDeleteFile(id).catch(() => {});
+                // Файл убираем сразу, но «удалён» говорим только после ответа узла; при ошибке возвращаем файл на место.
+                const removed = files.find((f) => f.id === id);
+                const idx = files.findIndex((f) => f.id === id);
                 setFiles((prev) => prev.filter((f) => f.id !== id));
-                showToast(settings.lang === 'ru' ? 'Файл удалён с узла' : 'File deleted');
+                apiDeleteFile(id)
+                  .then(() => showToast(settings.lang === 'ru' ? 'Файл удалён с узла' : 'File deleted'))
+                  .catch((e) => {
+                    if (removed) {
+                      setFiles((prev) =>
+                        prev.some((f) => f.id === id) ? prev : [...prev.slice(0, Math.max(idx, 0)), removed, ...prev.slice(Math.max(idx, 0))]
+                      );
+                    }
+                    notifyError(e, 'delete');
+                  });
               }}
               onTogglePolicy={(id) =>
                 setFiles((prev) =>
@@ -2178,7 +1980,7 @@ export default function App() {
                   .then((d) => {
                     if (d.notes.length) setNotes(d.notes);
                   })
-                  .catch(() => {});
+                  .catch((e) => notifyError(e, 'save'));
                 setNotes((prev) =>
                   prev.map((n) =>
                     n.id === id ? { ...n, title, body, updatedAt: 'Только что' } : n
@@ -2222,7 +2024,7 @@ export default function App() {
                   .then((d) => {
                     if (d.tasks.length) setTasks(d.tasks);
                   })
-                  .catch(() => {});
+                  .catch((e) => notifyError(e, 'save'));
                 setTasks((prev) => [
                   { id: `t-${Date.now()}`, title, dueDate, priority, done: false, note: '' },
                   ...prev,
@@ -2236,7 +2038,7 @@ export default function App() {
                     done: found.done,
                     dueDate: found.dueDate || '',
                     note: found.note || '',
-                  }).catch(() => {});
+                  }).catch((e) => notifyError(e, 'save'));
                 }
                 setTasks((prev) =>
                   prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
@@ -2248,7 +2050,7 @@ export default function App() {
                   .then((d) => {
                     if (d.events.length) setEvents(d.events);
                   })
-                  .catch(() => {});
+                  .catch((e) => notifyError(e, 'save'));
                 setEvents((prev) => [
                   { id: `ev-${Date.now()}`, title, day, time, reminderMin: 15, note, done: false },
                   ...prev,
@@ -2256,7 +2058,7 @@ export default function App() {
               }}
               onToggleEvent={(id) => {
                 const found = events.find((e) => e.id === id);
-                if (found) apiToggleEvent(id, !found.done).catch(() => {});
+                if (found) apiToggleEvent(id, !found.done).catch((e) => notifyError(e, 'save'));
                 setEvents((prev) =>
                   prev.map((e) => (e.id === id ? { ...e, done: !e.done } : e))
                 );
@@ -2267,7 +2069,7 @@ export default function App() {
                   .then((d) => {
                     if (d.library.length) setLibrary(d.library);
                   })
-                  .catch(() => {});
+                  .catch((e) => notifyError(e, 'save'));
                 setLibrary((prev) => [
                   { id: `lib-${Date.now()}`, title, kind, status, rating, note: '' },
                   ...prev,
@@ -2294,7 +2096,7 @@ export default function App() {
               onChangeCondition={setNetworkCondition}
               onUpdateSettings={updateSettings}
               onRenameAlias={(id, alias) => {
-                apiRenameAlias(id, alias).catch(() => {});
+                apiRenameAlias(id, alias).catch((e) => notifyError(e, 'save'));
                 setDevices((prev) =>
                   prev.map((d) => (d.id === id ? { ...d, alias } : d))
                 );
@@ -2476,23 +2278,6 @@ export default function App() {
                     : 'Simulated incoming connection knock'
                 );
               }}
-              onPairLanDevice={(name, address) => {
-                setDevices((prev) => [
-                  ...prev,
-                  {
-                    id: `lan-${Date.now()}`,
-                    name,
-                    alias: 'Добавлен через LAN-помощник',
-                    role: 'family',
-                    online: true,
-                    activeTransport: 'lan_http',
-                    latencyMs: 2,
-                    address,
-                    lastSync: 'Только что',
-                    scopes: ['messenger', 'media', 'disks'],
-                  },
-                ]);
-              }}
               onStartCall={handleStartCall}
               onJoinNetwork={(inviteCode) => {
                 apiJoinNetwork(inviteCode)
@@ -2505,7 +2290,7 @@ export default function App() {
                         : 'Join request sent for owner approval'
                     );
                   })
-                  .catch((err) => showToast(String(err?.message || err)));
+                  .catch((err) => notifyError(err, 'join'));
               }}
               enabledTransports={enabledTransports}
               onToggleTransport={(name, enabled) => {
@@ -2522,7 +2307,7 @@ export default function App() {
                         : 'Allowed networks saved'
                     );
                   })
-                  .catch((err) => showToast(String(err?.message || err)));
+                  .catch((err) => notifyError(err, 'save'));
               }}
               onNotify={showToast}
             />
@@ -2550,7 +2335,7 @@ export default function App() {
                         ...prev,
                       ]);
                     })
-                    .catch(() => {});
+                    .catch((e) => notifyError(e, 'save'));
                 }
                 const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
                 setBackups((prev) => [
@@ -3008,9 +2793,7 @@ export default function App() {
         onOpenChatFromAlert={(chatId) => {
           setIncomingAlert(null);
           setActiveChatId(chatId);
-          setChats((prev) =>
-            prev.map((c) => (c.id === chatId ? { ...c, unread: 0, missedCalls: 0 } : c))
-          );
+          chat.markRead(chatId);
           navigate('chats');
         }}
         onDismissAlert={() => setIncomingAlert(null)}
@@ -3020,10 +2803,35 @@ export default function App() {
         <div
           id="toast"
           role="status"
-          className="fixed bottom-16 lg:bottom-6 left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 ms-card px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl border-[var(--accent)]/40 flex items-center gap-2"
+          data-kind={toast.kind}
+          className={`fixed bottom-16 lg:bottom-6 left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 ms-card px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl flex items-center gap-2 ${
+            toast.kind === 'success'
+              ? 'border-[var(--accent)]/40'
+              : toast.kind === 'info'
+                ? 'border-[var(--border-strong)]'
+                : 'border-[var(--status-warn)]/45'
+          }`}
         >
-          <Icon name="check" size={14} className="text-[var(--accent)] shrink-0" />
-          <span className="min-w-0 break-words">{toast}</span>
+          <Icon
+            name={toast.kind === 'success' ? 'check' : toast.kind === 'info' ? 'info' : 'alert'}
+            size={14}
+            className={`shrink-0 ${
+              toast.kind === 'success'
+                ? 'text-[var(--accent)]'
+                : toast.kind === 'info'
+                  ? 'text-[var(--text-secondary)]'
+                  : 'text-[var(--status-warn)]'
+            }`}
+          />
+          <span className="min-w-0 break-words flex-1">{toast.msg}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            aria-label={tr(settings.lang, 'msg_toast_close')}
+          >
+            <Icon name="x" size={12} />
+          </button>
         </div>
       )}
     </div>

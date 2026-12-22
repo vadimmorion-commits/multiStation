@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { LocalMediaItem, importLocalMedia, nodeApi, sendMessage } from '../api';
+import { composeText, humanizeError, HumanError } from '../lib/humanError';
+import { SoftNotice } from './SoftNotice';
 
 /** «Поделиться»: файлы копируются в раздел «Файлы» и открываются получателю, получателю уходит сообщение. */
 export function MediaShareDialog({ ru, files, onClose, onDone }: {
@@ -38,6 +40,7 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
     setError('');
     let ok = 0;
     const failed: string[] = [];
+    let reason: HumanError | null = null;
     for (const f of files) {
       try {
         const up = await importLocalMedia(f.id, target === 'family');
@@ -46,7 +49,8 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
         }
         ok += 1;
       } catch (e: any) {
-        failed.push(`${f.title}: ${String(e?.message || e)}`);
+        failed.push(`«${f.title}»`);
+        reason = reason || humanizeError(e);
       }
     }
     if (ok > 0) {
@@ -59,11 +63,16 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
         if (target === 'family' && chatId) await sendMessage(chatId, text);
         if (target === 'contact' && contactId) await nodeApi(`/api/contacts/${encodeURIComponent(contactId)}/messages`, 'POST', { body: text });
       } catch (e: any) {
-        failed.push(ru ? `уведомление не отправлено: ${String(e?.message || e)}` : `notice not sent: ${String(e?.message || e)}`);
+        failed.push(ru ? 'уведомление получателю' : 'the notice to the recipient');
+        reason = reason || humanizeError(e);
       }
     }
     setBusy(false);
-    if (failed.length) setError(failed.slice(0, 3).join('; '));
+    if (failed.length) {
+      const list = failed.slice(0, 3).join(', ') + (failed.length > 3 ? (ru ? ` и ещё ${failed.length - 3}` : ` and ${failed.length - 3} more`) : '');
+      const why = reason ? composeText(reason) : '';
+      setError(ru ? `Не получилось отправить: ${list}. ${why}` : `Could not send: ${list}. ${why}`);
+    }
     if (ok > 0 && failed.length === 0) {
       onDone(ru ? `Открыто файлов: ${ok}, получатель уведомлён` : `Shared ${ok} file(s), recipient notified`);
     }
@@ -107,7 +116,7 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
           ? 'Файлы копируются в раздел «Файлы» и открываются получателю автоматически (до 256 МБ каждый); получатель увидит сообщение.'
           : 'Files are copied to Files and opened to the recipient automatically (up to 256 MB each); the recipient gets a message.'}
       </div>
-      {error && <div className="text-red-400" data-testid="share-error">{error}</div>}
+      {error && <SoftNotice testId="share-error">{error}</SoftNotice>}
       <div className="flex gap-2">
         <button type="button" className="ms-btn-primary text-xs" onClick={run} disabled={busy || (target === 'contact' && !contactId)}>
           {busy ? (ru ? 'Отправка…' : 'Sending…') : ru ? 'Поделиться' : 'Share'}

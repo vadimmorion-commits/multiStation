@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { notifyError } from '../lib/notify';
+import { techDetailsOn } from '../lib/humanError';
 
 /** Безопасность связи между узлами: TLS, лимит «стуков», чёрный список. */
 export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
@@ -26,7 +28,7 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
     p.then(() => {
       onNotify(ok);
       load();
-    }).catch((e) => onNotify(String(e.message || e)));
+    }).catch((e) => notifyError(e, 'save'));
 
   return (
     <section className="ms-card p-6 space-y-4" data-testid="network-security">
@@ -87,7 +89,9 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
                     ? `${ru ? 'работает' : 'working'} (${reach.upnp.external})`
                     : reach.upnp.state === 'unknown'
                       ? ru ? 'проверяется' : 'checking'
-                      : reach.upnp.detail || (ru ? 'не получилось' : 'failed')}
+                      : techDetailsOn() && reach.upnp.detail
+                        ? `${ru ? 'не получилось' : 'not available'} (${reach.upnp.detail})`
+                        : ru ? 'не получилось, роутер не разрешил' : 'not available, the router did not allow it'}
                 </span>
               </div>
               <div>

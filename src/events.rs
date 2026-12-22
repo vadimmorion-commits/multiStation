@@ -22,6 +22,32 @@ pub struct Event {
     pub created_at: String,
     pub deps: BTreeMap<String, u64>,
     pub signature: String,
+    /// SHA-256 (hex) строки полезной нагрузки в том виде, в каком она подписана (`serde_json::to_string(&payload)`).
+    /// Старые версии поле не знают и пропускают.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_hash: Option<String>,
+    /// Подпись v2: те же поля события, но вместо полезной нагрузки её хэш ([`event_signing_bytes_v2`]).
+    /// По ней принимающая сторона проверяет вычищенное событие, у которого тела уже нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig2: Option<String>,
+    /// Тело вычищено (удалено у всех): `payload` заменена заглушкой без текста.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redacted: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Возможность протокола «вычищенные события» (поле `caps` запросов и ответов синхронизации).
+pub const CAP_REDACTED: &str = "redacted-v1";
+
+/// Какие события можно вычищать: только те, что несут текст пользователя.
+pub fn is_redactable(entity_type: &str, op: &str) -> bool {
+    matches!(
+        (entity_type, op),
+        ("message", "create") | ("message", "edit") | ("conversation", "upsert") | ("contact_message", "add")
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +76,165 @@ pub fn event_signing_bytes(event: &Event) -> String {
 
 pub fn verify_event(event: &Event, public_key: &str) -> bool {
     crypto::verify(public_key, event_signing_bytes(event).as_bytes(), &event.signature)
+}
+
+/// Хэш полезной нагрузки ровно в том виде, в каком она входит в подпись v1.
+pub fn payload_hash_of(payload: &Value) -> String {
+    crypto::sha256_hex(serde_json::to_string(payload).expect("payload serializes").as_bytes())
+}
+
+/// Байты подписи v2: как v1, но вместо тела его хэш. Отдельная метка `event-v2`, чтобы подписи не путались.
+pub fn event_signing_bytes_v2(event: &Event, payload_hash: &str) -> String {
+    let deps = serde_json::to_string(&event.deps).expect("deps serialize");
+    format!(
+        "event-v2\n{}\n{}\n{}\n{}\n{}\n{}\n{}\nsha256:{}\n{}\n{}",
+        event.event_id,
+        event.network_id,
+        event.device_id,
+        event.seq,
+        event.entity_type,
+        event.op,
+        event.entity_id,
+        payload_hash,
+        event.created_at,
+        deps
+    )
+}
+
+/// Проверка подписи с учётом вычищенных событий. Возвращает событие в том виде, в каком его надо записать:
+/// у обычного события проставлен `payload_hash`, неверная `sig2` отброшена (подпись v1 при этом верна).
+///
+/// Вычищенное событие (тела нет) принимается только для типов из [`is_redactable`]:
+/// - с `payload_hash` и `sig2` — по подписи v2 (заглушка вместо тела не подписана, но и смысла не несёт);
+/// - событие старого формата без `sig2` проверить нечем: оно записывается, чтобы не рвать цепочку seq,
+///   но проекция его не применяет (см. docs/chat-api.md, «Ограничения вычистки»).
+fn verify_any(event: &Event, public_key: &str) -> AppResult<Event> {
+    let mut stored = event.clone();
+    if event.redacted {
+        if !is_redactable(&event.entity_type, &event.op) {
+            return Err(AppError::forbidden("this event type cannot be redacted"));
+        }
+        match (&event.payload_hash, &event.sig2) {
+            (Some(h), Some(s)) => {
+                if !crypto::verify(public_key, event_signing_bytes_v2(event, h).as_bytes(), s) {
+                    return Err(AppError::unauthorized("invalid redacted event signature"));
+                }
+            }
+            _ => stored.sig2 = None,
+        }
+        return Ok(stored);
+    }
+    if !verify_event(event, public_key) {
+        return Err(AppError::unauthorized("invalid event signature"));
+    }
+    let h = payload_hash_of(&event.payload);
+    let sig2_ok = event
+        .sig2
+        .as_ref()
+        .map(|s| crypto::verify(public_key, event_signing_bytes_v2(event, &h).as_bytes(), s))
+        .unwrap_or(false);
+    stored.payload_hash = Some(h);
+    if !sig2_ok {
+        stored.sig2 = None;
+    }
+    Ok(stored)
+}
+
+/// Колонки журнала для вычистки (добавляются к существующей БД).
+pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    for (col, decl) in [("payload_hash", "TEXT"), ("sig2", "TEXT"), ("redacted", "INTEGER NOT NULL DEFAULT 0")] {
+        let exists: bool = conn
+            .prepare("PRAGMA table_info(events)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|c| c == col);
+        if !exists {
+            conn.execute(&format!("ALTER TABLE events ADD COLUMN {col} {decl}"), [])?;
+        }
+    }
+    // Поиск событий сущности (вычистка, доставка, перепроигрывание чатов).
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id);")?;
+    Ok(())
+}
+
+/// Была ли вычистка с последнего [`take_redaction_flag`]: тогда стоит сбросить WAL и убрать вложения.
+static REDACTED_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_redaction_flag() -> bool {
+    REDACTED_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// Вычищает тело событий `(entity_type, op ∈ ops, entity_id)` в локальном журнале: `payload` заменяется
+/// заглушкой `stub` (запечатанной сетевым ключом, если было запечатано исходное), сохраняется `payload_hash`
+/// исходного тела и подписи, ставится `redacted=1`. Событие `except` не трогается. `only_verifiable` — только
+/// события с подписью v2 (иначе получатель не сможет применить заглушку, а она ещё нужна, как при правке).
+/// Возвращает число вычищенных событий.
+pub fn redact_events(
+    conn: &Connection,
+    entity_type: &str,
+    ops: &[&str],
+    entity_id: &str,
+    except: Option<&str>,
+    stub: &Value,
+    only_verifiable: bool,
+) -> AppResult<usize> {
+    let rows: Vec<(String, String, String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT event_id, op, payload, sig2 FROM events WHERE entity_type=?1 AND entity_id=?2 AND redacted=0",
+        )?;
+        let mapped = stmt.query_map(params![entity_type, entity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        mapped.collect::<Result<_, _>>()?
+    };
+    let mut done = 0;
+    for (event_id, op, payload_text, sig2) in rows {
+        if !ops.contains(&op.as_str()) || Some(event_id.as_str()) == except || !is_redactable(entity_type, &op) {
+            continue;
+        }
+        if only_verifiable && sig2.is_none() {
+            continue;
+        }
+        redact_row(conn, &event_id, &payload_text, stub)?;
+        done += 1;
+    }
+    Ok(done)
+}
+
+/// Вычищает одно событие по id (например, только что пришедшее уже удалённым).
+pub fn redact_event_id(conn: &Connection, event_id: &str, stub: &Value) -> AppResult<bool> {
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT entity_type, op, payload FROM events WHERE event_id=?1 AND redacted=0",
+            params![event_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((entity_type, op, payload_text)) = row else { return Ok(false) };
+    if !is_redactable(&entity_type, &op) {
+        return Ok(false);
+    }
+    redact_row(conn, event_id, &payload_text, stub)?;
+    Ok(true)
+}
+
+fn redact_row(conn: &Connection, event_id: &str, payload_text: &str, stub: &Value) -> AppResult<()> {
+    let original: Value = serde_json::from_str(payload_text).unwrap_or(Value::Null);
+    let hash = payload_hash_of(&original);
+    let key: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+        .optional()?;
+    // Заглушка запечатывается, если было запечатано исходное: идентификаторы чата тоже не видны снаружи.
+    let new_payload = match (original.get("sealed").is_some(), key.as_deref()) {
+        (true, Some(k)) => crate::e2ee::seal_payload(stub, k).map(|s| json!({ "sealed": s })).unwrap_or_else(|_| stub.clone()),
+        _ => stub.clone(),
+    };
+    // payload_hash уже мог быть записан при получении: он тот же, но COALESCE бережёт исходный.
+    conn.execute(
+        "UPDATE events SET payload=?2, payload_hash=COALESCE(payload_hash, ?3), redacted=1 WHERE event_id=?1",
+        params![event_id, serde_json::to_string(&new_payload)?, hash],
+    )?;
+    REDACTED_PENDING.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
 }
 
 pub fn create_local_event_tx(
@@ -94,9 +279,16 @@ pub fn create_local_event_tx(
         created_at: crypto::now_rfc3339(),
         deps,
         signature: String::new(),
+        payload_hash: None,
+        sig2: None,
+        redacted: false,
     };
     let mut signed = event;
     signed.signature = crypto::sign(&sk, event_signing_bytes(&signed).as_bytes());
+    // Подпись v2 (по хэшу тела): по ней получатель проверит событие и после того, как тело вычищено.
+    let hash = payload_hash_of(&signed.payload);
+    signed.sig2 = Some(crypto::sign(&sk, event_signing_bytes_v2(&signed, &hash).as_bytes()));
+    signed.payload_hash = Some(hash);
     insert_event_tx(tx, &signed)?;
     // Локальная проекция применяет расшифрованную полезную нагрузку.
     let mut decoded = signed.clone();
@@ -125,25 +317,7 @@ pub fn create_local_event(
 }
 
 fn insert_event_tx(tx: &Transaction, event: &Event) -> AppResult<()> {
-    tx.execute(
-        "INSERT INTO events(event_id, network_id, device_id, seq, entity_type, op, entity_id,
-                            payload, created_at, deps, signature)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            event.event_id,
-            event.network_id,
-            event.device_id,
-            event.seq as i64,
-            event.entity_type,
-            event.op,
-            event.entity_id,
-            serde_json::to_string(&event.payload)?,
-            event.created_at,
-            serde_json::to_string(&event.deps)?,
-            event.signature
-        ],
-    )?;
-    Ok(())
+    insert_event_tx_conn(tx, event)
 }
 
 /// Validate and apply a signed remote event. Must run inside a transaction.
@@ -160,6 +334,10 @@ pub fn apply_remote_event_tx(
     // E2EE: расшифровываем полезную нагрузку сетевым ключом (если событие запечатано).
     let sealed = event.payload.get("sealed").and_then(Value::as_str).map(str::to_string);
     let decoded_payload = match &sealed {
+        // Заглушка вычищенного события не нужна для целостности: не открылась — значит пустая.
+        Some(sealed) if event.redacted => network_key
+            .and_then(|key| crate::e2ee::open_payload(sealed, key).ok().flatten())
+            .unwrap_or(Value::Null),
         Some(sealed) => {
             let key = network_key
                 .ok_or_else(|| AppError::forbidden("event is sealed but this node has no network key"))?;
@@ -168,8 +346,6 @@ pub fn apply_remote_event_tx(
         }
         None => event.payload.clone(),
     };
-    let mut decoded = event.clone();
-    decoded.payload = decoded_payload;
 
     let existing_by_id: Option<String> = conn
         .query_row("SELECT event_id FROM events WHERE event_id=?1", params![event.event_id], |r| r.get(0))
@@ -205,6 +381,8 @@ pub fn apply_remote_event_tx(
         )));
     }
 
+    // Что записать в журнал: после проверки подписи (`payload_hash`, годная `sig2`).
+    let stored: Event;
     let owner_device_id: String = conn.query_row(
         "SELECT owner_device_id FROM networks WHERE network_id=?1",
         params![network_id],
@@ -215,7 +393,7 @@ pub fn apply_remote_event_tx(
         if event.device_id != owner_device_id {
             return Err(AppError::forbidden("device.add must be signed by the network owner"));
         }
-        let payload: DeviceAddPayload = serde_json::from_value(decoded.payload.clone())?;
+        let payload: DeviceAddPayload = serde_json::from_value(decoded_payload.clone())?;
         if payload.device_id != event.entity_id {
             return Err(AppError::forbidden("device.add payload does not match entity_id"));
         }
@@ -232,9 +410,10 @@ pub fn apply_remote_event_tx(
         if status != "active" {
             return Err(AppError::forbidden("owner device is revoked"));
         }
-        if !verify_event(event, &owner_key) {
+        if event.redacted || !verify_event(event, &owner_key) {
             return Err(AppError::unauthorized("invalid device.add signature"));
         }
+        stored = verify_any(event, &owner_key)?;
     } else {
         let device: Option<(String, String)> = conn
             .query_row(
@@ -249,21 +428,21 @@ pub fn apply_remote_event_tx(
         if status != "active" {
             return Err(AppError::forbidden("device is revoked"));
         }
-        if !verify_event(event, &public_key) {
-            return Err(AppError::unauthorized("invalid event signature"));
-        }
+        stored = verify_any(event, &public_key)?;
         if event.entity_type == "device" && event.op == "revoke" {
             if event.device_id != owner_device_id {
                 return Err(AppError::forbidden("only the network owner can revoke devices"));
             }
-            let payload: DeviceRevokePayload = serde_json::from_value(decoded.payload.clone())?;
+            let payload: DeviceRevokePayload = serde_json::from_value(decoded_payload.clone())?;
             if payload.device_id == owner_device_id {
                 return Err(AppError::forbidden("the owner device cannot be revoked"));
             }
         }
     }
 
-    insert_event_tx_conn(conn, event)?;
+    insert_event_tx_conn(conn, &stored)?;
+    let mut decoded = stored.clone();
+    decoded.payload = decoded_payload;
     apply_projection_tx_conn(conn, &decoded, local_device_id)?;
     conn.execute(
         "INSERT INTO sync_state(device_id, max_seq) VALUES(?1, ?2)
@@ -278,8 +457,8 @@ pub fn apply_remote_event_tx(
 fn insert_event_tx_conn(conn: &Connection, event: &Event) -> AppResult<()> {
     conn.execute(
         "INSERT INTO events(event_id, network_id, device_id, seq, entity_type, op, entity_id,
-                            payload, created_at, deps, signature)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            payload, created_at, deps, signature, payload_hash, sig2, redacted)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             event.event_id,
             event.network_id,
@@ -291,7 +470,10 @@ fn insert_event_tx_conn(conn: &Connection, event: &Event) -> AppResult<()> {
             serde_json::to_string(&event.payload)?,
             event.created_at,
             serde_json::to_string(&event.deps)?,
-            event.signature
+            event.signature,
+            event.payload_hash,
+            event.sig2,
+            event.redacted as i64
         ],
     )?;
     Ok(())
@@ -301,6 +483,13 @@ pub fn apply_projection_tx(tx: &Transaction, event: &Event) -> AppResult<()> {
     apply_projection_tx_conn(tx, event, "")
 }
 fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: &str) -> AppResult<()> {
+    // Вычищенное событие: вместо тела заглушка; применяется только то, что из неё безопасно следует.
+    if event.redacted {
+        if matches!(event.entity_type.as_str(), "message" | "conversation") {
+            crate::chat::project_redacted(conn, event)?;
+        }
+        return Ok(());
+    }
     match (event.entity_type.as_str(), event.op.as_str()) {
         ("contact_key", _) | ("contact", _) | ("contact_message", _) | ("contact_share", _) => {
             crate::contacts::project(conn, event)?;
@@ -362,82 +551,9 @@ fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: 
             conn.execute("DELETE FROM library_items WHERE item_id=?1", params![event.entity_id])?;
             remove_from_search(conn, "library", &event.entity_id)?;
         }
-        ("conversation", "upsert") => {
-            let payload: ConversationPayload = serde_json::from_value(event.payload.clone())?;
-            conn.execute(
-                "INSERT INTO conversations(conversation_id, title, kind, members, created_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(conversation_id) DO UPDATE SET title=excluded.title, members=excluded.members",
-                params![
-                    payload.conversation_id,
-                    payload.title,
-                    payload.kind,
-                    serde_json::to_string(&payload.members)?,
-                    payload.created_at
-                ],
-            )?;
-            index_for_search(conn, "conversation", &payload.conversation_id, &payload.title, "")?;
-        }
-        ("message", "create") => {
-            let payload: MessagePayload = serde_json::from_value(event.payload.clone())?;
-            conn.execute(
-                "INSERT OR IGNORE INTO messages(message_id, conversation_id, sender_device_id,
-                                                sender_name, body, created_at, reply_to,
-                                                forwarded_from, attachment_hash, attachment_kind)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    payload.message_id,
-                    payload.conversation_id,
-                    payload.sender_device_id,
-                    payload.sender_name,
-                    payload.body,
-                    payload.created_at,
-                    payload.reply_to,
-                    payload.forwarded_from,
-                    payload.attachment_hash,
-                    payload.attachment_kind
-                ],
-            )?;
-            index_for_search(conn, "message", &payload.message_id, "", &payload.body)?;
-            let local_device: Option<String> = conn
-                .query_row("SELECT value FROM settings WHERE key='identity'", [], |r| r.get::<_, String>(0))
-                .optional()
-                .ok()
-                .flatten()
-                .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
-                .and_then(|v| v.get("device_id").and_then(|d| d.as_str()).map(|s| s.to_string()));
-            if let Some(local) = local_device {
-                if event.device_id != local && event.device_id == payload.sender_device_id {
-                    let notif_id = format!("msg:{}", payload.message_id);
-                    let title = if payload.body.trim().is_empty() {
-                        payload.attachment_kind.clone().unwrap_or_else(|| "message".to_string())
-                    } else {
-                        payload.body.chars().take(120).collect()
-                    };
-                    conn.execute(
-                        "INSERT OR IGNORE INTO notifications(notification_id, kind, title, body, entity_id, created_at)
-                         VALUES(?1, 'message', ?2, ?3, ?4, ?5)",
-                        params![notif_id, payload.sender_name, title, payload.conversation_id, payload.created_at],
-                    )?;
-                }
-            }
-        }
-        ("message_status", "read") => {
-            let payload: MessageStatusPayload = serde_json::from_value(event.payload.clone())?;
-            conn.execute(
-                "INSERT INTO message_status(message_id, device_id, read_at) VALUES(?1, ?2, ?3)
-                 ON CONFLICT(message_id, device_id) DO UPDATE SET read_at=COALESCE(read_at, excluded.read_at)",
-                params![payload.message_id, payload.device_id, payload.read_at],
-            )?;
-        }
-        ("reaction", "add") => {
-            let payload: ReactionPayload = serde_json::from_value(event.payload.clone())?;
-            conn.execute(
-                "INSERT INTO message_reactions(message_id, device_id, emoji, created_at)
-                 VALUES(?1, ?2, ?3, ?4)
-                 ON CONFLICT(message_id, device_id) DO UPDATE SET emoji=excluded.emoji",
-                params![payload.message_id, event.device_id, payload.emoji, event.created_at],
-            )?;
+        // Чаты: создание, сообщения, правка, удаление, очистка, закрепление, реакции, избранное, прочитано.
+        ("conversation", _) | ("message", _) | ("message_status", _) | ("reaction", _) | ("message_star", _) => {
+            crate::chat::project(conn, event)?;
         }
         ("file", "upsert") => {
             let payload: FileMetaPayload = serde_json::from_value(event.payload.clone())?;
@@ -875,13 +991,17 @@ pub fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
             rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, e.into())
         })?,
         signature: row.get(10)?,
+        payload_hash: row.get(11)?,
+        sig2: row.get(12)?,
+        redacted: row.get::<_, i64>(13)? != 0,
     })
 }
 
-pub const EVENT_COLUMNS: &str = "event_id, network_id, device_id, seq, entity_type, op, entity_id, payload, created_at, deps, signature";
+pub const EVENT_COLUMNS: &str =
+    "event_id, network_id, device_id, seq, entity_type, op, entity_id, payload, created_at, deps, signature, payload_hash, sig2, redacted";
 
 pub fn json_event(event: &Event) -> Value {
-    json!({
+    let mut v = json!({
         "event_id": event.event_id,
         "network_id": event.network_id,
         "device_id": event.device_id,
@@ -893,7 +1013,17 @@ pub fn json_event(event: &Event) -> Value {
         "created_at": event.created_at,
         "deps": event.deps,
         "signature": event.signature,
-    })
+    });
+    if let Some(h) = &event.payload_hash {
+        v["payload_hash"] = json!(h);
+    }
+    if let Some(s) = &event.sig2 {
+        v["sig2"] = json!(s);
+    }
+    if event.redacted {
+        v["redacted"] = json!(true);
+    }
+    v
 }
 
 pub fn _touch_conn(_: &Connection) {}

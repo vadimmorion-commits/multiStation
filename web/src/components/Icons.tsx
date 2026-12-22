@@ -72,6 +72,7 @@ export type IconName =
   | 'reply'
   | 'pin'
   | 'more'
+  | 'pencil'
   | 'info'
   | 'alert'
   | 'headphones'
@@ -92,7 +93,9 @@ export type IconName =
   | 'volume-mute'
   | 'queue'
   | 'sort'
-  | 'table';
+  | 'table'
+  | 'clock'
+  | 'eye';
 
 interface IconProps {
   name: IconName;
@@ -620,6 +623,13 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) =
           <path d="M12 17v5M8 4h8l-1 5 2.5 3v1.5h-11V12L9 9 8 4z" />
         </svg>
       );
+    case 'pencil':
+      return (
+        <svg {...common}>
+          <path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4z" />
+          <path d="M13.5 6.5l4 4" />
+        </svg>
+      );
     case 'more':
       return (
         <svg {...common}>
@@ -790,6 +800,20 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) =
         <svg {...common}>
           <rect x="3" y="4" width="18" height="16" rx="2" />
           <path d="M3 9.5h18M3 14.5h18M9.5 9.5V20" />
+        </svg>
+      );
+    case 'clock':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...common}>
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+          <circle cx="12" cy="12" r="3" />
         </svg>
       );
   }

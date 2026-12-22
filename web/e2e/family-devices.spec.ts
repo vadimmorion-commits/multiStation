@@ -1,9 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 
 // Экран «Сеть и каналы»: настоящие данные семьи, код приглашения, QR, ожидающие устройства.
-// Тесты идут на одном узле подряд. Создание семьи неизбежно меняет состояние узла (сети уже не будет «нет»):
-// features.spec.ts ('контакты…') и так создаёт сеть, если её нет, а остальные тесты от наличия сети не зависят.
-// Тест учитывает оба случая: сети ещё нет (создаём) и сеть уже есть (пропускаем создание).
+// Состояние «семьи нет» проверяется на подменённых ответах (детерминированно), остальное на настоящем узле.
 
 // Образец, который раньше был зашит в интерфейс вместо настоящего кода.
 const OLD_SAMPLE = 'dpp://invite/eyJuZXR3b3JrIjoi0JzQvtGPINGB0LXRgtGMIiwiYWRkciI6Imh0dHA6Ly8xOTIuMTY4LjAuMjQ1OjQwMDAiLCJ5Z2ciOiJbMjAxOjRmOGE6OTFjMjo6MV06NDAwMCJ9';
@@ -32,29 +30,73 @@ async function openNetwork(page: Page) {
   await expect(page.getByRole('heading', { name: 'Сеть и отказоустойчивые каналы связи' })).toBeVisible();
 }
 
-test('семья: создание, настоящий код приглашения, QR и пустое «Ждут подключения»', async ({ page }) => {
+// Ветка «семьи ещё нет» не зависит от состояния узла: пустое состояние и форма создания проверяются на подменённых
+// ответах /api/status и /api/network/create (удалить семью на настоящем узле нельзя), настоящий узел не меняется.
+test('семья (подмена API): пустое состояние, форма создания и отправка названия', async ({ page }) => {
   const problems = watch(page);
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const me = { device_id: 'dev-e2e-me', name: 'Мой ПК' };
+  let created: { name?: string } | null = null;
+  await page.route('**/api/status', (route) =>
+    route.fulfill({
+      json: created
+        ? {
+            identity: me,
+            network: ['net-e2e', created.name, me.device_id],
+            devices: [{ device_id: me.device_id, name: me.name, status: 'active', address: '', transport: 'lan', capabilities: [] }],
+            node: {},
+          }
+        : { identity: me, network: null, devices: [], node: {} },
+    }),
+  );
+  await page.route('**/api/network/create', async (route) => {
+    created = route.request().postDataJSON();
+    await route.fulfill({ json: {} });
+  });
+  await page.route('**/api/network/invite', (route) =>
+    route.fulfill({ json: { invite_code: 'dpp://invite/e2e-mock', expires_at: Math.floor(Date.now() / 1000) + 3600 } }),
+  );
   await openNetwork(page);
 
-  const before = await api(page, '/api/status');
-  const hadNetwork = !!before.json.network;
-  const familyName = 'Семья e2e';
+  // Сети нет: показан блок «Создать семью» и форма входа по коду, образца кода нет.
+  const create = page.getByTestId('family-create');
+  await expect(create).toBeVisible();
+  await expect(page.getByTestId('family-join')).toBeVisible();
+  await expect(page.getByTestId('invite-code')).toHaveCount(0);
+  await expect(page.getByTestId('family-offline')).toHaveCount(0);
+  const submit = create.getByRole('button', { name: 'Создать семью' });
+  await expect(submit).toBeDisabled(); // пустое название
+  await create.getByLabel('Название семьи').fill('Семья e2e');
+  await submit.click();
+  await expect(page.getByTestId('family-name')).toHaveText('Семья e2e');
+  expect(created).toEqual({ name: 'Семья e2e' });
+  expect(problems).toEqual([]);
+});
 
-  if (!hadNetwork) {
-    // Сети нет: показан блок «Создать семью» и форма входа по коду, а образца кода нет.
-    const create = page.getByTestId('family-create');
-    await expect(create).toBeVisible();
-    await expect(page.getByTestId('family-join')).toBeVisible();
-    await expect(page.getByTestId('invite-code')).toHaveCount(0);
-    const submit = create.getByRole('button', { name: 'Создать семью' });
-    await expect(submit).toBeDisabled(); // пустое название
-    await create.getByLabel('Название семьи').fill(familyName);
-    await submit.click();
-    await expect(page.getByTestId('family-name')).toHaveText(familyName);
-  } else {
-    await expect(page.getByTestId('family-name')).toHaveText(String(before.json.network[1]));
-  }
+test('семья (подмена API): узел не ответил, вместо «Создать семью» экран «Нет связи» с повтором', async ({ page }) => {
+  let down = true;
+  await page.route('**/api/status', (route) =>
+    down
+      ? route.abort('failed')
+      : route.fulfill({ json: { identity: { device_id: 'dev-e2e-me', name: 'Мой ПК' }, network: null, devices: [], node: {} } }),
+  );
+  await openNetwork(page);
+  await expect(page.getByTestId('family-offline')).toBeVisible();
+  await expect(page.getByTestId('family-create')).toHaveCount(0);
+  down = false;
+  await page.getByTestId('family-retry').click();
+  await expect(page.getByTestId('family-create')).toBeVisible();
+});
+
+test('семья на настоящем узле: настоящий код приглашения, QR и пустое «Ждут подключения»', async ({ page }) => {
+  const problems = watch(page);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto(process.env.DPP_URL!);
+  // Нужна семья: если её нет, создаём через API (форма создания проверена отдельным тестом на подменённых ответах).
+  const before = await api(page, '/api/status');
+  if (!before.json.network) await api(page, '/api/network/create', 'POST', { name: 'Семья e2e' });
+  await openNetwork(page);
+  const status0 = (await api(page, '/api/status')).json;
+  await expect(page.getByTestId('family-name')).toHaveText(String(status0.network[1]));
 
   // Настоящий код приглашения (не образец), он разбирается и указывает на эту сеть.
   const status = (await api(page, '/api/status')).json;

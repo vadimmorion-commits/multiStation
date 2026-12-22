@@ -31,6 +31,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # Только для разработки и e2e-тестов: разрешает DPP_ALLOW_UNOFFICIAL=1. В релизной сборке НЕ включается
 # (scripts/build_installer.ps1 проверяет, что строки DPP_ALLOW_UNOFFICIAL в exe нет).
 dev-unofficial = []
+# Только для тестов: подмена системных вещей (файл вместо реестра автозапуска) и в релизной сборке,
+# чтобы `cargo test --release --features test-hooks` не трогал систему. В установщик не включается.
+test-hooks = []
 
 [dev-dependencies]
 tempfile = "3"
