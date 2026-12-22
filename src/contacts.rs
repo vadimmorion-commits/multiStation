@@ -369,51 +369,122 @@ async fn reachable_quickly(base: &str) -> bool {
     )
 }
 
-/// Подписывает запрос ключом контактов и пробует адреса по очереди до первого успеха.
-async fn fam_post(node: &Arc<Node>, key: &FamKey, addresses: &[String], path: &str, body: Value) -> AppResult<reqwest::Response> {
-    fam_post_timeout(node, key, addresses, path, body, None).await
+/// Ответ контакта: уже расшифрованный, если он был зашифрован.
+pub(crate) struct FamResponse {
+    status: reqwest::StatusCode,
+    body: Vec<u8>,
+}
+
+impl FamResponse {
+    pub(crate) fn status(&self) -> reqwest::StatusCode {
+        self.status
+    }
+
+    pub(crate) async fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_slice(&self.body)
+    }
+
+    pub(crate) async fn bytes(self) -> Result<Vec<u8>, String> {
+        Ok(self.body)
+    }
+}
+
+/// Подписывает запрос ключом контактов, шифрует его ключом двух семей и пробует адреса по очереди до первого успеха.
+async fn fam_post(node: &Arc<Node>, key: &FamKey, their_key: &str, addresses: &[String], path: &str, body: Value) -> AppResult<FamResponse> {
+    fam_post_timeout(node, key, their_key, addresses, path, body, None).await
 }
 
 async fn fam_post_timeout(
     node: &Arc<Node>,
     key: &FamKey,
+    their_key: &str,
     addresses: &[String],
     path: &str,
     mut body: Value,
     timeout_secs: Option<u64>,
-) -> AppResult<reqwest::Response> {
+) -> AppResult<FamResponse> {
     if body.get("addresses").is_none() {
         body["addresses"] = json!(family_addresses(node));
     }
     let bytes = serde_json::to_vec(&body)?;
     let sk = signing_key_of(key)?;
-    let mut last: Option<reqwest::Response> = None;
+    let shared = crate::contact_enc::shared_key(&key.private_key, &key.public_key, their_key).ok();
+    let mut last: Option<FamResponse> = None;
     let mut last_err: Option<AppError> = None;
     for base in addresses {
         if timeout_secs.is_none() && addresses.len() > 1 && !reachable_quickly(base).await {
             last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {base}")));
             continue;
         }
-        let timestamp = crypto::now_unix();
-        let nonce = uuid::Uuid::new_v4().to_string();
-        let input = crypto::request_signing_input("POST", path, timestamp, &nonce, &bytes);
-        let signature = crypto::sign(&sk, input.as_bytes());
-        let sent = node
-            .http
-            .post(format!("{}{}", base.trim_end_matches('/'), path))
-            .header(HEADER_DEVICE, &key.public_key)
-            .header(HEADER_TIMESTAMP, timestamp)
-            .header(HEADER_NONCE, nonce)
-            .header(HEADER_SIGNATURE, signature)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS)))
-            .body(bytes.clone())
-            .send()
-            .await;
-        match sent {
-            Ok(resp) if resp.status().is_success() => return Ok(resp),
-            Ok(resp) => last = Some(resp),
-            Err(e) => last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {e}"))),
+        // Сначала шифрованно; старой версии контакта (она не знает шифрования) один раз повторяем открыто.
+        let attempts: &[bool] = match (&shared, crate::contact_enc::peer_supports(node, their_key)) {
+            (Some(_), true) => &[true],
+            (Some(_), false) => &[true, false],
+            (None, _) => &[false],
+        };
+        for &encrypt in attempts {
+            let timestamp = crypto::now_unix();
+            let nonce = uuid::Uuid::new_v4().to_string();
+            let input = crypto::request_signing_input("POST", path, timestamp, &nonce, &bytes);
+            let signature = crypto::sign(&sk, input.as_bytes());
+            let mut request_nonce = Vec::new();
+            let payload = match (&shared, encrypt) {
+                (Some(k), true) => {
+                    let sealed = crate::contact_enc::seal(k, &crate::contact_enc::request_aad(path, &key.public_key, their_key), &bytes)?;
+                    request_nonce = sealed[..12].to_vec();
+                    sealed
+                }
+                _ => bytes.clone(),
+            };
+            let mut req = node
+                .http
+                .post(format!("{}{}", base.trim_end_matches('/'), path))
+                .header(HEADER_DEVICE, &key.public_key)
+                .header(HEADER_TIMESTAMP, timestamp)
+                .header(HEADER_NONCE, nonce)
+                .header(HEADER_SIGNATURE, signature)
+                .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS)));
+            req = if encrypt {
+                req.header(crate::contact_enc::HEADER_ENC, "1")
+                    .header(crate::contact_enc::HEADER_RECIPIENT, their_key)
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            } else {
+                req.header(reqwest::header::CONTENT_TYPE, "application/json")
+            };
+            let resp = match req.body(payload).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {e}")));
+                    break;
+                }
+            };
+            let status = resp.status();
+            let answered_encrypted = resp.headers().get(crate::contact_enc::HEADER_ENC).and_then(|v| v.to_str().ok()) == Some("1");
+            let raw = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+            if encrypt && !answered_encrypted && status == reqwest::StatusCode::BAD_REQUEST && attempts.len() > 1 {
+                continue; // контакт не понял шифрованный запрос: он на старой версии
+            }
+            let body = if answered_encrypted {
+                let Some(k) = &shared else { break };
+                match crate::contact_enc::open(k, &crate::contact_enc::response_aad(path, &request_nonce), &raw) {
+                    Ok(p) => {
+                        crate::contact_enc::mark_supported(node, their_key);
+                        p
+                    }
+                    Err(_) => {
+                        last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact answer cannot be decrypted"));
+                        break;
+                    }
+                }
+            } else {
+                raw
+            };
+            let out = FamResponse { status, body };
+            if status.is_success() {
+                return Ok(out);
+            }
+            last = Some(out);
+            break;
         }
     }
     match (last, last_err) {
@@ -433,7 +504,7 @@ fn key_for(node: &Arc<Node>, c: &Contact) -> AppResult<FamKey> {
     ensure_key(node)
 }
 
-async fn json_reply(resp: reqwest::Response) -> AppResult<Value> {
+async fn json_reply(resp: FamResponse) -> AppResult<Value> {
     let status = resp.status();
     let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
     if !status.is_success() {
@@ -445,7 +516,7 @@ async fn json_reply(resp: reqwest::Response) -> AppResult<Value> {
 
 async fn remote_json(node: &Arc<Node>, c: &Contact, path: &str, body: Value) -> AppResult<Value> {
     let key = key_for(node, c)?;
-    json_reply(fam_post(node, &key, &c.addresses, path, body).await?).await
+    json_reply(fam_post(node, &key, &c.their_key, &c.addresses, path, body).await?).await
 }
 
 /// Проверяет подпись входящего запроса ключом `public_key`.
@@ -484,6 +555,11 @@ fn addresses_of(v: &Value) -> Vec<String> {
 
 fn field(body: &Value, k: &str) -> AppResult<String> {
     body[k].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| AppError::bad_request(format!("missing {k}")))
+}
+
+/// Пара ключей нашей семьи по открытому ключу (для расшифровки входящего запроса): (закрытый, открытый).
+pub(crate) fn own_key_pair(node: &Node, public_key: &str) -> Option<(String, String)> {
+    key_by_public(node, public_key).map(|k| (k.private_key, k.public_key))
 }
 
 /// Известный контакт отправил подписанный запрос.
@@ -532,10 +608,10 @@ pub(crate) async fn post_to(
     path: &str,
     body: Value,
     timeout_secs: Option<u64>,
-) -> AppResult<reqwest::Response> {
+) -> AppResult<FamResponse> {
     let c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let key = key_for(node, &c)?;
-    fam_post_timeout(node, &key, &[base.to_string()], path, body, timeout_secs).await
+    fam_post_timeout(node, &key, &c.their_key, &[base.to_string()], path, body, timeout_secs).await
 }
 
 // ---------- Локальный API (только взрослый) ----------
@@ -609,7 +685,7 @@ pub async fn request_send(State(node): State<Arc<Node>>, Json(body): Json<Value>
     let payload = json!({
         "public_key": key.public_key, "name": family_name(&node), "secret": code["secret"], "intro": intro,
     });
-    let reply = json_reply(fam_post(&node, &key, &addresses, "/api/peer/contact/request", payload).await?).await?;
+    let reply = json_reply(fam_post(&node, &key, &their_key, &addresses, "/api/peer/contact/request", payload).await?).await?;
     let id = fingerprint(&their_key);
     let host_name = reply["name"].as_str().unwrap_or("contact").to_string();
     save(
@@ -638,7 +714,7 @@ pub async fn list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
 /// Сообщаем контакту о решении; если он недоступен, он узнает сам через «обновить».
 async fn notify_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_until: Option<i64>) {
     if let Ok(key) = key_for(node, c) {
-        let _ = fam_post(node, &key, &c.addresses, "/api/peer/contact/decision", json!({ "status": status, "trial_until": trial_until })).await;
+        let _ = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/decision", json!({ "status": status, "trial_until": trial_until })).await;
     }
 }
 
@@ -923,7 +999,7 @@ pub async fn maintenance(node: &Arc<Node>) {
             let Some(from) = key_by_public(node, &c.rotation_from) else { continue };
             let proof = crypto::sign(&new_sk, format!("dpp-contact-rotate:{}:{}", from.public_key, newest.public_key).as_bytes());
             let body = json!({ "new_public_key": newest.public_key, "proof": proof });
-            if let Ok(resp) = fam_post(node, &from, &c.addresses, "/api/peer/contact/rotate", body).await {
+            if let Ok(resp) = fam_post(node, &from, &c.their_key, &c.addresses, "/api/peer/contact/rotate", body).await {
                 if resp.status().is_success() {
                     c.rotation_pending = false;
                     c.rotation_from = String::new();
@@ -1021,7 +1097,7 @@ pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)):
     let mut hasher = Sha256::new();
     let mut out: Vec<u8> = Vec::with_capacity(size as usize);
     for idx in 0..chunks {
-        let resp = fam_post(&node, &key, &c.addresses, "/api/peer/contact/file", json!({ "file_id": file_id, "idx": idx })).await?;
+        let resp = fam_post(&node, &key, &c.their_key, &c.addresses, "/api/peer/contact/file", json!({ "file_id": file_id, "idx": idx })).await?;
         if !resp.status().is_success() {
             return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "host refused or could not read a file chunk"));
         }
@@ -1125,7 +1201,7 @@ pub(crate) async fn update_offers(node: &Arc<Node>) -> Vec<Value> {
     let mut out = Vec::new();
     for c in contacts_where(node, "status IN ('friend','neighbor')") {
         let Ok(key) = key_for(node, &c) else { continue };
-        let Ok(resp) = fam_post(node, &key, &c.addresses, "/api/peer/contact/update/offer", json!({})).await else { continue };
+        let Ok(resp) = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/update/offer", json!({})).await else { continue };
         if !resp.status().is_success() {
             continue;
         }
@@ -1143,7 +1219,7 @@ pub(crate) async fn update_file(node: &Arc<Node>, contact_id: &str, part: &str) 
         return Err(AppError::forbidden("only friends and neighbors can share updates"));
     }
     let key = key_for(node, &c)?;
-    let resp = fam_post(node, &key, &c.addresses, "/api/peer/contact/update/file", json!({ "part": part })).await?;
+    let resp = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/update/file", json!({ "part": part })).await?;
     if !resp.status().is_success() {
         return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact refused or has no release to share"));
     }
@@ -1165,7 +1241,7 @@ pub(crate) async fn status_from_contacts(node: &Arc<Node>) -> Vec<(Vec<u8>, Vec<
     let mut out = Vec::new();
     for c in contacts_where(node, "status IN ('friend','neighbor')") {
         let Ok(key) = key_for(node, &c) else { continue };
-        let Ok(resp) = fam_post(node, &key, &c.addresses, "/api/peer/contact/update/status", json!({})).await else { continue };
+        let Ok(resp) = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/update/status", json!({})).await else { continue };
         if !resp.status().is_success() {
             continue;
         }

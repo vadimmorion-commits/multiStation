@@ -408,6 +408,7 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), crate::contact_enc::middleware))
         .layer(axum::middleware::from_fn(security_headers))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), peer_dos))

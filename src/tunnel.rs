@@ -37,7 +37,15 @@ const POLL_WAIT_SECS: u64 = 20;
 const SLOT_FRESH_SECS: u64 = 45;
 const JOB_WAIT_SECS: u64 = 25;
 const MAX_BODY: usize = 16 * 1024 * 1024;
-const FORWARDED_HEADERS: [&str; 5] = [HEADER_DEVICE, HEADER_TIMESTAMP, HEADER_NONCE, HEADER_SIGNATURE, "content-type"];
+const FORWARDED_HEADERS: [&str; 7] = [
+    HEADER_DEVICE,
+    HEADER_TIMESTAMP,
+    HEADER_NONCE,
+    HEADER_SIGNATURE,
+    "content-type",
+    crate::contact_enc::HEADER_ENC,
+    crate::contact_enc::HEADER_RECIPIENT,
+];
 
 #[derive(Default)]
 pub struct TunnelState {
@@ -81,6 +89,9 @@ struct Reply {
     status: u16,
     content_type: String,
     body: String,
+    /// Ответ зашифрован ключом двух семей (посредник его не читает).
+    #[serde(default)]
+    enc: bool,
 }
 
 fn flag(node: &Node, key: &str) -> bool {
@@ -344,6 +355,9 @@ pub async fn forward(State(node): State<Arc<Node>>, Path((device_id, rest)): Pat
             if let Ok(v) = reply.content_type.parse() {
                 res.headers_mut().insert(axum::http::header::CONTENT_TYPE, v);
             }
+            if reply.enc {
+                res.headers_mut().insert(crate::contact_enc::HEADER_ENC, axum::http::HeaderValue::from_static("1"));
+            }
             res
         }
         _ => AppError::new(StatusCode::GATEWAY_TIMEOUT, "device did not answer through the relay").into_response(),
@@ -429,7 +443,7 @@ async fn poll_hub(node: &Arc<Node>, hub_id: &str, hub_addr: &str) {
         let base2 = base.clone();
         tokio::spawn(async move {
             let reply = run_job(&node2, &job).await;
-            let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body });
+            let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body, "enc": reply.enc });
             let _ = signed_post_json(&node2, &format!("{base2}/api/peer/tunnel/reply"), body).await;
         });
     }
@@ -465,7 +479,7 @@ async fn poll_contact_hub(node: &Arc<Node>, contact_id: &str, addresses: &[Strin
             let cid = contact_id.to_string();
             tokio::spawn(async move {
                 let reply = run_job(&node2, &job).await;
-                let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body });
+                let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body, "enc": reply.enc });
                 let _ = crate::contacts::post_to(&node2, &cid, &base2, "/api/peer/tunnel/contact/reply", body, None).await;
             });
         }
@@ -477,7 +491,7 @@ async fn poll_contact_hub(node: &Arc<Node>, contact_id: &str, addresses: &[Strin
 
 /// Выполняет запрос контакта своим же peer API (без сети), только по разрешённым путям.
 async fn run_job(node: &Arc<Node>, job: &Job) -> Reply {
-    let fail = |status: u16, msg: &str| Reply { status, content_type: "application/json".into(), body: b64(json!({ "error": msg }).to_string().as_bytes()) };
+    let fail = |status: u16, msg: &str| Reply { status, content_type: "application/json".into(), body: b64(json!({ "error": msg }).to_string().as_bytes()), enc: false };
     let path_only = job.path.split('?').next().unwrap_or("");
     if !path_only.starts_with(ALLOWED_PREFIX) || job.method != "POST" {
         return fail(403, "this path is not available through the relay");
@@ -495,6 +509,7 @@ async fn run_job(node: &Arc<Node>, job: &Job) -> Reply {
         Err(never) => match never {},
     };
     let status = resp.status().as_u16();
+    let enc = resp.headers().get(crate::contact_enc::HEADER_ENC).and_then(|v| v.to_str().ok()) == Some("1");
     let content_type = resp
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -502,7 +517,7 @@ async fn run_job(node: &Arc<Node>, job: &Job) -> Reply {
         .unwrap_or("application/octet-stream")
         .to_string();
     match axum::body::to_bytes(resp.into_body(), MAX_BODY * 2).await {
-        Ok(bytes) => Reply { status, content_type, body: b64(&bytes) },
+        Ok(bytes) => Reply { status, content_type, body: b64(&bytes), enc },
         Err(_) => fail(502, "answer is too large"),
     }
 }
