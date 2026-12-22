@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 jobs:
@@ -10,18 +10,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Web UI (install, types, build)
+        working-directory: web
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+
       - name: Format
         run: cargo fmt --check
+
       - name: Clippy
         run: cargo clippy --offline --all-targets -- -D warnings
+
       - name: Tests
         run: cargo test --offline -- --test-threads=1
-      - name: Build release
-        run: cargo build --release --offline
-      - name: Check web client JS
-        run: |
-          node --check assets/app.js
-          node --check assets/i18n.js
+
+      # Playwright e2e сюда не включены: они запускают Windows-программу dpp.exe,
+      # собранную с фичей dev-unofficial, а этот job идёт на Linux.
+      # Запускаются локально: см. CONTRIBUTING.md.
