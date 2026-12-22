@@ -3361,35 +3361,50 @@ async fn family_relay_forwards_contact_requests_to_device_behind_nat() {
     b.stop();
 }
 
-/// Проверка с настоящим Worker: `DPP_TEST_RELAY=http://127.0.0.1:8788 cargo test --test mvp1 external_relay -- --nocapture`
-/// (Worker запускается командой `npx wrangler dev --local` в `relay/cloudflare`). Без переменной тест пропускается.
 #[tokio::test]
-async fn external_relay_worker_forwards_contact_requests() {
-    let Ok(relay) = std::env::var("DPP_TEST_RELAY") else {
-        eprintln!("DPP_TEST_RELAY is not set: skipped");
-        return;
-    };
-    let mut b = TestNode::start("Behind").await;
-    let guest = TestNode::start("Guest").await;
-    create_network(&b).await;
-    create_network(&guest).await;
-    let st = b.post("/api/tunnel", json!({"relays": [relay]})).await;
-    assert_eq!(st["relays"].as_array().unwrap().len(), 1);
+async fn friend_relay_forwards_contact_requests_to_neighbor_behind_nat() {
+    let hub = TestNode::start("Neighbor").await; // сосед с доступным адресом
+    let mut a = TestNode::start("Behind").await; // мы за роутером
+    let stranger = TestNode::start("Stranger").await;
+    create_network(&hub).await;
+    create_network(&a).await;
+    create_network(&stranger).await;
+
+    // Мы познакомились с соседом, он принял нас и перевёл в друзья.
+    let hub_code = hub.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    a.post("/api/contacts/request", json!({"code": hub_code, "intro": "Мы из соседнего дома"})).await;
+    let aid = first_contact(&hub).await;
+    let hid = first_contact(&a).await;
+    hub.post(&format!("/api/contacts/{aid}/accept"), json!({"trial_days": 7})).await;
+    hub.post(&format!("/api/contacts/{aid}/promote"), json!({"relation": "friend"})).await;
+    a.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    assert_eq!(a.get("/api/contacts").await["contacts"][0]["status"], "friend");
+
+    // Без согласия соседа его устройство не работает посредником.
+    a.post("/api/tunnel", json!({"client": true})).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(a.get("/api/tunnel").await["connected_contact_hubs"].as_array().unwrap().len(), 0);
+
+    hub.post("/api/tunnel", json!({"hub_contacts": true})).await;
+    // Подключение повторяется раз в минуту; здесь запускаем проверку сразу.
+    dpp::tunnel::maintenance(&a.node).await;
     let mut connected = false;
-    for _ in 0..80 {
-        if b.get("/api/tunnel").await["connected_relays"].as_array().unwrap().len() == 1 {
+    for _ in 0..50 {
+        if a.get("/api/tunnel").await["connected_contact_hubs"].as_array().unwrap().len() == 1 {
             connected = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(connected, "device must connect to the external relay");
-    let contact_code = b.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
-    b.handles[1].abort();
+    assert!(connected, "device must connect to the neighbor's relay");
+
+    // Посторонний стучится на наш адрес; напрямую до нас не достучаться, запрос идёт через соседа.
+    let contact_code = a.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    a.handles[1].abort();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    guest.post("/api/contacts/request", json!({"code": contact_code, "intro": "Привет через внешний посредник"})).await;
-    let list = b.get("/api/contacts").await;
-    assert_eq!(list["contacts"].as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(list["contacts"][0]["intro"], "Привет через внешний посредник");
-    b.stop();
+    stranger.post("/api/contacts/request", json!({"code": contact_code, "intro": "Привет через соседа"})).await;
+    let list = a.get("/api/contacts").await;
+    let intros: Vec<String> = list["contacts"].as_array().unwrap().iter().map(|c| c["intro"].as_str().unwrap_or("").to_string()).collect();
+    assert!(intros.iter().any(|i| i == "Привет через соседа"), "{list}");
+    a.stop();
 }

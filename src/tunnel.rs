@@ -31,8 +31,7 @@ use crate::sync::{signed_post_json, verify_peer_request, HEADER_DEVICE, HEADER_N
 
 const HUB_SETTING: &str = "tunnel_hub";
 const CLIENT_SETTING: &str = "tunnel_client";
-const RELAYS_SETTING: &str = "tunnel_relays";
-const MAX_RELAYS: usize = 3;
+const HUB_CONTACTS_SETTING: &str = "tunnel_hub_contacts";
 const ALLOWED_PREFIX: &str = "/api/peer/contact/";
 const POLL_WAIT_SECS: u64 = 20;
 const SLOT_FRESH_SECS: u64 = 45;
@@ -64,8 +63,8 @@ struct Client {
     running: HashSet<String>,
     /// id хаба -> (адрес хаба, когда последний раз отвечал).
     connected: HashMap<String, (String, Instant)>,
-    /// Внешние посредники (Cloudflare Worker и т. п.): адрес -> когда последний раз отвечал.
-    relays: HashMap<String, Instant>,
+    /// Посредники из друзей и соседей: id контакта -> (наш адрес на нём, когда последний раз отвечал).
+    contact_hubs: HashMap<String, (String, Instant)>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -90,6 +89,10 @@ fn flag(node: &Node, key: &str) -> bool {
 
 pub fn hub_enabled(node: &Node) -> bool {
     flag(node, HUB_SETTING)
+}
+
+pub fn hub_contacts_enabled(node: &Node) -> bool {
+    flag(node, HUB_CONTACTS_SETTING)
 }
 
 pub fn client_enabled(node: &Node) -> bool {
@@ -121,18 +124,17 @@ pub fn addresses(node: &Node) -> Vec<String> {
             }
         }
     }
-    // Подключены к внешнему посреднику: контакты стучатся на его адрес.
+    // Подключены к посреднику из друзей или соседей.
     {
-        let rid = relay_id(node);
         let client = node.tunnel.client.lock().expect("tunnel lock");
-        for (url, seen) in &client.relays {
+        for (addr, seen) in client.contact_hubs.values() {
             if seen.elapsed() < Duration::from_secs(SLOT_FRESH_SECS + 30) {
-                out.push(format!("{url}/t/{rid}"));
+                out.push(addr.clone());
             }
         }
     }
     // Мы хаб: отвечаем за подключённых к нам устройства по своим внешним адресам.
-    if hub_enabled(node) {
+    if hub_enabled(node) || hub_contacts_enabled(node) {
         let mut bases = vec![node.advertise_url.trim_end_matches('/').to_string()];
         bases.extend(crate::reach::extra_addresses(node));
         let hub = node.tunnel.hub.lock().expect("tunnel lock");
@@ -156,11 +158,11 @@ pub fn status(node: &Node) -> Value {
         .filter(|(_, s)| s.last_seen.elapsed() < Duration::from_secs(SLOT_FRESH_SECS))
         .map(|(id, s)| json!({ "device_id": id, "name": s.name }))
         .collect();
-    let relays_ok: Vec<String> = client
-        .relays
+    let contact_hubs: Vec<String> = client
+        .contact_hubs
         .iter()
-        .filter(|(_, seen)| seen.elapsed() < Duration::from_secs(SLOT_FRESH_SECS + 30))
-        .map(|(u, _)| u.clone())
+        .filter(|(_, (_, seen))| seen.elapsed() < Duration::from_secs(SLOT_FRESH_SECS + 30))
+        .map(|(id, _)| id.clone())
         .collect();
     let hubs: Vec<Value> = client
         .connected
@@ -173,23 +175,29 @@ pub fn status(node: &Node) -> Value {
         "client_enabled": client_enabled(node),
         "hub_devices": devices,
         "connected_hubs": hubs,
-        "relays": relay_urls(node),
-        "connected_relays": relays_ok,
+        "hub_contacts_enabled": hub_contacts_enabled(node),
+        "connected_contact_hubs": contact_hubs,
     })
 }
 
-pub async fn set_enabled(node: &Arc<Node>, hub: Option<bool>, client: Option<bool>, relays: Option<Vec<String>>) -> AppResult<Value> {
-    if let Some(list) = relays {
-        set_relays(node, &list)?;
-        maintenance(node).await;
+pub async fn set_enabled(
+    node: &Arc<Node>,
+    hub: Option<bool>,
+    hub_contacts: Option<bool>,
+    client: Option<bool>,
+
+) -> AppResult<Value> {
+    if let Some(h) = hub_contacts {
+        node.set_setting(HUB_CONTACTS_SETTING, if h { "1" } else { "0" })?;
     }
     if let Some(h) = hub {
         node.set_setting(HUB_SETTING, if h { "1" } else { "0" })?;
-        if !h {
-            let mut st = node.tunnel.hub.lock().expect("tunnel lock");
-            st.slots.clear();
-            st.waiting.clear();
-        }
+    }
+    if matches!(hub, Some(false)) || matches!(hub_contacts, Some(false)) {
+        // Отключённая роль отпускает своих подопечных; оставшаяся подключится заново за минуту.
+        let mut st = node.tunnel.hub.lock().expect("tunnel lock");
+        st.slots.clear();
+        st.waiting.clear();
     }
     if let Some(c) = client {
         node.set_setting(CLIENT_SETTING, if c { "1" } else { "0" })?;
@@ -198,6 +206,7 @@ pub async fn set_enabled(node: &Arc<Node>, hub: Option<bool>, client: Option<boo
         } else {
             let mut c = node.tunnel.client.lock().expect("tunnel lock");
             c.connected.clear();
+            c.contact_hubs.clear();
         }
     }
     Ok(status(node))
@@ -205,17 +214,30 @@ pub async fn set_enabled(node: &Arc<Node>, hub: Option<bool>, client: Option<boo
 
 // ---------- Хаб ----------
 
-/// Устройство забирает у хаба очередной запрос контакта (долгий опрос).
+/// Устройство семьи забирает у хаба очередной запрос контакта (долгий опрос).
 pub async fn peer_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
     let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/tunnel/poll", &body)?;
     if !hub_enabled(&node) {
         return Err(AppError::forbidden("this device is not a family relay"));
     }
+    Ok(do_poll(&node, auth.device_id, auth.name).await)
+}
+
+/// Друг или сосед забирает запросы контактов своей семьи (общий ключ семьи, поэтому очередь одна на семью).
+pub async fn contact_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+    let (id, name) = crate::contacts::authenticate_relay_user(&node, &headers, "/api/peer/tunnel/contact/poll", &body)?;
+    if !hub_contacts_enabled(&node) {
+        return Err(AppError::forbidden("this device does not relay for friends and neighbors"));
+    }
+    Ok(do_poll(&node, format!("c-{id}"), name).await)
+}
+
+async fn do_poll(node: &Arc<Node>, slot_key: String, name: String) -> Json<Value> {
     let (notify, fresh) = {
         let mut hub = node.tunnel.hub.lock().expect("tunnel lock");
-        let fresh = !hub.slots.contains_key(&auth.device_id);
-        let slot = hub.slots.entry(auth.device_id.clone()).or_insert_with(|| Slot {
-            name: auth.name.clone(),
+        let fresh = !hub.slots.contains_key(&slot_key);
+        let slot = hub.slots.entry(slot_key.clone()).or_insert_with(|| Slot {
+            name,
             jobs: VecDeque::new(),
             last_seen: Instant::now(),
             notify: Arc::new(Notify::new()),
@@ -225,22 +247,22 @@ pub async fn peer_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: 
     };
     // Первое подключение подтверждаем сразу, чтобы устройство увидело, что хаб его принял.
     if fresh {
-        return Ok(Json(json!({ "job": null })));
+        return Json(json!({ "job": null, "slot": slot_key }));
     }
     let deadline = Instant::now() + Duration::from_secs(POLL_WAIT_SECS);
     loop {
         {
             let mut hub = node.tunnel.hub.lock().expect("tunnel lock");
-            if let Some(slot) = hub.slots.get_mut(&auth.device_id) {
+            if let Some(slot) = hub.slots.get_mut(&slot_key) {
                 slot.last_seen = Instant::now();
                 if let Some(job) = slot.jobs.pop_front() {
-                    return Ok(Json(json!({ "job": job })));
+                    return Json(json!({ "job": job, "slot": slot_key }));
                 }
             }
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || tokio::time::timeout(left, notify.notified()).await.is_err() {
-            return Ok(Json(json!({ "job": null })));
+            return Json(json!({ "job": null, "slot": slot_key }));
         }
     }
 }
@@ -248,17 +270,26 @@ pub async fn peer_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: 
 /// Устройство возвращает ответ на запрос контакта.
 pub async fn peer_reply(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
     let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/tunnel/reply", &body)?;
+    accept_reply(&node, &auth.device_id, &body)
+}
+
+pub async fn contact_reply(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+    let (id, _) = crate::contacts::authenticate_relay_user(&node, &headers, "/api/peer/tunnel/contact/reply", &body)?;
+    accept_reply(&node, &format!("c-{id}"), &body)
+}
+
+fn accept_reply(node: &Arc<Node>, owner_key: &str, body: &[u8]) -> AppResult<Json<Value>> {
     #[derive(Deserialize)]
     struct In {
         id: String,
         #[serde(flatten)]
         reply: Reply,
     }
-    let input: In = serde_json::from_slice(&body)?;
+    let input: In = serde_json::from_slice(body)?;
     let sender = {
         let mut hub = node.tunnel.hub.lock().expect("tunnel lock");
         match hub.waiting.get(&input.id) {
-            Some((owner, _)) if *owner == auth.device_id => hub.waiting.remove(&input.id).map(|(_, tx)| tx),
+            Some((owner, _)) if owner == owner_key => hub.waiting.remove(&input.id).map(|(_, tx)| tx),
             _ => None,
         }
     };
@@ -270,7 +301,7 @@ pub async fn peer_reply(State(node): State<Arc<Node>>, headers: HeaderMap, body:
 
 /// Входящий запрос контакта на адрес `/t/<id устройства>/…`: передаём устройству и ждём ответ.
 pub async fn forward(State(node): State<Arc<Node>>, Path((device_id, rest)): Path<(String, String)>, req: Request) -> Response {
-    if !hub_enabled(&node) {
+    if !hub_enabled(&node) && !hub_contacts_enabled(&node) {
         return AppError::not_found("not found").into_response();
     }
     let path = format!("/{rest}");
@@ -323,22 +354,21 @@ pub async fn forward(State(node): State<Arc<Node>>, Path((device_id, rest)): Pat
 
 /// Раз в минуту: подключиться ко всем семейным устройствам, которые могут быть хабами.
 pub async fn maintenance(node: &Arc<Node>) {
-    // Внешние посредники подключаются, только если владелец сам добавил их адрес.
-    for url in relay_urls(node) {
-        let key = format!("relay:{url}");
+    if !client_enabled(node) {
+        return;
+    }
+    for (cid, addrs) in crate::contacts::relay_candidates(node) {
+        let key = format!("contact:{cid}");
         let start = node.tunnel.client.lock().expect("tunnel lock").running.insert(key.clone());
         if start {
             let node = Arc::clone(node);
             tokio::spawn(async move {
-                poll_relay(&node, &url).await;
+                poll_contact_hub(&node, &cid, &addrs).await;
                 let mut c = node.tunnel.client.lock().expect("tunnel lock");
                 c.running.remove(&key);
-                c.relays.remove(&url);
+                c.contact_hubs.remove(&cid);
             });
         }
-    }
-    if !client_enabled(node) {
-        return;
     }
     let me = node.identity().device_id;
     let hubs: Vec<(String, String)> = {
@@ -405,93 +435,43 @@ async fn poll_hub(node: &Arc<Node>, hub_id: &str, hub_addr: &str) {
     }
 }
 
-// ---------- Внешний посредник (Cloudflare Worker и т. п.) ----------
-
-pub fn relay_urls(node: &Node) -> Vec<String> {
-    node.get_setting(RELAYS_SETTING)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
-        .unwrap_or_default()
-}
-
-fn set_relays(node: &Node, list: &[String]) -> AppResult<()> {
-    let mut clean = Vec::new();
-    for raw in list {
-        let u = raw.trim().trim_end_matches('/').to_string();
-        if u.is_empty() {
-            continue;
-        }
-        let ok = reqwest::Url::parse(&u).map(|p| matches!(p.scheme(), "http" | "https") && p.host_str().is_some() && p.query().is_none()).unwrap_or(false);
-        if !ok {
-            return Err(AppError::bad_request(format!("bad relay address: {u}")));
-        }
-        if !clean.contains(&u) {
-            clean.push(u);
-        }
-    }
-    if clean.len() > MAX_RELAYS {
-        return Err(AppError::bad_request("too many relays"));
-    }
-    node.set_setting(RELAYS_SETTING, &serde_json::to_string(&clean)?)?;
-    Ok(())
-}
-
-/// Адрес устройства на внешнем посреднике: 32 hex-символа SHA-256 публичного ключа (занять чужой нельзя).
-pub fn relay_id(node: &Node) -> String {
-    let raw = crate::crypto::b64_decode(&node.identity().public_key).unwrap_or_default();
-    crate::crypto::sha256_hex(&raw)[..32].to_string()
-}
-
-async fn relay_post(node: &Node, base: &str, path: &str, body: Value) -> AppResult<reqwest::Response> {
-    let identity = node.identity();
-    let sk = crate::db::signing_key(&identity)?;
-    let bytes = serde_json::to_vec(&body)?;
-    let timestamp = crate::crypto::now_unix();
-    let nonce = uuid::Uuid::new_v4().to_string();
-    let input = crate::crypto::request_signing_input("POST", path, timestamp, &nonce, &bytes);
-    let signature = crate::crypto::sign(&sk, input.as_bytes());
-    Ok(node
-        .http
-        .post(format!("{base}{path}"))
-        .header("x-dpp-public-key", &identity.public_key)
-        .header(HEADER_TIMESTAMP, timestamp)
-        .header(HEADER_NONCE, nonce)
-        .header(HEADER_SIGNATURE, signature)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(bytes)
-        .send()
-        .await?)
-}
-
-async fn poll_relay(node: &Arc<Node>, base: &str) {
-    let mut pause = Duration::from_millis(500);
-    while relay_urls(node).iter().any(|u| u == base) {
-        let resp = match relay_post(node, base, "/poll", json!({})).await {
-            Ok(r) if r.status().is_success() => {
-                pause = Duration::from_millis(500);
-                r
+/// Опрос посредника из друзей или соседей: пробуем его адреса по очереди, остаёмся на первом ответившем.
+async fn poll_contact_hub(node: &Arc<Node>, contact_id: &str, addresses: &[String]) {
+    for base in addresses {
+        let base = base.trim_end_matches('/').to_string();
+        let mut connected_once = false;
+        while client_enabled(node) {
+            let poll = crate::contacts::post_to(node, contact_id, &base, "/api/peer/tunnel/contact/poll", json!({}), Some(POLL_WAIT_SECS + 10)).await;
+            let resp = match poll {
+                Ok(r) if r.status().is_success() => r,
+                _ => break,
+            };
+            let Ok(v) = resp.json::<Value>().await else { return };
+            connected_once = true;
+            if let Some(slot) = v["slot"].as_str() {
+                node.tunnel
+                    .client
+                    .lock()
+                    .expect("tunnel lock")
+                    .contact_hubs
+                    .insert(contact_id.to_string(), (format!("{base}/t/{slot}"), Instant::now()));
             }
-            // Временный сбой (сеть, рестарт посредника): подождать и попробовать снова.
-            _ => {
-                tokio::time::sleep(pause).await;
-                pause = (pause * 2).min(Duration::from_secs(30));
+            if v["job"].is_null() {
                 continue;
             }
-        };
-        node.tunnel.client.lock().expect("tunnel lock").relays.insert(base.to_string(), Instant::now());
-        let Ok(v) = resp.json::<Value>().await else { return };
-        if v["job"].is_null() {
-            continue;
+            let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else { continue };
+            let node2 = Arc::clone(node);
+            let base2 = base.clone();
+            let cid = contact_id.to_string();
+            tokio::spawn(async move {
+                let reply = run_job(&node2, &job).await;
+                let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body });
+                let _ = crate::contacts::post_to(&node2, &cid, &base2, "/api/peer/tunnel/contact/reply", body, None).await;
+            });
         }
-        let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else { continue };
-        let node2 = Arc::clone(node);
-        let base2 = base.to_string();
-        tokio::spawn(async move {
-            let reply = run_job(&node2, &job).await;
-            let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body });
-            let _ = relay_post(&node2, &base2, "/reply", body).await;
-        });
+        if connected_once {
+            return; // был подключён и потерял связь: переподключится при следующей проверке
+        }
     }
 }
 

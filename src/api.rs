@@ -402,6 +402,8 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/contact/file", post(crate::contacts::peer_file))
         .route("/api/peer/tunnel/poll", post(crate::tunnel::peer_poll))
         .route("/api/peer/tunnel/reply", post(crate::tunnel::peer_reply))
+        .route("/api/peer/tunnel/contact/poll", post(crate::tunnel::contact_poll))
+        .route("/api/peer/tunnel/contact/reply", post(crate::tunnel::contact_reply))
         .route("/t/{device_id}/{*rest}", axum::routing::any(crate::tunnel::forward))
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
@@ -2485,14 +2487,11 @@ async fn tunnel_get(State(node): State<Arc<Node>>) -> Json<Value> {
 
 async fn tunnel_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    let (hub, client) = (body["hub"].as_bool(), body["client"].as_bool());
-    let relays = body["relays"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>());
-    if hub.is_none() && client.is_none() && relays.is_none() {
-        return Err(AppError::bad_request("hub, client or relays is required"));
+    let (hub, client, hub_contacts) = (body["hub"].as_bool(), body["client"].as_bool(), body["hub_contacts"].as_bool());
+    if hub.is_none() && client.is_none() && hub_contacts.is_none() {
+        return Err(AppError::bad_request("hub, client or hub_contacts is required"));
     }
-    Ok(Json(crate::tunnel::set_enabled(&node, hub, client, relays).await?))
+    Ok(Json(crate::tunnel::set_enabled(&node, hub, hub_contacts, client).await?))
 }
 
 async fn location_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {

@@ -11,7 +11,6 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
   const [blocked, setBlocked] = useState<any[]>([]);
   const [knocks, setKnocks] = useState<any[]>([]);
   const [source, setSource] = useState('');
-  const [relayUrl, setRelayUrl] = useState('');
 
   const load = useCallback(() => {
     nodeApi('/api/security/tls').then(setTls).catch(() => {});
@@ -122,47 +121,30 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
               checked={!!tunnel.client_enabled}
               onChange={(e) => act(nodeApi('/api/tunnel', 'POST', { client: e.target.checked }), ru ? 'Сохранено' : 'Saved')}
             />
-            {ru ? 'Подключаться к посреднику семьи (я за роутером)' : 'Connect to the family relay (I am behind a router)'}
+            {ru ? 'Подключаться к посреднику: устройству семьи, другу или соседу (я за роутером)' : 'Connect to a relay: a family device, friend or neighbor (I am behind a router)'}
           </label>
-          {tunnel.client_enabled && (
+          <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={!!tunnel.hub_contacts_enabled}
+              onChange={(e) => act(nodeApi('/api/tunnel', 'POST', { hub_contacts: e.target.checked }), ru ? 'Сохранено' : 'Saved')}
+            />
+            {ru ? 'Помогать друзьям и соседям (быть для них посредником)' : 'Help friends and neighbors (act as their relay)'}
+          </label>
+          {tunnel.hub_contacts_enabled && (
             <p className="text-xs text-[var(--text-secondary)]">
-              {tunnel.connected_hubs.length > 0
-                ? `${ru ? 'Подключено к посреднику: ' : 'Connected to relay: '}${tunnel.connected_hubs.map((h: any) => h.address).join(', ')}`
-                : ru ? 'Посредник пока не найден среди устройств семьи.' : 'No family relay found yet.'}
+              {ru
+                ? 'Внимание: посредник технически видит запросы, которые проходят через него (например, текст сообщений). Включайте только для тех, кому доверяете.'
+                : 'Note: a relay can technically see the requests passing through it (for example message text). Enable only for people you trust.'}
             </p>
           )}
-          <div className="space-y-1" data-testid="relay-urls">
-            <div className="text-xs text-[var(--text-primary)]">
-              {ru ? 'Внешний посредник (последняя ступень, например Cloudflare Worker):' : 'External relay (last resort, e.g. a Cloudflare Worker):'}
-            </div>
-            {(tunnel.relays || []).map((u: string) => (
-              <div key={u} className="flex items-center justify-between gap-2 text-xs">
-                <span className="min-w-0 truncate font-mono">
-                  {u}
-                  {tunnel.connected_relays?.includes(u) && <span className="ml-2 text-[var(--text-secondary)]">{ru ? '· подключено' : '· connected'}</span>}
-                </span>
-                <button
-                  type="button"
-                  className="ms-btn-secondary text-xs"
-                  onClick={() => act(nodeApi('/api/tunnel', 'POST', { relays: (tunnel.relays || []).filter((x: string) => x !== u) }), ru ? 'Удалено' : 'Removed')}
-                >
-                  {ru ? 'Убрать' : 'Remove'}
-                </button>
-              </div>
-            ))}
-            <form
-              className="flex gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!relayUrl.trim()) return;
-                act(nodeApi('/api/tunnel', 'POST', { relays: [...(tunnel.relays || []), relayUrl.trim()] }), ru ? 'Добавлено' : 'Added');
-                setRelayUrl('');
-              }}
-            >
-              <input className="ms-input flex-1" placeholder="https://…workers.dev" value={relayUrl} onChange={(e) => setRelayUrl(e.target.value)} />
-              <button type="submit" className="ms-btn-secondary text-xs">{ru ? 'Добавить' : 'Add'}</button>
-            </form>
-          </div>
+          {tunnel.client_enabled && (
+            <p className="text-xs text-[var(--text-secondary)]">
+              {tunnel.connected_hubs.length + (tunnel.connected_contact_hubs?.length || 0) > 0
+                ? `${ru ? 'Подключено к посредникам: ' : 'Connected to relays: '}${tunnel.connected_hubs.length + (tunnel.connected_contact_hubs?.length || 0)}`
+                : ru ? 'Посредник пока не найден среди семьи, друзей и соседей.' : 'No relay found yet among family, friends and neighbors.'}
+            </p>
+          )}
           {tunnel.hub_enabled && tunnel.hub_devices.length > 0 && (
             <p className="text-xs text-[var(--text-secondary)]">
               {ru ? 'Через это устройство подключены: ' : 'Connected through this device: '}
