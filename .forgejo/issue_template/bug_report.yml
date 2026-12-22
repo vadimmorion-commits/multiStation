@@ -1,0 +1,47 @@
+name: Отчёт об ошибке
+about: Что-то работает не так, как ожидалось
+title: "[Ошибка] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Не вставляйте в отчёт токены, коды контактов (`dppc2.…`), пароли, ключи и личные пути
+        (например, с вашим именем пользователя). Замажьте их или замените на `***`.**
+        Об уязвимостях сообщайте приватно, как написано в SECURITY.md, а не здесь.
+  - type: input
+    id: version
+    attributes:
+      label: Версия программы
+      description: Настройки → О программе
+      placeholder: например, 0.2.9
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Операционная система
+      placeholder: например, Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Что вы делали
+      description: Шаги, которые привели к ошибке
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Что ожидали увидеть
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Что получилось на самом деле
+      description: Текст ошибки, скриншот (без личных данных)
+    validations:
+      required: true
