@@ -50,6 +50,30 @@ if ($cfg.codeberg) {
     if ($LASTEXITCODE -ne 0) { throw "Codeberg: не загрузился $n" }
   }
   $verify += "https://codeberg.org/$($c.user)/$($c.repo)/releases/download/latest"
+
+  # Страница скачивания (site/) выкладывается в ветку pages того же репозитория; version.json берётся из манифеста.
+  $siteDir = Join-Path $root 'site'
+  if (Test-Path (Join-Path $siteDir 'index.html')) {
+    $pagesDir = Join-Path $env:TEMP "dpp-landing-$([guid]::NewGuid().ToString('N'))"
+    $auth = "http.extraHeader=Authorization: token $token"
+    $remote = "https://codeberg.org/$($c.user)/$($c.repo).git"
+    try {
+      git -c $auth clone -q -b pages --single-branch $remote $pagesDir
+      if ($LASTEXITCODE -ne 0) { throw 'Codeberg: не склонировалась ветка pages (создайте её и webhook git-pages)' }
+      Copy-Item (Join-Path $siteDir 'index.html') $pagesDir -Force
+      @{ version = $ver; sha256 = $manifest.assets.'dpp-windows-x64.exe' } | ConvertTo-Json | Set-Content (Join-Path $pagesDir 'version.json') -Encoding UTF8
+      Push-Location $pagesDir
+      git add -A
+      git diff --cached --quiet
+      if ($LASTEXITCODE -ne 0) {
+        git -c user.name=MultiStation -c user.email=noreply@codeberg.org commit -q -m "Страница скачивания: версия $ver"
+        git -c $auth push -q origin pages
+        if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'Codeberg: не удалось обновить страницу' }
+        Write-Host 'Страница скачивания обновлена'
+      } else { Write-Host 'Страница скачивания без изменений' }
+      Pop-Location
+    } finally { Remove-Item -Recurse -Force $pagesDir -ErrorAction SilentlyContinue }
+  }
 }
 
 # --- Cloudflare (Workers со статическими файлами; Pages теперь часть Workers). Каждый деплой заменяет файлы целиком ---
