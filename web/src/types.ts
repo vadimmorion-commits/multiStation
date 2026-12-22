@@ -179,7 +179,7 @@ export interface ChatMessage {
   text: string;
   time: string;
   dateGroup: string;
-  status: 'queued' | 'sent' | 'delivered' | 'read';
+  status: 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
   replyTo?: { senderName: string; preview: string };
   attachment?: {
     type: 'photo' | 'file' | 'voice';
@@ -409,6 +409,8 @@ export interface NetworkDevice {
   latencyMs?: number;
   address: string;
   lastSync: string;
+  /** Время последней синхронизации в ISO (с сервера), если известно. */
+  lastSyncAt?: string;
   scopes: ('messenger' | 'media' | 'disks' | 'remote_control')[];
   isCurrent?: boolean;
 }

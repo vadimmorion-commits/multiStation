@@ -20,8 +20,34 @@ pub trait MediaIndex: Send + Sync {
 /// Автозапуск приложения после входа в систему.
 pub trait Autostart: Send + Sync {
     fn supported(&self) -> bool;
-    fn enabled(&self) -> bool;
-    fn set_enabled(&self, enabled: bool) -> std::io::Result<()>;
+    /// Команда, записанная сейчас в автозапуске (реальное состояние системы), если она есть.
+    fn command(&self) -> Option<String>;
+    fn enabled(&self) -> bool {
+        self.command().is_some()
+    }
+    /// Включает автозапуск с командой `command` или выключает его.
+    fn set_enabled(&self, enabled: bool, command: &str) -> std::io::Result<()>;
+}
+
+/// Имя значения автозапуска в реестре Windows.
+pub const AUTOSTART_NAME: &str = "MultiStation";
+#[cfg(windows)]
+const RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+/// Только в отладочной сборке (тесты): файл вместо реестра, чтобы тесты не трогали систему.
+/// В релизной сборке переменная игнорируется.
+fn autostart_test_file() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("DPP_TEST_AUTOSTART_FILE").filter(|v| !v.is_empty()).map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn reg_command(args: &[&str]) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("reg").args(args).creation_flags(0x0800_0000).output()
 }
 
 /// Правило брандмауэра для входящих подключений.
@@ -60,18 +86,63 @@ impl MediaIndex for DesktopPlatform {
 
 impl Autostart for DesktopPlatform {
     fn supported(&self) -> bool {
-        cfg!(windows) || cfg!(target_os = "linux") || cfg!(target_os = "macos")
+        // Пока только Windows (ключ реестра HKCU\\...\\Run); Linux и macOS — позже.
+        cfg!(windows) || autostart_test_file().is_some()
     }
 
-    fn enabled(&self) -> bool {
-        false
+    fn command(&self) -> Option<String> {
+        if let Some(file) = autostart_test_file() {
+            return std::fs::read_to_string(file).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        #[cfg(windows)]
+        {
+            let out = reg_command(&["query", RUN_KEY, "/v", AUTOSTART_NAME]).ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            return text.lines().find_map(|line| {
+                let line = line.trim();
+                let rest = line.strip_prefix(AUTOSTART_NAME)?;
+                let (_, data) = rest.split_once("REG_SZ")?;
+                Some(data.trim().to_string()).filter(|d| !d.is_empty())
+            });
+        }
+        #[cfg(not(windows))]
+        None
     }
 
-    fn set_enabled(&self, _enabled: bool) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "autostart manager is not configured yet",
-        ))
+    fn set_enabled(&self, enabled: bool, command: &str) -> std::io::Result<()> {
+        if let Some(file) = autostart_test_file() {
+            return if enabled {
+                std::fs::write(file, command)
+            } else {
+                match std::fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                }
+            };
+        }
+        #[cfg(windows)]
+        {
+            let out = if enabled {
+                reg_command(&["add", RUN_KEY, "/v", AUTOSTART_NAME, "/t", "REG_SZ", "/d", command, "/f"])?
+            } else if self.command().is_none() {
+                return Ok(());
+            } else {
+                reg_command(&["delete", RUN_KEY, "/v", AUTOSTART_NAME, "/f"])?
+            };
+            if out.status.success() {
+                return Ok(());
+            }
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, if msg.is_empty() { "reg.exe failed".to_string() } else { msg }));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (enabled, command);
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "autostart is not supported on this system"))
+        }
     }
 }
 

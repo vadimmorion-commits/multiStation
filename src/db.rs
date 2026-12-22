@@ -659,6 +659,8 @@ pub struct Node {
     pub parent: crate::vault::ParentSession,
     pub reach: crate::reach::ReachState,
     pub tunnel: crate::tunnel::TunnelState,
+    /// Состояние фоновой синхронизации семьи (защита от параллельного запуска, серии неудач).
+    pub bg_sync: crate::sync::BgSyncState,
 }
 
 impl Node {
@@ -690,6 +692,24 @@ impl Node {
         ] {
             let _ = conn.execute(&format!("ALTER TABLE local_media ADD COLUMN {col}"), []);
         }
+        // Исходящая очередь сообщений контактам: статус, повторы, причина последней ошибки.
+        // Сообщения, которые не дошли в прежних версиях, помечаются «не удалось» (повторов у них не было).
+        if conn
+            .execute("ALTER TABLE family_contact_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'delivered'", [])
+            .is_ok()
+        {
+            let _ = conn.execute("UPDATE family_contact_messages SET status='failed' WHERE direction='out' AND delivered=0", []);
+        }
+        for col in [
+            "attempts INTEGER NOT NULL DEFAULT 0",
+            "next_retry_at INTEGER NOT NULL DEFAULT 0",
+            "last_error TEXT NOT NULL DEFAULT ''",
+            "deadline_at INTEGER NOT NULL DEFAULT 0",
+            "origin_device TEXT NOT NULL DEFAULT ''",
+            "status_at INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = conn.execute(&format!("ALTER TABLE family_contact_messages ADD COLUMN {col}"), []);
+        }
         let identity = load_or_create_identity(&conn, &config.node_name)?;
         Ok(Arc::new(Node {
             db: Mutex::new(conn),
@@ -712,6 +732,7 @@ impl Node {
             parent: crate::vault::ParentSession::default(),
             reach: crate::reach::ReachState::default(),
             tunnel: crate::tunnel::TunnelState::default(),
+            bg_sync: crate::sync::BgSyncState::default(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
     }

@@ -90,6 +90,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     })?;
     crate::applog::log_startup(&node);
     crate::desktop::write_session(&data_dir, local_addr.port(), &node.local_token);
+    crate::autostart::refresh_on_start(&node);
     let identity = node.identity();
     println!("DPP node '{}' ({})", identity.name, identity.device_id);
     let local_url = format!("http://127.0.0.1:{}/?t={}", local_addr.port(), node.local_token);
@@ -131,7 +132,8 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let profile = data_dir.join("ui-profile");
         let watch_node = Arc::clone(&node);
-        // Закрытие окна приложения останавливает узел (если в настройках не включена работа в фоне).
+        // Закрытие окна оставляет узел работать в фоне; останавливает его только выключенная настройка
+        // `keep_running_on_close` (по умолчанию включена). Полный выход — кнопка «Выйти из приложения».
         if crate::desktop::open_and_watch(&local_url, &profile, move |lived_long| {
             if lived_long {
                 crate::desktop::window_closed_local(&watch_node);
@@ -159,6 +161,28 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
                     crate::applog::important(&backup_node, "error", "backup", "Плановая резервная копия не удалась", &e.message);
                     let _ = crate::notifications::emit(&backup_node, "backups", "Резервная копия не создана", &e.message, None);
                 }
+            }
+        }
+    });
+    // Фоновая синхронизация со всеми активными устройствами семьи: раз в `sync_interval_secs` (по умолчанию 300 секунд,
+    // 0 выключает). Первый проход через ~20 секунд после запуска. Параллельно проход не идёт (см. `BgSyncGuard`).
+    let sync_node = Arc::clone(&node);
+    tokio::spawn(async move {
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        };
+        let first_interval = crate::sync::sync_interval_secs(&sync_node) as i64;
+        let mut last_run = now() - first_interval + 20;
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            tick.tick().await;
+            let interval = crate::sync::sync_interval_secs(&sync_node);
+            if crate::sync::background_due(interval, last_run, now()) {
+                crate::sync::background_sync_once(&sync_node).await;
+                last_run = now();
             }
         }
     });

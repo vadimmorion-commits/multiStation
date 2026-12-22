@@ -259,13 +259,13 @@ test('выход из приложения требует подтвержден
   await expect(box.getByTestId('app-quit-confirm')).toHaveCount(0);
   // узел жив
   expect((await api(page, '/api/release/status')).status).toBe(200);
-  // работа в фоне: по умолчанию выключена, переключатель сохраняется
+  // работа в фоне: по умолчанию включена, переключатель сохраняется
   const bg = box.getByLabel('keep-background');
-  await expect(bg).not.toBeChecked();
-  await bg.check();
-  await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(true);
+  await expect(bg).toBeChecked();
   await bg.uncheck();
   await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(false);
+  await bg.check();
+  await expect.poll(async () => (await api(page, '/api/app/background')).json.background).toBe(true);
 });
 
 /** Небольшой MP3 с тегами ID3v2.3 и обложкой: хватает для разбора на узле и для воспроизведения в браузере. */

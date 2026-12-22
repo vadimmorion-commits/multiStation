@@ -3096,12 +3096,13 @@ async fn local_media_list_shows_the_folder_and_reveal_checks_the_file() {
 }
 
 #[tokio::test]
-async fn background_mode_is_off_by_default_and_switchable() {
+async fn background_mode_is_on_by_default_and_switchable() {
     let n = TestNode::start("N").await;
-    assert_eq!(n.get("/api/app/background").await["background"], false);
+    assert_eq!(n.get("/api/app/background").await["background"], true, "по умолчанию закрытие окна оставляет узел в фоне");
+    assert_eq!(n.put("/api/app/background", json!({"background": false})).await["background"], false);
+    assert!(!dpp::desktop::background_enabled(&n.node));
     assert_eq!(n.put("/api/app/background", json!({"background": true})).await["background"], true);
     assert!(dpp::desktop::background_enabled(&n.node));
-    assert_eq!(n.put("/api/app/background", json!({"background": false})).await["background"], false);
     let (c, _) = n.put_status("/api/app/background", json!({"background": "yes"})).await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
 }
@@ -3494,4 +3495,261 @@ async fn photo_can_be_sent_to_documents_and_marked_in_the_photo_list() {
     assert!(!copy["tags"].as_str().unwrap_or("").split(',').any(|t| t == "document"));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&outside);
+}
+
+// ---------- Всегда на связи: очередь сообщений, фоновая синхронизация, автозапуск ----------
+
+/// Две семьи в испытательном сроке: хозяин принял гостя, гость узнал о решении.
+async fn trial_pair() -> (TestNode, TestNode, String, String) {
+    let (host, guest, gid, hid) = host_and_guest_with_request("привет").await;
+    host.post(&format!("/api/contacts/{gid}/accept"), json!({"trial_days": 7})).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    (host, guest, gid, hid)
+}
+
+/// Получатель «выключен»: peer-порт закрыт (локальный интерфейс остаётся, чтобы читать его сообщения).
+async fn stop_peer(n: &TestNode) {
+    n.handles[1].abort();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+/// Получатель снова включён на том же peer-порту.
+async fn start_peer(n: &mut TestNode) {
+    let port: u16 = n.peer.rsplit(':').next().unwrap().parse().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("rebind peer port");
+    let node = Arc::clone(&n.node);
+    n.handles[1] = tokio::spawn(async move {
+        let _ = axum::serve(listener, peer_router(node)).await;
+    });
+}
+
+fn now_secs() -> i64 {
+    dpp::crypto::now_unix()
+}
+
+async fn messages_of(n: &TestNode, contact: &str) -> Vec<Value> {
+    n.get(&format!("/api/contacts/{contact}/messages")).await["messages"].as_array().unwrap().clone()
+}
+
+fn count_text(msgs: &[Value], text: &str) -> usize {
+    msgs.iter().filter(|m| m["body"] == text).count()
+}
+
+#[tokio::test]
+async fn queued_contact_message_is_delivered_exactly_once_after_the_receiver_returns() {
+    let (host, mut guest, gid, hid) = trial_pair().await;
+    stop_peer(&guest).await;
+    let sent = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "Ждём ответа"})).await;
+    assert_eq!(sent["delivered"], false);
+    assert_eq!(sent["status"], "queued");
+    let mid = sent["id"].as_str().unwrap().to_string();
+    let msgs = messages_of(&host, &gid).await;
+    let m = msgs.iter().find(|m| m["id"] == mid.as_str()).unwrap();
+    assert_eq!((m["status"].as_str(), m["attempts"].as_i64()), (Some("queued"), Some(1)));
+    assert!(m["last_error"].as_str().unwrap().len() > 3, "причина ошибки сохранена: {m}");
+    assert!(m["next_retry_at"].as_i64().unwrap() > now_secs(), "следующий повтор в будущем");
+
+    // Рано: срок повтора (1 минута) не подошёл, попытки нет.
+    dpp::contacts::process_queue(&host.node, now_secs()).await;
+    let m = &messages_of(&host, &gid).await[0];
+    assert_eq!((m["status"].as_str(), m["attempts"].as_i64()), (Some("queued"), Some(1)));
+
+    // Получатель снова в сети: через минуту проход очереди доставляет сообщение.
+    start_peer(&mut guest).await;
+    dpp::contacts::process_queue(&host.node, now_secs() + 61).await;
+    let m = messages_of(&host, &gid).await.into_iter().find(|m| m["id"] == mid.as_str()).unwrap();
+    assert_eq!((m["status"].as_str(), m["delivered"].as_bool(), m["attempts"].as_i64()), (Some("delivered"), Some(true), Some(2)));
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "Ждём ответа"), 1);
+
+    // Дальше сообщение не переотправляется.
+    dpp::contacts::process_queue(&host.node, now_secs() + 4000).await;
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "Ждём ответа"), 1);
+
+    // Повтор того же сообщения (ответ не дошёл до отправителя) получатель отбрасывает по идентификатору.
+    host.node
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE family_contact_messages SET status='queued', delivered=0, next_retry_at=0 WHERE message_id=?1", rusqlite::params![mid])
+        .unwrap();
+    dpp::contacts::process_queue(&host.node, now_secs() + 10).await;
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "Ждём ответа"), 1, "дубликат отброшен");
+    assert_eq!(messages_of(&host, &gid).await.iter().find(|m| m["id"] == mid.as_str()).unwrap()["status"], "delivered");
+}
+
+#[tokio::test]
+async fn manual_retry_resends_a_queued_message_once() {
+    let (host, mut guest, gid, hid) = trial_pair().await;
+    stop_peer(&guest).await;
+    let sent = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "Повтори меня"})).await;
+    let mid = sent["id"].as_str().unwrap().to_string();
+    let url = format!("/api/contacts/{gid}/messages/{mid}/retry");
+
+    // Получатель всё ещё недоступен: остаётся в очереди, счётчик растёт.
+    let r = host.post(&url, json!({})).await;
+    assert_eq!((r["delivered"].as_bool(), r["status"].as_str(), r["attempts"].as_i64()), (Some(false), Some("queued"), Some(2)));
+
+    start_peer(&mut guest).await;
+    let r = host.post(&url, json!({})).await;
+    assert_eq!((r["delivered"].as_bool(), r["status"].as_str()), (Some(true), Some("delivered")));
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "Повтори меня"), 1);
+
+    // Доставленное повторять нельзя, неизвестные сообщение и контакт не находятся.
+    let (c, _) = host.post_status(&url, json!({})).await;
+    assert_eq!(c, StatusCode::CONFLICT);
+    let (c, _) = host.post_status(&format!("/api/contacts/{gid}/messages/nope/retry"), json!({})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+    let (c, _) = host.post_status(&format!("/api/contacts/nope/messages/{mid}/retry"), json!({})).await;
+    assert_eq!(c, StatusCode::NOT_FOUND);
+
+    // Детское устройство повторы не запускает.
+    host.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    host.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (c, _) = host.post_status(&url, json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn contact_message_fails_after_seven_days_and_can_be_retried_by_hand() {
+    let (host, mut guest, gid, hid) = trial_pair().await;
+    stop_peer(&guest).await;
+    let mid = host.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "Долгое ожидание"})).await["id"].as_str().unwrap().to_string();
+
+    // Паузы растут: после второй неудачи следующий повтор не раньше чем через 2 минуты.
+    let second = now_secs() + 61;
+    dpp::contacts::process_queue(&host.node, second).await;
+    let m = messages_of(&host, &gid).await.into_iter().find(|m| m["id"] == mid.as_str()).unwrap();
+    assert_eq!(m["attempts"], 2);
+    assert_eq!(m["next_retry_at"].as_i64().unwrap(), second + 120);
+
+    // Через 7 дней: «не удалось», дальнейших попыток нет.
+    let late = now_secs() + dpp::contacts::MESSAGE_TTL_SECS + 10;
+    dpp::contacts::process_queue(&host.node, late).await;
+    let m = messages_of(&host, &gid).await.into_iter().find(|m| m["id"] == mid.as_str()).unwrap();
+    assert_eq!((m["status"].as_str(), m["delivered"].as_bool()), (Some("failed"), Some(false)));
+    start_peer(&mut guest).await;
+    dpp::contacts::process_queue(&host.node, late + 4000).await;
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "Долгое ожидание"), 0, "после срока очередь молчит");
+
+    // Ручной повтор даёт новую неделю и доставляет.
+    let r = host.post(&format!("/api/contacts/{gid}/messages/{mid}/retry"), json!({})).await;
+    assert_eq!(r["status"], "delivered");
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "Долгое ожидание"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_sending_family_device_retries_and_delivery_state_reaches_the_other_one() {
+    let (a1, a2, guest) = two_device_family().await;
+    let code = a1.get("/api/contacts/code").await["code"].as_str().unwrap().to_string();
+    guest.post("/api/contacts/request", json!({"code": code, "intro": "сосед"})).await;
+    let hid = first_contact(&guest).await;
+    let gid = first_contact(&a1).await;
+    a1.post(&format!("/api/contacts/{gid}/accept"), json!({})).await;
+    guest.post(&format!("/api/contacts/{hid}/refresh"), json!({})).await;
+    let mut guest = guest;
+    stop_peer(&guest).await;
+    let mid = a1.post(&format!("/api/contacts/{gid}/messages"), json!({"body": "С первого устройства"})).await["id"].as_str().unwrap().to_string();
+    a2.sync_all().await;
+    let seen = messages_of(&a2, &gid).await.into_iter().find(|m| m["id"] == mid.as_str()).unwrap();
+    assert_eq!(seen["status"], "queued", "второе устройство видит сообщение в очереди");
+
+    start_peer(&mut guest).await;
+    // Второе устройство чужую очередь не трогает.
+    dpp::contacts::process_queue(&a2.node, now_secs() + 100).await;
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "С первого устройства"), 0);
+    dpp::contacts::process_queue(&a1.node, now_secs() + 100).await;
+    assert_eq!(count_text(&messages_of(&guest, &hid).await, "С первого устройства"), 1);
+    a2.sync_all().await;
+    let seen = messages_of(&a2, &gid).await.into_iter().find(|m| m["id"] == mid.as_str()).unwrap();
+    assert_eq!((seen["status"].as_str(), seen["delivered"].as_bool()), (Some("delivered"), Some(true)));
+}
+
+#[tokio::test]
+async fn sync_interval_defaults_to_five_minutes_has_a_floor_and_zero_disables() {
+    let n = TestNode::start("N").await;
+    let v = n.get("/api/sync/settings").await;
+    assert_eq!((v["sync_interval_secs"].as_u64(), v["enabled"].as_bool()), (Some(300), Some(true)));
+    assert_eq!(n.post("/api/sync/settings", json!({"sync_interval_secs": 5})).await["sync_interval_secs"], 30, "минимум 30 секунд");
+    assert_eq!(n.put("/api/sync/settings", json!({"sync_interval_secs": 600})).await["sync_interval_secs"], 600);
+    assert!(dpp::sync::background_due(600, now_secs() - 601, now_secs()));
+    assert!(!dpp::sync::background_due(600, now_secs() - 100, now_secs()));
+    let off = n.post("/api/sync/settings", json!({"sync_interval_secs": 0})).await;
+    assert_eq!((off["sync_interval_secs"].as_u64(), off["enabled"].as_bool()), (Some(0), Some(false)));
+    assert_eq!(dpp::sync::sync_interval_secs(&n.node), 0);
+    assert!(!dpp::sync::background_due(0, 0, now_secs()), "ноль: фоновая синхронизация выключена");
+    assert_eq!(dpp::sync::background_sync_once(&n.node).await, dpp::sync::BgSyncOutcome::Disabled);
+    let (c, _) = n.post_status("/api/sync/settings", json!({"sync_interval_secs": "часто"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+    // Детское устройство интервал не меняет.
+    n.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    n.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (c, _) = n.post_status("/api/sync/settings", json!({"sync_interval_secs": 60})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn background_sync_pulls_family_changes_and_does_not_overlap_manual_runs() {
+    let (a1, a2, _guest) = two_device_family().await;
+    a1.post("/api/sync/settings", json!({"sync_interval_secs": 60})).await;
+    a1.post("/api/tasks", json!({"title": "Купить хлеб"})).await;
+    let first = dpp::sync::background_sync_once(&a2.node).await;
+    match first {
+        dpp::sync::BgSyncOutcome::Done { peers, failed, pulled, .. } => {
+            assert_eq!((peers, failed), (1, 0));
+            assert!(pulled > 0, "фоновый проход подтянул изменения");
+        }
+        other => panic!("ожидался проход синхронизации: {other:?}"),
+    }
+    assert!(a2.get("/api/tasks").await.to_string().contains("Купить хлеб"));
+
+    // Занятая метка (идёт ручной или другой фоновый проход): фоновый проход пропускается.
+    let held = dpp::sync::BgSyncGuard::acquire(&a2.node.bg_sync).expect("метка свободна");
+    assert_eq!(dpp::sync::background_sync_once(&a2.node).await, dpp::sync::BgSyncOutcome::Busy);
+    // Ручной запуск при этом работает.
+    let manual = a2.post("/api/sync/run", json!({})).await;
+    assert!(manual["results"].is_array());
+    drop(held);
+    assert!(matches!(dpp::sync::background_sync_once(&a2.node).await, dpp::sync::BgSyncOutcome::Done { .. }));
+}
+
+#[tokio::test]
+async fn autostart_and_keep_running_are_adult_only_and_report_the_real_state() {
+    let file = std::env::temp_dir().join(format!("dpp-autostart-test-{}.txt", dpp::crypto::random_token()));
+    // Подмена реестра работает только в отладочной сборке (тесты); реестр Windows тест не трогает.
+    std::env::set_var("DPP_TEST_AUTOSTART_FILE", &file);
+    let n = TestNode::start("N").await;
+    let v = n.get("/api/autostart").await;
+    assert_eq!((v["supported"].as_bool(), v["enabled"].as_bool(), v["autostart_enabled"].as_bool()), (Some(true), Some(false), Some(false)));
+    let on = n.post("/api/autostart", json!({"enabled": true})).await;
+    assert_eq!((on["enabled"].as_bool(), on["autostart_enabled"].as_bool()), (Some(true), Some(true)));
+    let cmd = std::fs::read_to_string(&file).unwrap();
+    assert!(cmd.contains("ui --no-window") && cmd.contains("--data-dir"), "{cmd}");
+    // Статус отражает систему: запись исчезла — выключено, хотя настройка осталась.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(n.get("/api/autostart").await["enabled"], false);
+    assert_eq!(n.post("/api/autostart", json!({"enabled": false})).await["enabled"], false);
+    let (c, _) = n.post_status("/api/autostart", json!({"enabled": "да"})).await;
+    assert_eq!(c, StatusCode::BAD_REQUEST);
+
+    // Закрытие окна: по умолчанию узел остаётся в фоне; настройка переключается, прежний путь работает.
+    assert_eq!(n.get("/api/app/keep-running").await["keep_running_on_close"], true);
+    assert_eq!(n.post("/api/app/keep-running", json!({"keep_running_on_close": false})).await["keep_running_on_close"], false);
+    assert_eq!(n.get("/api/app/background").await["background"], false);
+    assert!(!dpp::desktop::background_enabled(&n.node));
+    n.put("/api/app/background", json!({"background": true})).await;
+    assert!(dpp::desktop::background_enabled(&n.node));
+
+    // Детское устройство ничего из этого не меняет и не смотрит.
+    n.post("/api/parent/password", json!({"password": "parent-pass"})).await;
+    n.put("/api/roles/policy", json!({"role": "child"})).await;
+    for path in ["/api/autostart", "/api/app/keep-running"] {
+        let (c, _) = n.get_status(path).await;
+        assert_eq!(c, StatusCode::FORBIDDEN, "GET {path}");
+    }
+    let (c, _) = n.post_status("/api/autostart", json!({"enabled": true})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    assert!(!file.exists(), "детская роль автозапуск не включила");
+    let (c, _) = n.post_status("/api/app/keep-running", json!({"keep_running_on_close": false})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    std::env::remove_var("DPP_TEST_AUTOSTART_FILE");
 }

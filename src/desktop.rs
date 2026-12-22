@@ -1,15 +1,18 @@
 //! Настольная версия: один экземпляр на папку данных, повторное открытие окна ярлыком,
 //! установка самой программой (запуск без параметров) и полный выход из приложения.
 //!
-//! Закрытие окна не останавливает узел: он продолжает работать в фоне (синхронизация семьи,
-//! контакты, раздача обновлений). Ярлык при повторном запуске находит работающий узел по файлу
-//! сеанса и просто открывает окно; полностью выйти можно кнопкой «Выйти из приложения».
+//! Закрытие окна по умолчанию не останавливает узел: он продолжает работать в фоне (синхронизация семьи,
+//! контакты, раздача обновлений); настройка `keep_running_on_close` это выключает. Ярлык при повторном запуске
+//! находит работающий узел по файлу сеанса и просто открывает окно; полностью выйти можно кнопкой «Выйти из приложения».
 
 use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
 
 pub const SESSION_FILE: &str = "ui-session.json";
+/// Прежнее имя настройки (до 0.2.10, по умолчанию «выкл»): читается, если новой настройки ещё нет.
 pub const BACKGROUND_SETTING: &str = "desktop_background";
+/// Закрытие окна оставляет узел работать в фоне. По умолчанию включено.
+pub const KEEP_RUNNING_SETTING: &str = "keep_running_on_close";
 
 fn session_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SESSION_FILE)
@@ -45,7 +48,7 @@ pub async fn running_url(data_dir: &Path) -> Option<String> {
 
 /// Если в этой папке данных уже работает узел, открывает его окно и возвращает `true`.
 /// Процесс остаётся, пока окно открыто: после закрытия он сообщает узлу, и тот останавливается
-/// (если не включена работа в фоне).
+/// (только если работа в фоне выключена).
 pub async fn reuse_running(data_dir: &Path) -> bool {
     let Some(url) = running_url(data_dir).await else { return false };
     let profile = data_dir.join("ui-profile");
@@ -163,9 +166,15 @@ pub fn close_ui_windows(data_dir: &Path) {
     let _ = data_dir;
 }
 
-/// Работа в фоне после закрытия окна: по умолчанию выключена (закрыл окно, закрыл приложение).
+/// Работа в фоне после закрытия окна: по умолчанию включена (узел остаётся: синхронизация, контакты, обновления),
+/// полностью выйти можно кнопкой «Выйти из приложения». Явный выбор пользователя (новый или прежний ключ) сохраняется.
 pub fn background_enabled(node: &crate::db::Node) -> bool {
-    node.get_setting(BACKGROUND_SETTING).ok().flatten().as_deref() == Some("true")
+    for key in [KEEP_RUNNING_SETTING, BACKGROUND_SETTING] {
+        if let Some(v) = node.get_setting(key).ok().flatten() {
+            return v == "true";
+        }
+    }
+    true
 }
 
 /// Окно закрыто: узел останавливается, если не включена работа в фоне. Возвращает `true`, если останавливается.
@@ -173,7 +182,7 @@ pub fn window_closed_local(node: &std::sync::Arc<crate::db::Node>) -> bool {
     if background_enabled(node) {
         return false;
     }
-    crate::applog::important(node, "info", "app", "Окно закрыто, приложение остановлено", "");
+    crate::applog::important(node, "info", "app", "Окно закрыто, приложение остановлено (работа в фоне выключена)", "");
     let dir = node.data_dir.clone();
     #[cfg(not(target_os = "android"))]
     {
@@ -197,17 +206,37 @@ pub async fn window_closed(axum::extract::State(node): axum::extract::State<std:
     axum::Json(serde_json::json!({ "background": background_enabled(&node) }))
 }
 
-pub async fn background_get(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "background": background_enabled(&node) }))
+fn require_adult(node: &std::sync::Arc<crate::db::Node>) -> AppResult<()> {
+    if crate::location::current_role(node) != "adult" {
+        return Err(AppError::forbidden("this setting can be changed only by an adult"));
+    }
+    Ok(())
 }
 
+fn keep_running_json(node: &crate::db::Node) -> serde_json::Value {
+    let on = background_enabled(node);
+    // `background` — прежнее имя поля, оставлено для совместимости.
+    serde_json::json!({ "keep_running_on_close": on, "background": on })
+}
+
+/// GET /api/app/keep-running и прежний GET /api/app/background — работает ли узел после закрытия окна.
+pub async fn background_get(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> AppResult<axum::Json<serde_json::Value>> {
+    require_adult(&node)?;
+    Ok(axum::Json(keep_running_json(&node)))
+}
+
+/// POST/PUT /api/app/keep-running {"keep_running_on_close": bool} (прежний вид: PUT /api/app/background {"background": bool}).
 pub async fn background_put(
     axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> AppResult<axum::Json<serde_json::Value>> {
-    let on = body["background"].as_bool().ok_or_else(|| AppError::bad_request("background must be true or false"))?;
-    node.set_setting(BACKGROUND_SETTING, if on { "true" } else { "false" })?;
-    Ok(axum::Json(serde_json::json!({ "background": on })))
+    require_adult(&node)?;
+    let on = body["keep_running_on_close"]
+        .as_bool()
+        .or_else(|| body["background"].as_bool())
+        .ok_or_else(|| AppError::bad_request("keep_running_on_close must be true or false"))?;
+    node.set_setting(KEEP_RUNNING_SETTING, if on { "true" } else { "false" })?;
+    Ok(axum::Json(keep_running_json(&node)))
 }
 
 /// POST /api/app/quit — полностью остановить узел (кнопка «Выйти из приложения» с подтверждением в интерфейсе).

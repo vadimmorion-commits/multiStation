@@ -13,6 +13,8 @@ interface PresenceMenuProps {
   onChangeAutoAway: (minutes: number) => void;
   onSimulateIncomingCall: () => void;
   onSimulateIncomingMessage: () => void;
+  /** Демо-проверки (симуляция звонка/сообщения) показываются только в режиме технических деталей. */
+  showDemo?: boolean;
 }
 
 export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
@@ -84,6 +86,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
   onChangeAutoAway,
   onSimulateIncomingCall,
   onSimulateIncomingMessage,
+  showDemo = false,
 }) => {
   const [open, setOpen] = useState(false);
   const current = getPresenceMeta(effectiveMode, lang);
@@ -242,8 +245,10 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
             </div>
 
             {/* Instant Mode Verification Actions */}
+            {showDemo && (
             <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
               <div className="text-[11px] text-[var(--text-muted)]">
+                {lang === 'ru' ? '(демо) ' : '(demo) '}
                 {lang === 'ru'
                   ? 'Проверить реакцию режима (в т.ч. при музыке/видео):'
                   : 'Test current mode behavior (even while media plays):'}
@@ -273,6 +278,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
                 </button>
               </div>
             </div>
+            )}
           </div>
         </>
       )}

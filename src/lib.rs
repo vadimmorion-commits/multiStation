@@ -40,6 +40,7 @@ pub mod release;
 pub mod vault;
 pub mod server;
 pub mod desktop;
+pub mod autostart;
 pub mod media_actions;
 pub mod media_tags;
 #[cfg(target_os = "android")]

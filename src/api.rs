@@ -44,6 +44,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/network/join", post(network_join))
         .route("/api/network/lan-info", get(network_lan_info))
         .route("/api/sync/run", post(sync_run))
+        .route("/api/sync/settings", get(sync::sync_settings_get).post(sync::sync_settings_put).put(sync::sync_settings_put))
+        .route("/api/autostart", get(crate::autostart::get).post(crate::autostart::set).put(crate::autostart::set))
         .route("/api/devices", get(devices))
         .route("/api/devices/{id}/approve", post(device_approve))
         .route("/api/devices/{id}/reject", post(device_reject))
@@ -127,6 +129,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/app/quit", post(crate::desktop::quit))
         .route("/api/app/window-closed", post(crate::desktop::window_closed))
         .route("/api/app/background", get(crate::desktop::background_get).put(crate::desktop::background_put))
+        .route(
+            "/api/app/keep-running",
+            get(crate::desktop::background_get).post(crate::desktop::background_put).put(crate::desktop::background_put),
+        )
         .route("/api/media/local/{id}/reveal", post(local_media_reveal))
         .route("/api/media/local/trash", post(crate::media_actions::trash))
         .route("/api/media/local/{id}/import", post(crate::media_actions::import_file))
@@ -197,6 +203,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/contacts/{id}/reject", post(crate::contacts::reject))
         .route("/api/contacts/{id}/refresh", post(crate::contacts::refresh))
         .route("/api/contacts/{id}/messages", get(crate::contacts::messages_list).post(crate::contacts::message_send))
+        .route("/api/contacts/{id}/messages/{message_id}/retry", post(crate::contacts::message_retry))
         .route("/api/contacts/{id}/shares", get(crate::contacts::shares_list).post(crate::contacts::share_add))
         .route("/api/contacts/{id}/shares/{file_id}", axum::routing::delete(crate::contacts::share_remove))
         .route("/api/contacts/{id}/shared", get(crate::contacts::remote_shared))
@@ -681,6 +688,8 @@ struct SyncRunRequest {
 
 async fn sync_run(State(node): State<Arc<Node>>, body: Option<Json<SyncRunRequest>>) -> AppResult<Json<Value>> {
     let (network_id, _, _) = require_network(&node)?;
+    // Ручной запуск занимает ту же метку, что и фоновый проход: параллельно они не идут.
+    let _guard = sync::BgSyncGuard::acquire_or_share(&node.bg_sync);
     let result = match body.and_then(|Json(v)| v.peer_id) {
         Some(peer_id) => {
             let address = {

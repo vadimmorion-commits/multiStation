@@ -34,9 +34,18 @@ interface ChatsSectionProps {
   onMarkChatRead: (chatId: string) => void;
   onMarkAllRead: () => void;
   onStartCall: (peerName: string, peerDevice: string, mode: 'video' | 'audio') => void;
+  /** Состояние связи с другими устройствами семьи (по времени последней синхронизации). */
+  peerLink?: 'ok' | 'stale' | 'no_peers';
+  onRetryMessage?: (chatId: string, msgId: string) => void;
   onOpenPhotoLightbox: (src: string) => void;
   onNotify: (msg: string) => void;
 }
+
+// Реальных звонков и передачи вложений/голоса через чат пока нет (сервер: вложения требуют
+// загрузки файла и скачивания по attachment_hash). Код оставлен под флагами.
+const SHOW_CALL_BUTTONS = false;
+const SHOW_ATTACHMENTS = false;
+const SHOW_VOICE = false;
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👏', '🙏'];
 const COMPOSER_EMOJIS = ['😊', '👍', '❤️', '😂', '🔥', '🎉', '🙏', '👌', '🤝', '📌'];
@@ -89,6 +98,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   onMarkChatRead,
   onMarkAllRead,
   onStartCall,
+  peerLink = 'ok',
+  onRetryMessage,
   onOpenPhotoLightbox,
   onNotify,
 }) => {
@@ -206,12 +217,35 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     onStartCall(activeChat.title, activeChat.deviceLabel, mode);
   };
 
-  const renderStatusReceipt = (status: ChatMessage['status']) => {
+  const renderStatusReceipt = (status: ChatMessage['status'], msgId?: string) => {
+    if (status === 'failed') {
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 text-[11px] text-[var(--status-danger)] font-medium"
+          data-testid="chat-msg-status"
+          data-status="failed"
+        >
+          <span>{tr(lang, 'chat_failed')}</span>
+          {onRetryMessage && activeChat && msgId && (
+            <button
+              type="button"
+              data-testid="chat-retry"
+              onClick={() => onRetryMessage(activeChat.id, msgId)}
+              className="ms-btn-secondary text-[11px] py-0.5 px-2"
+            >
+              {tr(lang, 'chat_retry')}
+            </button>
+          )}
+        </span>
+      );
+    }
     if (status === 'queued') {
       return (
         <span
           className="inline-flex items-center gap-1 text-[11px] text-[var(--status-warn)] font-medium"
-          title={lang === 'ru' ? 'Ожидает отправки (офлайн)' : 'Queued offline'}
+          data-testid="chat-msg-status"
+          data-status="queued"
+          title={lang === 'ru' ? 'Ожидает доставки на другие устройства' : 'Waiting to be delivered to other devices'}
         >
           <span>{lang === 'ru' ? 'В очереди' : 'Queued'}</span>
         </span>
@@ -232,6 +266,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
       return (
         <span
           className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-secondary)]"
+          data-testid="chat-msg-status"
+          data-status="delivered"
           title={lang === 'ru' ? 'Получено на устройстве собеседника' : 'Delivered to peer device'}
         >
           <Icon name="check-double" size={13} />
@@ -242,6 +278,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     return (
       <span
         className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)] font-medium"
+        data-testid="chat-msg-status"
+        data-status="read"
         title={lang === 'ru' ? 'Собеседник прочёл сообщение' : 'Read by recipient'}
       >
         <Icon name="check-double" size={13} />
@@ -605,6 +643,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   >
                     <Icon name="search" size={15} />
                   </button>
+                  {SHOW_CALL_BUTTONS && (
+                    <>
                   <button
                     type="button"
                     onClick={() => handleCallAttempt('audio')}
@@ -623,6 +663,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     <Icon name="video" size={14} />
                     <span className="hidden sm:inline">{tr(lang, 'videoCall')}</span>
                   </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -681,11 +723,33 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 </div>
               )}
 
+              {!activeChat.id.startsWith('chat-') && peerLink !== 'ok' && (
+                <div
+                  data-testid="chat-link-banner"
+                  className="px-3 lg:px-5 py-1.5 bg-[var(--status-warn-soft)] text-[var(--status-warn)] text-xs flex items-center gap-2 border-b border-[var(--border-hairline)] shrink-0"
+                >
+                  <Icon name="alert" size={14} />
+                  <span>{tr(lang, peerLink === 'no_peers' ? 'chat_no_peers' : 'chat_no_link')}</span>
+                </div>
+              )}
+
               {/* Independent Scrollable Message Feed */}
               <div
                 ref={feedRef}
                 className="flex-1 min-h-0 px-3 py-3 lg:p-5 space-y-3 lg:space-y-4 overflow-y-auto"
               >
+                {visibleMessages.length === 0 && !inChatQuery.trim() && (
+                  <div
+                    data-testid="chat-empty"
+                    className="h-full flex flex-col items-center justify-center text-center gap-1.5 text-[var(--text-secondary)] px-6"
+                  >
+                    <Icon name="chat" size={28} className="text-[var(--text-muted)]" />
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">
+                      {tr(lang, 'chat_empty')}
+                    </div>
+                    <div className="text-xs max-w-xs">{tr(lang, 'chat_empty_hint')}</div>
+                  </div>
+                )}
                 {visibleMessages.map((msg, idx) => {
                   const showDate =
                     idx === 0 || visibleMessages[idx - 1].dateGroup !== msg.dateGroup;
@@ -1002,7 +1066,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                                 <span className="hidden sm:inline">{msg.transportUsed} ·</span>
                               )}
                               <span>{msg.time}</span>
-                              {msg.isMe && renderStatusReceipt(msg.status)}
+                              {msg.isMe && renderStatusReceipt(msg.status, msg.id)}
                             </div>
                           </div>
                         </div>
@@ -1052,7 +1116,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   </div>
                 )}
 
-                {showAttachPicker && (
+                {SHOW_ATTACHMENTS && showAttachPicker && (
                   <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-wrap items-center gap-2 text-xs">
                     <span className="text-[11px] text-[var(--text-muted)]">
                       {lang === 'ru'
@@ -1114,6 +1178,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
 
                 {/* Mobile Single-Row Sticky Input Bar (< sm) */}
                 <div className="flex sm:hidden items-center gap-1.5">
+                  {SHOW_ATTACHMENTS && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1129,6 +1194,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   >
                     <Icon name="paperclip" size={16} />
                   </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1159,11 +1225,12 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     placeholder={lang === 'ru' ? 'Сообщение...' : 'Message...'}
                     className="ms-input py-2 px-3 text-sm flex-1 min-w-0"
                   />
-                  {currentDraft.trim() ? (
+                  {currentDraft.trim() || !SHOW_VOICE ? (
                     <button
                       type="button"
                       onClick={handleSend}
-                      className="ms-btn-primary p-2.5 shrink-0"
+                      disabled={!currentDraft.trim()}
+                      className="ms-btn-primary p-2.5 shrink-0 disabled:opacity-50"
                       aria-label={tr(lang, 'send')}
                     >
                       <Icon name="send" size={16} />
@@ -1211,6 +1278,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                           <span>😊</span>
                           <span>{lang === 'ru' ? 'Эмодзи' : 'Emoji'}</span>
                         </button>
+                        {SHOW_ATTACHMENTS && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1222,6 +1290,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                           <Icon name="paperclip" size={12} />
                           <span>{lang === 'ru' ? 'Прикрепить файл' : 'Attach file'}</span>
                         </button>
+                        )}
                       </div>
                       <span>
                         {lang === 'ru'
@@ -1231,6 +1300,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                     </div>
                   </div>
                   <div className="flex flex-col justify-end gap-2 shrink-0">
+                    {SHOW_VOICE && (
                     <button
                       type="button"
                       onClick={handleSendVoice}
@@ -1239,6 +1309,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                       <Icon name="mic" size={15} />
                       <span>{tr(lang, 'voiceMsg')}</span>
                     </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleSend}
