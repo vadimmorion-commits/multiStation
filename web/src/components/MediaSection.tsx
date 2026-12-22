@@ -57,6 +57,7 @@ const DEFAULT_MEDIA_PREFS: MediaSectionPrefs = {
   },
   blockOrder: ['continue', 'favorites', 'library'],
   hiddenBlocks: [],
+  showDocScans: true,
 };
 
 function loadMediaPrefs(): MediaSectionPrefs {
@@ -124,6 +125,7 @@ interface MediaSectionProps {
   scan: { running: boolean; found: number; indexed: number; total: number; error: string } | null;
   onScan: () => void;
   onShare: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
+  onMarkDocuments: (ids: string[], on: boolean) => void;
   onOpenPhotoFrame: () => void;
   onDeleteStream: (id: string) => void;
   onToggleMusicPlay: (trackId?: string) => void;
@@ -171,6 +173,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   scan,
   onScan,
   onShare,
+  onMarkDocuments,
   onOpenPhotoFrame,
   onDeleteStream,
   onToggleMusicPlay,
@@ -368,6 +371,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   // Filtered & sorted arrays
   const filteredPhotos = useMemo(() => {
     const list = photos.filter((p) => {
+      if (!prefs.showDocScans && p.isDocument) return false;
       if (
         selectedFolderTree !== '__all__' &&
         !matchesFolderPrefix(buildFolderTreeKey(p.folder, p.fullPath), selectedFolderTree)
@@ -387,7 +391,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
       return a.dateIso.localeCompare(b.dateIso) * dir;
     });
-  }, [photos, q, selectedFolderTree, currentSort, prefs.sortDir]);
+  }, [photos, q, selectedFolderTree, currentSort, prefs.sortDir, prefs.showDocScans]);
 
   const filteredVideos = useMemo(() => {
     const list = videos.filter((v) => {
@@ -1122,6 +1126,15 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                                 <Icon name="cloud" size={11} />
                               </span>
                             )}
+                            {photo.isDocument && (
+                              <span
+                                className="px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-medium backdrop-blur-sm inline-flex items-center gap-1"
+                                title={lang === 'ru' ? 'Отправлено в «Документы»' : 'Sent to Documents'}
+                              >
+                                <Icon name="files" size={10} />
+                                {lang === 'ru' ? 'Документ' : 'Document'}
+                              </span>
+                            )}
                           </div>
 
                           {/* Minimal hover caption — zero ".." or "Только локально" noise */}
@@ -1233,6 +1246,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                                 >
                                   {photo.title}
                                 </button>
+                                {photo.isDocument && (
+                                  <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[10px] font-medium">
+                                    <Icon name="files" size={10} />
+                                    {lang === 'ru' ? 'Документ' : 'Document'}
+                                  </span>
+                                )}
                                 {photo.sourceKind === 'remote' && photo.sourceDevice && (
                                   <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
                                     {photo.sourceDevice}
@@ -2363,6 +2382,18 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   </select>
                 </div>
 
+                {libTab === 'photos' && (
+                  <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prefs.showDocScans}
+                      onChange={(e) => setPrefs((p) => ({ ...p, showDocScans: e.target.checked }))}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>{lang === 'ru' ? 'Показывать сканы документов среди фото' : 'Show document scans among photos'}</span>
+                  </label>
+                )}
+
                 {/* Density */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] text-[var(--text-muted)]">
@@ -2976,6 +3007,33 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           </span>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {libTab === 'photos' &&
+              (() => {
+                const chosen = photos.filter((p) => selectedIds.includes(p.id));
+                const allDocs = chosen.length > 0 && chosen.every((p) => p.isDocument);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMarkDocuments(selectedIds, !allDocs);
+                      setSelectedIds([]);
+                    }}
+                    className="ms-btn-secondary text-xs py-1.5 px-2.5"
+                    data-testid="photos-to-documents"
+                  >
+                    <Icon name="files" size={13} />
+                    <span>
+                      {allDocs
+                        ? lang === 'ru'
+                          ? 'Не документ'
+                          : 'Not a document'
+                        : lang === 'ru'
+                          ? 'В документы'
+                          : 'To documents'}
+                    </span>
+                  </button>
+                );
+              })()}
             <button
               type="button"
               onClick={() => onShare(libTab, selectedIds)}

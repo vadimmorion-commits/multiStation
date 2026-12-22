@@ -241,6 +241,8 @@ export interface MediaSectionPrefs {
   };
   blockOrder: ('continue' | 'favorites' | 'library')[];
   hiddenBlocks: ('continue' | 'favorites' | 'library')[];
+  /** Показывать в «Фото» сканы документов (с пометкой). */
+  showDocScans: boolean;
 }
 
 export interface PhotoItem {
@@ -261,6 +263,8 @@ export interface PhotoItem {
   sourceKind?: MediaSourceKind;
   sourceDevice?: string;
   isLocalFile?: boolean;
+  /** Фото отправлено в «Документы»: в списке показывается с пометкой. */
+  isDocument?: boolean;
 }
 
 export interface VideoItem {

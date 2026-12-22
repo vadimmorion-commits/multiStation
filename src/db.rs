@@ -363,6 +363,13 @@ CREATE TABLE IF NOT EXISTS device_aliases (
     PRIMARY KEY(owner_device_id, device_id)
 );
 
+-- Фото, которые владелец отправил в «Документы»: путь фото -> копия в хранилище файлов (метка «document»).
+CREATE TABLE IF NOT EXISTS photo_documents (
+    path       TEXT PRIMARY KEY,
+    file_id    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS local_media (
     id         TEXT PRIMARY KEY,
     title      TEXT NOT NULL,

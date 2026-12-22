@@ -94,6 +94,7 @@ import {
   fetchTransportSettings as apiTransportSettings,
   saveTransportSettings as apiSaveTransportSettings,
   fetchFramePhotos,
+  markPhotoDocuments,
   fetchLocalMediaFull,
   scanLocalMedia,
   fetchLocalMediaScanStatus,
@@ -654,6 +655,35 @@ export default function App() {
       );
     } catch (e: any) {
       showToast(ru ? `Не удалось удалить: ${e?.message || e}` : `Delete failed: ${e?.message || e}`);
+    }
+  };
+
+  const handleMarkDocuments = async (ids: string[], on: boolean) => {
+    const ru = settings.lang === 'ru';
+    try {
+      const res = await markPhotoDocuments(ids, on);
+      reloadPhotos();
+      hydrate()
+        .then((d) => {
+          if (d.files.length) setFiles(d.files);
+        })
+        .catch(() => {});
+      const failed = res.failed.length;
+      showToast(
+        failed
+          ? ru
+            ? `Готово: ${res.done}, не удалось: ${failed}`
+            : `Done: ${res.done}, failed: ${failed}`
+          : on
+            ? ru
+              ? `Отправлено в «Документы»: ${res.done}`
+              : `Sent to Documents: ${res.done}`
+            : ru
+              ? `Возвращено в фото: ${res.done}`
+              : `Removed from Documents: ${res.done}`,
+      );
+    } catch (e: any) {
+      showToast(ru ? `Не получилось: ${e?.message || e}` : `Failed: ${e?.message || e}`);
     }
   };
 
@@ -1839,6 +1869,7 @@ export default function App() {
               }
               onScan={startScan}
               onShare={handleShareMedia}
+              onMarkDocuments={handleMarkDocuments}
               onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
               onOpenVideo={handleOpenVideoModal}
               onOpenPhoto={(idx) => setLightboxIdx(idx)}

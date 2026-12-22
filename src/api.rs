@@ -132,6 +132,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/media/local/{id}/import", post(crate::media_actions::import_file))
         .route("/api/photos/trash", post(crate::media_actions::trash_photos))
         .route("/api/photos/import", post(crate::media_actions::import_photo))
+        .route("/api/photos/documents", post(crate::media_actions::photos_documents))
         .route("/api/parent", get(parent_status))
         .route("/api/parent/password", post(parent_password))
         .route("/api/parent/unlock", post(parent_unlock))

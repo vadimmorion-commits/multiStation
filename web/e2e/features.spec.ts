@@ -386,6 +386,36 @@ test('медиа: видео открывается в окне и закрыв�
   }
 });
 
+test('фото: скан можно отправить в «Документы», он помечен в фото и виден во вкладке «Документы» файлов', async ({ page }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dpp-e2e-photos-'));
+  // PNG 1x1
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const name = 'scan-e2e-passport.png';
+  fs.writeFileSync(path.join(dir, name), png);
+  try {
+    await page.goto(process.env.DPP_URL!);
+    expect((await api(page, '/api/photos/folders', 'POST', { folders: [dir] })).status).toBe(200);
+    await page.reload();
+    await page.getByRole('button', { name: 'Медиа' }).first().click();
+    await page.getByRole('button', { name: 'Фото', exact: true }).first().click();
+    await expect(page.locator(`button[aria-label="${name}"]`).first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('checkbox').first().check();
+    await page.getByTestId('photos-to-documents').click();
+    await expect(page.getByText('Документ', { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+    // во вкладке «Документы» раздела файлов лежит копия
+    await page.getByRole('button', { name: 'Файлы и документы' }).first().click();
+    await page.getByRole('button', { name: 'Документы', exact: true }).click();
+    await expect(page.getByText(name).first()).toBeVisible({ timeout: 10_000 });
+    const frame = await api(page, '/api/photos/frame');
+    expect(frame.json.photos.find((p: any) => p.name === name).document).toBe(true);
+    expect(fs.existsSync(path.join(dir, name))).toBe(true);
+  } finally {
+    await api(page, '/api/photos/documents', 'POST', { paths: [path.join(dir, name)], on: false });
+    await api(page, '/api/photos/folders', 'POST', { folders: [] });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('заголовок окна меняется с языком, значок страницы отдаётся без входа, версия берётся из программы', async ({ page, playwright }) => {
   const anon = await playwright.request.newContext();
   for (const p of ['/icon-256.png', '/favicon.ico']) {
