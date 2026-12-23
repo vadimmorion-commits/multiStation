@@ -717,6 +717,12 @@ pub struct Node {
     pub reach: crate::reach::ReachState,
     /// Peer-порт слушает dual-stack `[::]` (IPv6 и IPv4 на одном сокете).
     pub peer_dual_stack: std::sync::atomic::AtomicBool,
+    /// Peer-порт занят и принимает соединения (`server::record_peer_bind`); `false` — слушатель не запускался.
+    pub peer_listening: std::sync::atomic::AtomicBool,
+    /// Причина отката peer-порта с dual-stack `[::]` на `0.0.0.0` (текст ошибки ОС), если откат был.
+    pub peer_bind_fallback: Mutex<Option<String>>,
+    /// Состояние приёма UDP-обнаружения: `discovery::STATE_*` (не запускался, слушает, порт занят).
+    pub discovery_state: std::sync::atomic::AtomicU8,
     pub tunnel: crate::tunnel::TunnelState,
     /// Состояние фоновой синхронизации семьи (защита от параллельного запуска, серии неудач).
     pub bg_sync: crate::sync::BgSyncState,
@@ -796,6 +802,9 @@ impl Node {
             parent: crate::vault::ParentSession::default(),
             reach: crate::reach::ReachState::default(),
             peer_dual_stack: std::sync::atomic::AtomicBool::new(false),
+            peer_listening: std::sync::atomic::AtomicBool::new(false),
+            peer_bind_fallback: Mutex::new(None),
+            discovery_state: std::sync::atomic::AtomicU8::new(crate::discovery::STATE_NOT_STARTED),
             tunnel: crate::tunnel::TunnelState::default(),
             bg_sync: crate::sync::BgSyncState::default(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),

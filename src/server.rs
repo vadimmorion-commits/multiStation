@@ -86,6 +86,8 @@ pub async fn bind_peer_listener(peer_port: u16) -> AppResult<PeerListener> {
 /// Записывает в узел результат привязки peer-порта: флаг dual-stack и одну строку журнала об откате на IPv4.
 pub fn record_peer_bind(node: &Node, dual_stack: bool, fallback_reason: Option<&str>) {
     node.peer_dual_stack.store(dual_stack, std::sync::atomic::Ordering::Relaxed);
+    node.peer_listening.store(true, std::sync::atomic::Ordering::Relaxed);
+    *node.peer_bind_fallback.lock().expect("peer bind lock") = fallback_reason.map(str::to_string);
     if let Some(reason) = fallback_reason {
         let line = format!("порт {}: IPv6 [::] недоступен ({reason}), только IPv4 0.0.0.0", node.peer_port);
         eprintln!("peer listener: {line}");
