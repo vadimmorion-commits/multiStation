@@ -179,7 +179,20 @@ impl ServiceStart {
         })
     }
 
-    /// Boot и System меняет только драйверное ядро: их не трогаем.
+    /// Число `Start` из реестра и `START_TYPE` из `sc qc` (отложенный запуск — отдельный признак).
+    fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            0 => ServiceStart::Boot,
+            1 => ServiceStart::System,
+            2 => ServiceStart::Auto,
+            3 => ServiceStart::Demand,
+            4 => ServiceStart::Disabled,
+            _ => return None,
+        })
+    }
+
+    /// Boot и System меняет только драйверное ядро: их не трогаем. Это же правило — для `Start` в реестре
+    /// ([`start_value_changeable`]) и для `sc config … start=` ([`command_protected`]).
     fn restorable(self) -> bool {
         !matches!(self, ServiceStart::Boot | ServiceStart::System)
     }
@@ -494,7 +507,31 @@ pub fn catalog() -> &'static [Tweak] {
 }
 
 pub fn find_tweak(id: &str) -> Option<&'static Tweak> {
-    CATALOG.iter().find(|t| t.id == id)
+    if let Some(t) = CATALOG.iter().find(|t| t.id == id) {
+        return Some(t);
+    }
+    #[cfg(test)]
+    {
+        return TEST_TWEAKS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().find(|t| t.id == id);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Твики, которых нет в каталоге, только для тестов этого крейта (нужны, чтобы проверить защиту на пути
+/// «id из запроса → каталог», в том числе через HTTP и откат по журналу). Только добавляются, id уникальны.
+#[cfg(test)]
+static TEST_TWEAKS: Mutex<Vec<&'static Tweak>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn register_test_tweak(t: Tweak) -> &'static Tweak {
+    let mut list = TEST_TWEAKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = list.iter().copied().find(|x| x.id == t.id) {
+        return found;
+    }
+    let t: &'static Tweak = Box::leak(Box::new(t));
+    list.push(t);
+    t
 }
 
 /// Пакет «слабый ПК»: набор безопасных пользовательских и политических твиков.
@@ -532,6 +569,989 @@ pub fn tweak_json(t: &Tweak) -> Value {
         "duration_secs": t.duration_secs,
         "windows_only": true,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Защищённые цели (deny-list)
+//
+// Каталог твиков задан в коде, произвольных путей и служб API не принимает. Список ниже — вторая линия обороны: на
+// случай будущих твиков (автозагрузка и службы, помощник с правами администратора), ошибки в каталоге или
+// подменённой записи журнала. Цель из списка не меняется ни при применении, ни при откате, ни в пакете; сам список
+// при этом не делает ничего «безопасным» — остальные твики по-прежнему проходят права, питание и журнал.
+//
+// Сопоставление устойчиво к записи пути: регистр букв, `HKLM`/`HKEY_LOCAL_MACHINE`/`HKLM:`, `Registry::`,
+// `Microsoft.PowerShell.Core\Registry::`, `Computer\`, `\\?\`, `\\.\`, `\??\`, `\Registry\Machine`, `/` вместо `\`,
+// лишние и концевые разделители, пробелы вокруг частей, `.` и `..` (проверяются и путь после `..`, и путь «как
+// написан» — защищён, если защищён любой из них), `ControlSet001…` = `CurrentControlSet`, `Wow6432Node`,
+// `HKU\<SID>` = `HKCU`, `HKU\<SID>_Classes` и `HKCR` = `Software\Classes` обоих кустов, `HKCC`. Путь, который нельзя
+// однозначно разобрать (неизвестный куст, управляющие символы, `..` выше корня, повтор куста, не-ASCII символ, который
+// Windows без учёта регистра примет за ASCII, — `ſ`, знак Кельвина), считается защищённым.
+//
+// Не покрыто (теоретический риск): раздел-ссылка реестра (`REG_LINK`, `SymbolicLinkValue`). reg.exe открывает такие
+// разделы с переходом по ссылке, а признак ссылки виден только при открытии с `REG_OPTION_OPEN_LINK`, поэтому
+// чтением через `reg query` ссылку не распознать; создать новую ссылку reg.exe не умеет.
+
+/// Машинный код ответа (`"code"` в теле ошибки) для интерфейса.
+pub const PROTECTED_TARGET_CODE: &str = "protected_target";
+pub const PROTECTED_TARGET_RU: &str = "Это системная настройка Windows, менять её здесь небезопасно.";
+pub const PROTECTED_TARGET_EN: &str = "This is a core Windows setting, it is not safe to change it here.";
+
+/// Разделы реестра, которые не меняются вместе со всеми подразделами. Пишутся как в regedit; часть `*` — любой один
+/// раздел. Внутри закрытых разделов открыто только то, что перечислено в [`PROTECTED_REG_EXCEPTIONS`],
+/// [`PROTECTED_REG_VALUE_EXCEPTIONS`] и [`PROTECTED_REG_DATA_EXCEPTIONS`].
+pub const PROTECTED_REG_PATHS: &[&str] = &[
+    // Кусты учётных записей и политики безопасности, хранилище загрузки (BCD), снимок оборудования.
+    r"HKLM\SAM",
+    r"HKLM\SECURITY",
+    r"HKLM\BCD00000000",
+    r"HKLM\HARDWARE",
+    // Загрузка: выбор набора управления, программа установки (CmdLine запускается при загрузке от SYSTEM),
+    // буквы дисков, база драйверов и экземпляры устройств.
+    r"HKLM\SYSTEM\Select",
+    r"HKLM\SYSTEM\Setup",
+    r"HKLM\SYSTEM\MountedDevices",
+    r"HKLM\SYSTEM\DriverDatabase",
+    r"HKLM\SYSTEM\CurrentControlSet\Enum",
+    // Диспетчер сеансов — закрыт по умолчанию, открыты только разделы из PROTECTED_REG_EXCEPTIONS (Power — быстрый
+    // запуск, Memory Management\PrefetchParameters — предвыборка). Закрыты значения BootExecute, SetupExecute,
+    // PendingFileRenameOperations, ProtectionMode, SafeDllSearchMode, ExcludeFromKnownDlls, GlobalFlag и подразделы
+    // Environment (Path, ComSpec), Subsystems, KnownDLLs, AppCertDlls, DOS Devices, Memory Management
+    // (FeatureSettingsOverride — защита от Spectre). Ошибка здесь — Windows не загружается или теряет защиту.
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager",
+    // Безопасный режим; классы дисков, томов и контроллеров хранения (фильтры UpperFilters/LowerFilters остальных
+    // классов — в PROTECTED_REG_VALUES, прочие настройки устройств, например PnPCapabilities сетевой карты, открыты);
+    // порядок загрузки групп служб, кодовые страницы.
+    r"HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{71a27cdd-812a-11d0-bec7-08002be2092f}",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e97b-e325-11ce-bfc1-08002be10318}",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96a-e325-11ce-bfc1-08002be10318}",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\ServiceGroupOrder",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\GroupOrderList",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Nls",
+    // LSA (пакеты проверки подлинности, RunAsPPL, LmCompatibilityLevel), поставщики безопасности и SCHANNEL,
+    // целостность кода (HVCI), VBS/Credential Guard, криптография, BitLocker.
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\LsaExtensionConfig",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\CI",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Cryptography",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\BitLocker",
+    // Перехват паролей через сетевого поставщика, доступ к удалённому реестру, удалённый рабочий стол (открыто только
+    // усиление — PROTECTED_REG_DATA_EXCEPTIONS), мониторы и среды печати (мониторы и процессоры печати — известный
+    // способ закрепиться в системе).
+    r"HKLM\SYSTEM\CurrentControlSet\Control\NetworkProvider",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\SecurePipeServers",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Print\Monitors",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Print\Environments",
+    // Журналы событий безопасности и Защитника, которые пишутся с самой загрузки (телеметрийный
+    // AutoLogger-Diagtrack-Listener сюда не входит).
+    r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\EventLog-Security",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\EventLog-System",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\EventLog-Application",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\DefenderApiLogger",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\WMI\Autologger\DefenderAuditLogger",
+    // Правила брандмауэра (хранятся под службой SharedAccess), стек Winsock (поставщики LSP), параметры IPv6
+    // (DisabledComponents — IPv6 нужен самому узлу), права доступа к любой службе (её подраздел Security). Разделы
+    // служб из PROTECTED_SERVICES защищены отдельно, значения любой службы — в PROTECTED_REG_VALUES.
+    r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters",
+    r"HKLM\SYSTEM\CurrentControlSet\Services\*\Security",
+    // Вход в систему (Shell, Userinit, AutoAdminLogon), подмена программ отладчиком (IFEO, SilentProcessExit, AeDebug —
+    // отладчик при падении программы), AppInit_DLLs, группы svchost, профили пользователей, восстановление системы,
+    // задания планировщика (TaskCache).
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Svchost",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore",
+    r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\SystemRestore",
+    // UAC (EnableLUA, ConsentPromptBehaviorAdmin, PromptOnSecureDesktop, FilterAdministratorToken,
+    // LocalAccountTokenFilterPolicy), поставщики учётных данных экрана входа.
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication",
+    // Обновления Windows (в том числе через MDM-политики PolicyManager и «Параметры» UX\Settings) и хранилище
+    // компонентов.
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate",
+    r"HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings",
+    r"HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Update",
+    r"HKLM\SOFTWARE\Microsoft\PolicyManager\default\Update",
+    r"HKLM\SOFTWARE\Microsoft\PolicyManager\default\device\Update",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing",
+    // Каналы журнала событий.
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows\EventLog",
+    // Защитник Windows (в том числе исключения и MDM-политики), брандмауэр, политики запуска программ (SRP,
+    // AppLocker), VBS, BitLocker, удалённый рабочий стол.
+    r"HKLM\SOFTWARE\Microsoft\Windows Defender",
+    r"HKLM\SOFTWARE\Microsoft\Windows Defender Security Center",
+    r"HKLM\SOFTWARE\Microsoft\Windows Advanced Threat Protection",
+    r"HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Defender",
+    r"HKLM\SOFTWARE\Microsoft\PolicyManager\default\Defender",
+    r"HKLM\SOFTWARE\Microsoft\PolicyManager\default\device\Defender",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection",
+    r"HKLM\SOFTWARE\Policies\Microsoft\WindowsFirewall",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Safer",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows\SrpV2",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceGuard",
+    r"HKLM\SOFTWARE\Policies\Microsoft\FVE",
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services",
+    // Криптография (MachineGuid, поставщики), DCOM и RPC; помощники netsh (их DLL грузит netsh.exe), Active Setup
+    // (StubPath запускается при входе каждого пользователя).
+    r"HKLM\SOFTWARE\Microsoft\Cryptography",
+    r"HKLM\SOFTWARE\Microsoft\Ole",
+    r"HKLM\SOFTWARE\Microsoft\Rpc",
+    r"HKLM\SOFTWARE\Microsoft\NetSh",
+    r"HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components",
+    // Запуск программ и известные обходы UAC (ms-settings, mscfile, Folder, Launcher.SystemSettings и приложение
+    // «Параметры» AppX82a6…) — в обоих кустах.
+    r"HKLM\SOFTWARE\Classes\exefile",
+    r"HKLM\SOFTWARE\Classes\comfile",
+    r"HKLM\SOFTWARE\Classes\batfile",
+    r"HKLM\SOFTWARE\Classes\cmdfile",
+    r"HKLM\SOFTWARE\Classes\piffile",
+    r"HKLM\SOFTWARE\Classes\scrfile",
+    r"HKLM\SOFTWARE\Classes\lnkfile",
+    r"HKLM\SOFTWARE\Classes\mscfile",
+    r"HKLM\SOFTWARE\Classes\.exe",
+    r"HKLM\SOFTWARE\Classes\.com",
+    r"HKLM\SOFTWARE\Classes\.bat",
+    r"HKLM\SOFTWARE\Classes\.cmd",
+    r"HKLM\SOFTWARE\Classes\.lnk",
+    r"HKLM\SOFTWARE\Classes\ms-settings",
+    r"HKLM\SOFTWARE\Classes\Folder\shell\open",
+    r"HKLM\SOFTWARE\Classes\Launcher.SystemSettings",
+    r"HKLM\SOFTWARE\Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2",
+    r"HKCU\Software\Classes\exefile",
+    r"HKCU\Software\Classes\comfile",
+    r"HKCU\Software\Classes\batfile",
+    r"HKCU\Software\Classes\cmdfile",
+    r"HKCU\Software\Classes\piffile",
+    r"HKCU\Software\Classes\scrfile",
+    r"HKCU\Software\Classes\lnkfile",
+    r"HKCU\Software\Classes\mscfile",
+    r"HKCU\Software\Classes\.exe",
+    r"HKCU\Software\Classes\.com",
+    r"HKCU\Software\Classes\.bat",
+    r"HKCU\Software\Classes\.cmd",
+    r"HKCU\Software\Classes\.lnk",
+    r"HKCU\Software\Classes\ms-settings",
+    r"HKCU\Software\Classes\Folder\shell\open",
+    r"HKCU\Software\Classes\Launcher.SystemSettings",
+    r"HKCU\Software\Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2",
+    // Текущий пользователь: подмена оболочки входа, запрет диспетчера задач и редактора реестра; список запрещённых
+    // программ DisallowRun (в обоих кустах).
+    r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun",
+];
+
+/// Разделы внутри закрытых, которые открыты вместе с подразделами (то, что нужно будущим твикам): быстрый запуск
+/// (`HiberbootEnabled`) и предвыборка (`EnablePrefetcher`, `EnableSuperfetch`).
+pub const PROTECTED_REG_EXCEPTIONS: &[&str] = &[
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters",
+];
+
+/// Отдельные значения (`*` в пути — любой один раздел); соседние значения тех же разделов открыты.
+pub const PROTECTED_REG_VALUES: &[(&str, &str)] = &[
+    // SmartScreen.
+    (r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", "EnableSmartScreen"),
+    (r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", "ShellSmartScreenLevel"),
+    (r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer", "SmartScreenEnabled"),
+    // Программа, библиотека, вид и учётная запись любой службы, действия при сбое (FailureCommand запускает команду от
+    // имени службы). Тип запуска `Start` — отдельное правило: только 2–4 и только поверх 2–4.
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*", "ImagePath"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*", "ServiceDll"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*", "Type"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*", "ObjectName"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*", "FailureCommand"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*", "FailureActions"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\*\Parameters", "ServiceDll"),
+    // Фильтры классов устройств (без них пропадают клавиатура, диски, камера) — у класса и у его устройств.
+    (r"HKLM\SYSTEM\CurrentControlSet\Control\Class\*", "UpperFilters"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Control\Class\*", "LowerFilters"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Control\Class\*\*", "UpperFilters"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Control\Class\*\*", "LowerFilters"),
+    // Переменные среды пользователя, которыми подменяют системную папку (известный обход UAC); остальные открыты.
+    (r"HKCU\Environment", "windir"),
+    (r"HKCU\Environment", "SystemRoot"),
+    // Команда при каждом запуске cmd.exe.
+    (r"HKLM\SOFTWARE\Microsoft\Command Processor", "AutoRun"),
+    (r"HKCU\Software\Microsoft\Command Processor", "AutoRun"),
+    // Запрет запуска программ и окна «Выполнить».
+    (r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "DisallowRun"),
+    (r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRun"),
+    (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "DisallowRun"),
+    (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRun"),
+];
+
+/// Значения внутри закрытых разделов, которые можно менять (задержка подтверждений TCP для игр и удалённой работы).
+/// Только запись и удаление самого значения: раздел целиком (`/va`, удаление раздела) остаётся закрытым.
+pub const PROTECTED_REG_VALUE_EXCEPTIONS: &[(&str, &str)] = &[
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters", "TcpAckFrequency"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters", "TcpNoDelay"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*", "TcpAckFrequency"),
+    (r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*", "TcpNoDelay"),
+];
+
+/// Значения закрытых разделов, которые можно записать только с этими данными (DWORD): то, что защиту усиливает
+/// (запретить удалённый рабочий стол, требовать проверку подлинности на уровне сети). Ослабление (`fDenyTSConnections=0`,
+/// `UserAuthentication=0`, любой `SecurityLayer`) и удаление закрыты — в том числе при откате.
+pub const PROTECTED_REG_DATA_EXCEPTIONS: &[(&str, &str, u32)] = &[
+    (r"HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections", 1),
+    (r"HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp", "UserAuthentication", 1),
+    (r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services", "fDenyTSConnections", 1),
+];
+
+/// Автозапуск: значения здесь можно удалять (а отключать — через `StartupApproved`, он не закрыт), но не создавать и не
+/// менять. Разделы закрыты вместе с подразделами (RunOnceEx).
+pub const NO_NEW_VALUE_KEYS: &[&str] = &[
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunServices",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunServicesOnce",
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnceEx",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunServices",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunServicesOnce",
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run",
+];
+
+/// Службы и драйверы, которые не отключаются и не останавливаются: имя службы (как в `sc.exe`) и отображаемые имена
+/// (английское и русское; русские — как в Windows 10/11, `ё`/`е` и пробелы не важны). Их разделы
+/// `HKLM\SYSTEM\CurrentControlSet\Services\<имя>` тоже защищены (кроме значений из PROTECTED_REG_VALUE_EXCEPTIONS).
+pub const PROTECTED_SERVICES: &[(&str, &[&str])] = &[
+    // RPC и COM: без них не работает почти ничего, включая сам вход в систему.
+    ("RpcSs", &["Remote Procedure Call (RPC)", "Удаленный вызов процедур (RPC)"]),
+    ("RpcEptMapper", &["RPC Endpoint Mapper", "Сопоставитель конечных точек RPC"]),
+    ("DcomLaunch", &["DCOM Server Process Launcher", "Модуль запуска процессов DCOM-сервера"]),
+    ("EventSystem", &["COM+ Event System", "Система событий COM+"]),
+    // Сеансы, вход, профили, политики, фоновая инфраструктура меню «Пуск» и приложений, учётные записи в приложениях.
+    ("LSM", &["Local Session Manager", "Диспетчер локальных сеансов"]),
+    ("SamSs", &["Security Accounts Manager", "Диспетчер учетных записей безопасности"]),
+    ("ProfSvc", &["User Profile Service", "Служба профилей пользователей"]),
+    ("gpsvc", &["Group Policy Client", "Клиент групповой политики"]),
+    ("Schedule", &["Task Scheduler", "Планировщик заданий"]),
+    ("UserManager", &["User Manager", "Диспетчер пользователей"]),
+    ("CoreMessagingRegistrar", &["CoreMessaging"]),
+    ("BrokerInfrastructure", &["Background Tasks Infrastructure Service", "Служба инфраструктуры фоновых задач"]),
+    ("SystemEventsBroker", &["System Events Broker", "Брокер системных событий"]),
+    ("StateRepository", &["State Repository Service", "Служба репозитория состояний"]),
+    ("Appinfo", &["Application Information", "Сведения о приложении"]),
+    ("Netlogon", &["Netlogon", "Сетевой вход в систему"]),
+    ("TokenBroker", &["Web Account Manager", "Диспетчер веб-учетных записей"]),
+    // Журнал событий и WMI.
+    ("EventLog", &["Windows Event Log", "Журнал событий Windows"]),
+    ("Winmgmt", &["Windows Management Instrumentation", "Инструментарий управления Windows"]),
+    // Защита: антивирус, центр безопасности, брандмауэр и его фильтры, ключи и учётные данные, криптография, BitLocker,
+    // лицензия Windows.
+    ("WinDefend", &[
+        "Microsoft Defender Antivirus Service",
+        "Windows Defender Antivirus Service",
+        "Служба антивирусной программы Microsoft Defender",
+        "Служба антивирусной программы Защитника Windows",
+    ]),
+    ("WdNisSvc", &[
+        "Microsoft Defender Antivirus Network Inspection Service",
+        "Служба проверки сети антивирусной программы Microsoft Defender",
+    ]),
+    ("Sense", &["Windows Defender Advanced Threat Protection Service", "Microsoft Defender for Endpoint Service"]),
+    ("SecurityHealthService", &["Windows Security Service", "Служба безопасности Windows"]),
+    ("wscsvc", &["Security Center", "Центр обеспечения безопасности"]),
+    ("mpssvc", &["Windows Defender Firewall", "Windows Firewall", "Брандмауэр Защитника Windows", "Брандмауэр Windows"]),
+    ("BFE", &["Base Filtering Engine", "Служба базовой фильтрации"]),
+    ("KeyIso", &["CNG Key Isolation", "Изоляция ключей CNG"]),
+    ("VaultSvc", &["Credential Manager", "Диспетчер учетных данных"]),
+    ("CryptSvc", &["Cryptographic Services", "Службы криптографии"]),
+    ("BDESVC", &["BitLocker Drive Encryption Service", "Служба шифрования дисков BitLocker"]),
+    ("sppsvc", &["Software Protection", "Защита программного обеспечения"]),
+    // Обновления и установка: без них Windows не получает исправления безопасности и не ставит программы.
+    ("wuauserv", &["Windows Update", "Центр обновления Windows"]),
+    ("UsoSvc", &["Update Orchestrator Service", "Служба оркестратора обновлений"]),
+    ("WaaSMedicSvc", &["Windows Update Medic Service", "Служба Medic центра обновления Windows"]),
+    ("BITS", &["Background Intelligent Transfer Service", "Фоновая интеллектуальная служба передачи (BITS)"]),
+    ("TrustedInstaller", &["Windows Modules Installer", "Установщик модулей Windows"]),
+    ("msiserver", &["Windows Installer", "Установщик Windows"]),
+    // Точки восстановления.
+    ("VSS", &["Volume Shadow Copy", "Теневое копирование тома"]),
+    ("swprv", &["Microsoft Software Shadow Copy Provider", "Программный поставщик теневого копирования (Microsoft)"]),
+    // Оборудование и питание.
+    ("PlugPlay", &["Plug and Play"]),
+    ("Power", &["Power", "Питание"]),
+    // Сеть: адрес, имена, определение и список сетей (профиль «Частная/Общественная» для брандмауэра), Wi-Fi, общий
+    // доступ к файлам как клиент, точное время (без него не проходят TLS и Kerberos; раздел TimeProviders закрыт
+    // вместе со службой). Без них узел теряет семью.
+    ("Dhcp", &["DHCP Client", "DHCP-клиент"]),
+    ("Dnscache", &["DNS Client", "DNS-клиент"]),
+    ("NlaSvc", &["Network Location Awareness", "Сведения о подключенных сетях"]),
+    ("netprofm", &["Network List Service", "Служба списка сетей"]),
+    ("nsi", &["Network Store Interface Service", "Служба интерфейса сохранения сети"]),
+    ("Wcmsvc", &["Windows Connection Manager", "Диспетчер подключений Windows"]),
+    ("WlanSvc", &["WLAN AutoConfig", "Служба автонастройки WLAN"]),
+    ("LanmanWorkstation", &["Workstation", "Рабочая станция"]),
+    ("W32Time", &["Windows Time", "Служба времени Windows"]),
+    // Звук.
+    ("AudioSrv", &["Windows Audio"]),
+    ("AudioEndpointBuilder", &["Windows Audio Endpoint Builder", "Средство построения конечных точек Windows Audio"]),
+    // Драйверы загрузки, дисков, файловых систем, сети, ввода и Защитника: отключение — Windows не загружается или
+    // теряет диск, сеть, клавиатуру. Тип запуска boot/system и так не меняется, но раздел реестра тоже закрыт.
+    ("ACPI", &[]),
+    ("pci", &[]),
+    ("disk", &[]),
+    ("partmgr", &[]),
+    ("volmgr", &[]),
+    ("volmgrx", &[]),
+    ("volsnap", &[]),
+    ("mountmgr", &[]),
+    ("Ntfs", &[]),
+    ("fvevol", &[]),
+    ("storahci", &[]),
+    ("stornvme", &[]),
+    ("CLFS", &[]),
+    ("CNG", &[]),
+    ("KSecDD", &[]),
+    ("KSecPkg", &[]),
+    ("FltMgr", &[]),
+    ("FileInfo", &[]),
+    ("Wof", &[]),
+    ("Tcpip", &[]),
+    ("NDIS", &[]),
+    ("AFD", &[]),
+    ("nsiproxy", &[]),
+    ("mpsdrv", &[]),
+    ("WdFilter", &[]),
+    ("WdBoot", &[]),
+    ("WdNisDrv", &[]),
+    ("kbdclass", &[]),
+    ("mouclass", &[]),
+    ("i8042prt", &[]),
+];
+
+fn lower(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Не-ASCII символ, который Windows при сравнении без учёта регистра может принять за ASCII-букву (`ſ` → `S`,
+/// знак Кельвина `K` → `k`, `ı` → `I`, лигатуры `ﬀ` → `FF`), и полноширинные формы ASCII (`Ｓ`). Имя с таким символом
+/// считается защищённым: проще отказать, чем повторять таблицу регистра Windows.
+fn ascii_lookalike(c: char) -> bool {
+    !c.is_ascii()
+        && (c.to_uppercase().any(|u| u.is_ascii())
+            || c.to_lowercase().any(|l| l.is_ascii())
+            || ('\u{FF01}'..='\u{FF5E}').contains(&c))
+}
+
+/// Управляющие символы или «двойники» ASCII ([`ascii_lookalike`]).
+fn suspicious_name(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || ascii_lookalike(c))
+}
+
+/// Префикс без учёта регистра; возвращает остаток строки.
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut rest = s.char_indices();
+    for pc in prefix.chars() {
+        let (_, c) = rest.next()?;
+        if !c.to_lowercase().eq(pc.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(rest.next().map(|(i, _)| &s[i..]).unwrap_or(""))
+}
+
+fn is_hive_name(comp: &str) -> bool {
+    matches!(
+        comp.trim_end_matches(':'),
+        "hklm" | "hkey_local_machine" | "hkcu" | "hkey_current_user" | "hku" | "hkey_users" | "hkcr" | "hkey_classes_root"
+            | "hkcc" | "hkey_current_config" | "registry"
+    )
+}
+
+/// Части пути после куста: без `Wow6432Node`, `ControlSetNNN` → `currentcontrolset`.
+fn canon_tail(mut comps: Vec<String>) -> Vec<String> {
+    comps.retain(|c| c != "wow6432node" && c != "wowaa32node");
+    if comps.len() >= 3 && comps[0] == "hklm" && comps[1] == "system" {
+        let cs = &comps[2];
+        if let Some(digits) = cs.strip_prefix("controlset") {
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                comps[2] = "currentcontrolset".to_string();
+            }
+        }
+    }
+    comps
+}
+
+/// Куст и части пути → канонические пути (`hklm\…` или `hkcu\…`). `None` — разобрать нельзя.
+fn map_hive(comps: &[String]) -> Option<Vec<Vec<String>>> {
+    let (first, rest) = comps.split_first()?;
+    let join = |prefix: &[&str], rest: &[String]| -> Vec<String> {
+        prefix.iter().map(|p| p.to_string()).chain(rest.iter().cloned()).collect()
+    };
+    // Пользовательский куст по SID: `<SID>` — как HKCU, `<SID>_Classes` — его Software\Classes.
+    let user = |rest: &[String]| -> Option<Vec<Vec<String>>> {
+        match rest.split_first() {
+            None => Some(vec![vec!["hku".to_string()]]),
+            Some((sid, tail)) => {
+                if tail.first().is_some_and(|c| is_hive_name(c)) {
+                    return None;
+                }
+                Some(vec![if sid.ends_with("_classes") { join(&["hkcu", "software", "classes"], tail) } else { join(&["hkcu"], tail) }])
+            }
+        }
+    };
+    let first = first.trim_end_matches(':');
+    if first != "registry" && first != "hku" && first != "hkey_users" && rest.first().is_some_and(|c| is_hive_name(c)) {
+        return None;
+    }
+    let out = match first {
+        "hklm" | "hkey_local_machine" => vec![join(&["hklm"], rest)],
+        "hkcu" | "hkey_current_user" => vec![join(&["hkcu"], rest)],
+        "hku" | "hkey_users" => user(rest)?,
+        "hkcr" | "hkey_classes_root" => vec![join(&["hklm", "software", "classes"], rest), join(&["hkcu", "software", "classes"], rest)],
+        "hkcc" | "hkey_current_config" => vec![join(&["hklm", "system", "currentcontrolset", "hardware profiles", "current"], rest)],
+        // Путь ядра: \Registry\Machine\…, \Registry\User\<SID>\…
+        "registry" => match rest.split_first() {
+            Some((m, tail)) if m == "machine" => {
+                if tail.first().is_some_and(|c| is_hive_name(c)) {
+                    return None;
+                }
+                vec![join(&["hklm"], tail)]
+            }
+            Some((u, tail)) if u == "user" => user(tail)?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(out.into_iter().map(canon_tail).collect())
+}
+
+/// Все канонические формы пути реестра. `None` — путь подозрительный или непонятный (считается защищённым).
+fn reg_candidates(hive: &str, path: &str) -> Option<Vec<Vec<String>>> {
+    let hive = hive.trim();
+    let joined = if hive.is_empty() { path.to_string() } else { format!("{hive}\\{path}") };
+    if suspicious_name(&joined) {
+        return None;
+    }
+    let mut s: &str = &joined.replace('/', "\\");
+    let owned;
+    loop {
+        let t = s.trim_start_matches(|c: char| c == '\\' || c.is_whitespace());
+        let next = ["??\\", "?\\", ".\\", "microsoft.powershell.core\\registry::", "registry::", "computer\\", "компьютер\\"]
+            .iter()
+            .find_map(|p| strip_prefix_ci(t, p));
+        match next {
+            Some(rest) => s = rest,
+            None => {
+                s = t;
+                break;
+            }
+        }
+    }
+    // `HKLM:SOFTWARE` (диск PowerShell без косой черты) → `HKLM:\SOFTWARE`.
+    if let Some(colon) = s.find(':') {
+        if !s[..colon].contains('\\') && is_hive_name(&lower(&s[..colon])) {
+            owned = format!("{}\\{}", &s[..colon], &s[colon + 1..]);
+            s = &owned;
+        }
+    }
+    let raw: Vec<String> = s.split('\\').map(|c| lower(c.trim())).filter(|c| !c.is_empty() && c != ".").collect();
+    // `...`, `?`, `??` и `::` посреди пути — не обычные имена разделов, а попытка обойти разбор.
+    if raw.iter().any(|c| (c.len() > 2 && c.chars().all(|ch| ch == '.')) || c == "?" || c == "??" || c.contains("::")) {
+        return None;
+    }
+    let mut forms = Vec::new();
+    if raw.iter().any(|c| c == "..") {
+        let mut resolved: Vec<String> = Vec::new();
+        for c in &raw {
+            if c == ".." {
+                resolved.pop()?;
+            } else {
+                resolved.push(c.clone());
+            }
+        }
+        forms.push(resolved);
+        forms.push(raw.into_iter().filter(|c| c != "..").collect());
+    } else {
+        forms.push(raw);
+    }
+    let mut out = Vec::new();
+    for f in forms {
+        out.extend(map_hive(&f)?);
+    }
+    Some(out)
+}
+
+/// Имя службы для сравнения: нижний регистр, `ё` = `е`, только буквы и цифры. `None` — такого имени у службы быть
+/// не может (косая черта, управляющие символы, «двойники» ASCII, пусто).
+fn service_norm(name: &str) -> Option<String> {
+    if name.contains(['\\', '/']) || suspicious_name(name) {
+        return None;
+    }
+    let n: String = lower(name).chars().map(|c| if c == 'ё' { 'е' } else { c }).filter(|c| c.is_alphanumeric()).collect();
+    (!n.is_empty()).then_some(n)
+}
+
+/// Имя значения для сравнения. `None` — подозрительное (управляющие символы, «двойники» ASCII).
+fn value_norm(name: &str) -> Option<String> {
+    (!suspicious_name(name)).then(|| lower(name.trim()))
+}
+
+struct ProtectedIndex {
+    keys: Vec<Vec<String>>,
+    key_exceptions: Vec<Vec<String>>,
+    values: Vec<(Vec<String>, String)>,
+    value_exceptions: Vec<(Vec<String>, String)>,
+    data_exceptions: Vec<(Vec<String>, String, RegValue)>,
+    no_new_values: Vec<Vec<String>>,
+    services: std::collections::HashSet<String>,
+}
+
+fn protected_index() -> &'static ProtectedIndex {
+    static INDEX: OnceLock<ProtectedIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let canon = |p: &str| -> Vec<Vec<String>> { reg_candidates("", p).expect("protected path parses") };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(Vec<String>, String)> {
+            list.iter().flat_map(|(p, v)| canon(p).into_iter().map(move |c| (c, lower(v)))).collect()
+        };
+        ProtectedIndex {
+            keys: PROTECTED_REG_PATHS.iter().flat_map(|p| canon(p)).collect(),
+            key_exceptions: PROTECTED_REG_EXCEPTIONS.iter().flat_map(|p| canon(p)).collect(),
+            values: pairs(PROTECTED_REG_VALUES),
+            value_exceptions: pairs(PROTECTED_REG_VALUE_EXCEPTIONS),
+            data_exceptions: PROTECTED_REG_DATA_EXCEPTIONS
+                .iter()
+                .flat_map(|(p, v, d)| canon(p).into_iter().map(move |c| (c, lower(v), RegValue::dword(*d))))
+                .collect(),
+            no_new_values: NO_NEW_VALUE_KEYS.iter().flat_map(|p| canon(p)).collect(),
+            services: PROTECTED_SERVICES
+                .iter()
+                .flat_map(|(name, display)| std::iter::once(*name).chain(display.iter().copied()))
+                .map(|n| service_norm(n).expect("protected service name"))
+                .collect(),
+        }
+    })
+}
+
+/// Совпадение частей пути для защиты: `*` с любой стороны — любой раздел (литерал `*` во входном пути тоже, в
+/// сторону отказа).
+fn comp_match(a: &str, b: &str) -> bool {
+    a == b || a == "*" || b == "*"
+}
+
+/// `a` — начало `b` (или весь `b`).
+fn has_prefix(a: &[String], b: &[String]) -> bool {
+    a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| comp_match(x, y))
+}
+
+fn same_path(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && has_prefix(a, b)
+}
+
+/// Для исключений: `*` — только в образце, литерал `*` во входном пути исключением не открывается.
+fn has_prefix_strict(pattern: &[String], cand: &[String]) -> bool {
+    pattern.len() <= cand.len() && pattern.iter().zip(cand).all(|(p, c)| c != "*" && (p == "*" || p == c))
+}
+
+fn same_path_strict(pattern: &[String], cand: &[String]) -> bool {
+    pattern.len() == cand.len() && has_prefix_strict(pattern, cand)
+}
+
+const SERVICES_KEY: [&str; 4] = ["hklm", "system", "currentcontrolset", "services"];
+
+fn services_key() -> Vec<String> {
+    SERVICES_KEY.map(String::from).to_vec()
+}
+
+/// Раздел самой службы: `HKLM\SYSTEM\CurrentControlSet\Services\<имя>`.
+fn is_service_root(c: &[String]) -> bool {
+    c.len() == 5 && has_prefix(&services_key(), c)
+}
+
+fn key_protected(cand: &[String]) -> bool {
+    let idx = protected_index();
+    // Самое длинное совпадение решает: исключение внутри закрытого раздела открывает его, закрытый раздел внутри
+    // исключения снова закрывает.
+    if let Some(len) = idx.keys.iter().filter(|e| has_prefix(e, cand)).map(Vec::len).max() {
+        if !idx.key_exceptions.iter().any(|x| x.len() > len && has_prefix_strict(x, cand)) {
+            return true;
+        }
+    }
+    // Любое хранилище BCD, подключённое как HKLM\BCD<цифры>.
+    if cand.len() >= 2 && cand[0] == "hklm" {
+        if let Some(d) = cand[1].strip_prefix("bcd") {
+            if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    cand.len() >= 5 && has_prefix(&services_key(), cand) && service_norm(&cand[4]).map_or(true, |n| idx.services.contains(&n))
+}
+
+/// Закрыто ли значение `name` (уже нормализованное, `None` — любое) в разделе `c` независимо от данных.
+fn location_protected(c: &[String], name: Option<&str>) -> bool {
+    let idx = protected_index();
+    let excepted = name.is_some_and(|n| idx.value_exceptions.iter().any(|(p, v)| v == n && same_path_strict(p, c)));
+    (!excepted && key_protected(c)) || name.is_some_and(|n| idx.values.iter().any(|(p, v)| v == n && same_path(p, c)))
+}
+
+/// Тип запуска в реестре (`Start`), который можно ставить и поверх которого можно писать: то же правило, что у
+/// твиков служб ([`ServiceStart::restorable`]) — не boot (0) и не system (1).
+fn start_value_changeable(v: &RegValue) -> bool {
+    v.kind == RegKind::Dword && v.data.trim().parse::<u32>().ok().and_then(ServiceStart::from_code).is_some_and(ServiceStart::restorable)
+}
+
+/// Значение `Start` раздела службы (для непонятного пути — тоже «да», запись туда и так закрыта).
+fn is_service_start_target(hive: &str, path: &str, name: &str) -> bool {
+    value_norm(name).is_some_and(|n| n == "start") && reg_candidates(hive, path).map_or(true, |cands| cands.iter().any(|c| is_service_root(c)))
+}
+
+/// Защищено ли значение `value` (или раздел целиком, если `None`) в разделе `hive\path` — без учёта данных: значения,
+/// открытые только для отдельных данных ([`PROTECTED_REG_DATA_EXCEPTIONS`]), здесь закрыты. Для записи —
+/// [`registry_write_protected`].
+pub fn registry_target_protected(hive: &str, path: &str, value: Option<&str>) -> bool {
+    let Some(cands) = reg_candidates(hive, path) else { return true };
+    let name = match value {
+        Some(v) => match value_norm(v) {
+            Some(n) => Some(n),
+            None => return true,
+        },
+        None => None,
+    };
+    cands.iter().any(|c| location_protected(c, name.as_deref()))
+}
+
+/// Можно ли записать (`Some`) или удалить (`None`) значение `name` в разделе `hive\path`. Кроме закрытых разделов и
+/// значений: данные-исключения (только усиление защиты), автозапуск (значения не создаются и не меняются), тип запуска
+/// службы (только 2–4, удалять нельзя; текущее значение проверяют `capture_before` и `WindowsOps::write_registry`).
+pub fn registry_write_protected(hive: &str, path: &str, name: &str, value: Option<&RegValue>) -> bool {
+    let Some(cands) = reg_candidates(hive, path) else { return true };
+    let Some(n) = value_norm(name) else { return true };
+    let idx = protected_index();
+    cands.iter().any(|c| {
+        if value.is_some_and(|v| idx.data_exceptions.iter().any(|(p, dn, dv)| *dn == n && same_path_strict(p, c) && dv == v)) {
+            return false;
+        }
+        if location_protected(c, Some(&n)) {
+            return true;
+        }
+        if value.is_some() && idx.no_new_values.iter().any(|k| has_prefix(k, c)) {
+            return true;
+        }
+        is_service_root(c) && n == "start" && !value.is_some_and(start_value_changeable)
+    })
+}
+
+/// Удаление всех значений раздела (`reg delete … /va`): закрыто, если закрыт раздел или в нём есть защищённое значение
+/// (SmartScreen, программа службы, переменные среды и т. п.).
+pub fn registry_values_protected(hive: &str, path: &str) -> bool {
+    let Some(cands) = reg_candidates(hive, path) else { return true };
+    let idx = protected_index();
+    cands.iter().any(|c| key_protected(c) || is_service_root(c) || idx.values.iter().any(|(p, _)| same_path(p, c)))
+}
+
+/// Защищено ли что-то внутри раздела целиком (удаление раздела): раздел защищён сам, лежит внутри защищённого или
+/// содержит защищённый раздел или значение.
+pub fn registry_subtree_protected(hive: &str, path: &str) -> bool {
+    let Some(cands) = reg_candidates(hive, path) else { return true };
+    let idx = protected_index();
+    cands.iter().any(|c| {
+        key_protected(c)
+            || idx.keys.iter().any(|e| has_prefix(c, e))
+            || idx.values.iter().any(|(p, _)| has_prefix(c, p))
+            || has_prefix(c, &services_key())
+    })
+}
+
+/// Выгрузка раздела в файл (`reg export`): закрыта для защищённых разделов и разделов, которые их содержат.
+fn registry_export_protected(hive: &str, path: &str) -> bool {
+    let Some(cands) = reg_candidates(hive, path) else { return true };
+    let idx = protected_index();
+    cands.iter().any(|c| key_protected(c) || c.len() < 2 || idx.keys.iter().any(|e| has_prefix(c, e)))
+}
+
+/// Защищена ли служба: по имени службы или отображаемому имени, без учёта регистра и пробелов.
+pub fn service_protected(name: &str) -> bool {
+    match service_norm(name) {
+        Some(n) => protected_index().services.contains(&n),
+        None => true,
+    }
+}
+
+/// Попадает ли цель твика в deny-list (для реестра — с целевыми данными).
+pub fn tweak_protected(tweak: &Tweak) -> bool {
+    match &tweak.kind {
+        TweakKind::Registry { hive, path, name, kind, on } => registry_write_protected(hive, path, name, Some(&RegValue::new(*kind, *on))),
+        TweakKind::Service { name } => service_protected(name) || registry_target_protected("HKLM", &format!(r"SYSTEM\CurrentControlSet\Services\{name}"), None),
+        TweakKind::Hibernation => false,
+    }
+}
+
+/// Скрипты PowerShell, которые запускает модуль: только чтение (батарея, устройства с ошибками). Других нет:
+/// `command_protected` пропускает PowerShell только с одним из них, слово в слово.
+const BATTERY_PS: &str = r#"$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1;
+$sd = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1;
+$fc = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1;
+[pscustomobject]@{ pct = $b.EstimatedChargeRemaining; status = $b.BatteryStatus; design = $sd.DesignedCapacity; full = $fc.FullChargedCapacity } | ConvertTo-Json -Compress"#;
+const PROBLEM_DEVICES_PS: &str =
+    "Get-PnpDevice -Status Error,Unknown -ErrorAction SilentlyContinue | Select-Object FriendlyName,InstanceId,Status | ConvertTo-Json -Compress";
+const POWERSHELL_ARGS: [&str; 3] = ["-NoProfile", "-NonInteractive", "-Command"];
+
+fn powershell_argv(script: &'static str) -> [&'static str; 5] {
+    ["powershell.exe", POWERSHELL_ARGS[0], POWERSHELL_ARGS[1], POWERSHELL_ARGS[2], script]
+}
+
+/// Права процесса: метка целостности токена.
+const WHOAMI_ARGV: [&str; 5] = ["whoami.exe", "/groups", "/fo", "csv", "/nh"];
+
+/// Имя программы для сравнения: последняя часть пути без концевых точек и пробелов (Win32 их отбрасывает: `sc.`,
+/// `sc.exe.` и `sc.exe ` — это `sc.exe`), нижний регистр, без `.exe`. Не-ASCII и управляющие символы — `None`
+/// (не распознаётся, значит запрещено).
+fn program_name(program: &str) -> Option<String> {
+    let base = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    let base = base.trim_end_matches(['.', ' ']);
+    if base.is_empty() || !base.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+        return None;
+    }
+    let base = base.to_ascii_lowercase();
+    Some(base.strip_suffix(".exe").unwrap_or(&base).to_string())
+}
+
+/// Ключ командной строки: `/x` или `-x`.
+fn is_switch(a: &str) -> bool {
+    a.len() > 1 && (a.starts_with('/') || a.starts_with('-'))
+}
+
+fn switch_is(a: &str, name: &str) -> bool {
+    is_switch(a) && a[1..].eq_ignore_ascii_case(name)
+}
+
+#[derive(Default)]
+struct RegSwitches<'a> {
+    v: Option<&'a str>,
+    ve: bool,
+    va: bool,
+    t: Option<&'a str>,
+    d: Option<&'a str>,
+}
+
+/// Ключи `reg add`/`delete`/`export` по порядку, как их читает reg.exe: после `/v`, `/t`, `/s`, `/d` следующий
+/// аргумент — значение ключа, а не ключ (данные после `/d` — данные, даже если начинаются с `/`). Неизвестный или
+/// повторённый ключ, лишний аргумент, имя значения или тип, похожий на ключ, — `None` (команда отвергается).
+fn parse_reg_switches<'a>(args: &[&'a str], allowed: &[&str]) -> Option<RegSwitches<'a>> {
+    let mut sw = RegSwitches::default();
+    let mut seen: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        if !is_switch(a) {
+            return None;
+        }
+        let mut name = a[1..].to_ascii_lowercase();
+        if name == "reg:32" || name == "reg:64" {
+            name = "reg".to_string();
+        }
+        if !allowed.contains(&name.as_str()) || seen.contains(&name) {
+            return None;
+        }
+        let value = if matches!(name.as_str(), "v" | "t" | "s" | "d") {
+            i += 1;
+            let v = *args.get(i)?;
+            if name != "d" && is_switch(v) {
+                return None;
+            }
+            Some(v)
+        } else {
+            None
+        };
+        match name.as_str() {
+            "v" => sw.v = value,
+            "t" => sw.t = value,
+            "d" => sw.d = value,
+            "ve" => sw.ve = true,
+            "va" => sw.va = true,
+            _ => {}
+        }
+        seen.push(name);
+        i += 1;
+    }
+    Some(sw)
+}
+
+/// Значение из `reg add /t … /d …` (по умолчанию REG_SZ, пустые данные). Числа — десятичные или `0x…`, приводятся к
+/// десятичному виду, как в [`RegValue`]. Неизвестный тип или неразборчивое число — `None`.
+fn cli_reg_value(t: Option<&str>, d: Option<&str>) -> Option<RegValue> {
+    let kind = match t.map(|t| t.to_ascii_uppercase()).as_deref() {
+        None | Some("REG_SZ") => RegKind::Sz,
+        Some("REG_EXPAND_SZ") => RegKind::ExpandSz,
+        Some("REG_MULTI_SZ") => RegKind::MultiSz,
+        Some("REG_DWORD") => RegKind::Dword,
+        Some("REG_QWORD") => RegKind::Qword,
+        Some("REG_BINARY") => RegKind::Binary,
+        Some(_) => return None,
+    };
+    let number = |d: &str| -> Option<u64> {
+        let d = d.trim();
+        match d.strip_prefix("0x").or_else(|| d.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None => d.parse().ok(),
+        }
+    };
+    Some(match kind {
+        RegKind::Dword => RegValue::new(kind, u32::try_from(number(d?)?).ok()?.to_string()),
+        RegKind::Qword => RegValue::new(kind, number(d?)?.to_string()),
+        _ => RegValue::new(kind, d.unwrap_or("")),
+    })
+}
+
+/// Файл для `reg export`: только `export.reg` в своей папке `dpp-regexport-…` прямо во временном каталоге
+/// ([`private_temp_dir`]).
+fn export_file_ok(file: &str) -> bool {
+    let p = Path::new(file);
+    let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return false };
+    name == "export.reg"
+        && dir.parent() == Some(std::env::temp_dir().as_path())
+        && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("dpp-regexport-"))
+}
+
+fn reg_command_protected(args: &[&str]) -> bool {
+    let (Some(sub), Some(key)) = (args.first(), args.get(1).copied()) else { return true };
+    if key.is_empty() || is_switch(key) {
+        return true;
+    }
+    let rest = &args[2..];
+    match sub.to_ascii_lowercase().as_str() {
+        // Чтение: ничего не меняет.
+        "query" => false,
+        "add" => {
+            let Some(sw) = parse_reg_switches(rest, &["v", "ve", "t", "s", "d", "f", "reg"]) else { return true };
+            if sw.v.is_some() && sw.ve {
+                return true;
+            }
+            match cli_reg_value(sw.t, sw.d) {
+                Some(value) => registry_write_protected("", key, sw.v.unwrap_or(""), Some(&value)),
+                None => true,
+            }
+        }
+        "delete" => {
+            let Some(sw) = parse_reg_switches(rest, &["v", "ve", "va", "f", "reg"]) else { return true };
+            match (sw.v, sw.ve, sw.va) {
+                (Some(name), false, false) => registry_write_protected("", key, name, None),
+                (None, true, false) => registry_write_protected("", key, "", None),
+                (None, false, true) => registry_values_protected("", key),
+                (None, false, false) => registry_subtree_protected("", key),
+                _ => true,
+            }
+        }
+        // Модуль читает текстовые значения через экспорт: только в свою временную папку и не из закрытых разделов.
+        "export" => match rest.split_first() {
+            Some((file, flags)) => parse_reg_switches(flags, &["y", "reg"]).is_none() || !export_file_ok(file) || registry_export_protected("", key),
+            None => true,
+        },
+        // save, restore, load, unload, import, copy, compare, flags и прочее модулю не нужны.
+        _ => true,
+    }
+}
+
+fn sc_command_protected(args: &[&str]) -> bool {
+    let Some(sub) = args.first() else { return true };
+    // Другой компьютер (`sc \\ПК …`) модулю не нужен.
+    if sub.starts_with("\\\\") || sub.starts_with("//") {
+        return true;
+    }
+    let sub = sub.to_ascii_lowercase();
+    // Чтение и запуск — для любой службы, в том числе защищённой.
+    const READ: &[&str] = &["query", "queryex", "qc", "qdescription", "qfailure", "sdshow", "getdisplayname", "getkeyname"];
+    if READ.contains(&sub.as_str()) || sub == "start" {
+        return false;
+    }
+    let Some(svc) = args.get(1) else { return true };
+    if service_protected(svc) {
+        return true;
+    }
+    match sub.as_str() {
+        "stop" | "interrogate" | "continue" | "showsid" => args.len() != 2,
+        "enumdepend" => args.len() > 3,
+        // Только тип запуска (как у твиков служб): не boot/system; путь программы, учётная запись и прочее — нет.
+        "config" => !(args.len() == 4
+            && args[2].eq_ignore_ascii_case("start=")
+            && ServiceStart::from_tag(&args[3].to_ascii_lowercase()).is_some_and(ServiceStart::restorable)),
+        // Остальные запросы (`qsidtype`, `qprivs`, `qtriggerinfo`…) — чтение.
+        s => !s.starts_with('q'),
+    }
+}
+
+fn net_command_protected(args: &[&str]) -> bool {
+    let Some(sub) = args.first() else { return true };
+    // `/y` (`/yes`) только подтверждает остановку зависимых служб: имя службы — остальные аргументы.
+    let names: Vec<&str> = args[1..].iter().copied().filter(|a| !(switch_is(a, "y") || switch_is(a, "yes"))).collect();
+    if names.is_empty() || names.iter().any(|a| is_switch(a)) {
+        return true;
+    }
+    match sub.to_ascii_lowercase().as_str() {
+        "start" => false,
+        "stop" => names.iter().any(|n| service_protected(n)) || service_protected(&names.join(" ")),
+        _ => true,
+    }
+}
+
+fn powercfg_allowed(args: &[&str]) -> bool {
+    let sw = |a: &str, names: &[&str]| is_switch(a) && names.iter().any(|n| a[1..].eq_ignore_ascii_case(n));
+    match args {
+        [h, state] => sw(h, &["h", "hibernate"]) && (state.eq_ignore_ascii_case("on") || state.eq_ignore_ascii_case("off")),
+        [one] => sw(one, &["a", "availablesleepstates", "l", "list", "getactivescheme", "q", "query"]),
+        _ => false,
+    }
+}
+
+/// Последняя линия обороны для настоящих вызовов программ: `true` — команду запускать нельзя. Это allow-list:
+/// пропускаются только `reg` (`query`; `add`/`delete` не в защищённые цели; `export` только в свою временную папку),
+/// `sc` (чтение и запуск любой службы; `stop`, `config … start=` (не boot/system) и запросы — не для защищённых),
+/// `net start`/`net stop` (не защищённых; `/y` допускается), `powercfg` (`/h on|off` и чтение), `whoami`,
+/// `fsutil dirty query` и PowerShell только с зашитыми скриптами чтения. Всё остальное (`cmd /c`, другие скрипты
+/// PowerShell, `wmic`, `schtasks`, `netsh`, `bcdedit`, `vssadmin`, `wevtutil`, `net user`, `reg import/save/restore/load`,
+/// `regedit`…) запрещено.
+pub fn command_protected(argv: &[&str]) -> bool {
+    let Some((program, raw_args)) = argv.split_first() else { return true };
+    let args: Vec<&str> = raw_args.iter().map(|a| a.trim()).collect();
+    match program_name(program).as_deref() {
+        Some("reg") => reg_command_protected(&args),
+        Some("sc") => sc_command_protected(&args),
+        Some("net" | "net1") => net_command_protected(&args),
+        Some("powercfg") => !powercfg_allowed(&args),
+        Some("whoami") => false,
+        Some("fsutil") => !(args.len() == 3 && args[0].eq_ignore_ascii_case("dirty") && args[1].eq_ignore_ascii_case("query")),
+        Some("powershell") => ![BATTERY_PS, PROBLEM_DEVICES_PS]
+            .iter()
+            .any(|s| raw_args == [POWERSHELL_ARGS[0], POWERSHELL_ARGS[1], POWERSHELL_ARGS[2], *s]),
+        _ => true,
+    }
+}
+
+fn protected_error() -> AppError {
+    AppError::new(axum::http::StatusCode::UNPROCESSABLE_ENTITY, PROTECTED_TARGET_RU).with_code(PROTECTED_TARGET_CODE)
+}
+
+/// Отказ до любых действий, если твик с таким id есть и его цель защищена (неизвестный id решает вызывающий).
+fn refuse_protected_id(id: &str) -> AppResult<()> {
+    match find_tweak(id) {
+        Some(t) if tweak_protected(t) => Err(protected_error()),
+        _ => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -703,6 +1723,9 @@ pub trait SystemOps: Send + Sync {
     fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<RegValue>, String>;
     /// `None` — удалить значение (если его уже нет, это не ошибка).
     fn write_registry(&self, hive: &str, path: &str, name: &str, value: Option<&RegValue>) -> Result<(), String>;
+    /// Команда твика (`sc config/stop/start`, `powercfg /h`). Метод открыт как шов для подмены в тестах (в том числе
+    /// интеграционных), поэтому приватным быть не может; настоящий [`WindowsOps`] запускает только то, что пропускает
+    /// allow-list [`command_protected`].
     fn run_command(&self, argv: &[&str]) -> Result<(), String>;
     /// Исходный тип запуска и состояние службы.
     fn service_info(&self, _name: &str) -> Result<ServiceInfo, String> {
@@ -960,15 +1983,11 @@ pub fn parse_sc_qc(text: &str) -> Result<ServiceStart, String> {
         .and_then(|t| t.parse().ok())
         .ok_or("не удалось разобрать START_TYPE")?;
     let delayed = line.to_ascii_uppercase().contains("DELAYED");
-    Ok(match code {
-        0 => ServiceStart::Boot,
-        1 => ServiceStart::System,
-        2 if delayed => ServiceStart::AutoDelayed,
-        2 => ServiceStart::Auto,
-        3 => ServiceStart::Demand,
-        4 => ServiceStart::Disabled,
-        other => return Err(format!("неизвестный тип запуска службы: {other}")),
-    })
+    match ServiceStart::from_code(code) {
+        Some(ServiceStart::Auto) if delayed => Ok(ServiceStart::AutoDelayed),
+        Some(start) => Ok(start),
+        None => Err(format!("неизвестный тип запуска службы: {code}")),
+    }
 }
 
 /// Запущена ли служба по выводу `sc query` (код состояния 1 — остановлена).
@@ -1004,6 +2023,11 @@ impl WindowsOps {
     }
 
     fn output(argv: &[&str]) -> Result<std::process::Output, String> {
+        // Последняя линия обороны: все внешние программы модуля (reg, sc, powercfg, whoami, fsutil и PowerShell для
+        // батареи и устройств) запускаются только отсюда и только из allow-list `command_protected`.
+        if command_protected(argv) {
+            return Err(PROTECTED_TARGET_RU.to_string());
+        }
         command(argv[0]).args(&argv[1..]).output().map_err(|e| format!("{}: {e}", argv[0]))
     }
 
@@ -1108,7 +2132,7 @@ impl WindowsOps {
             return false;
         }
         // Метка целостности токена: High (12288) или System (16384).
-        if let Ok(out) = Self::output(&["whoami.exe", "/groups", "/fo", "csv", "/nh"]) {
+        if let Ok(out) = Self::output(&WHOAMI_ARGV) {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout).to_string();
                 return text.contains("S-1-16-12288") || text.contains("S-1-16-16384");
@@ -1173,10 +2197,20 @@ impl SystemOps for WindowsOps {
     }
 
     fn write_registry(&self, hive: &str, path: &str, name: &str, value: Option<&RegValue>) -> Result<(), String> {
+        if registry_write_protected(hive, path, name, value) {
+            return Err(PROTECTED_TARGET_RU.to_string());
+        }
         if !cfg!(windows) {
             return Err("registry is available only on Windows".to_string());
         }
         hive_long(hive)?;
+        // Тип запуска службы меняется только поверх 2–4 (как у твиков служб): boot/system и отсутствие — отказ.
+        if is_service_start_target(hive, path, name) {
+            match self.read_registry(hive, path, name) {
+                Ok(Some(current)) if start_value_changeable(&current) => {}
+                _ => return Err(PROTECTED_TARGET_RU.to_string()),
+            }
+        }
         let key = Self::reg_key(hive, path);
         match value {
             Some(v) => {
@@ -1262,14 +2296,7 @@ pub const POWER_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(
 
 impl WindowsOps {
     fn battery_uncached() -> PowerReading {
-        let ps = r#"$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1;
-$sd = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1;
-$fc = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1;
-[pscustomobject]@{ pct = $b.EstimatedChargeRemaining; status = $b.BatteryStatus; design = $sd.DesignedCapacity; full = $fc.FullChargedCapacity } | ConvertTo-Json -Compress"#;
-        let out = command("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-            .output();
-        let Ok(out) = out else {
+        let Ok(out) = Self::output(&powershell_argv(BATTERY_PS)) else {
             return PowerReading { source: "unknown".to_string(), ..Default::default() };
         };
         let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
@@ -1307,11 +2334,7 @@ $fc = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity 
         if !cfg!(windows) {
             return Err("drivers are available only on Windows".to_string());
         }
-        let ps = "Get-PnpDevice -Status Error,Unknown -ErrorAction SilentlyContinue | Select-Object FriendlyName,InstanceId,Status | ConvertTo-Json -Compress";
-        let out = command("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-            .output()
-            .map_err(|e| format!("powershell: {e}"))?;
+        let out = Self::output(&powershell_argv(PROBLEM_DEVICES_PS))?;
         if !out.status.success() {
             return Err("powershell failed".to_string());
         }
@@ -1395,6 +2418,8 @@ const REFUSE_EN: &str = "The previous state could not be determined (the journal
 #[derive(Debug)]
 enum StepFail {
     NeedsAdmin,
+    /// Цель твика в deny-list: ничего не читается и не меняется.
+    Protected,
     /// Откат отказан: прежнее состояние неизвестно.
     Refused(String, String),
     Error(String),
@@ -1404,6 +2429,7 @@ impl StepFail {
     fn reason(&self) -> &'static str {
         match self {
             StepFail::NeedsAdmin => "needs_admin",
+            StepFail::Protected => PROTECTED_TARGET_CODE,
             StepFail::Refused(..) => "refused",
             StepFail::Error(_) => "error",
         }
@@ -1412,6 +2438,7 @@ impl StepFail {
     fn messages(&self, action: &str) -> (String, String) {
         match self {
             StepFail::NeedsAdmin => (NEEDS_ADMIN_RU.to_string(), NEEDS_ADMIN_EN.to_string()),
+            StepFail::Protected => (PROTECTED_TARGET_RU.to_string(), PROTECTED_TARGET_EN.to_string()),
             StepFail::Refused(ru, en) => (ru.clone(), en.clone()),
             StepFail::Error(e) => (
                 format!("Не удалось {}: {e}", if action == "apply" { "применить" } else { "откатить" }),
@@ -1423,6 +2450,7 @@ impl StepFail {
     fn into_app_error(self, action: &str) -> AppError {
         match self {
             StepFail::NeedsAdmin => AppError::forbidden(NEEDS_ADMIN_RU),
+            StepFail::Protected => protected_error(),
             StepFail::Refused(ru, _) => AppError::conflict(ru),
             other => AppError::internal(other.messages(action).0),
         }
@@ -1458,13 +2486,20 @@ fn tweak_enabled(node: &Arc<Node>, id: &str) -> bool {
 /// означает «не менять».
 fn capture_before(ops: &dyn SystemOps, tweak: &Tweak) -> Result<Option<String>, String> {
     match &tweak.kind {
-        TweakKind::Registry { hive, path, name, .. } => match ops.read_registry(hive, path, name)? {
-            None => Ok(None),
-            Some(v) => {
-                v.restorable()?;
-                Ok(Some(v.encode()))
+        TweakKind::Registry { hive, path, name, .. } => {
+            let current = ops.read_registry(hive, path, name)?;
+            // Тип запуска службы в реестре — то же правило, что у твиков служб: только поверх 2–4.
+            if is_service_start_target(hive, path, name) && !current.as_ref().is_some_and(start_value_changeable) {
+                return Err(format!("тип запуска службы ({}) менять нельзя", current.map(|v| v.display()).unwrap_or_else(|| "нет".to_string())));
             }
-        },
+            match current {
+                None => Ok(None),
+                Some(v) => {
+                    v.restorable()?;
+                    Ok(Some(v.encode()))
+                }
+            }
+        }
         TweakKind::Service { name } => {
             let info = ops.service_info(name)?;
             if !info.start.restorable() {
@@ -1544,6 +2579,11 @@ fn execute_restore(ops: &dyn SystemOps, tweak: &Tweak, before: &Option<String>) 
                 None => None,
                 Some(enc) => Some(registry_before(tweak, enc).ok_or_else(|| StepFail::Refused(REFUSE_RU.to_string(), REFUSE_EN.to_string()))?),
             };
+            // «До» из журнала проверяется так же, как цель: откат не ослабляет защиту (fDenyTSConnections=0), не
+            // создаёт автозапуск и не ставит службе boot/system.
+            if registry_write_protected(hive, path, name, value.as_ref()) {
+                return Err(StepFail::Protected);
+            }
             ops.write_registry(hive, path, name, value.as_ref()).map_err(StepFail::Error)?;
         }
         TweakKind::Service { name } => {
@@ -1631,6 +2671,10 @@ fn applied_json(tweak: &Tweak, session: &str, journal_id: i64, status: &str, bef
 /// Один шаг применения: права, чтение «до», запись «до» в журнал, изменение,
 /// проверка. При сбое всё, что успело измениться, возвращается назад.
 fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &str, elevated: bool) -> Result<Value, StepFail> {
+    // Первым делом, до прав и чтения «до»: защищённая цель не трогается ни в каком виде.
+    if tweak_protected(tweak) {
+        return Err(StepFail::Protected);
+    }
     if tweak_enabled(node, tweak.id) {
         // Повторное применение безопасно: прежнее состояние в журнале не перезаписывается.
         let conn = node.db.lock().expect("db lock");
@@ -1673,6 +2717,7 @@ fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &st
                     StepFail::Error(r) => r,
                     StepFail::Refused(ru, _) => ru,
                     StepFail::NeedsAdmin => NEEDS_ADMIN_RU.to_string(),
+                    StepFail::Protected => PROTECTED_TARGET_RU.to_string(),
                 };
                 Err(StepFail::Error(format!(
                     "{e}; вернуть прежнее состояние сразу не удалось ({detail}). Запись с прежним состоянием сохранена в журнале, откат можно повторить"
@@ -1685,6 +2730,10 @@ fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &st
 
 /// Один шаг отката: права, возврат записанного «до», пометка в журнале.
 fn rollback_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, before: &Option<String>, elevated: bool) -> Result<Value, StepFail> {
+    // «До» из журнала мог записать кто угодно: откат в защищённую цель тоже не пишет.
+    if tweak_protected(tweak) {
+        return Err(StepFail::Protected);
+    }
     if tweak.needs_admin() && !elevated {
         return Err(StepFail::NeedsAdmin);
     }
@@ -1740,6 +2789,7 @@ fn require_windows_ops(ops: &dyn SystemOps) -> AppResult<()> {
 /// `{"status":"needs_admin","applied":false,...}` без изменений в системе.
 pub fn apply_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str, confirm_battery: bool, session: Option<&str>) -> AppResult<Value> {
     require_adult(node)?;
+    refuse_protected_id(id)?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
     let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
@@ -1763,6 +2813,7 @@ pub fn apply_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str, confirm_batt
 
 pub fn rollback_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str, confirm_battery: bool) -> AppResult<Value> {
     require_adult(node)?;
+    refuse_protected_id(id)?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
     let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
@@ -1813,12 +2864,22 @@ fn package_summary(applied: &[Value], failed: &[Value]) -> &'static str {
 /// останавливают остальные; в ответе есть `session_id`, `applied` и `failed`,
 /// поэтому применённое всегда можно откатить.
 pub fn apply_package(node: &Arc<Node>, ops: &dyn SystemOps, confirm_battery: bool) -> AppResult<Value> {
+    apply_package_ids(node, ops, weak_pc_package(), confirm_battery)
+}
+
+/// Пакет с защищённой целью отвергается целиком, до питания, прав и первого шага.
+fn refuse_protected_package(ids: &[&str]) -> AppResult<()> {
+    ids.iter().try_for_each(|id| refuse_protected_id(id))
+}
+
+fn apply_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str], confirm_battery: bool) -> AppResult<Value> {
     require_adult(node)?;
+    refuse_protected_package(ids)?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
     let reading = current_power(ops);
     let elevated = ops.is_elevated();
-    let total_duration: u32 = weak_pc_package()
+    let total_duration: u32 = ids
         .iter()
         .filter_map(|id| find_tweak(id))
         .filter(|t| elevated || !t.needs_admin())
@@ -1832,7 +2893,7 @@ pub fn apply_package(node: &Arc<Node>, ops: &dyn SystemOps, confirm_battery: boo
     let session = new_session_id(now_secs());
     let mut applied = Vec::new();
     let mut failed = Vec::new();
-    for id in weak_pc_package() {
+    for id in ids {
         let Some(tweak) = find_tweak(id) else { continue };
         match apply_step(node, ops, tweak, &session, elevated) {
             Ok(v) => applied.push(v),
@@ -1895,6 +2956,7 @@ fn preview_item(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, elevated: 
 /// `dry_run` для одного твика: «было → станет», нужны ли права, риск.
 pub fn preview_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str) -> AppResult<Value> {
     require_adult(node)?;
+    refuse_protected_id(id)?;
     require_windows_ops(ops)?;
     let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
     Ok(preview_item(node, ops, tweak, ops.is_elevated()))
@@ -1902,10 +2964,15 @@ pub fn preview_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str) -> AppResu
 
 /// `dry_run` для пакета «слабый ПК».
 pub fn preview_package(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
+    preview_package_ids(node, ops, weak_pc_package())
+}
+
+fn preview_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str]) -> AppResult<Value> {
     require_adult(node)?;
+    refuse_protected_package(ids)?;
     require_windows_ops(ops)?;
     let elevated = ops.is_elevated();
-    let items: Vec<Value> = weak_pc_package()
+    let items: Vec<Value> = ids
         .iter()
         .filter_map(|id| find_tweak(id))
         .map(|t| preview_item(node, ops, t, elevated))
@@ -1927,7 +2994,8 @@ pub fn preview_package(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value
 /// в `failed`; остальные откатываются.
 pub fn rollback_session(node: &Arc<Node>, ops: &dyn SystemOps, session: &str, confirm_battery: bool) -> AppResult<Value> {
     require_adult(node)?;
-    require_windows_ops(ops)?;
+    // Порядок как у остальных функций: роль, затем защита и только потом ОС. Какие твики в сессии, видно только из
+    // журнала, поэтому он читается раньше (это чтение своей базы, система не трогается).
     let _serial = tweak_lock();
     let entries: Vec<(String, Option<String>, String)> = {
         let conn = node.db.lock().expect("db lock");
@@ -1940,6 +3008,11 @@ pub fn rollback_session(node: &Arc<Node>, ops: &dyn SystemOps, session: &str, co
         let rows = stmt.query_map(rusqlite::params![session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    // Сессия с защищённой целью не откатывается и частично: сначала проверка всех шагов.
+    if entries.iter().any(|(id, _, _)| find_tweak(id).is_some_and(tweak_protected)) {
+        return Err(protected_error());
+    }
+    require_windows_ops(ops)?;
     if entries.is_empty() {
         return Err(AppError::not_found("no applied tweaks in this session"));
     }
@@ -2573,5 +3646,1169 @@ mod tests {
         let _ = ops.is_elevated();
         assert!(ops.service_info("Winmgmt").is_ok());
         assert!(ops.service_info("DppNoSuchService").is_err());
+    }
+}
+
+/// Deny-list: сопоставление путей и служб, отказ на всех путях применения. Реестр и службы этой машины не
+/// меняются: системные вызовы подменены `MockOps`, настоящий `WindowsOps` проверяется только на отказ до запуска
+/// `reg.exe` в разделе, куда запись невозможна даже администратору (`HKLM\SAM\SAM`).
+#[cfg(test)]
+mod protected_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct MockOps {
+        regs: Mutex<HashMap<(String, String, String), RegValue>>,
+        cmds: Mutex<Vec<String>>,
+        reads: AtomicUsize,
+        writes: AtomicUsize,
+        not_elevated: AtomicBool,
+        not_windows: AtomicBool,
+        /// Тип запуска, который возвращает `service_info` (по умолчанию auto).
+        service_start: Mutex<Option<ServiceStart>>,
+    }
+
+    impl MockOps {
+        fn touched(&self) -> usize {
+            self.reads.load(Ordering::SeqCst) + self.writes.load(Ordering::SeqCst) + self.cmds.lock().unwrap().len()
+        }
+        fn reg(&self, hive: &str, path: &str, name: &str) -> Option<RegValue> {
+            self.regs.lock().unwrap().get(&(hive.to_string(), path.to_string(), name.to_string())).cloned()
+        }
+    }
+
+    impl SystemOps for MockOps {
+        fn is_windows(&self) -> bool {
+            !self.not_windows.load(Ordering::SeqCst)
+        }
+        fn is_elevated(&self) -> bool {
+            !self.not_elevated.load(Ordering::SeqCst)
+        }
+        fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<RegValue>, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.reg(hive, path, name))
+        }
+        fn write_registry(&self, hive: &str, path: &str, name: &str, value: Option<&RegValue>) -> Result<(), String> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            let key = (hive.to_string(), path.to_string(), name.to_string());
+            let mut regs = self.regs.lock().unwrap();
+            match value {
+                Some(v) => regs.insert(key, v.clone()),
+                None => regs.remove(&key),
+            };
+            Ok(())
+        }
+        fn run_command(&self, argv: &[&str]) -> Result<(), String> {
+            self.cmds.lock().unwrap().push(argv.join(" "));
+            Ok(())
+        }
+        fn service_info(&self, _name: &str) -> Result<ServiceInfo, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(ServiceInfo { start: self.service_start.lock().unwrap().unwrap_or(ServiceStart::Auto), running: true })
+        }
+        fn hibernate_enabled(&self) -> Result<bool, String> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        }
+        fn battery(&self) -> PowerReading {
+            PowerReading { source: "ac".to_string(), percent: Some(100.0), health_percent: Some(100.0), ..Default::default() }
+        }
+        fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn test_tweak(id: &'static str, kind: TweakKind) -> &'static Tweak {
+        register_test_tweak(Tweak {
+            id,
+            title: "Тестовый твик",
+            title_en: "Test tweak",
+            what: "",
+            what_en: "",
+            benefit: "",
+            benefit_en: "",
+            risk: Risk::Low,
+            risk_note: "тест",
+            risk_note_en: "test",
+            caveat: "",
+            caveat_en: "",
+            reversible: true,
+            duration_secs: 1,
+            kind,
+        })
+    }
+
+    fn reg_kind(hive: &'static str, path: &'static str, name: &'static str) -> TweakKind {
+        TweakKind::Registry { hive, path, name, kind: RegKind::Dword, on: "0" }
+    }
+
+    /// Защищённый раздел (LSA) под алиасом ControlSet001. Маршруты HTTP используют настоящий WindowsOps, но защита
+    /// срабатывает раньше любого обращения к системе.
+    fn lsa_tweak() -> &'static Tweak {
+        test_tweak("test_protected_lsa", reg_kind("HKLM", r"SYSTEM\ControlSet001\Control\Lsa", "RunAsPPL"))
+    }
+
+    fn open_node(dir: &Path) -> Arc<Node> {
+        Node::open(crate::NodeConfig {
+            data_dir: dir.to_path_buf(),
+            node_name: "deny".into(),
+            local_port: 0,
+            peer_port: 4061,
+            advertise_url: Some("http://192.168.1.5:4061".into()),
+        })
+        .unwrap()
+    }
+
+    fn set_child(node: &Arc<Node>) {
+        let canonical = crate::roles::build_policy("child", &json!({"role": "child"}));
+        let signature = crate::roles::sign_policy(&node.identity().private_key_b64, &canonical);
+        let conn = node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO role_policy(id, policy, signature, updated_at) VALUES(1, ?1, ?2, 'now')
+             ON CONFLICT(id) DO UPDATE SET policy = excluded.policy, signature = excluded.signature",
+            rusqlite::params![canonical, signature],
+        )
+        .unwrap();
+    }
+
+    fn assert_protected(err: AppError) {
+        assert_eq!(err.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{}", err.message);
+        assert_eq!(err.code, Some(PROTECTED_TARGET_CODE));
+        assert_eq!(err.message, PROTECTED_TARGET_RU);
+    }
+
+    fn journal_len(node: &Arc<Node>) -> i64 {
+        node.db.lock().unwrap().query_row("SELECT COUNT(*) FROM syshelp_journal", [], |r| r.get(0)).unwrap()
+    }
+
+    /// Файл экспорта в «своей» папке, как у `read_text_value` (папка не создаётся: проверяется только путь).
+    fn private_export_file() -> String {
+        std::env::temp_dir().join("dpp-regexport-test").join("export.reg").to_string_lossy().to_string()
+    }
+
+    fn set_reg(ops: &MockOps, hive: &str, path: &str, name: &str, value: Option<RegValue>) {
+        let key = (hive.to_string(), path.to_string(), name.to_string());
+        let mut regs = ops.regs.lock().unwrap();
+        match value {
+            Some(v) => regs.insert(key, v),
+            None => regs.remove(&key),
+        };
+    }
+
+    const LSA: &str = r"SYSTEM\CurrentControlSet\Control\Lsa";
+
+    #[test]
+    fn registry_paths_match_whatever_the_spelling() {
+        let p = |hive: &str, path: &str| registry_target_protected(hive, path, Some("X"));
+        // Регистр букв и написание куста.
+        for (hive, path) in [
+            ("HKLM", LSA),
+            ("hklm", r"system\currentcontrolset\control\LSA"),
+            ("HKEY_LOCAL_MACHINE", LSA),
+            ("hkey_local_machine", LSA),
+            ("HKLM:", LSA),
+            ("", r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"HKLM:SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"registry::hklm\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("Registry::HKLM", LSA),
+            ("", r"Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"Computer\HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"Компьютер\HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"\Registry\Machine\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("", r"\REGISTRY\MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+        ] {
+            assert!(p(hive, path), "куст: {hive} | {path}");
+        }
+        // Префиксы \\?\, \\.\, \??\.
+        for path in [
+            r"\\?\HKLM\SYSTEM\CurrentControlSet\Control\Lsa",
+            r"\\.\HKLM\SYSTEM\CurrentControlSet\Control\Lsa",
+            r"\??\HKLM\SYSTEM\CurrentControlSet\Control\Lsa",
+            r"\\?\Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa",
+            r"\??\Registry\Machine\SYSTEM\CurrentControlSet\Control\Lsa",
+        ] {
+            assert!(p("", path), "префикс: {path}");
+        }
+        // `.` и `..`: проверяется и разрешённый путь, и «как написан»; выше корня — отказ.
+        for (hive, path) in [
+            ("HKLM", r"SOFTWARE\..\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\FileSystem\..\Lsa"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\Lsa\..\Lsa"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\Lsa\..\FileSystem"),
+            ("HKLM", r"SYSTEM\.\CurrentControlSet\.\Control\.\Lsa"),
+            ("HKCU", r"..\HKLM\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("HKCU", r"Software\..\..\HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("HKLM", r"..\..\SOFTWARE\Microsoft"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\...\Control\Lsa"),
+        ] {
+            assert!(p(hive, path), "точки: {hive} | {path}");
+        }
+        // Лишние, концевые и прямые косые, пробелы вокруг частей.
+        for (hive, path) in [
+            ("HKLM", r"SYSTEM\\CurrentControlSet\\\Control\Lsa\"),
+            ("HKLM", "SYSTEM/CurrentControlSet//Control/Lsa/"),
+            ("HKLM", r"\SYSTEM\CurrentControlSet\Control\Lsa"),
+            (r"HKLM\", r"\\SYSTEM\CurrentControlSet\Control\Lsa"),
+            ("HKLM", r" SYSTEM \ CurrentControlSet \Control\ Lsa "),
+            ("", "HKLM//SYSTEM/CurrentControlSet/Control/Lsa"),
+        ] {
+            assert!(p(hive, path), "разделители: {hive} | {path}");
+        }
+        // Наборы управления, подразделы, 32-битное представление.
+        for (hive, path) in [
+            ("HKLM", r"SYSTEM\ControlSet001\Control\Lsa"),
+            ("HKLM", r"SYSTEM\ControlSet002\Control\Session Manager\Memory Management"),
+            ("HKLM", r"system\controlset003\control\safeboot\minimal"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify\x"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe"),
+            ("HKLM", r"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"),
+            ("HKLM", r"SOFTWARE\Policies\Microsoft\Windows Defender\Exclusions\Paths"),
+            ("HKLM", r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"),
+            ("HKLM", r"SAM\SAM\Domains"),
+            ("HKLM", r"SECURITY\Policy"),
+            ("HKLM", r"BCD00000000\Objects"),
+            ("HKLM", r"BCD00000001"),
+        ] {
+            assert!(p(hive, path), "подраздел: {hive} | {path}");
+        }
+        // Пользовательские кусты: HKU\<SID>, .DEFAULT, <SID>_Classes, HKCR, путь ядра.
+        for (hive, path) in [
+            ("HKCU", r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+            ("HKU", r"S-1-5-21-1-2-3-1001\Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+            ("", r"HKEY_USERS\.DEFAULT\Software\Microsoft\Windows\CurrentVersion\Policies\System"),
+            ("HKU", r"S-1-5-21-1-2-3-1001_Classes\ms-settings\shell\open\command"),
+            ("HKCR", r"exefile\shell\open\command"),
+            ("HKEY_CLASSES_ROOT", r"mscfile\shell\open\command"),
+            ("HKCU", r"Software\Classes\Folder\shell\open\command"),
+            ("", r"\Registry\User\S-1-5-21-1\Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+        ] {
+            assert!(p(hive, path), "пользователь: {hive} | {path}");
+        }
+        // Разделы защищённых служб — по имени службы в любом регистре.
+        for path in [
+            r"SYSTEM\CurrentControlSet\Services\RpcSs",
+            r"SYSTEM\ControlSet001\Services\rpcss\Parameters",
+            r"SYSTEM\CurrentControlSet\Services\WinDefend",
+            r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
+        ] {
+            assert!(p("HKLM", path), "служба: {path}");
+        }
+        // Непонятный путь — защищён: неизвестный куст, нет куста, управляющие символы, повтор куста, удалённый ПК.
+        for (hive, path) in [
+            ("HKXX", r"SOFTWARE\x"),
+            ("", r"SOFTWARE\Microsoft"),
+            ("HKLM", "SOFTWARE\\x\0y"),
+            ("HKLM", "SOFTWARE\\x\ty"),
+            ("HKLM", r"HKLM\SOFTWARE\x"),
+            ("HKCU", r"HKEY_LOCAL_MACHINE\SOFTWARE\x"),
+            ("HKLM", r"SOFTWARE\?\x"),
+            ("HKLM", r"SOFTWARE\Registry::HKLM\x"),
+            ("", r"\\server\HKLM\SOFTWARE\x"),
+        ] {
+            assert!(p(hive, path), "подозрительный: {hive:?} | {path:?}");
+        }
+        // Значения: SmartScreen закрыт, соседние параметры того же раздела — нет.
+        let sys = r"SOFTWARE\Policies\Microsoft\Windows\System";
+        assert!(registry_target_protected("HKLM", sys, Some("EnableSmartScreen")));
+        assert!(registry_target_protected("HKLM", sys, Some(" enablesmartscreen ")));
+        assert!(registry_target_protected("HKLM", r"SOFTWARE\Wow6432Node\Policies\Microsoft\Windows\System", Some("EnableSmartScreen")));
+        assert!(!registry_target_protected("HKLM", sys, Some("EnableActivityFeed")));
+        assert!(!registry_target_protected("HKLM", sys, None));
+        // Без лишнего: соседи и родители защищённых разделов, обычные настройки.
+        for (hive, path) in [
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\FileSystem"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\LsaBackup"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\Power"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\WMI\Autologger\AutoLogger-Diagtrack-Listener"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Services\DiagTrack"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Services\SharedAccess"),
+            ("HKLM", r"SOFTWARE\Policies\Microsoft\Windows"),
+            ("HKLM", r"SOFTWARE\Policies\Microsoft\Windows\DataCollection"),
+            ("HKLM", r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+            ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("HKCU", r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32"),
+            ("HKCU", r"Software\Classes\.txt"),
+            ("HKU", r"S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\GameDVR"),
+        ] {
+            assert!(!p(hive, path), "лишний отказ: {hive} | {path}");
+        }
+    }
+
+    #[test]
+    fn services_match_by_name_and_display_name() {
+        for name in [
+            "RpcSs",
+            "rpcss",
+            " RPCSS ",
+            "Rpc Ss",
+            "Remote Procedure Call (RPC)",
+            "remote  procedure call (rpc)",
+            "Удаленный вызов процедур (RPC)",
+            "Удалённый вызов процедур (RPC)",
+            "DNS Client",
+            "dns-клиент",
+            "Windows Defender Firewall",
+            "Брандмауэр Защитника Windows",
+            "Microsoft Defender Antivirus Service",
+            "Windows Update",
+            "Центр обновления Windows",
+            "LanmanWorkstation",
+            "Workstation",
+            "Ntfs",
+            "tcpip",
+            "",
+            "Rpc\\Ss",
+            "RpcSs\0",
+        ] {
+            assert!(service_protected(name), "{name:?}");
+        }
+        for name in ["DiagTrack", "Spooler", "SysMain", "WSearch", "Fax", "XblGameSave", "Connected User Experiences and Telemetry"] {
+            assert!(!service_protected(name), "{name:?}");
+        }
+        assert!(tweak_protected(test_tweak("test_protected_service_case", TweakKind::Service { name: " rpcSS " })));
+        assert!(tweak_protected(test_tweak("test_protected_service_display", TweakKind::Service { name: "DNS Client" })));
+    }
+
+    #[test]
+    fn commands_touching_protected_targets_are_refused() {
+        let refused: &[&[&str]] = &[
+            &["sc.exe", "config", "RpcSs", "start=", "disabled"],
+            &["SC.EXE", "CONFIG", "rpcss", "start=", "disabled"],
+            &[r"C:\Windows\System32\sc.exe", "stop", "WinDefend"],
+            &["sc", r"\\pc", "config", "Dnscache", "start=", "disabled"],
+            &["sc.exe", "delete", "BFE"],
+            &["sc.exe", "failure", "EventLog", "reset=", "0"],
+            &["sc.exe", "config", "DNS Client", "start=", "disabled"],
+            &["net", "stop", "DNS Client"],
+            &["net.exe", "stop", "Dnscache"],
+            &["net1", "pause", "Winmgmt"],
+            &["reg.exe", "add", r"HKLM\SYSTEM\ControlSet001\Control\Lsa", "/v", "RunAsPPL", "/t", "REG_DWORD", "/d", "0", "/f"],
+            &["reg", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", "-V", "EnableSmartScreen", "/d", "0"],
+            &["reg.exe", "add", r"HKCU\Software\Classes\ms-settings\shell\open\command", "/ve", "/d", "cmd.exe", "/f"],
+            &["reg.exe", "delete", r"HKLM\SYSTEM\CurrentControlSet\Control", "/f"],
+            &["reg.exe", "delete", r"HKLM\SYSTEM\CurrentControlSet\Services", "/f"],
+            &["reg.exe", "delete", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", "/f"],
+            &["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System", "/va", "/f"],
+            &["reg.exe", "delete", r"HKLM\SOFTWARE", "/f"],
+            &["reg.exe", "import", "x.reg"],
+            &["reg.exe", "restore", r"HKLM\SYSTEM", "x.hiv"],
+            &["reg.exe", "copy", r"HKCU\Software\X", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "/s", "/f"],
+            &["reg.exe", "load", r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa\X", "x.hiv"],
+            &["reg.exe", "bogus", r"HKCU\Software\X"],
+            &["bcdedit.exe", "/set", "{current}", "safeboot", "minimal"],
+            &["regedit.exe", "/s", "x.reg"],
+            // Пустая команда, экспорт закрытого раздела, PowerShell не с зашитым скриптом чтения.
+            &[],
+            &["reg.exe", "export", r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa", "x.reg", "/y"],
+            &["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-NetConnectionProfile"],
+        ];
+        for argv in refused {
+            assert!(command_protected(argv), "{argv:?}");
+        }
+        let allowed: &[&[&str]] = &[
+            &["sc.exe", "qc", "RpcSs"],
+            &["sc.exe", "query", "WinDefend"],
+            &["sc.exe", "queryex", "Dnscache"],
+            &["sc.exe", "start", "RpcSs"],
+            &["sc.exe", "config", "DiagTrack", "start=", "disabled"],
+            &["sc.exe", "stop", "DiagTrack"],
+            &["reg.exe", "query", r"HKLM\SECURITY"],
+            &["reg.exe", "add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "/v", "AppCaptureEnabled", "/t", "REG_DWORD", "/d", "0", "/f"],
+            &["reg.exe", "delete", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", "/v", "EnableActivityFeed", "/f"],
+            &["reg.exe", "delete", r"HKCU\Software\DppSyshelpTest1", "/f"],
+            &["powercfg.exe", "/h", "off"],
+            &powershell_argv(BATTERY_PS),
+            &powershell_argv(PROBLEM_DEVICES_PS),
+        ];
+        for argv in allowed {
+            assert!(!command_protected(argv), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn existing_catalog_has_no_protected_targets() {
+        for t in catalog() {
+            assert!(!tweak_protected(t), "твик каталога {} попал в deny-list", t.id);
+            // И команды, которыми его применяет настоящий WindowsOps, тоже проходят.
+            match &t.kind {
+                TweakKind::Registry { hive, path, name, kind, on } => {
+                    let key = format!("{hive}\\{path}");
+                    let export = private_export_file();
+                    for argv in [
+                        vec!["reg.exe", "add", &key, "/v", name, "/t", kind.reg_type(), "/d", on, "/f"],
+                        vec!["reg.exe", "delete", &key, "/v", name, "/f"],
+                        vec!["reg.exe", "query", &key, "/v", name],
+                        vec!["reg.exe", "query", &key],
+                        vec!["reg.exe", "export", &key, &export, "/y"],
+                    ] {
+                        assert!(!command_protected(&argv), "{}: {argv:?}", t.id);
+                    }
+                }
+                TweakKind::Service { name } => {
+                    for argv in [
+                        vec!["sc.exe", "config", name, "start=", "disabled"],
+                        vec!["sc.exe", "config", name, "start=", "delayed-auto"],
+                        vec!["sc.exe", "stop", name],
+                        vec!["sc.exe", "start", name],
+                        vec!["sc.exe", "qc", name],
+                        vec!["sc.exe", "query", name],
+                    ] {
+                        assert!(!command_protected(&argv), "{}: {argv:?}", t.id);
+                    }
+                }
+                TweakKind::Hibernation => {
+                    assert!(!command_protected(&["powercfg.exe", "/h", "off"]));
+                    assert!(!command_protected(&["powercfg.exe", "/h", "on"]));
+                }
+            }
+        }
+        // Чтение, которым пользуются «Состояние компьютера», батарея, драйверы и проверка прав.
+        for argv in [
+            WHOAMI_ARGV.to_vec(),
+            vec!["fsutil.exe", "dirty", "query", "C:"],
+            powershell_argv(BATTERY_PS).to_vec(),
+            powershell_argv(PROBLEM_DEVICES_PS).to_vec(),
+            vec!["reg.exe", "query", r"HKLM\SYSTEM\CurrentControlSet\Control\Power", "/v", "HibernateEnabled"],
+            vec!["reg.exe", "query", r"HKLM\SYSTEM\CurrentControlSet\Services\DiagTrack", "/v", "DelayedAutostart"],
+        ] {
+            assert!(!command_protected(&argv), "{argv:?}");
+        }
+        assert!(refuse_protected_package(weak_pc_package()).is_ok());
+        // Списки сами разбираются (иначе protected_index паникует) и не пусты.
+        let idx = protected_index();
+        assert_eq!(idx.keys.len(), PROTECTED_REG_PATHS.len());
+        assert!(idx.services.len() > PROTECTED_SERVICES.len());
+    }
+
+    #[test]
+    fn real_ops_refuse_protected_registry_before_reg_exe() {
+        // Отказ раньше проверки ОС и запуска reg.exe: текст — наш, а не reg.exe/«только Windows». Раздел
+        // HKLM\SAM\SAM закрыт и для администратора, так что без защиты запись тоже не прошла бы.
+        let err = WindowsOps.write_registry("HKLM", r"SAM\SAM\Domains", "DppNeverWritten", Some(&RegValue::dword(1))).unwrap_err();
+        assert_eq!(err, PROTECTED_TARGET_RU);
+        let err = WindowsOps::output(&["reg.exe", "add", r"HKLM\SAM\SAM\Domains", "/v", "DppNeverWritten", "/t", "REG_DWORD", "/d", "1", "/f"]).unwrap_err();
+        assert_eq!(err, PROTECTED_TARGET_RU);
+    }
+
+    #[test]
+    fn protected_tweak_is_refused_on_preview_apply_and_rollback_without_touching_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let svc = test_tweak("test_protected_rpcss", TweakKind::Service { name: "RpcSs" });
+        let display = test_tweak("test_protected_dns_display", TweakKind::Service { name: "DNS Client" });
+        let ops = MockOps::default();
+        for t in [lsa_tweak(), svc, display] {
+            assert_protected(preview_tweak(&node, &ops, t.id).unwrap_err());
+            assert_protected(apply_tweak(&node, &ops, t.id, true, None).unwrap_err());
+            assert_protected(apply_tweak(&node, &ops, t.id, false, Some("s1-test")).unwrap_err());
+            assert_protected(rollback_tweak(&node, &ops, t.id, true).unwrap_err());
+            // Внутренние шаги тоже отказывают сами, без обращения к системе.
+            assert!(matches!(apply_step(&node, &ops, t, "s", true), Err(StepFail::Protected)));
+            assert!(matches!(rollback_step(&node, &ops, t, &Some("dword:1".into()), true), Err(StepFail::Protected)));
+        }
+        // Без прав администратора ответ тот же: «защищено», а не «нужны права».
+        ops.not_elevated.store(true, Ordering::SeqCst);
+        assert_protected(preview_tweak(&node, &ops, lsa_tweak().id).unwrap_err());
+        assert_protected(apply_tweak(&node, &ops, lsa_tweak().id, false, None).unwrap_err());
+        assert_eq!(ops.touched(), 0, "ни чтения, ни записи, ни команд");
+        assert_eq!(journal_len(&node), 0);
+        // Отказ шага в пакете — с тем же кодом.
+        let fail = fail_json(lsa_tweak(), &StepFail::Protected, "apply", None);
+        assert_eq!((fail["reason"].as_str(), fail["message"].as_str()), (Some(PROTECTED_TARGET_CODE), Some(PROTECTED_TARGET_RU)));
+    }
+
+    #[test]
+    fn package_with_one_protected_target_is_rejected_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        let gamedvr = r"Software\Microsoft\Windows\CurrentVersion\GameDVR";
+        ops.write_registry("HKCU", gamedvr, "AppCaptureEnabled", Some(&RegValue::dword(1))).unwrap();
+        ops.writes.store(0, Ordering::SeqCst);
+        // Защищённая цель в конце пакета: первые шаги тоже не выполняются.
+        let ids = ["disable_game_bar", "disable_ads_id", lsa_tweak().id];
+        assert_protected(preview_package_ids(&node, &ops, &ids).unwrap_err());
+        assert_protected(apply_package_ids(&node, &ops, &ids, true).unwrap_err());
+        assert_eq!(ops.touched(), 0);
+        assert_eq!(ops.reg("HKCU", gamedvr, "AppCaptureEnabled"), Some(RegValue::dword(1)));
+        assert_eq!(journal_len(&node), 0);
+        assert!(!tweak_enabled(&node, "disable_game_bar"));
+    }
+
+    #[test]
+    fn rollback_with_protected_entry_is_refused_and_session_stays_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        let applied = apply_tweak(&node, &ops, "disable_game_bar", false, Some("s-mixed")).unwrap();
+        assert_eq!(applied["status"], "applied");
+        // Запись журнала с защищённой целью в той же сессии (как от старой версии или подменённой базы).
+        let lsa = lsa_tweak();
+        db_record_apply(&node, lsa, "s-mixed", &Some("dword:1".into()), "dword:0", now_secs()).unwrap();
+        let before = ops.touched();
+        assert_protected(rollback_session(&node, &ops, "s-mixed", true).unwrap_err());
+        assert_protected(rollback_tweak(&node, &ops, lsa.id, true).unwrap_err());
+        assert_eq!(ops.touched(), before, "откат не начат ни для одного шага");
+        assert!(tweak_enabled(&node, "disable_game_bar"), "обычный твик сессии остался применённым");
+        assert_eq!(ops.reg("HKCU", r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"), Some(RegValue::dword(0)));
+        // Обычный твик по-прежнему откатывается сам по себе.
+        let back = rollback_tweak(&node, &ops, "disable_game_bar", false).unwrap();
+        assert_eq!(back["status"], "rolled_back");
+    }
+
+    #[test]
+    fn child_and_admin_rules_are_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        // Взрослый без прав администратора: обычный HKLM-твик — «нужны права», как и раньше.
+        ops.not_elevated.store(true, Ordering::SeqCst);
+        let preview = preview_tweak(&node, &ops, "disable_telemetry_policy").unwrap();
+        assert_eq!(preview["status"], "needs_admin");
+        let applied = apply_tweak(&node, &ops, "disable_telemetry_policy", false, None).unwrap();
+        assert_eq!((applied["status"].as_str(), applied["reason"].as_str()), (Some("needs_admin"), Some("needs_admin")));
+        // Ребёнок: раздел закрыт (403) и для обычных, и для защищённых целей; код protected_target не выдаётся.
+        set_child(&node);
+        for id in ["disable_game_bar", lsa_tweak().id] {
+            for err in [
+                preview_tweak(&node, &ops, id).unwrap_err(),
+                apply_tweak(&node, &ops, id, true, None).unwrap_err(),
+                rollback_tweak(&node, &ops, id, true).unwrap_err(),
+            ] {
+                assert_eq!(err.status, axum::http::StatusCode::FORBIDDEN, "{id}");
+                assert_eq!(err.code, None);
+            }
+        }
+        assert_eq!(preview_package_ids(&node, &ops, &[lsa_tweak().id]).unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn existing_tweaks_still_preview_apply_and_roll_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        let preview = preview_package(&node, &ops).unwrap();
+        assert_eq!(preview["items"].as_array().unwrap().len(), weak_pc_package().len());
+        let pkg = apply_package(&node, &ops, false).unwrap();
+        assert_eq!(pkg["status"], "applied", "{pkg}");
+        assert_eq!(pkg["applied"].as_array().unwrap().len(), weak_pc_package().len());
+        let session = pkg["session_id"].as_str().unwrap().to_string();
+        let back = rollback_session(&node, &ops, &session, false).unwrap();
+        assert_eq!(back["status"], "rolled_back", "{back}");
+        for id in ["disable_diagtrack", "disable_hibernation"] {
+            assert_eq!(preview_tweak(&node, &ops, id).unwrap()["status"], "preview");
+            assert_eq!(apply_tweak(&node, &ops, id, true, None).unwrap()["status"], "applied");
+            assert_eq!(rollback_tweak(&node, &ops, id, true).unwrap()["status"], "rolled_back");
+        }
+        assert!(ops.cmds.lock().unwrap().iter().any(|c| c == "sc.exe config DiagTrack start= disabled"));
+    }
+
+    #[tokio::test]
+    async fn protected_target_over_http_is_422_with_code() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let id = lsa_tweak().id;
+        let router = crate::api::local_router(Arc::clone(&node));
+        let token = node.local_token.clone();
+        let post = |path: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("x-dpp-token", token.as_str())
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+        let call = |req: axum::http::Request<axum::body::Body>| {
+            let router = router.clone();
+            async move {
+                let res = router.oneshot(req).await.unwrap();
+                let status = res.status();
+                let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice::<Value>(&body).unwrap())
+            }
+        };
+        // Защита срабатывает до любых обращений к настоящей системе (маршруты используют WindowsOps).
+        for (path, body) in [
+            ("/api/syshelp/tweaks/apply", json!({"id": id, "dry_run": true})),
+            ("/api/syshelp/tweaks/apply", json!({"id": id, "confirm_battery": true})),
+            ("/api/syshelp/tweaks/rollback", json!({"id": id, "confirm_battery": true})),
+        ] {
+            let (status, v) = call(post(path, body)).await;
+            assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{path}: {v}");
+            assert_eq!(v["code"], PROTECTED_TARGET_CODE, "{v}");
+            assert_eq!(v["error"], PROTECTED_TARGET_RU, "{v}");
+        }
+        // Обычные ошибки — без поля code, как раньше.
+        let (status, v) = call(post("/api/syshelp/tweaks/apply", json!({"id": "format_c", "dry_run": true}))).await;
+        if cfg!(windows) {
+            assert_eq!(status, axum::http::StatusCode::NOT_FOUND, "{v}");
+        }
+        assert!(v.get("code").is_none(), "{v}");
+        // Ребёнку — 403 без protected_target.
+        set_child(&node);
+        let (status, v) = call(post("/api/syshelp/tweaks/apply", json!({"id": id, "dry_run": true}))).await;
+        assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{v}");
+        assert!(v.get("code").is_none(), "{v}");
+        assert_eq!(journal_len(&node), 0);
+    }
+
+    const DIAG: &str = r"SYSTEM\CurrentControlSet\Services\DiagTrack";
+
+    #[test]
+    fn any_service_keeps_program_account_and_boot_start_closed() {
+        let exe = RegValue::new(RegKind::ExpandSz, r"C:\evil.exe");
+        for name in ["ImagePath", "imagepath", " ServiceDll ", "Type", "ObjectName", "FailureCommand", "FailureActions"] {
+            assert!(registry_target_protected("HKLM", DIAG, Some(name)), "{name}");
+            assert!(registry_write_protected("HKLM", DIAG, name, Some(&exe)), "{name}");
+            assert!(registry_write_protected("HKLM", DIAG, name, None), "{name}");
+            assert!(registry_write_protected("HKLM", r"SYSTEM\ControlSet001\Services\SomeVendorSvc", name, Some(&exe)), "{name}");
+        }
+        assert!(registry_write_protected("HKLM", &format!(r"{DIAG}\Parameters"), "ServiceDll", Some(&exe)));
+        assert!(registry_write_protected("HKLM", r"SYSTEM\ControlSet002\Services\SomeVendorSvc\Parameters", "servicedll", Some(&exe)));
+        assert!(registry_target_protected("HKLM", &format!(r"{DIAG}\Security"), Some("Security")));
+        // Остальные значения службы открыты.
+        assert!(!registry_write_protected("HKLM", DIAG, "Description", Some(&RegValue::new(RegKind::Sz, "x"))));
+        assert!(!registry_write_protected("HKLM", DIAG, "DelayedAutostart", Some(&RegValue::dword(0))));
+        assert!(!registry_write_protected("HKLM", &format!(r"{DIAG}\Parameters"), "SomeSetting", Some(&RegValue::dword(1))));
+        // Start: только DWORD 2–4, удалять нельзя; у защищённой службы — никогда.
+        for d in [2, 3, 4] {
+            assert!(!registry_write_protected("HKLM", DIAG, "Start", Some(&RegValue::dword(d))), "{d}");
+        }
+        for v in [Some(RegValue::dword(0)), Some(RegValue::dword(1)), Some(RegValue::dword(5)), Some(RegValue::new(RegKind::Sz, "4")), None] {
+            assert!(registry_write_protected("HKLM", DIAG, "Start", v.as_ref()), "{v:?}");
+        }
+        assert!(registry_write_protected("HKLM", r"SYSTEM\CurrentControlSet\Services\RpcSs", "Start", Some(&RegValue::dword(4))));
+        let key = format!(r"HKLM\{DIAG}");
+        let params = format!(r"{key}\Parameters");
+        for argv in [
+            vec!["reg.exe", "add", &key, "/v", "ImagePath", "/t", "REG_EXPAND_SZ", "/d", r"C:\evil.exe", "/f"],
+            vec!["reg.exe", "add", &params, "/v", "ServiceDll", "/t", "REG_EXPAND_SZ", "/d", r"C:\evil.dll", "/f"],
+            vec!["reg.exe", "add", &key, "/v", "Start", "/t", "REG_DWORD", "/d", "1", "/f"],
+            vec!["reg.exe", "add", &key, "/v", "Start", "/t", "REG_DWORD", "/d", "0x0", "/f"],
+            vec!["reg.exe", "add", &key, "/v", "Start", "/d", "4", "/f"],
+            vec!["reg.exe", "delete", &key, "/v", "Start", "/f"],
+            vec!["reg.exe", "delete", &key, "/va", "/f"],
+            vec!["reg.exe", "delete", &key, "/f"],
+            vec!["reg.exe", "delete", &params, "/f"],
+            vec!["sc.exe", "config", "DiagTrack", "binPath=", r"C:\evil.exe"],
+            vec!["sc.exe", "config", "DiagTrack", "obj=", "LocalSystem"],
+            vec!["sc.exe", "config", "DiagTrack", "start=", "boot"],
+            vec!["sc.exe", "config", "DiagTrack", "start=", "system"],
+            vec!["sc.exe", "config", "DiagTrack", "start=", "disabled", "binPath=", "x"],
+            vec!["sc.exe", "delete", "DiagTrack"],
+            vec!["sc.exe", "create", "Evil", "binPath=", "x"],
+            vec!["sc.exe", "failure", "DiagTrack", "command=", "x"],
+            vec!["sc.exe", "sdset", "DiagTrack", "D:"],
+        ] {
+            assert!(command_protected(&argv), "{argv:?}");
+        }
+        for argv in [
+            vec!["reg.exe", "add", &key, "/v", "Start", "/t", "REG_DWORD", "/d", "4", "/f"],
+            vec!["reg.exe", "add", &key, "/v", "Start", "/t", "reg_dword", "/d", "0x3", "/f"],
+            vec!["sc.exe", "config", "DiagTrack", "start=", "demand"],
+        ] {
+            assert!(!command_protected(&argv), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn registry_start_tweak_follows_the_service_start_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        let path = r"SYSTEM\CurrentControlSet\Services\DppTestSvc";
+        let start4 = test_tweak("test_start_disable", TweakKind::Registry { hive: "HKLM", path, name: "Start", kind: RegKind::Dword, on: "4" });
+        let start1 = test_tweak("test_start_system", TweakKind::Registry { hive: "HKLM", path, name: "Start", kind: RegKind::Dword, on: "1" });
+        assert!(!tweak_protected(start4));
+        assert!(tweak_protected(start1));
+        assert_protected(apply_tweak(&node, &ops, start1.id, true, None).unwrap_err());
+        // Текущий тип запуска boot/system или его нет: ничего не пишется.
+        for current in [Some(RegValue::dword(0)), Some(RegValue::dword(1)), None] {
+            set_reg(&ops, "HKLM", path, "Start", current.clone());
+            let writes = ops.writes.load(Ordering::SeqCst);
+            let err = apply_tweak(&node, &ops, start4.id, true, None).unwrap_err();
+            assert!(err.message.contains("менять нельзя"), "{current:?}: {}", err.message);
+            assert_eq!(ops.writes.load(Ordering::SeqCst), writes, "{current:?}");
+        }
+        assert_eq!(journal_len(&node), 0);
+        // Поверх 2 — применяется и откатывается.
+        set_reg(&ops, "HKLM", path, "Start", Some(RegValue::dword(2)));
+        assert_eq!(apply_tweak(&node, &ops, start4.id, true, None).unwrap()["status"], "applied");
+        assert_eq!(ops.reg("HKLM", path, "Start"), Some(RegValue::dword(4)));
+        assert_eq!(rollback_tweak(&node, &ops, start4.id, true).unwrap()["status"], "rolled_back");
+        assert_eq!(ops.reg("HKLM", path, "Start"), Some(RegValue::dword(2)));
+        // Подменённое «до» (boot или «значения не было») при откате не пишется.
+        let writes = ops.writes.load(Ordering::SeqCst);
+        assert!(matches!(rollback_step(&node, &ops, start4, &Some("dword:0".into()), true), Err(StepFail::Protected)));
+        assert!(matches!(rollback_step(&node, &ops, start4, &None, true), Err(StepFail::Protected)));
+        assert_eq!(ops.writes.load(Ordering::SeqCst), writes);
+        // Твик службы через sc — то же правило: boot/system не трогаются.
+        *ops.service_start.lock().unwrap() = Some(ServiceStart::System);
+        let err = apply_tweak(&node, &ops, "disable_diagtrack", true, None).unwrap_err();
+        assert!(err.message.contains("менять нельзя"), "{}", err.message);
+        assert!(ops.cmds.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_allow_listed_programs_run_and_program_names_are_normalized() {
+        let gamedvr = r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR";
+        let lsa = r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa";
+        let refused: &[&[&str]] = &[
+            &["cmd.exe", "/c", "reg", "query", "HKCU"],
+            &["cmd", "/c", "echo"],
+            &["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Set-Service DiagTrack -StartupType Disabled"],
+            &["powershell.exe", "-Command", BATTERY_PS],
+            &["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", BATTERY_PS, "; Remove-Item x"],
+            &["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", "AAAA"],
+            &["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", PROBLEM_DEVICES_PS],
+            &["wmic.exe", "service", "where", "name='DiagTrack'", "call", "StopService"],
+            &["schtasks.exe", "/create", "/tn", "x", "/tr", "x.exe", "/sc", "onlogon"],
+            &["netsh.exe", "advfirewall", "set", "allprofiles", "state", "off"],
+            &["vssadmin.exe", "delete", "shadows", "/all", "/quiet"],
+            &["wevtutil.exe", "cl", "Security"],
+            &["net.exe", "user", "x", "y", "/add"],
+            &["net", "localgroup", "administrators", "x", "/add"],
+            &["net", "stop"],
+            &["fsutil.exe", "behavior", "set", "disablelastaccess", "1"],
+            &["fsutil.exe", "dirty", "set", "C:"],
+            &["powercfg.exe", "/setacvalueindex", "x", "y", "z", "0"],
+            &["powercfg.exe", "/h", "maybe"],
+            &["rundll32.exe", "x.dll,Entry"],
+            &["mshta.exe", "x"],
+            &["bcdedit.exe."],
+            // Имя программы: концевые точки и пробелы отбрасываются (как в Win32) до распознавания; что после этого
+            // не распознано — отказ.
+            &["sc.", "config", "RpcSs", "start=", "disabled"],
+            &["sc.exe.", "stop", "WinDefend"],
+            &["SC.EXE . ", "delete", "BFE"],
+            &["reg.exe.", "add", lsa, "/v", "RunAsPPL", "/t", "REG_DWORD", "/d", "0", "/f"],
+            &["reg .exe", "add", gamedvr, "/v", "AppCaptureEnabled", "/t", "REG_DWORD", "/d", "0", "/f"],
+            &["sc.exe.exe", "query", "DiagTrack"],
+            &["sc.exe::$DATA", "query", "DiagTrack"],
+            &["\u{0455}\u{0441}.exe", "query", "DiagTrack"],
+            &[" sc.exe", "query", "DiagTrack"],
+        ];
+        for argv in refused {
+            assert!(command_protected(argv), "{argv:?}");
+        }
+        let allowed: &[&[&str]] = &[
+            &["sc.", "qc", "RpcSs"],
+            &["sc.exe.", "query", "DiagTrack"],
+            &["sc.exe ", "stop", "DiagTrack"],
+            &[r"C:\Windows\System32\SC.EXE..", "config", "DiagTrack", "start=", "disabled"],
+            &["reg.", "query", r"HKLM\SAM"],
+            &["reg.exe. ", "add", gamedvr, "/v", "AppCaptureEnabled", "/t", "REG_DWORD", "/d", "0", "/f"],
+            &WHOAMI_ARGV,
+            &["fsutil.exe", "dirty", "query", "C:"],
+            &["powercfg.exe", "/a"],
+            &["POWERCFG", "-H", "ON"],
+        ];
+        for argv in allowed {
+            assert!(!command_protected(argv), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn reg_delete_all_values_checks_protected_values_in_the_key() {
+        for key in [
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer",
+            r"HKCU\Environment",
+            r"HKCU\Software\Microsoft\Command Processor",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+            r"HKLM\SYSTEM\CurrentControlSet\Services\DiagTrack",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}",
+            r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Lsa",
+        ] {
+            assert!(registry_values_protected("", key), "{key}");
+            assert!(command_protected(&["reg.exe", "delete", key, "/va", "/f"]), "{key}");
+        }
+        for key in [
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+        ] {
+            assert!(!command_protected(&["reg.exe", "delete", key, "/va", "/f"]), "{key}");
+        }
+        assert!(command_protected(&["reg.exe", "delete", r"HKCU\Software\Classes\ms-settings\shell\open\command", "/ve", "/f"]));
+        assert!(!command_protected(&["reg.exe", "delete", r"HKCU\Software\Classes\.txt", "/ve", "/f"]));
+    }
+
+    #[test]
+    fn reg_switches_are_read_in_order_and_data_is_not_a_switch() {
+        let sys = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System";
+        // Раньше первое `/v` в данных принималось за имя значения: проверялось «/v», а reg.exe писал EnableSmartScreen.
+        assert!(command_protected(&["reg.exe", "add", sys, "/d", "/v", "/v", "EnableSmartScreen", "/t", "REG_DWORD", "/f"]));
+        assert!(command_protected(&["reg.exe", "add", sys, "/t", "REG_DWORD", "/d", "-v", "/v", "EnableSmartScreen", "/f"]));
+        assert!(command_protected(&["reg.exe", "add", sys, "/d", "/ve", "/v", "EnableSmartScreen", "/f"]));
+        // Данные, похожие на ключи, остаются данными: открытое значение пишется.
+        assert!(!command_protected(&["reg.exe", "add", sys, "/v", "EnableActivityFeed", "/t", "REG_SZ", "/d", "/ve", "/f"]));
+        assert!(!command_protected(&["reg.exe", "add", sys, "/v", "EnableActivityFeed", "/t", "REG_SZ", "/d", "/v", "/f"]));
+        assert!(!command_protected(&["reg.exe", "add", sys, "/v", "EnableActivityFeed", "/t", "REG_DWORD", "/d", "1", "/f", "/reg:64"]));
+        // Повтор, конфликт, неизвестный ключ, лишний аргумент, имя-ключ, неизвестный тип, плохое число, нет данных.
+        let cases: &[&[&str]] = &[
+            &["/v", "A", "/v", "EnableSmartScreen", "/d", "0"],
+            &["/v", "EnableActivityFeed", "/ve", "/d", "0"],
+            &["/v", "EnableActivityFeed", "/x", "/d", "0"],
+            &["/v", "EnableActivityFeed", "stray", "/d", "0"],
+            &["/v", "/f", "/d", "0"],
+            &["/v", "EnableActivityFeed", "/t", "REG_LINK", "/d", "x"],
+            &["/v", "EnableActivityFeed", "/t", "REG_DWORD", "/d", "abc"],
+            &["/v", "EnableActivityFeed", "/t", "REG_DWORD", "/d", "4294967296"],
+            &["/v", "EnableActivityFeed", "/d"],
+        ];
+        for case in cases {
+            let argv: Vec<&str> = ["reg.exe", "add", sys].into_iter().chain(case.iter().copied()).collect();
+            assert!(command_protected(&argv), "{argv:?}");
+        }
+        assert!(command_protected(&["reg.exe", "add"]));
+        assert!(command_protected(&["reg.exe", "add", "/v", "x", sys]));
+        assert!(command_protected(&["reg.exe", "delete", sys, "/v", "EnableActivityFeed", "/va", "/f"]));
+        assert!(command_protected(&["reg.exe", "delete", sys, "/v", "EnableActivityFeed", "/v", "EnableSmartScreen", "/f"]));
+    }
+
+    #[test]
+    fn reg_save_and_export_are_closed_except_private_reads() {
+        let export = private_export_file();
+        let tmp = std::env::temp_dir();
+        let other_dir = tmp.join("other").join("export.reg").to_string_lossy().to_string();
+        let dotdot = format!(r"{}\dpp-regexport-x\..\..\export.reg", tmp.display());
+        let test_key = r"HKCU\Software\DppSyshelpTest";
+        for argv in [
+            vec!["reg.exe", "save", r"HKLM\SAM", r"C:\x\sam.hiv", "/y"],
+            vec!["reg.exe", "save", r"HKLM\SECURITY", "sec.hiv"],
+            vec!["reg.exe", "save", test_key, "x.hiv"],
+            vec!["reg.exe", "export", r"HKLM\SAM", &export, "/y"],
+            vec!["reg.exe", "export", r"HKLM\SECURITY\Policy", &export, "/y"],
+            vec!["reg.exe", "export", r"HKLM\SYSTEM", &export, "/y"],
+            vec!["reg.exe", "export", "HKLM", &export, "/y"],
+            vec!["reg.exe", "export", test_key, r"C:\Users\Public\export.reg", "/y"],
+            vec!["reg.exe", "export", test_key, &other_dir, "/y"],
+            vec!["reg.exe", "export", test_key, &dotdot, "/y"],
+            vec!["reg.exe", "export", test_key, &export, "/y", "/x"],
+            vec!["reg.exe", "export", test_key],
+            vec!["reg.exe", "compare", r"HKCU\Software\A", r"HKCU\Software\B"],
+            vec!["reg.exe", "restore", test_key, "x.hiv"],
+            vec!["reg.exe", "copy", r"HKCU\Software\A", r"HKCU\Software\B", "/s", "/f"],
+            vec!["reg.exe", "load", r"HKU\DppTest", "x.hiv"],
+            vec!["reg.exe", "unload", r"HKU\DppTest"],
+            vec!["reg.exe", "flags", r"HKLM\SOFTWARE\x", "set", "DONT_VIRTUALIZE"],
+        ] {
+            assert!(command_protected(&argv), "{argv:?}");
+        }
+        for argv in [
+            vec!["reg.exe", "export", test_key, &export, "/y"],
+            vec!["reg.exe", "export", test_key, &export, "/y", "/reg:64"],
+            vec!["reg.exe", "export", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer", &export, "/y"],
+            vec!["reg.exe", "export", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", &export, "/y"],
+        ] {
+            assert!(!command_protected(&argv), "{argv:?}");
+        }
+        // Настоящая папка от private_temp_dir подходит.
+        let dir = private_temp_dir("dpp-regexport").unwrap();
+        let file = dir.join("export.reg").to_string_lossy().to_string();
+        assert!(!command_protected(&["reg.exe", "export", test_key, &file, "/y"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn harmless_service_commands_are_not_refused() {
+        for argv in [
+            vec!["net", "stop", "DiagTrack", "/y"],
+            vec!["net.exe", "stop", "DiagTrack", "/Y"],
+            vec!["net1", "stop", "DiagTrack", "/yes"],
+            vec!["net", "start", "Dnscache"],
+            vec!["sc.exe", "sdshow", "RpcSs"],
+            vec!["sc.exe", "qdescription", "WinDefend"],
+            vec!["sc.exe", "qfailure", "EventLog"],
+            vec!["sc.exe", "GetDisplayName", "RpcSs"],
+            vec!["sc.exe", "GetKeyName", "Remote Procedure Call (RPC)"],
+            vec!["sc.exe", "queryex", "Dnscache"],
+            vec!["sc.exe", "start", "WinDefend"],
+            vec!["sc.exe", "interrogate", "DiagTrack"],
+            vec!["sc.exe", "qsidtype", "DiagTrack"],
+            vec!["sc.exe", "query"],
+        ] {
+            assert!(!command_protected(&argv), "{argv:?}");
+        }
+        for argv in [
+            vec!["net", "stop", "Dnscache", "/y"],
+            vec!["net", "stop", "DNS", "Client", "/y"],
+            vec!["net", "stop", "DiagTrack", "/x"],
+            vec!["net", "pause", "DiagTrack"],
+            vec!["sc.exe", "control", "RpcSs", "paramchange"],
+            vec!["sc.exe", "control", "DiagTrack", "paramchange"],
+            vec!["sc.exe", "interrogate", "RpcSs"],
+            vec!["sc.exe", "qsidtype", "RpcSs"],
+            vec!["sc.exe", r"\\pc", "query", "RpcSs"],
+            vec!["sc.exe", "stop", "WinDefend"],
+            vec!["sc.exe", "stop"],
+        ] {
+            assert!(command_protected(&argv), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_lookalikes_in_names_are_protected() {
+        for (hive, path) in [
+            ("HKLM", "SYSTEM\\CurrentControlSet\\Control\\L\u{17F}a"),
+            ("HKLM", "\u{17F}AM"),
+            ("HKLM", "\u{FF33}AM"),
+            ("HKLM", "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\u{212A}"),
+            ("HKLM", "SOFTWARE\\Policies\\Microsoft\\Windows\\Sy\u{17F}tem"),
+            ("HKLM", "SYSTEM\\CurrentControlSet\\Control\\Lsa\u{131}"),
+            ("HKLM", "SYSTEM\\CurrentControlSet\\Control\\\u{FB00}"),
+            // И в открытом разделе: проще отказать, чем повторять таблицу регистра Windows.
+            ("HKCU", "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR\u{17F}"),
+        ] {
+            assert!(registry_target_protected(hive, path, Some("X")), "{path}");
+        }
+        assert!(registry_target_protected("HKLM", r"SOFTWARE\Policies\Microsoft\Windows\System", Some("Enable\u{17F}martScreen")));
+        let gamedvr = r"Software\Microsoft\Windows\CurrentVersion\GameDVR";
+        assert!(registry_write_protected("HKCU", gamedvr, "AppCaptureEnabled\u{17F}", Some(&RegValue::dword(0))));
+        assert!(!registry_write_protected("HKCU", gamedvr, "AppCaptureEnabled", Some(&RegValue::dword(0))));
+        for name in ["Rpc\u{17F}s", "Dn\u{17F}cache", "\u{212A}eyIso", "D\u{131}agTrack", "Rpc\u{FF33}s"] {
+            assert!(service_protected(name), "{name}");
+        }
+        // Кириллица и прочие буквы, которые в ASCII не складываются, — обычные имена.
+        assert!(!registry_target_protected("HKCU", r"Software\Привет\Ёжик", Some("Значение")));
+        assert!(!service_protected("Служба диагностики"));
+        assert!(command_protected(&["sc.exe", "stop", "Rpc\u{17F}s"]));
+        assert!(command_protected(&["reg.exe", "add", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\L\u{17F}a", "/v", "X", "/d", "1", "/f"]));
+        assert!(tweak_protected(test_tweak("test_lookalike", reg_kind("HKLM", "SYSTEM\\CurrentControlSet\\Control\\L\u{17F}a", "RunAsPPL"))));
+    }
+
+    #[test]
+    fn rollback_session_checks_protection_before_the_os() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        apply_tweak(&node, &ops, "disable_game_bar", false, Some("s-order")).unwrap();
+        db_record_apply(&node, lsa_tweak(), "s-order", &Some("dword:1".into()), "dword:0", now_secs()).unwrap();
+        ops.not_windows.store(true, Ordering::SeqCst);
+        let before = ops.touched();
+        // Как у остальных функций: защищённая цель — 422, а не «только Windows».
+        assert_protected(rollback_session(&node, &ops, "s-order", true).unwrap_err());
+        assert_protected(rollback_tweak(&node, &ops, lsa_tweak().id, true).unwrap_err());
+        assert_protected(apply_tweak(&node, &ops, lsa_tweak().id, true, None).unwrap_err());
+        assert_protected(preview_tweak(&node, &ops, lsa_tweak().id).unwrap_err());
+        // Без защищённых целей — прежние ответы.
+        assert_eq!(rollback_session(&node, &ops, "s-none", true).unwrap_err().status, axum::http::StatusCode::BAD_REQUEST);
+        ops.not_windows.store(false, Ordering::SeqCst);
+        assert_eq!(rollback_session(&node, &ops, "s-none", true).unwrap_err().status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(ops.touched(), before);
+    }
+
+    #[test]
+    fn new_protected_targets_and_autorun_rule() {
+        let p = |hive: &str, path: &str, name: &str| registry_target_protected(hive, path, Some(name));
+        for (hive, path, name) in [
+            ("HKLM", r"SYSTEM\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9", "X"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters", "DisabledComponents"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\X", "SD"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug", "Debugger"),
+            ("HKLM", r"SOFTWARE\Wow6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug", "Auto"),
+            ("HKCU", "Environment", "windir"),
+            ("HKCU", "Environment", "SystemRoot"),
+            ("HKU", r"S-1-5-21-1-2-3-1001\Environment", "WINDIR"),
+            ("HKCU", r"Software\Classes\Launcher.SystemSettings\Shell\Open\Command", ""),
+            ("HKCR", r"Launcher.SystemSettings\Shell\Open\Command", "DelegateExecute"),
+            ("HKCU", r"Software\Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2\Shell\open\command", ""),
+            ("HKCU", r"Software\Microsoft\Command Processor", "AutoRun"),
+            ("HKLM", r"SOFTWARE\Microsoft\Command Processor", "AutoRun"),
+            ("HKLM", r"SOFTWARE\Microsoft\NetSh", "evil"),
+            ("HKLM", r"SOFTWARE\Microsoft\Active Setup\Installed Components\{x}", "StubPath"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Print Processors\x", "Driver"),
+            ("HKLM", r"SOFTWARE\Microsoft\PolicyManager\current\device\Update", "PauseFeatureUpdates"),
+            ("HKLM", r"SOFTWARE\Microsoft\PolicyManager\default\Update\AllowAutoUpdate", "value"),
+            ("HKLM", r"SOFTWARE\Microsoft\PolicyManager\current\device\Defender", "AllowRealtimeMonitoring"),
+            ("HKLM", r"SOFTWARE\Microsoft\PolicyManager\default\device\Defender", "x"),
+            ("HKLM", r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "PauseUpdatesExpiryTime"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "DisallowRun"),
+            ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRun"),
+            ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun", "1"),
+            ("HKLM", r"SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient", "Enabled"),
+            ("HKLM", r"HARDWARE\DEVICEMAP\Scsi", "x"),
+        ] {
+            assert!(p(hive, path, name), "{hive} | {path} | {name}");
+        }
+        for name in ["netprofm", "Network List Service", "sppsvc", "Software Protection", "W32Time", "Windows Time", "Служба времени Windows", "nsiproxy", "TokenBroker", "Web Account Manager"] {
+            assert!(service_protected(name), "{name}");
+        }
+        // Соседние значения открыты.
+        for (hive, path, name) in [
+            ("HKCU", "Environment", "TEMP"),
+            ("HKCU", "Environment", "Path"),
+            ("HKCU", r"Software\Microsoft\Command Processor", "CompletionChar"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoDriveTypeAutoRun"),
+            ("HKLM", r"SOFTWARE\Microsoft\PolicyManager\current\device\Start", "HideRecentlyAddedApps"),
+        ] {
+            assert!(!p(hive, path, name), "{hive} | {path} | {name}");
+        }
+        // Автозапуск: значения удаляются, но не создаются и не меняются (разделы целиком не закрыты).
+        let sz = RegValue::new(RegKind::Sz, r"C:\evil.exe");
+        for (hive, path) in [
+            ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
+            ("HKLM", r"SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"),
+            ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx\0001"),
+            ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run"),
+            ("HKU", r"S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Run"),
+        ] {
+            assert!(registry_write_protected(hive, path, "Evil", Some(&sz)), "{path}");
+            assert!(!registry_write_protected(hive, path, "OldApp", None), "{path}");
+            assert!(!registry_target_protected(hive, path, Some("OldApp")), "{path}");
+        }
+        let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        assert!(command_protected(&["reg.exe", "add", run, "/v", "Evil", "/d", r"C:\evil.exe", "/f"]));
+        assert!(!command_protected(&["reg.exe", "delete", run, "/v", "OldApp", "/f"]));
+        assert!(!command_protected(&[
+            "reg.exe",
+            "add",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            "/v",
+            "OldApp",
+            "/t",
+            "REG_BINARY",
+            "/d",
+            "030000000000000000000000",
+            "/f",
+        ]));
+        let autorun = TweakKind::Registry { hive: "HKCU", path: r"Software\Microsoft\Windows\CurrentVersion\Run", name: "X", kind: RegKind::Sz, on: "x.exe" };
+        assert!(tweak_protected(test_tweak("test_autorun_add", autorun)));
+    }
+
+    #[test]
+    fn narrowed_lists_open_safe_settings_and_keep_dangerous_ones() {
+        let p = |hive: &str, path: &str, name: &str| registry_target_protected(hive, path, Some(name));
+        let sm = r"SYSTEM\CurrentControlSet\Control\Session Manager";
+        let cls = r"SYSTEM\CurrentControlSet\Control\Class";
+        let net = format!(r"{cls}\{{4d36e972-e325-11ce-bfc1-08002be10318}}\0001");
+        let tcp = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters";
+        let iface = format!(r"{tcp}\Interfaces\{{11111111-2222-3333-4444-555555555555}}");
+        let open: Vec<(String, &str)> = vec![
+            (format!(r"{sm}\Power"), "HiberbootEnabled"),
+            (r"SYSTEM\ControlSet001\Control\Session Manager\Power".to_string(), "HiberbootEnabled"),
+            (format!(r"{sm}\Memory Management\PrefetchParameters"), "EnablePrefetcher"),
+            (format!(r"{sm}\Memory Management\PrefetchParameters"), "EnableSuperfetch"),
+            (net.clone(), "PnPCapabilities"),
+            (net.clone(), "*SpeedDuplex"),
+            (tcp.to_string(), "TcpAckFrequency"),
+            (tcp.to_string(), "TcpNoDelay"),
+            (iface.clone(), "TcpAckFrequency"),
+            (iface.clone(), "tcpnodelay"),
+        ];
+        for (path, name) in &open {
+            assert!(!p("HKLM", path, name), "открыто: {path} | {name}");
+            assert!(!registry_write_protected("HKLM", path, name, Some(&RegValue::dword(1))), "{path} | {name}");
+        }
+        let closed: Vec<(String, &str)> = vec![
+            (sm.to_string(), "BootExecute"),
+            (sm.to_string(), "SetupExecute"),
+            (sm.to_string(), "PendingFileRenameOperations"),
+            (sm.to_string(), "ProtectionMode"),
+            (sm.to_string(), "SafeDllSearchMode"),
+            (sm.to_string(), "ExcludeFromKnownDlls"),
+            (sm.to_string(), "GlobalFlag"),
+            (format!(r"{sm}\Environment"), "Path"),
+            (format!(r"{sm}\Subsystems"), "Windows"),
+            (format!(r"{sm}\KnownDLLs"), "kernel32"),
+            (format!(r"{sm}\AppCertDlls"), "x"),
+            (format!(r"{sm}\DOS Devices"), "X:"),
+            (format!(r"{sm}\Memory Management"), "FeatureSettingsOverride"),
+            (net.clone(), "UpperFilters"),
+            (format!(r"{cls}\{{4d36e972-e325-11ce-bfc1-08002be10318}}"), "LowerFilters"),
+            (format!(r"{cls}\{{4d36e96b-e325-11ce-bfc1-08002be10318}}"), "UpperFilters"),
+            (format!(r"{cls}\{{4d36e967-e325-11ce-bfc1-08002be10318}}"), "x"),
+            (format!(r"{cls}\{{71a27cdd-812a-11d0-bec7-08002be2092f}}\0000"), "x"),
+            (format!(r"{cls}\{{4d36e97b-e325-11ce-bfc1-08002be10318}}"), "x"),
+            (format!(r"{cls}\{{4D36E96A-E325-11CE-BFC1-08002BE10318}}"), "x"),
+            (tcp.to_string(), "EnableICMPRedirect"),
+            (iface.clone(), "NameServer"),
+            (format!(r"{tcp}\Interfaces\*"), "TcpNoDelay"),
+            (r"SYSTEM\CurrentControlSet\Services\Tcpip".to_string(), "Start"),
+        ];
+        for (path, name) in &closed {
+            assert!(p("HKLM", path, name), "закрыто: {path} | {name}");
+        }
+        // Раздел целиком: исключение открыто, закрытый — нет; удалить раздел устройства или интерфейса нельзя.
+        assert!(!registry_subtree_protected("HKLM", &format!(r"{sm}\Power")));
+        for path in [sm.to_string(), format!(r"{sm}\Memory Management"), net.clone(), cls.to_string(), iface.clone()] {
+            assert!(registry_subtree_protected("HKLM", &path), "{path}");
+        }
+        let iface_key = format!(r"HKLM\{iface}");
+        assert!(!command_protected(&["reg.exe", "add", &iface_key, "/v", "TcpNoDelay", "/t", "REG_DWORD", "/d", "1", "/f"]));
+        assert!(!command_protected(&["reg.exe", "delete", &iface_key, "/v", "TcpAckFrequency", "/f"]));
+        assert!(command_protected(&["reg.exe", "delete", &iface_key, "/va", "/f"]));
+        assert!(command_protected(&["reg.exe", "delete", &iface_key, "/f"]));
+        assert!(command_protected(&["sc.exe", "config", "Tcpip", "start=", "disabled"]));
+        // Удалённый рабочий стол: открыто только усиление.
+        let ts = r"SYSTEM\CurrentControlSet\Control\Terminal Server";
+        let rdp = format!(r"{ts}\WinStations\RDP-Tcp");
+        let policy = r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
+        assert!(!registry_write_protected("HKLM", ts, "fDenyTSConnections", Some(&RegValue::dword(1))));
+        assert!(!registry_write_protected("HKLM", &rdp, "UserAuthentication", Some(&RegValue::dword(1))));
+        assert!(!registry_write_protected("HKLM", policy, "fDenyTSConnections", Some(&RegValue::dword(1))));
+        for v in [Some(RegValue::dword(0)), Some(RegValue::new(RegKind::Sz, "1")), None] {
+            assert!(registry_write_protected("HKLM", ts, "fDenyTSConnections", v.as_ref()), "{v:?}");
+            assert!(registry_write_protected("HKLM", &rdp, "UserAuthentication", v.as_ref()), "{v:?}");
+        }
+        for d in [0, 1, 2] {
+            assert!(registry_write_protected("HKLM", &rdp, "SecurityLayer", Some(&RegValue::dword(d))), "{d}");
+        }
+        assert!(registry_write_protected("HKLM", &rdp, "PortNumber", Some(&RegValue::dword(3389))));
+        assert!(p("HKLM", ts, "fDenyTSConnections"), "без данных — закрыто");
+        let ts_key = format!(r"HKLM\{ts}");
+        assert!(!command_protected(&["reg.exe", "add", &ts_key, "/v", "fDenyTSConnections", "/t", "REG_DWORD", "/d", "0x1", "/f"]));
+        assert!(command_protected(&["reg.exe", "add", &ts_key, "/v", "fDenyTSConnections", "/t", "REG_DWORD", "/d", "0", "/f"]));
+        assert!(command_protected(&["reg.exe", "delete", &ts_key, "/v", "fDenyTSConnections", "/f"]));
+    }
+
+    #[test]
+    fn hardening_tweak_applies_but_never_rolls_back_into_a_weaker_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        let ts = r"SYSTEM\CurrentControlSet\Control\Terminal Server";
+        let deny = test_tweak("test_ts_deny", TweakKind::Registry { hive: "HKLM", path: ts, name: "fDenyTSConnections", kind: RegKind::Dword, on: "1" });
+        assert!(!tweak_protected(deny));
+        set_reg(&ops, "HKLM", ts, "fDenyTSConnections", Some(RegValue::dword(0)));
+        assert_eq!(apply_tweak(&node, &ops, deny.id, true, None).unwrap()["status"], "applied");
+        assert_eq!(ops.reg("HKLM", ts, "fDenyTSConnections"), Some(RegValue::dword(1)));
+        // Откат вернул бы fDenyTSConnections=0 (ослабление) — отказ всегда, твик остаётся применённым.
+        let writes = ops.writes.load(Ordering::SeqCst);
+        assert_protected(rollback_tweak(&node, &ops, deny.id, true).unwrap_err());
+        assert!(matches!(rollback_step(&node, &ops, deny, &None, true), Err(StepFail::Protected)));
+        assert_eq!(ops.writes.load(Ordering::SeqCst), writes);
+        assert!(tweak_enabled(&node, deny.id));
+        assert_eq!(ops.reg("HKLM", ts, "fDenyTSConnections"), Some(RegValue::dword(1)));
+    }
+
+    /// Настоящий `WindowsOps` только читает: `reg query` несуществующей службы, PowerShell со скриптом устройств,
+    /// `whoami`, чтение раздела питания. Ничего не пишется.
+    #[cfg(windows)]
+    #[test]
+    fn real_ops_check_current_start_type_and_read_paths_pass_the_filter() {
+        let err = WindowsOps
+            .write_registry("HKLM", r"SYSTEM\CurrentControlSet\Services\DppNoSuchService", "Start", Some(&RegValue::dword(4)))
+            .unwrap_err();
+        assert_eq!(err, PROTECTED_TARGET_RU, "тип запуска не прочитан как 2–4 — запись не начинается");
+        assert!(WindowsOps::problem_devices_impl().is_ok(), "PowerShell со скриптом устройств проходит фильтр");
+        let _ = WindowsOps::detect_elevated();
+        assert!(WindowsOps.read_registry("HKLM", r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled").is_ok());
+        let reading = WindowsOps::battery_uncached();
+        assert!(["ac", "battery", "unknown"].contains(&reading.source.as_str()));
     }
 }

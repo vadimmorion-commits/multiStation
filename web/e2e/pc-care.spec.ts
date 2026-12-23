@@ -10,6 +10,8 @@ interface Mock {
   journal: any[];
   elevated: boolean;
   role403: boolean;
+  /** Ядро отвечает 422 protected_target: на предпросмотр (dry) и/или на настоящее действие (real). */
+  protect: { dry: boolean; real: boolean };
 }
 
 const TWEAKS = [
@@ -75,7 +77,7 @@ function previewOf(t: any, elevated: boolean) {
 }
 
 async function mockSyshelp(page: Page, opts: Partial<Mock> = {}): Promise<Mock> {
-  const m: Mock = { calls: [], journal: [], elevated: false, role403: false, ...opts };
+  const m: Mock = { calls: [], journal: [], elevated: false, role403: false, protect: { dry: false, real: false }, ...opts };
   const json = (route: any, body: any, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
@@ -98,8 +100,11 @@ async function mockSyshelp(page: Page, opts: Partial<Mock> = {}): Promise<Mock> 
       return json(route, { is_windows: true, system_changes_available: true, elevated: m.elevated, tweaks: TWEAKS, package_weak_pc: TWEAKS.map((t) => t.id) });
     if (path.endsWith('/journal')) return json(route, { items: m.journal, applied: [] });
 
+    if (/\/tweaks\/(apply|rollback|package\/apply|session\/rollback)$/.test(path) && (body?.dry_run ? m.protect.dry : m.protect.real))
+      return json(route, { error: 'Это системная настройка Windows, менять её здесь небезопасно.', code: 'protected_target' }, 422);
+
     if (path.endsWith('/tweaks/apply')) {
-      const t = TWEAKS.find((x) => x.id === body.id)!;
+      const t =TWEAKS.find((x) => x.id === body.id)!;
       if (body.dry_run) return json(route, previewOf(t, m.elevated));
       if (t.needs_admin && !m.elevated)
         return json(route, {
@@ -276,6 +281,65 @@ test('история сессий: откат сессии из журнала',
   await page.getByTestId('pc-history-rollback-old-1').click();
   await expect(page.getByTestId('pc-rollback-result')).toBeVisible();
   expect(m.calls.some((c) => c.path.endsWith('/tweaks/session/rollback') && c.body.session_id === 'old-1')).toBe(true);
+});
+
+const PROTECTED_RU = 'Это системная настройка Windows. Менять её отсюда небезопасно — мы её не тронули.';
+const PROTECTED_BAD = /422|protected_target|Проверьте данные|Проверьте введённые данные|Failed|Error/;
+
+/** Мягкая плашка: нужный текст, тон warn (не красный), без кодов и «Проверьте данные». */
+async function expectSoftProtected(page: Page, testId: string) {
+  const box = page.getByTestId(testId);
+  await expect(box).toBeVisible();
+  await expect(box).toContainText(PROTECTED_RU);
+  await expect(box).toHaveAttribute('data-kind', 'warn');
+  const cls = (await box.getAttribute('class')) || '';
+  expect(cls, 'не красный тон').not.toMatch(/error|danger|red|crit/i);
+  expect(await box.innerText()).not.toMatch(PROTECTED_BAD);
+  // тост об ошибке не появляется
+  await expect(page.getByText(/Проверьте (введённые )?данные/)).toHaveCount(0);
+  expect(await page.locator('body').innerText()).not.toMatch(/\b422\b|protected_target/);
+}
+
+test('защищённая системная настройка: предпросмотр (dry_run) отвечает 422, показывается мягкое замечание', async ({ page }) => {
+  const m = await mockSyshelp(page, { elevated: true, protect: { dry: true, real: true } });
+  await openMyPc(page);
+  await page.getByTestId('pc-preview-btn-disable_game_bar').click();
+  await expectSoftProtected(page, 'pc-protected-disable_game_bar');
+  await expect(page.getByTestId('pc-preview-disable_game_bar')).toHaveCount(0);
+  await expect(page.getByTestId('pc-apply-disable_game_bar')).toBeDisabled();
+  // без повтора запроса
+  await page.waitForTimeout(500);
+  expect(m.calls.filter((c) => c.path.endsWith('/tweaks/apply'))).toHaveLength(1);
+});
+
+test('защищённая системная настройка: применение твика отвечает 422, мягкое замечание рядом с твиком', async ({ page }) => {
+  const m = await mockSyshelp(page, { elevated: true });
+  await openMyPc(page);
+  await page.getByTestId('pc-preview-btn-disable_game_bar').click();
+  await expect(page.getByTestId('pc-apply-disable_game_bar')).toBeEnabled();
+  m.protect.real = true;
+  await page.getByTestId('pc-apply-disable_game_bar').click();
+  await expectSoftProtected(page, 'pc-protected-disable_game_bar');
+  await expect(page.getByTestId('pc-rollback-disable_game_bar')).toHaveCount(0);
+  await page.waitForTimeout(500);
+  expect(m.calls.filter((c) => c.path.endsWith('/tweaks/apply') && !c.body.dry_run)).toHaveLength(1);
+});
+
+test('защищённая системная настройка: пакет (dry_run и применение) отвечает 422, мягкое замечание у пакета', async ({ page }) => {
+  const m = await mockSyshelp(page, { elevated: true, protect: { dry: true, real: false } });
+  await openMyPc(page);
+  await page.getByTestId('pc-package-preview').click();
+  await expectSoftProtected(page, 'pc-protected-package');
+  await expect(page.getByTestId('pc-package-preview-card')).toHaveCount(0);
+
+  m.protect = { dry: false, real: true };
+  await page.getByTestId('pc-package-preview').click();
+  await expect(page.getByTestId('pc-package-preview-card')).toBeVisible();
+  await page.getByTestId('pc-package-apply').click();
+  await expectSoftProtected(page, 'pc-protected-package');
+  await expect(page.getByTestId('pc-package-result')).toHaveCount(0);
+  await page.waitForTimeout(500);
+  expect(m.calls.filter((c) => c.path.endsWith('/package/apply') && !c.body.dry_run)).toHaveLength(1);
 });
 
 test('ширина 390: нет горизонтальной прокрутки, предпросмотр и результат читаются', async ({ page }) => {

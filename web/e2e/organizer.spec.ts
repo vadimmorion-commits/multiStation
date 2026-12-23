@@ -187,3 +187,37 @@ test('организатор: клик по подложке не закрыва
     rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test('организатор: карантин показывает «возвращается»/«удаляется» без кодов, 409 ядра — спокойные фразы', async ({ page }) => {
+  test.setTimeout(60_000);
+  const items = [
+    { quarantine_id: 1, batch_id: 'b1', op_id: 1, original_path: 'C:/x/a.txt', quarantine_path: 'q/1', size: 10, sha256: '', state: 'held', created_at: 1, expires_at: 4102444800, restored_at: null, restored_path: '', purged_at: null, error: '' },
+    { quarantine_id: 2, batch_id: 'b1', op_id: 2, original_path: 'C:/x/b.txt', quarantine_path: 'q/2', size: 10, sha256: '', state: 'restoring', created_at: 1, expires_at: 4102444800, restored_at: null, restored_path: '', purged_at: null, error: '' },
+    { quarantine_id: 3, batch_id: 'b1', op_id: 3, original_path: 'C:/x/c.txt', quarantine_path: 'q/3', size: 10, sha256: '', state: 'purging', created_at: 1, expires_at: 1, restored_at: null, restored_path: '', purged_at: null, error: '' },
+  ];
+  await page.route('**/api/organizer/quarantine', (route) => route.fulfill({ json: { items } }));
+  await page.route('**/api/organizer/quarantine/1/restore', (route) =>
+    route.fulfill({ status: 409, json: { error: 'Идёт упорядочивание файлов, работа с карантином или восстановление базы. Дождитесь завершения и повторите' } }),
+  );
+  await page.route('**/api/organizer/quarantine/purge', (route) =>
+    route.fulfill({ status: 409, json: { error: 'Идёт упорядочивание файлов, работа с карантином или восстановление базы. Дождитесь завершения и повторите' } }),
+  );
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: STRINGS.ru.nav }).first().click();
+  await page.getByTestId('organizer-open').click();
+  await page.getByRole('tab', { name: STRINGS.ru.tabHistory }).click();
+
+  const states = page.getByTestId('org-quarantine-state');
+  await expect(states).toHaveCount(3);
+  await expect(states.nth(1)).toHaveText('Возвращается…');
+  await expect(states.nth(2)).toHaveText('Удаляется окончательно…');
+  // для записей «в процессе» кнопки «Вернуть» нет, только для «В карантине»
+  await expect(page.getByTestId('org-restore-btn')).toHaveCount(1);
+
+  await page.getByTestId('org-restore-btn').click();
+  await expect(page.getByTestId('org-soft')).toContainText('Карантин сейчас занят');
+  await page.getByRole('button', { name: 'Очистить истёкшие' }).click();
+  await expect(page.getByTestId('org-soft')).toContainText('Карантин сейчас занят');
+  const text = await page.getByTestId('org-modal').innerText();
+  expect(text).not.toMatch(/restoring|purging|unknown/);
+});

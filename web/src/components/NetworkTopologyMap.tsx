@@ -60,6 +60,7 @@ const NODE_KIND: Record<string, { ru: string; en: string; icon: IconName }> = {
   family: { ru: 'Семья', en: 'Family', icon: 'network' },
   contact: { ru: 'Контакт', en: 'Contact', icon: 'share' },
   nearby: { ru: 'Рядом', en: 'Nearby', icon: 'wifi' },
+  other: { ru: 'Устройство', en: 'Device', icon: 'device' },
 };
 const NODE_KIND_UNKNOWN = { ru: 'Устройство', en: 'Device', icon: 'device' as IconName };
 
@@ -86,6 +87,7 @@ const EDGE_STATUS: Record<
   stale: { icon: 'clock', color: 'var(--status-warn)', soft: 'var(--status-warn-soft)', ru: 'Давно не было связи', en: 'No contact for a while', line: 'dashed' },
   failing: { icon: 'alert', color: 'var(--status-danger)', soft: 'var(--status-danger-soft)', ru: 'Сейчас не отвечает', en: 'Not answering now', line: 'dotted' },
   never: { icon: 'info', color: 'var(--text-secondary)', soft: 'var(--bg-subtle)', ru: 'Связи ещё не было', en: 'No contact yet', line: 'dashed' },
+  unknown: { icon: 'info', color: 'var(--text-secondary)', soft: 'var(--bg-subtle)', ru: 'Не определено', en: 'Not determined', line: 'dashed' },
 };
 
 /** Запасное состояние узла без связи (нет ребра): по признаку online. */
@@ -97,7 +99,7 @@ const NODE_ONLINE = {
 
 /** Чем больше, тем хуже. */
 function statusRank(s: TopoEdgeStatus): number {
-  return s === 'ok' ? 0 : s === 'stale' ? 1 : s === 'never' ? 2 : 3;
+  return s === 'ok' ? 0 : s === 'stale' ? 1 : s === 'never' || s === 'unknown' ? 2 : 3;
 }
 
 interface NodeView {
@@ -354,6 +356,14 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
                   ? ` · ${ru ? `сообщений ждёт доставки: ${edge.queued}` : `messages waiting: ${edge.queued}`}`
                   : ''}
               </div>
+              {edge.kind === 'family' &&
+                edge.last_inbound_ago != null &&
+                (edge.last_sync_ago === null || edge.last_inbound_ago < edge.last_sync_ago) && (
+                  <div className="text-[11px] text-[var(--text-secondary)] tabular-nums break-words" data-testid="topology-inbound">
+                    {ru ? 'Устройство само обращалось' : 'The device itself connected'}{' '}
+                    {agoFromSeconds(edge.last_inbound_ago, lang)}
+                  </div>
+                )}
             </div>
           );
         })}
