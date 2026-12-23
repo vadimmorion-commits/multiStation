@@ -24,6 +24,12 @@
   `ok|warn|fail|unknown`, `condition` из проверок; S–M).
 - [ ] **Блок 3. Сеть: автопомощь и карта сети** (`GET /api/network/topology`, `READY_TRANSPORTS` без
   `proxy_tunnel`, правило брандмауэра через UAC-помощник блока 5, `refresh_advertise` при смене сети; M).
+  - [x] Ядро: `GET /api/network/topology` (`src/topology.rs`), без адресов/ключей/полных id, без сетевых проб.
+  - [x] Ядро: список транспортов без `proxy_tunnel` (в ядре его и не было), поле `ready` в `/api/transport/settings`.
+  - [x] Ядро: `reach::refresh_advertise` при смене сети (фоновая задача 30 с, ручной `advertise_url` не трогается).
+  - [ ] Веб: карта по `/api/network/topology` вместо статических `TRANSPORT_SPECS`, Playwright 420 px (следующий заход).
+  - [ ] **Отложено до блока 5:** правило брандмауэра через UAC-помощник (`dpp.exe syshelp-helper` ещё нет); пока —
+        копируемые команды из «Помощь по локальной сети».
 - [ ] **Блок 4. «Мой ПК»: deny-list** (`PROTECTED_REG_PATHS`, `PROTECTED_SERVICES`, проверка в
   `preview_tweak`/`apply_step`, ошибка `protected_target`; S).
 - [ ] **Блок 5. «Мой ПК»: UAC-помощник и страховка реестра** (`dpp.exe syshelp-helper`, named pipe + nonce,
@@ -266,5 +272,147 @@
 правил (`IF`, `IFType`), `Edge`, IPsec-правила и сторонние брандмауэры не учитываются; запись `RA4` без `RA6` (и
 наоборот) считается для обоих семейств адресов; MDM-путь реестра проверен только на отсутствие ключа; самопроверка без
 прокси тестом не покрыта (смена `HTTP_PROXY` мешала бы параллельным тестам); Linux/macOS/Android — только по коду.
+
+### Блок 3 — Сеть: автопомощь и карта сети, ядро (2026-12-23)
+Веб-часть (карта по данным, Playwright) — следующий заход; UAC-правило брандмауэра отложено до блока 5.
+
+**1. `GET /api/network/topology`** (`src/topology.rs`, локальный роутер рядом с `/api/network/diagnose`, за `local_auth`).
+Маршрут синхронный (ни одного `await`), сетевых проб нет: данные из `devices`+`peer_sync` (адрес, которым идёт
+синхронизация, и её исход), `family_contacts`+`family_contact_messages` (действующие контакты, обмен, очередь),
+`discovery::list`, `reach::status`, `tunnel::links` (новая типизированная выборка живых подключений к посреднику с
+давностью в секундах; адреса наружу не выходят). Контракт:
+- `checked_at` — unix-секунды.
+- `this` — `{advertise, advertise_auto, advertise_current, local_address, listening, dual_stack, in_family,
+  external_allowed, reach_enabled, upnp, ipv6, public_address, hub, contacts_hub, hub_client}`: `advertise` — вид
+  объявленного адреса (коды `via`), `advertise_current` — `true|false|null` (совпадает с адресом в сети; `null` — имя или
+  сети нет), `local_address` — `lan|cgnat|public|link_local|none`, `upnp` — `unknown|no_gateway|failed|not_public|mapped`.
+- `nodes[]` — `{id, kind, name, short_id, roles, online, address_kind, relation}`: `id` — `this`, `family-N`,
+  `contact-N`, `nearby-N` (индексы стабильны внутри ответа: устройства по дате присоединения, контакты и соседи по имени);
+  `kind` — `this|family|contact|nearby`; `short_id` — первые 6 символов device_id (этот ПК и семья), иначе `null`;
+  `roles` — `hub` (посредник семьи: этот узел или устройство, к которому он подключён), `contacts_hub` (этот узел —
+  посредник для друзей и соседей), `relay` (контакт, через которого принимает этот узел); `online` — `true` (живой
+  признак: UDP-сосед сейчас, подключение к посреднику, свежая успешная связь), `false` (последняя попытка не удалась и
+  живых признаков нет), `null` (неизвестно); `relation` — контакт `friend|neighbor|trial`, сосед `family|other`, иначе `null`.
+  Устройства семьи — только `active`, без себя; контакты — друзья, соседи, неистёкший пробный период (как в диагностике);
+  соседи — UDP-обнаружение, кроме устройств семьи и контактов, найденных по адресу.
+- `edges[]` — `{from, to, kind, via, status, last_contact_ago, last_sync_ago, seen_nearby, routes, queued}`: `kind` —
+  `family` (синхронизация), `contact`, `hub_link` (`from` подключается к посреднику `to`), `nearby`; `via` —
+  `same_computer` (loopback), `lan` (частный IPv4, link-local, ULA, 100.64/10, имя своей сети), `ipv6` (2000::/3),
+  `internet` (публичный IPv4 или домен: проброс порта, VPS), `ygg` (0200::/7), `onion`, `relay` (адрес `…/t/…` или
+  подключение к посреднику), `none` (адреса нет/не http(s)); у контакта `via` — «вероятный путь»: слышен рядом → `lan`,
+  иначе первый из `internet, ipv6, ygg, relay, lan, same_computer, onion`, все виды — в `routes`; `status` — `ok`
+  (семья: успех ≤ max(900 с, 2 интервала фоновой синхронизации); контакт: обмен ≤ 24 ч; `hub_link`/`nearby` — всегда),
+  `stale` (успех давнее), `failing` (последняя синхронизация с ошибкой; у контакта — сообщения с повторами в очереди или
+  последняя доставка не удалась), `never`; `last_contact_ago` — секунды с любого признака связи (синхронизация, обмен,
+  UDP, посредник), `last_sync_ago` — только `family`; `queued` — свои сообщения контакту в очереди.
+- `truncated` — `{family, contacts, nearby}`: сколько не вошло (пределы 64/64/32).
+Без адресов, портов, ключей, токенов, network_id, contact_id и полных device_id (проверено тестами).
+
+**2. Транспорты.** В ядре `proxy_tunnel` нет и не было: `transport_api::TRANSPORTS` — `lan|ygg|onion|https|bundle`,
+`READY_TRANSPORTS` есть только в вебе (`NetworkSection.tsx`, без `proxy_tunnel` с блока 1). Добавлено:
+`/api/transport/settings` отдаёт у каждого транспорта `ready` (`transport_api::is_ready`: `lan`, `https`, `bundle` — да;
+`ygg`, `onion` — нет, своего подключения пока нет). Веб может брать готовность отсюда вместо своей таблицы. В вебе
+`NetworkTopologyMap.tsx` ещё рисует `effectiveTransport: 'proxy_tunnel'` — для веб-агента.
+
+**3. Смена сети.** `Node::advertise_url` теперь метод (`RwLock<String>` внутри), `Node::set_advertise_url`, флаг
+`Node::advertise_auto` (`server::start` ставит его, если `--advertise-url` не задан или пуст — `server::initial_advertise`;
+`Node::open` — всегда `false`). `reach::refresh_advertise_to(node, lan_ip)`: только при `advertise_auto`; новый адрес
+`<схема>://<ip>:<peer_port>` (IPv6 в скобках, `https` сохраняется); без сети (`None`) прежний адрес остаётся; своя строка
+`devices` обновляется, если там был прежний адрес (иначе — заданный вручную — не трогается); запись в журнал без адресов.
+`reach::spawn_advertise_refresh` — раз в `ADVERTISE_REFRESH_SECS = 30` с (`MissedTickBehavior::Delay`, первая проверка
+через 30 с), слабая ссылка на узел (закрытый узел завершает задачу), лежит в `RunningNode::tasks` (снимается `abort`);
+замок базы только внутри синхронной функции. Семья узнаёт адрес при ближайшей синхронизации (`listen_url` запроса,
+`peers` ответа — механизм уже был); UDP-анонс теперь собирается заново на каждой рассылке (раньше — один раз при запуске).
+Рассылка отдельного подписанного события `device/address` (предложение 2.2) не делалась: хватает синхронизации.
+
+Тесты: `topology::tests::*` (6): виды адресов; одинокий узел; семья (своя сеть/IPv6/VPS с ошибкой/без адреса/клиент
+посредника, отозванное не видно), посредник в обе стороны, контакты (друг, сосед-посредник с очередью, пробный, истёкший и
+запрос не видны), чужой сосед, отсутствие адресов/ключей/id/текста ошибки; контакт рядом по UDP и неудачная доставка;
+усечение; маршрут без токена и с чужим — 401, с токеном — 200 и все поля. `reach::tests` +4: `initial_advertise` и
+`ADVERTISE_REFRESH_SECS ≥ 30`; ручной адрес не перезаписывается; авто-адрес следует за сетью (та же сеть, без сети, IPv6,
+https, ручная своя строка, журнал без адресов); фоновая задача с подменным определением адреса — новый адрес без
+перезапуска, ручной не меняется, после `abort` не меняется, закрытый узел завершает задачу.
+`transport_api::tests::settings_mark_only_working_transports_ready_and_list_no_proxy`. Настоящие узлы и сокеты
+(`tests/mvp1.rs`): `network_topology_reflects_real_family_sync_without_secrets` (A и B, без токена 401, до синхронизации
+`never`, после — `ok` и `same_computer`, B выключен → `failing`/`online: false`, без адресов, портов, id, ключей и
+токена); `auto_advertise_change_reaches_family_on_next_sync` (ручной адрес B не меняется; авто — меняется,
+`/api/status` отдаёт новый, после синхронизации A хранит новый адрес B).
+Прогоны: `cargo check --offline --all-targets` — без новых предупреждений; `--lib topology reach transport_api` — 19 passed;
+`--test mvp1` новые 2 + `lan_discovery…` — 3 passed; полный `cargo test --offline --no-fail-fast` (параллельно): lib 160,
+chat 18, mvp1 72, organizer 80, syshelp_status 1 — все прошли; `dos_rate_limit_and_ip_block_after_auth_failures` отдельно —
+1 passed (0,98 с), в полном прогоне тоже прошёл.
+
+Не проверено: настоящая смена Wi-Fi/кабеля/VPN на работающем узле (определение адреса подменялось; `current_lan_ip` —
+тот же `detect_lan_ip`, что и при запуске), Android (тот же код `server::start`), карта с реальным посредником по долгому
+опросу (связи подставлялись `tunnel::test_mark_links`), контакты на настоящих узлах (строки базы в тесте), веб-интерфейс.
+Известное ограничение: при двух адаптерах (VPN) выбирается маршрут к 192.168.0.1, как и при запуске (снято
+исправлением 2 ниже: прежний адрес, пока он на машине, не меняется).
+
+#### Блок 3 (ядро) — исправления по независимому ревью (2026-12-23)
+1. **Безопасность: автоадрес не открывает интернет.** `reach::external_allowed` учитывает публичный `advertise_url`
+   только если он задан владельцем (`reach::owner_advertised_publicly(url, advertise_auto)`); при `advertise_auto`
+   интернет открывают только `reach_enabled`, `tunnel_hub`, `tunnel_hub_contacts`. То же в диагностике
+   (`Facts::advertise_auto`: `external_wanted`, `external_access` — `public_address` только для ручного адреса;
+   `advertise_url` для публичного автоадреса — прежний код `public`, текст «не принимает, пока…»). Смена сети не
+   переходит с частного/локального/loopback автоадреса на публичный (`AdvertiseStep::HoldPublic`: адрес прежний, запись
+   `important/warn` в журнал «network» без адреса — один раз на адрес, `ReachState::advertise_held`). `is_public_v4`
+   дополнен: `0.0.0.0/8`, `192.0.0.0/24` (CLAT `192.0.0.4`), `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4` — не
+   публичные (и для UPnP-внешнего адреса). Документационные сети (`192.0.2/24`, `198.51.100/24`, `203.0.113/24`)
+   оставлены публичными: в настоящей сети их нет, а тесты изображают ими интернет. `is_local_source` теперь — явный
+   список своей сети (`is_local_v4`), зарезервированные источники считаются внешними (не расширяют «свою сеть»).
+   `advertised_publicly` для IPv4 — `is_public_v4`, групповые IPv6 — не публичные.
+2. **VPN/второй адаптер.** Решение — чистая `reach::next_advertise(current, detected, port, still_assigned)` →
+   `Same|KeepAssigned|HoldPublic|Change(url)`. Прежний адрес ещё назначен интерфейсу (`reach::ip_assigned_locally`:
+   `UdpSocket::bind(ip:0)` — к чужому адресу ОС не привяжет, `EADDRNOTAVAIL`; без новых зависимостей) — адрес не
+   меняется; loopback (запуск без сети) считается ушедшим всегда. `refresh_advertise_to` — с настоящей проверкой,
+   `refresh_advertise_with` — с подменной (тесты).
+3. **Карта: входящая синхронизация — связь.** В памяти узла (`BgSyncState::seen`, `sync::PeerSeen {inbound_at,
+   address_at}`, без схемы БД): `peer_pull`/`peer_push` после проверки подписи вызывают `sync::note_inbound`. На карте у
+   ребра `family` новое поле `last_inbound_ago` (входит и в `last_contact_ago`); статус `ok`, если входящий запрос
+   свежий (≤ max(900 с, 2 интервала)) и либо пришёл после нашей последней попытки, либо свежей исходящей связи нет
+   вовсе (CGNAT: не «мигает» ok/failing между попытками). Если наша неудача новее входящего, а исходящая связь недавно
+   была — `failing` (устройство пропало). После перезапуска узла — пусто до первого входящего запроса.
+4. **`remember_peers`.** Не трогает свою строку и устройства с недавним прямым подтверждением адреса (`address_at`:
+   устройство само прислало `listen_url` или исходящая синхронизация по адресу из `devices` получила ответ;
+   свежесть — `sync::direct_address_fresh_secs`, как на карте). При смене автоадреса своя строка `devices` приводится к
+   новому адресу всегда (`UPDATE … WHERE COALESCE(address,'')<>new`), даже если там был устаревший чужой.
+5. **UPnP после смены адреса.** `spawn_advertise_refresh`: если адрес сменился и `reach_enabled`, вызывается
+   `reach::refresh` (проброс для нового адреса). Замки базы и состояния — только внутри синхронных функций до `await`.
+   В тесте вместо UPnP — подменное действие (`spawn_advertise_refresh_with`), чтобы не трогать роутер разработчика.
+6. **Отношение соседа.** `relation: family` — только если device_id из анонса есть в `devices` своей семьи и не
+   отозван (активные показаны как устройства семьи, значит на деле — ждущие одобрения); совпадение network_id в UDP и
+   отозванное — `other`.
+7. **`last_failed` контакта** — только свои сообщения (`origin_device`), как очередь и повторы.
+8. **`ready.ygg`.** Выбрана настоящая проверка (проще и честнее, чем менять `classify`/`advertised_publicly`):
+   `transport_api::ygg_ready` — есть свой адрес 0200::/7 (`reach::yggdrasil_address`: UDP `connect` к `[200::1]`, ОС
+   выбирает источник по маршруту демона Yggdrasil; пакеты не уходят) и peer-порт слушает IPv6. Узел ходит в Yggdrasil
+   обычными HTTP-запросами через интерфейс демона, поэтому при запущенном демоне транспорт действительно работает.
+   `is_ready(t, ygg_ready)`; Tor — всегда `false`. `classify` по-прежнему называет адрес 0200::/7 `ygg` (это вид адреса,
+   а не обещание), ручной Ygg-адрес владельца по-прежнему открывает интернет (его решение).
+9. **Мелочи.** `localhost`/`*.localhost` → `same_computer`; IPv6 с зоной (`%25eth0`, `%eth0`) разбирается
+   (`reach::without_ipv6_zone`, `reach::url_host_ip` — общие для `classify`, `host_ip`, `advertised_publicly`); зарезервированные
+   IPv4 на карте — `lan`; лишний `clone` в `netdiag::collect` убран; `reach::refresh_advertise` без вызовов удалён.
+   Вне списка ревью: `api.rs` (две строки `note_inbound` в `peer_pull`/`peer_push`) и `netdiag.rs` (поле `advertise_auto`).
+
+Тесты: `reach::tests` — `next_advertise_decisions` (та же сеть, нет сети, VPN с прежним адресом на машине, адрес ушёл,
+частный→публичный, публичный→публичный/частный, CLAT, loopback, IPv6/https, зона, настоящая `ip_assigned_locally`),
+`auto_detected_public_address_does_not_open_internet` (`dos_guard` 200/403 и `external_allowed`: ручной публичный
+IPv4/IPv6 — интернет да; автоадрес — нет; посредник семьи/друзей и «Доступ снаружи» — да),
+`auto_advertise_follows_network_change` (+VPN, своя строка с устаревшим адресом, удержание публичного с одной записью
+в журнале без адресов), `background_refresh_…` (+UPnP-действие только при `reach_enabled` и только при смене),
+`public_address_checks`/`local_sources_…`/`advertised_public_address_detection` (зарезервированные, зона).
+`topology::tests` +2: `inbound_pull_counts_as_link_for_device_behind_nat`, `nearby_relation_by_known_device_and_failures_only_own`;
+классификация (+localhost, зона, CLAT). `sync::tests::remember_peers_keeps_rows_known_first_hand`.
+`netdiag::tests::advertise_url_public_private_loopback` (+автоадрес). `transport_api` — `ready.ygg` по проверке.
+`tests/mvp1.rs`: новый `network_topology_counts_inbound_sync_from_unreachable_device` (B объявляет недоступный адрес,
+сам тянет с A, A к B не пробивается — на карте A `ok`, `online: true`, `last_inbound_ago`); в
+`network_topology_reflects_…` до своей синхронизации A теперь `ok` (B тянул данные при присоединении), после выключения B —
+по-прежнему `failing`.
+
+Не исправлено / не проверено: настоящий VPN и настоящий демон Yggdrasil (проверки адресов — через ОС, в тестах
+подменялись или проверялись только loopback/документационный адрес); `ip_assigned_locally` на Linux с
+`ip_nonlocal_bind=1` всегда истинна (адрес тогда не сменится, пока маршрут не вернётся — безопасная сторона); UPnP после
+смены адреса — подменным действием, не на роутере; Android — только по коду. Входящие признаки в памяти: после
+перезапуска узла карта до первого входящего запроса показывает только свои попытки.
 
 _(заполняется по мере выполнения блоков)_

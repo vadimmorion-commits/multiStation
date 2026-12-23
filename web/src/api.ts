@@ -5,6 +5,20 @@
 import { ApiError, uiLang } from './lib/humanError';
 import { dateKeyOfIso } from './lib/dates';
 import { tr } from './i18n';
+import type {
+  DiagStatus,
+  NetDiagCheck,
+  NetDiagnosis,
+  NetTopology,
+  NetworkCondition,
+  NodeFeature,
+  TopoEdge,
+  TopoEdgeKind,
+  TopoEdgeStatus,
+  TopoNode,
+  TopoNodeKind,
+  TopoVia,
+} from './types';
 
 export type Lang = 'ru' | 'en';
 
@@ -524,7 +538,7 @@ export async function runSync(): Promise<void> {
 
 // ---------- Разрешённые транспорты ----------
 
-export async function fetchTransportSettings(): Promise<{ transport: string; enabled: boolean }[]> {
+export async function fetchTransportSettings(): Promise<{ transport: string; enabled: boolean; ready?: boolean }[]> {
   const data = await fetchJson('/api/transport/settings');
   return (data && data.transports) || [];
 }
@@ -728,6 +742,92 @@ export interface LanInfo {
 
 export async function fetchLanInfo(): Promise<LanInfo> {
   return fetchJson('/api/network/lan-info');
+}
+
+// ---------- Проверка сети и карта связи ----------
+
+const DIAG_STATUSES: DiagStatus[] = ['ok', 'warn', 'fail', 'unknown'];
+const CONDITIONS: NetworkCondition[] = ['normal', 'restricted', 'lan_only', 'offline'];
+const TOPO_VIA: TopoVia[] = ['same_computer', 'lan', 'ipv6', 'internet', 'ygg', 'onion', 'relay', 'none'];
+const TOPO_EDGE_STATUS: TopoEdgeStatus[] = ['ok', 'stale', 'failing', 'never'];
+const TOPO_EDGE_KIND: TopoEdgeKind[] = ['family', 'contact', 'hub_link', 'nearby'];
+const TOPO_NODE_KIND: TopoNodeKind[] = ['this', 'family', 'contact', 'nearby'];
+
+/** Старый узел не знает новых маршрутов: 404/405/501 — это «недоступно на этом узле», а не сбой. */
+const isMissingRoute = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405 || e.status === 501);
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const oneOf = <T extends string>(v: unknown, list: T[], fallback: T): T => (list.includes(v as T) ? (v as T) : fallback);
+
+export function parseNetDiagnosis(d: any): NetDiagnosis {
+  const checks: NetDiagCheck[] = (Array.isArray(d?.checks) ? d.checks : []).map((c: any) => ({
+    code: str(c?.code),
+    status: oneOf(c?.status, DIAG_STATUSES, 'unknown'),
+    reason: str(c?.reason),
+    title: str(c?.title),
+    detail: str(c?.detail),
+    fix_hint: str(c?.fix_hint) || null,
+  }));
+  return {
+    condition: oneOf(d?.condition, DIAG_STATUSES, 'unknown'),
+    network_condition: CONDITIONS.includes(d?.network_condition) ? d.network_condition : null,
+    checked_at: num(d?.checked_at) ?? Math.floor(Date.now() / 1000),
+    checks,
+  };
+}
+
+export function parseNetTopology(d: any): NetTopology {
+  const nodes: TopoNode[] = (Array.isArray(d?.nodes) ? d.nodes : []).map((n: any) => ({
+    id: str(n?.id),
+    kind: oneOf(n?.kind, TOPO_NODE_KIND, 'nearby'),
+    name: str(n?.name),
+    short_id: str(n?.short_id) || null,
+    roles: Array.isArray(n?.roles) ? n.roles.filter((r: unknown) => typeof r === 'string') : [],
+    online: typeof n?.online === 'boolean' ? n.online : null,
+    address_kind: str(n?.address_kind),
+    relation: str(n?.relation) || null,
+  }));
+  const edges: TopoEdge[] = (Array.isArray(d?.edges) ? d.edges : []).map((e: any) => ({
+    from: str(e?.from),
+    to: str(e?.to),
+    kind: oneOf(e?.kind, TOPO_EDGE_KIND, 'family'),
+    via: oneOf(e?.via, TOPO_VIA, 'none'),
+    status: oneOf(e?.status, TOPO_EDGE_STATUS, 'never'),
+    last_contact_ago: num(e?.last_contact_ago),
+    last_sync_ago: num(e?.last_sync_ago),
+    seen_nearby: !!e?.seen_nearby,
+    routes: (Array.isArray(e?.routes) ? e.routes : []).filter((r: unknown) => TOPO_VIA.includes(r as TopoVia)),
+    queued: num(e?.queued) ?? 0,
+  }));
+  const t = d?.truncated || {};
+  return {
+    checked_at: num(d?.checked_at) ?? Math.floor(Date.now() / 1000),
+    this: d?.this && typeof d.this === 'object' ? d.this : {},
+    nodes,
+    edges,
+    truncated: { family: num(t.family) ?? 0, contacts: num(t.contacts) ?? 0, nearby: num(t.nearby) ?? 0 },
+  };
+}
+
+/** Проверка сети (до ~3,5 с). Старый узел без маршрута даёт `unavailable`; прочие сбои — ApiError. */
+export async function fetchNetworkDiagnose(): Promise<NodeFeature<NetDiagnosis>> {
+  try {
+    return { state: 'ok', data: parseNetDiagnosis(await fetchJson('/api/network/diagnose')) };
+  } catch (e) {
+    if (isMissingRoute(e)) return { state: 'unavailable' };
+    throw e;
+  }
+}
+
+/** Карта связи семьи, контактов и соседей. Старый узел без маршрута даёт `unavailable`. */
+export async function fetchNetworkTopology(): Promise<NodeFeature<NetTopology>> {
+  try {
+    return { state: 'ok', data: parseNetTopology(await fetchJson('/api/network/topology')) };
+  } catch (e) {
+    if (isMissingRoute(e)) return { state: 'unavailable' };
+    throw e;
+  }
 }
 
 export function photoRawUrl(path: string): string {

@@ -118,6 +118,16 @@ pub fn detect_lan_ip() -> String {
     "127.0.0.1".to_string()
 }
 
+/// Объявленный адрес при запуске и признак «определён узлом сам». Адрес, заданный владельцем (`--advertise-url`),
+/// берётся как есть и при смене сети не меняется; без него — `http://<адрес в сети>:<peer_port>`, который
+/// `reach::refresh_advertise_to` пересчитывает при смене сети.
+pub fn initial_advertise(advertise_url: Option<String>, peer_port: u16, lan_ip: &str) -> (String, bool) {
+    match advertise_url.filter(|u| !u.trim().is_empty()) {
+        Some(manual) => (manual, false),
+        None => (format!("http://{lan_ip}:{peer_port}"), true),
+    }
+}
+
 pub fn default_device_name(data_dir: &Path) -> String {
     let host = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -143,14 +153,15 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     let peer_addr = peer_listener.local_addr()?;
     let actual_peer_port = peer_addr.port();
     let device_name = name.unwrap_or_else(|| default_device_name(&data_dir));
+    let (advertise_url, advertise_auto) = initial_advertise(advertise_url, actual_peer_port, &detect_lan_ip());
     let node = Node::open(NodeConfig {
         data_dir: data_dir.clone(),
         node_name: device_name,
         local_port: local_addr.port(),
         peer_port: actual_peer_port,
-        advertise_url: advertise_url
-            .or_else(|| Some(format!("http://{}:{}", detect_lan_ip(), actual_peer_port))),
+        advertise_url: Some(advertise_url),
     })?;
+    node.advertise_auto.store(advertise_auto, std::sync::atomic::Ordering::Relaxed);
     crate::applog::log_startup(&node);
     record_peer_bind(&node, peer_dual_stack, fallback_reason.as_deref());
     crate::desktop::write_session(&data_dir, local_addr.port(), &node.local_token);
@@ -163,7 +174,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         "  Peer API (network): http://{}:{} (advertised as {})",
         if peer_dual_stack { "[::]" } else { "0.0.0.0" },
         peer_addr.port(),
-        node.advertise_url
+        node.advertise_url()
     );
     println!("  Data directory: {}", data_dir.display());
     crate::discovery::spawn(Arc::clone(&node));
@@ -193,6 +204,13 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         )
         .await;
     }));
+    // Смена сети (другой Wi-Fi, кабель, VPN): автоматически определённый адрес пересчитывается раз в 30 с без
+    // перезапуска. Задача в `tasks`: `RunningNode::abort` снимает её вместе с серверами.
+    tasks.push(crate::reach::spawn_advertise_refresh(
+        &node,
+        std::time::Duration::from_secs(crate::reach::ADVERTISE_REFRESH_SECS),
+        crate::reach::current_lan_ip,
+    ));
     if open_window {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let profile = data_dir.join("ui-profile");

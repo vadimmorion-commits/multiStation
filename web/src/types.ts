@@ -490,3 +490,68 @@ export interface ActiveCallState {
   durationSec: number;
   transport: string;
 }
+
+// ---------- Диагностика сети и карта связи (GET /api/network/diagnose, /api/network/topology) ----------
+
+export type DiagStatus = 'ok' | 'warn' | 'fail' | 'unknown';
+
+export interface NetDiagCheck {
+  /** Стабильный код проверки (peer_listener, firewall_rule, …). */
+  code: string;
+  status: DiagStatus;
+  /** Стабильный код состояния внутри проверки: ключ для переводов. */
+  reason: string;
+  title: string;
+  detail: string;
+  fix_hint: string | null;
+}
+
+export interface NetDiagnosis {
+  condition: DiagStatus;
+  /** Состояние сети для интерфейса; null, если узел его не прислал (старый узел). */
+  network_condition: NetworkCondition | null;
+  checked_at: number;
+  checks: NetDiagCheck[];
+}
+
+export type TopoVia = 'same_computer' | 'lan' | 'ipv6' | 'internet' | 'ygg' | 'onion' | 'relay' | 'none';
+export type TopoEdgeStatus = 'ok' | 'stale' | 'failing' | 'never';
+export type TopoEdgeKind = 'family' | 'contact' | 'hub_link' | 'nearby';
+export type TopoNodeKind = 'this' | 'family' | 'contact' | 'nearby';
+
+export interface TopoNode {
+  id: string;
+  kind: TopoNodeKind;
+  name: string;
+  short_id: string | null;
+  roles: string[];
+  /** true: на связи, false: последняя попытка не удалась, null: неизвестно. */
+  online: boolean | null;
+  address_kind: string;
+  relation: string | null;
+}
+
+export interface TopoEdge {
+  from: string;
+  to: string;
+  kind: TopoEdgeKind;
+  via: TopoVia;
+  status: TopoEdgeStatus;
+  /** Секунды с любого признака связи; null — связи не было. */
+  last_contact_ago: number | null;
+  last_sync_ago: number | null;
+  seen_nearby: boolean;
+  routes: TopoVia[];
+  queued: number;
+}
+
+export interface NetTopology {
+  checked_at: number;
+  this: Record<string, unknown>;
+  nodes: TopoNode[];
+  edges: TopoEdge[];
+  truncated: { family: number; contacts: number; nearby: number };
+}
+
+/** Ответ узла на новый маршрут: данные либо «недоступно на этом узле» (старый узел без маршрута). */
+export type NodeFeature<T> = { state: 'ok'; data: T } | { state: 'unavailable' };

@@ -15,7 +15,7 @@ fn announce_payload(node: &Node) -> Value {
         "proto": "dpp-disc-v1",
         "device_id": identity.device_id,
         "name": identity.name,
-        "peer_url": node.advertise_url,
+        "peer_url": node.advertise_url(),
         "network_id": node.network_id().unwrap_or_default(),
         "ts": crypto::now_unix(),
     })
@@ -68,8 +68,10 @@ fn start_announcer(node: Arc<Node>) {
             Err(_) => return,
         };
         let _ = socket.set_broadcast(true);
-        let payload = announce_payload(&node).to_string();
         loop {
+            // Анонс собирается заново каждый раз: адрес узла меняется при смене сети (`reach::refresh_advertise_to`),
+            // имя и семья — по действиям владельца.
+            let payload = announce_payload(&node).to_string();
             for _ in 0..3 {
                 let _ = socket.send_to(payload.as_bytes(), ("255.255.255.255", DISCOVERY_PORT));
             }

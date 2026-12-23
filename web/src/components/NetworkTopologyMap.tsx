@@ -1,836 +1,601 @@
-import React, { useState } from 'react';
-import { Lang, NetworkCondition, NetworkDevice, TransportId } from '../types';
-import { Icon } from './Icons';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Lang, NetTopology, NetworkCondition, NetworkDevice, TopoEdge, TopoEdgeKind, TopoEdgeStatus, TopoNode, TopoVia } from '../types';
+import { Icon, IconName } from './Icons';
+import { fetchNetworkTopology } from '../api';
+import { agoFromSeconds } from '../lib/dates';
 
 interface NetworkTopologyMapProps {
   lang: Lang;
-  devices: NetworkDevice[];
-  networkCondition: NetworkCondition;
+  /** Устройства семьи из /api/status: нужны для кнопок звонка и как запасной список, если карта недоступна. */
+  devices?: NetworkDevice[];
+  /** Не используется: состояние сети карта берёт у узла сама. Поле оставлено для совместимости со старым вызовом. */
+  networkCondition?: NetworkCondition;
   onStartCall: (peerName: string, peerDevice: string, mode: 'video' | 'audio') => void;
   onOpenLanHelp?: () => void;
   invitePanel?: React.ReactNode;
 }
 
-function transportShortLabel(t: TransportId): string {
-  const map: Record<TransportId, string> = {
-    lan_http: 'LAN',
-    webrtc_p2p: 'WebRTC',
-    https_direct: 'HTTPS',
-    yggdrasil: 'Yggdrasil',
-    tor_onion: 'Tor v3',
-    proxy_tunnel: 'Proxy',
-    local_mesh_ble: 'Mesh',
-    offline_bundle: 'USB',
+type LoadState = 'loading' | 'ok' | 'unavailable' | 'retry';
+
+const POLL_MS = 30_000;
+/** После «карта недоступна на этом узле» (старый узел) заново спрашиваем не чаще, чем раз в 5 минут. */
+const UNAVAILABLE_RETRY_MS = 5 * 60_000;
+/** Возврат на вкладку: обновляем, если последняя попытка была не только что. */
+const VISIBLE_MIN_GAP_MS = 5_000;
+
+/** Как именно идёт связь: подпись на линии. */
+const VIA_LABEL: Record<TopoVia, { ru: string; en: string }> = {
+  same_computer: { ru: 'на этом компьютере', en: 'on this computer' },
+  lan: { ru: 'в своей сети', en: 'on your network' },
+  ipv6: { ru: 'IPv6', en: 'IPv6' },
+  internet: { ru: 'через интернет', en: 'over the internet' },
+  ygg: { ru: 'через Yggdrasil', en: 'via Yggdrasil' },
+  onion: { ru: 'через Tor', en: 'via Tor' },
+  relay: { ru: 'через посредника', en: 'via a relay' },
+  none: { ru: 'нет связи', en: 'no connection' },
+};
+
+const KIND_LABEL: Record<TopoEdgeKind, { ru: string; en: string }> = {
+  family: { ru: 'Синхронизация семьи', en: 'Family sync' },
+  contact: { ru: 'Обмен сообщениями', en: 'Messaging' },
+  hub_link: { ru: 'Подключение к посреднику', en: 'Relay connection' },
+  nearby: { ru: 'Найдено рядом', en: 'Found nearby' },
+};
+
+/** Дополнительные связи (не основная для этой карточки): подписываются отдельно и не меняют статус карточки. */
+const ALSO_LABEL: Partial<Record<TopoEdgeKind, { ru: string; en: string }>> = {
+  hub_link: { ru: 'Также через посредника', en: 'Also via a relay' },
+  nearby: { ru: 'Также найдено рядом', en: 'Also found nearby' },
+};
+
+/** Какие связи определяют статус карточки: у устройства семьи — синхронизация, у контакта — обмен, у соседа — «рядом». */
+const PRIMARY_EDGE_KINDS: Record<string, TopoEdgeKind[]> = {
+  family: ['family'],
+  contact: ['contact'],
+  nearby: ['nearby'],
+};
+
+const NODE_KIND: Record<string, { ru: string; en: string; icon: IconName }> = {
+  this: { ru: 'Этот компьютер', en: 'This computer', icon: 'device' },
+  family: { ru: 'Семья', en: 'Family', icon: 'network' },
+  contact: { ru: 'Контакт', en: 'Contact', icon: 'share' },
+  nearby: { ru: 'Рядом', en: 'Nearby', icon: 'wifi' },
+};
+const NODE_KIND_UNKNOWN = { ru: 'Устройство', en: 'Device', icon: 'device' as IconName };
+
+const RELATION_LABEL: Record<string, { ru: string; en: string }> = {
+  friend: { ru: 'друг', en: 'friend' },
+  neighbor: { ru: 'сосед', en: 'neighbor' },
+  trial: { ru: 'пробный доступ', en: 'trial access' },
+  family: { ru: 'из вашей семьи', en: 'from your family' },
+  other: { ru: 'другая семья', en: 'another family' },
+};
+
+const ROLE_LABEL: Record<string, { ru: string; en: string }> = {
+  hub: { ru: 'Посредник семьи', en: 'Family relay' },
+  contacts_hub: { ru: 'Посредник для друзей и соседей', en: 'Relay for friends and neighbors' },
+  relay: { ru: 'Принимает через него', en: 'Receives through it' },
+};
+
+/** Состояние связи словами и значком: цвет только дополняет их. */
+const EDGE_STATUS: Record<
+  TopoEdgeStatus,
+  { icon: IconName; color: string; soft: string; ru: string; en: string; line: 'solid' | 'dashed' | 'dotted' }
+> = {
+  ok: { icon: 'check', color: 'var(--status-ok)', soft: 'var(--status-ok-soft)', ru: 'Недавно на связи', en: 'Recently in contact', line: 'solid' },
+  stale: { icon: 'clock', color: 'var(--status-warn)', soft: 'var(--status-warn-soft)', ru: 'Давно не было связи', en: 'No contact for a while', line: 'dashed' },
+  failing: { icon: 'alert', color: 'var(--status-danger)', soft: 'var(--status-danger-soft)', ru: 'Сейчас не отвечает', en: 'Not answering now', line: 'dotted' },
+  never: { icon: 'info', color: 'var(--text-secondary)', soft: 'var(--bg-subtle)', ru: 'Связи ещё не было', en: 'No contact yet', line: 'dashed' },
+};
+
+/** Запасное состояние узла без связи (нет ребра): по признаку online. */
+const NODE_ONLINE = {
+  true: { icon: 'check' as IconName, color: 'var(--status-ok)', soft: 'var(--status-ok-soft)', ru: 'На связи', en: 'Online' },
+  false: { icon: 'alert' as IconName, color: 'var(--status-danger)', soft: 'var(--status-danger-soft)', ru: 'Не отвечает', en: 'Not answering' },
+  null: { icon: 'info' as IconName, color: 'var(--text-secondary)', soft: 'var(--bg-subtle)', ru: 'Состояние неизвестно', en: 'Status unknown' },
+};
+
+/** Чем больше, тем хуже. */
+function statusRank(s: TopoEdgeStatus): number {
+  return s === 'ok' ? 0 : s === 'stale' ? 1 : s === 'never' ? 2 : 3;
+}
+
+interface NodeView {
+  node: TopoNode;
+  edges: { edge: TopoEdge; peerName: string | null; primary: boolean }[];
+  /** Итоговое состояние карточки: худшее по основным связям (семья / контакт / рядом); дополнительные связи не считаются. */
+  status: TopoEdgeStatus | null;
+}
+
+/** Состояние карточки для счётчика: по связям, а без связей — по признаку online узла. */
+function isRecentlyInContact(v: NodeView): boolean {
+  return v.status === 'ok' || (v.status === null && v.node.online === true);
+}
+
+function buildViews(topo: NetTopology): { self: TopoNode | null; views: NodeView[] } {
+  const byId = new Map(topo.nodes.map((n) => [n.id, n]));
+  const self = topo.nodes.find((n) => n.kind === 'this') ?? null;
+  const selfId = self?.id ?? 'this';
+  const views = new Map<string, NodeView>();
+  for (const n of topo.nodes) if (n.id !== selfId) views.set(n.id, { node: n, edges: [], status: null });
+  const add = (id: string, edge: TopoEdge, peerName: string | null) => {
+    const v = views.get(id);
+    if (!v) return;
+    v.edges.push({ edge, peerName, primary: (PRIMARY_EDGE_KINDS[v.node.kind] ?? []).includes(edge.kind) });
   };
-  return map[t];
-}
-
-function isLinkReachable(
-  dev: NetworkDevice,
-  condition: NetworkCondition
-): { reachable: boolean; effectiveTransport: TransportId } {
-  if (!dev.online) {
-    return { reachable: false, effectiveTransport: dev.activeTransport };
-  }
-  if (condition === 'offline') {
-    return { reachable: false, effectiveTransport: 'offline_bundle' };
-  }
-  if (condition === 'lan_only') {
-    return {
-      reachable: dev.activeTransport === 'lan_http',
-      effectiveTransport: dev.activeTransport,
-    };
-  }
-  if (condition === 'restricted') {
-    if (dev.activeTransport === 'https_direct') {
-      return { reachable: true, effectiveTransport: 'proxy_tunnel' };
+  for (const e of topo.edges) {
+    const otherId = e.from === selfId ? e.to : e.to === selfId ? e.from : null;
+    if (otherId) {
+      add(otherId, e, null);
+    } else {
+      // связь между двумя другими узлами: показываем у того, кто подключается
+      add(e.from, e, byId.get(e.to)?.name ?? null);
     }
-    return { reachable: true, effectiveTransport: dev.activeTransport };
   }
-  return { reachable: true, effectiveTransport: dev.activeTransport };
+  const list = [...views.values()];
+  for (const v of list) {
+    // Основные связи сверху (худшая первой), дополнительные — ниже.
+    v.edges.sort(
+      (a, b) => Number(b.primary) - Number(a.primary) || statusRank(b.edge.status) - statusRank(a.edge.status),
+    );
+    const primary = v.edges.filter((x) => x.primary);
+    v.status = primary.length ? primary[0].edge.status : null;
+  }
+  return { self, views: list };
 }
 
-/**
- * Computes exact intersection point where a ray from (x0, y0) toward (x1, y1)
- * exits a centered rectangle of size (2 * halfW) x (2 * halfH).
- */
-function rectBorderPoint(
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  halfW: number,
-  halfH: number
-): { x: number; y: number } {
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  if (dx === 0 && dy === 0) return { x: x0, y: y0 };
-  const tx = dx !== 0 ? halfW / Math.abs(dx) : Number.POSITIVE_INFINITY;
-  const ty = dy !== 0 ? halfH / Math.abs(dy) : Number.POSITIVE_INFINITY;
-  const t = Math.min(tx, ty);
-  return { x: x0 + dx * t, y: y0 + dy * t };
+function matchDevice(node: TopoNode, devices: NetworkDevice[]): NetworkDevice | null {
+  if (node.kind !== 'family') return null;
+  const others = devices.filter((d) => !d.isCurrent);
+  if (node.short_id) {
+    const hit = others.find((d) => d.id.startsWith(node.short_id!));
+    if (hit) return hit;
+  }
+  return others.find((d) => d.name === node.name || d.alias === node.name) ?? null;
 }
 
-/**
- * Deterministic, mathematically collision-free slot placement for 1..N peers
- * inside an 860 x 430 canvas with Center Hub at (430, 212).
- */
-function computePeerSlots(
-  peers: NetworkDevice[],
-  cx: number,
-  cy: number
-): { x: number; y: number }[] {
-  const n = peers.length;
-  if (n === 0) return [];
-  const rx = 324;
-  const ry = 162;
-  const step = (2 * Math.PI) / n;
-  return peers.map((_, idx) => {
-    const angle = -Math.PI / 2 + idx * step;
-    return {
-      x: cx + Math.cos(angle) * rx,
-      y: cy + Math.sin(angle) * ry,
-    };
-  });
-}
-
-function renderNodeGlyph(
-  role: NetworkDevice['role'],
-  name: string,
-  color: string
-) {
-  const lower = name.toLowerCase();
-  if (role === 'owner') {
-    // Desktop Hub monitor glyph
-    return (
-      <g stroke={color} strokeWidth="1.7" fill="none" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="-8" y="-7" width="16" height="11" rx="2" />
-        <path d="M-4 7h8M0 4v3" />
-      </g>
-    );
-  }
-  if (role === 'guest_hub') {
-    // Friends / external hub globe-peer glyph
-    return (
-      <g stroke={color} strokeWidth="1.65" fill="none" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="-2.5" cy="-2.5" r="3.2" />
-        <path d="M-8 6.5c.7-2.6 2.9-4 5.5-4s4.8 1.4 5.5 4" />
-        <circle cx="5.5" cy="-3.5" r="2.2" />
-        <path d="M5.5 1c1.8.2 3.1 1.2 3.6 3" />
-      </g>
-    );
-  }
-  if (lower.includes('телефон') || lower.includes('phone') || lower.includes('планшет')) {
-    // Phone / tablet glyph
-    return (
-      <g stroke={color} strokeWidth="1.65" fill="none" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="-5.5" y="-8" width="11" height="16" rx="2.2" />
-        <circle cx="0" cy="4.8" r="0.8" fill={color} stroke="none" />
-      </g>
-    );
-  }
-  // Laptop glyph
-  return (
-    <g stroke={color} strokeWidth="1.65" fill="none" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="-7" y="-6.5" width="14" height="9.5" rx="1.6" />
-      <path d="M-9.5 6h19" />
-    </g>
-  );
-}
+const LineStyle = ({ kind, color }: { kind: 'solid' | 'dashed' | 'dotted'; color: string }) => (
+  <span
+    aria-hidden="true"
+    className="h-0 flex-1 min-w-3"
+    style={{ borderTopWidth: 2, borderTopStyle: kind, borderTopColor: color }}
+  />
+);
 
 export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
   lang,
-  devices,
-  networkCondition,
+  devices = [],
   onStartCall,
   onOpenLanHelp,
   invitePanel,
 }) => {
-  const [showFriends, setShowFriends] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const ru = lang === 'ru';
+  const [state, setState] = useState<LoadState>('loading');
+  const [topo, setTopo] = useState<NetTopology | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  /** Последнее обновление не удалось, на экране прежние данные. */
+  const [staleNote, setStaleNote] = useState(false);
+  const [showOthers, setShowOthers] = useState(false);
+  const alive = useRef(true);
+  /** Номер последнего запроса: ответ от более раннего запроса (устаревший) отбрасывается. */
+  const reqSeq = useRef(0);
+  /** Идёт ли запрос и каким он был (ручным или по таймеру): параллельных автоматических запросов не делаем. */
+  const inFlight = useRef<{ id: number; manual: boolean } | null>(null);
+  const lastAttempt = useRef(0);
+  const unavailableAt = useRef<number | null>(null);
 
-  const owner = devices.find((d) => d.isCurrent || d.role === 'owner') ?? devices[0];
-  const familyPeers = devices.filter((d) => d.role === 'family');
-  const friendPeers = devices.filter((d) => d.role === 'guest_hub');
+  const load = useCallback(async (manual: boolean) => {
+    const now = Date.now();
+    if (!manual) {
+      if (inFlight.current) return;
+      // Старый узел без карты: не опрашиваем чаще, чем раз в 5 минут (ручное «Обновить» работает всегда).
+      if (unavailableAt.current !== null && now - unavailableAt.current < UNAVAILABLE_RETRY_MS) return;
+    } else if (inFlight.current?.manual) {
+      return;
+    }
+    const id = ++reqSeq.current;
+    inFlight.current = { id, manual };
+    lastAttempt.current = now;
+    if (manual) setRefreshing(true);
+    try {
+      const res = await fetchNetworkTopology();
+      if (!alive.current || id !== reqSeq.current) return;
+      if (res.state === 'unavailable') {
+        unavailableAt.current = Date.now();
+        setState('unavailable');
+        setTopo(null);
+        setStaleNote(false);
+      } else {
+        unavailableAt.current = null;
+        setTopo(res.data);
+        setState('ok');
+        setStaleNote(false);
+      }
+    } catch {
+      // Сбой запроса не должен пугать: остаётся последняя карта (с спокойной пометкой) или запасной список устройств.
+      if (!alive.current || id !== reqSeq.current) return;
+      setState((s) => (s === 'ok' || s === 'unavailable' ? s : 'retry'));
+      setStaleNote(true);
+    } finally {
+      if (inFlight.current?.id === id) inFlight.current = null;
+      if (alive.current && manual && id === reqSeq.current) setRefreshing(false);
+    }
+  }, []);
 
-  const visiblePeers = showFriends ? [...familyPeers, ...friendPeers] : familyPeers;
-  const selectedDevice =
-    devices.find((d) => d.id === selectedId) ?? visiblePeers[0] ?? owner;
+  useEffect(() => {
+    alive.current = true;
+    void load(false);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void load(false);
+    }, POLL_MS);
+    // Вернулись на вкладку: обновляем сразу, если последняя попытка была не только что.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastAttempt.current >= VISIBLE_MIN_GAP_MS) void load(false);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive.current = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [load]);
 
-  // Wide high-clarity coordinate system
-  const W = 860;
-  const H = 430;
-  const cx = W / 2;
-  const cy = 212;
+  const { self, views } = topo ? buildViews(topo) : { self: null, views: [] as NodeView[] };
+  const familyViews = views.filter((v) => v.node.kind === 'family');
+  const otherViews = views.filter((v) => v.node.kind !== 'family');
+  const shown = showOthers ? [...familyViews, ...otherViews] : familyViews;
+  const onlineCount = (list: NodeView[]) => list.filter(isRecentlyInContact).length;
+  const checkedAt = topo
+    ? new Date(topo.checked_at * 1000).toLocaleTimeString(ru ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit' })
+    : '';
+  const truncatedTotal = topo ? topo.truncated.family + topo.truncated.contacts + topo.truncated.nearby : 0;
 
-  const OWNER_W = 160;
-  const OWNER_H = 62;
-  const PEER_W = 168;
-  const PEER_H = 60;
+  const renderNode = (v: NodeView) => {
+    const n = v.node;
+    const kind = NODE_KIND[n.kind] ?? NODE_KIND_UNKNOWN;
+    const st = v.status ? EDGE_STATUS[v.status] : NODE_ONLINE[String(n.online) as 'true' | 'false' | 'null'];
+    const device = matchDevice(n, devices);
+    // Звонок только если связь по семье в порядке (посредник или «рядом» для этого не считаются).
+    const canCall = !!device && n.kind === 'family' && v.status === 'ok';
+    const knownRoles = n.roles.filter((r) => ROLE_LABEL[r]);
+    const relation = n.relation ? RELATION_LABEL[n.relation] : null;
+    return (
+      <li
+        key={n.id}
+        data-testid="topology-node"
+        data-kind={n.kind}
+        data-status={v.status ?? 'none'}
+        className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2.5 min-w-0"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <span
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-[var(--bg-surface)] text-[var(--accent)]"
+              aria-hidden="true"
+            >
+              <Icon name={kind.icon} size={17} />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[var(--text-primary)] break-words" data-testid="topology-node-name">
+                {n.name || (ru ? 'Без имени' : 'Unnamed')}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] break-words">
+                {ru ? kind.ru : kind.en}
+                {relation ? ` · ${ru ? relation.ru : relation.en}` : ''}
+              </div>
+            </div>
+          </div>
+          <span
+            data-testid="topology-status"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold shrink-0 max-w-[55%] text-right"
+            style={{ backgroundColor: st.soft, color: st.color }}
+          >
+            <Icon name={st.icon} size={12} />
+            <span>{ru ? st.ru : st.en}</span>
+          </span>
+        </div>
 
-  const slots = computePeerSlots(visiblePeers, cx, cy);
+        {knownRoles.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {knownRoles.map((r) => (
+              <span
+                key={r}
+                className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-hairline)]"
+              >
+                {ru ? ROLE_LABEL[r].ru : ROLE_LABEL[r].en}
+              </span>
+            ))}
+          </div>
+        )}
 
-  const placedPeers = visiblePeers.map((dev, idx) => {
-    const pos = slots[idx] ?? { x: cx, y: 74 };
-    const status = isLinkReachable(dev, networkCondition);
+        {v.edges.map(({ edge, peerName, primary }, i) => {
+          const es = EDGE_STATUS[edge.status];
+          const via = edge.via;
+          const viaText = ru ? VIA_LABEL[via].ru : VIA_LABEL[via].en;
+          const lineKind = via === 'none' ? 'dotted' : es.line;
+          const lineColor = via === 'none' ? 'var(--text-muted)' : es.color;
+          const labels = !primary && ALSO_LABEL[edge.kind] ? ALSO_LABEL[edge.kind]! : KIND_LABEL[edge.kind];
+          const kindLabel = ru ? labels.ru : labels.en;
+          return (
+            <div
+              key={`${edge.kind}-${i}`}
+              data-testid="topology-edge"
+              data-via={via}
+              data-kind={edge.kind}
+              data-status={edge.status}
+              data-primary={primary ? 'true' : 'false'}
+              className="space-y-1"
+            >
+              <div className="text-[11px] text-[var(--text-muted)] break-words">
+                {kindLabel}
+                {peerName ? ` → ${peerName}` : ''}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span aria-hidden="true" className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: lineColor }} />
+                <LineStyle kind={lineKind} color={lineColor} />
+                <span
+                  data-testid="topology-via"
+                  className="px-2 py-0.5 rounded-full text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface)] border text-center"
+                  style={{ borderColor: lineColor }}
+                >
+                  {viaText}
+                </span>
+                <LineStyle kind={lineKind} color={lineColor} />
+                <span aria-hidden="true" className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: lineColor }} />
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] tabular-nums break-words" data-testid="topology-fresh">
+                {edge.last_contact_ago === null
+                  ? ru ? 'Связи ещё не было' : 'No contact yet'
+                  : `${ru ? 'Последняя связь' : 'Last contact'}: ${agoFromSeconds(edge.last_contact_ago, lang)}`}
+                {edge.kind === 'family' && edge.last_sync_ago !== null && edge.last_sync_ago !== edge.last_contact_ago
+                  ? ` · ${ru ? 'синхронизация' : 'sync'}: ${agoFromSeconds(edge.last_sync_ago, lang)}`
+                  : ''}
+                {edge.queued > 0
+                  ? ` · ${ru ? `сообщений ждёт доставки: ${edge.queued}` : `messages waiting: ${edge.queued}`}`
+                  : ''}
+              </div>
+            </div>
+          );
+        })}
 
-    // Exact exit point from center card border + entry point on peer card border
-    const p1 = rectBorderPoint(
-      cx,
-      cy,
-      pos.x,
-      pos.y,
-      OWNER_W / 2 + 3,
-      OWNER_H / 2 + 3
+        {canCall && device && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onStartCall(device.name, device.address, 'video')}
+              aria-label={ru ? `Видеозвонок: ${n.name}` : `Video call: ${n.name}`}
+              className="ms-btn-primary text-xs py-1.5 px-3 min-h-[44px] flex-1 sm:flex-none"
+            >
+              <Icon name="video" size={14} />
+              <span>{ru ? 'Видеозвонок' : 'Video call'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onStartCall(device.name, device.address, 'audio')}
+              aria-label={ru ? `Аудиозвонок: ${n.name}` : `Audio call: ${n.name}`}
+              className="ms-btn-secondary text-xs py-1.5 px-3 min-h-[44px] flex-1 sm:flex-none"
+            >
+              <Icon name="phone" size={14} />
+              <span>{ru ? 'Аудио' : 'Audio'}</span>
+            </button>
+          </div>
+        )}
+      </li>
     );
-    const p2 = rectBorderPoint(
-      pos.x,
-      pos.y,
-      cx,
-      cy,
-      PEER_W / 2 + 3,
-      PEER_H / 2 + 3
-    );
+  };
 
-    // Midpoint strictly halfway along the unobstructed visible segment
-    const mx = (p1.x + p2.x) / 2;
-    const my = (p1.y + p2.y) / 2;
-
-    return { dev, x: pos.x, y: pos.y, p1, p2, mx, my, ...status };
-  });
-
-  const onlineFamilyCount = familyPeers.filter(
-    (d) => isLinkReachable(d, networkCondition).reachable
-  ).length;
-  const onlineFriendsCount = friendPeers.filter(
-    (d) => isLinkReachable(d, networkCondition).reachable
-  ).length;
-
-  const selectedReach = selectedDevice
-    ? isLinkReachable(selectedDevice, networkCondition)
-    : null;
+  const fallbackDevices = devices.filter((d) => !d.isCurrent);
 
   return (
-    <div className="space-y-4">
-      {/* Header + Family / Family + Friends Segmented Switch */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">
-            {lang === 'ru'
-              ? 'Живая карта доступности и каналов связи'
-              : 'Live Availability & Transport Topology'}
-          </h2>
+    <div className="space-y-4" data-testid="topology-map" data-state={state}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">{ru ? 'Карта связи' : 'Connection map'}</h2>
           <p className="text-xs text-[var(--text-muted)] tabular-nums">
-            {lang === 'ru'
-              ? `Семья, недавно синхронизировалось: ${onlineFamilyCount} из ${familyPeers.length}`
-              : `Family synced recently: ${onlineFamilyCount}/${familyPeers.length}`}
-            {showFriends
-              ? lang === 'ru'
-                ? ` · Друзья на связи: ${onlineFriendsCount} из ${friendPeers.length}`
-                : ` · Friends reachable: ${onlineFriendsCount}/${friendPeers.length}`
-              : ''}
+            {/* Объявляется только счётчик; время обновления в живую область не входит. */}
+            <span role="status" aria-live="polite" data-testid="topology-summary">
+              {state === 'ok' && topo
+                ? ru
+                  ? `Семья, недавно на связи: ${onlineCount(familyViews)} из ${familyViews.length}${
+                      showOthers ? ` · контакты и соседи: ${onlineCount(otherViews)} из ${otherViews.length}` : ''
+                    }`
+                  : `Family recently in contact: ${onlineCount(familyViews)} of ${familyViews.length}${
+                      showOthers ? ` · contacts and neighbors: ${onlineCount(otherViews)} of ${otherViews.length}` : ''
+                    }`
+                : state === 'loading'
+                  ? ru ? 'Загружаем карту связи…' : 'Loading the connection map…'
+                  : ru ? 'Как устройства связаны друг с другом' : 'How the devices are connected to each other'}
+            </span>
+            {state === 'ok' && topo && (
+              <span data-testid="topology-updated">{ru ? ` · обновлено ${checkedAt}` : ` · updated ${checkedAt}`}</span>
+            )}
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)]">
-          <button
-            type="button"
-            onClick={() => setShowFriends(false)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-              !showFriends
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {lang === 'ru' ? 'Только семья' : 'Family only'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFriends(true)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-              showFriends
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {lang === 'ru'
-              ? `Семья + Друзья (+${friendPeers.length})`
-              : `Family + Friends (+${friendPeers.length})`}
-          </button>
-        </div>
-      </div>
-
-      {/* Main Split: Wide Interactive Topology Canvas (8 cols) + Live Node Inspector & Invite (4 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <div className="lg:col-span-8 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] p-3 sm:p-4 flex flex-col justify-between overflow-hidden">
-          <svg
-            viewBox={`0 0 ${W} ${H}`}
-            className="w-full h-auto select-none"
-            style={{ fontFamily: 'var(--font-sans)' }}
-            role="img"
-            aria-label={
-              lang === 'ru'
-                ? 'Карта доступности и связи семьи и друзей'
-                : 'Family and friends network availability topology'
-            }
-          >
-            <defs>
-              {/* Subtle blueprint dot grid */}
-              <pattern
-                id="ms-topo-grid"
-                width="24"
-                height="24"
-                patternUnits="userSpaceOnUse"
+        <div className="flex flex-wrap items-center gap-2">
+          {state === 'ok' && otherViews.length > 0 && (
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)]" role="group" aria-label={ru ? 'Что показывать на карте' : 'What to show on the map'}>
+              <button
+                type="button"
+                onClick={() => setShowOthers(false)}
+                aria-pressed={!showOthers}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors min-h-[36px] ${
+                  !showOthers
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
               >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="1"
-                  fill="var(--border-strong)"
-                  opacity="0.45"
-                />
-              </pattern>
-
-              {/* Soft ambient radial halo under Owner Hub */}
-              <radialGradient id="ms-hub-halo" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.16" />
-                <stop offset="70%" stopColor="var(--accent)" stopOpacity="0.04" />
-                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-              </radialGradient>
-
-              {/* Clean architectural elevation shadow for node cards */}
-              <filter id="ms-node-shadow" x="-15%" y="-20%" width="130%" height="150%">
-                <feDropShadow
-                  dx="0"
-                  dy="3"
-                  stdDeviation="4"
-                  floodColor="#000000"
-                  floodOpacity="0.09"
-                />
-              </filter>
-
-              <filter id="ms-pill-shadow" x="-15%" y="-30%" width="130%" height="160%">
-                <feDropShadow
-                  dx="0"
-                  dy="1.5"
-                  stdDeviation="2"
-                  floodColor="#000000"
-                  floodOpacity="0.07"
-                />
-              </filter>
-            </defs>
-
-            {/* Background Grid */}
-            <rect x="0" y="0" width={W} height={H} rx="12" fill="url(#ms-topo-grid)" />
-
-            {/* Soft Owner Hub Aura */}
-            <circle cx={cx} cy={cy} r="135" fill="url(#ms-hub-halo)" />
-
-            {/* Subtle Concentric Zone Guide Rings */}
-            <ellipse
-              cx={cx}
-              cy={cy}
-              rx={showFriends ? 235 : 275}
-              ry={showFriends ? 128 : 148}
-              fill="none"
-              stroke="var(--border-hairline)"
-              strokeWidth="1.2"
-              strokeDasharray="4 6"
-            />
-            {showFriends && (
-              <ellipse
-                cx={cx}
-                cy={cy}
-                rx={355}
-                ry={178}
-                fill="none"
-                stroke="var(--status-warn)"
-                strokeOpacity="0.22"
-                strokeWidth="1.2"
-                strokeDasharray="3 7"
-              />
-            )}
-
-            {/* LAYER 1: Exact Border-to-Border Links + Live Animated Signal Pulse */}
-            {placedPeers.map(({ dev, p1, p2, reachable, effectiveTransport }) => {
-              const isSelected = selectedDevice?.id === dev.id;
-              const isFriend = dev.role === 'guest_hub';
-              const strokeColor = !reachable
-                ? 'var(--text-muted)'
-                : effectiveTransport === 'lan_http'
-                  ? 'var(--accent)'
-                  : isFriend
-                    ? 'var(--status-warn)'
-                    : 'var(--status-ok)';
-
-              const dash = !reachable
-                ? '4 6'
-                : effectiveTransport === 'lan_http'
-                  ? undefined
-                  : effectiveTransport === 'tor_onion'
-                    ? '3 5'
-                    : '7 5';
-
-              const pulseDur =
-                effectiveTransport === 'lan_http'
-                  ? '2.1s'
-                  : effectiveTransport === 'tor_onion'
-                    ? '4.8s'
-                    : '3.2s';
-
-              const pathD = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} L ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-
-              return (
-                <g key={`link-${dev.id}`}>
-                  {/* Subtle glow stroke under selected active link */}
-                  {isSelected && reachable && (
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke={strokeColor}
-                      strokeWidth="7"
-                      strokeOpacity="0.14"
-                      strokeLinecap="round"
-                    />
-                  )}
-
-                  {/* Main transport link */}
-                  <path
-                    d={pathD}
-                    fill="none"
-                    stroke={strokeColor}
-                    strokeWidth={isSelected ? 2.6 : 2}
-                    strokeDasharray={dash}
-                    strokeLinecap="round"
-                    strokeOpacity={reachable ? 0.9 : 0.4}
-                  />
-
-                  {/* Crisp terminal anchor points on card borders */}
-                  <circle
-                    cx={p1.x}
-                    cy={p1.y}
-                    r={3.2}
-                    fill={strokeColor}
-                    stroke="var(--bg-surface)"
-                    strokeWidth="1.5"
-                    opacity={reachable ? 1 : 0.45}
-                  />
-                  <circle
-                    cx={p2.x}
-                    cy={p2.y}
-                    r={3.2}
-                    fill={strokeColor}
-                    stroke="var(--bg-surface)"
-                    strokeWidth="1.5"
-                    opacity={reachable ? 1 : 0.45}
-                  />
-
-                  {/* Subtle live traffic pulse along active link */}
-                  {reachable && (
-                    <circle r="3" fill={strokeColor} opacity="0.85">
-                      <animateMotion
-                        dur={pulseDur}
-                        repeatCount="indefinite"
-                        path={pathD}
-                      />
-                    </circle>
-                  )}
-                </g>
-              );
-            })}
-
-            {/* LAYER 2: Crisp Opaque Transport Pills (Strictly Centered on Visible Link Segment) */}
-            {placedPeers.map(({ dev, mx, my, reachable, effectiveTransport }) => {
-              const isFriend = dev.role === 'guest_hub';
-              const accentColor = !reachable
-                ? 'var(--text-muted)'
-                : effectiveTransport === 'lan_http'
-                  ? 'var(--accent)'
-                  : isFriend
-                    ? 'var(--status-warn)'
-                    : 'var(--status-ok)';
-
-              const badgeText = reachable
-                ? `${transportShortLabel(effectiveTransport)}${dev.latencyMs ? ` · ${dev.latencyMs}ms` : ''}`
-                : lang === 'ru'
-                  ? 'Офлайн'
-                  : 'Offline';
-
-              // Exact monospace width calculation + dot + generous padding
-              const pillW = Math.max(72, Math.round(badgeText.length * 6.5 + 26));
-              const pillH = 24;
-
-              return (
-                <g
-                  key={`pill-${dev.id}`}
-                  filter="url(#ms-pill-shadow)"
-                  onClick={() => setSelectedId(dev.id)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <rect
-                    x={mx - pillW / 2}
-                    y={my - pillH / 2}
-                    width={pillW}
-                    height={pillH}
-                    rx={12}
-                    fill="var(--bg-surface)"
-                    stroke={accentColor}
-                    strokeOpacity={reachable ? 0.42 : 0.3}
-                    strokeWidth="1.2"
-                  />
-                  <circle
-                    cx={mx - pillW / 2 + 11}
-                    cy={my}
-                    r={3}
-                    fill={accentColor}
-                    opacity={reachable ? 1 : 0.55}
-                  />
-                  <text
-                    x={mx + 5}
-                    y={my + 3.5}
-                    textAnchor="middle"
-                    fill={reachable ? 'var(--text-primary)' : 'var(--text-muted)'}
-                    fontSize="10"
-                    fontWeight="600"
-                    style={{ fontFamily: 'var(--font-mono)' }}
-                  >
-                    {badgeText}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* LAYER 3: Satellite Peer Node Cards */}
-            {placedPeers.map(({ dev, x, y, reachable }) => {
-              const isSelected = selectedDevice?.id === dev.id;
-              const isFriend = dev.role === 'guest_hub';
-              const statusColor = !reachable
-                ? 'var(--text-muted)'
-                : isFriend
-                  ? 'var(--status-warn)'
-                  : 'var(--status-ok)';
-              const iconBg = !reachable
-                ? 'var(--bg-subtle)'
-                : isFriend
-                  ? 'var(--status-warn-soft)'
-                  : 'var(--status-ok-soft)';
-
-              const shortName = dev.name.split(' (')[0];
-              const displayName =
-                shortName.length > 13 ? `${shortName.slice(0, 12)}…` : shortName;
-              const subText = isFriend
-                ? `${lang === 'ru' ? 'Друзья' : 'Friends'} · ${reachable ? (lang === 'ru' ? 'в сети' : 'online') : lang === 'ru' ? 'офлайн' : 'offline'}`
-                : `${lang === 'ru' ? 'Семья' : 'Family'} · ${reachable ? (lang === 'ru' ? 'в сети' : 'online') : lang === 'ru' ? 'офлайн' : 'offline'}`;
-
-              const left = x - PEER_W / 2;
-              const top = y - PEER_H / 2;
-
-              return (
-                <g
-                  key={`node-${dev.id}`}
-                  onClick={() => setSelectedId(dev.id)}
-                  style={{ cursor: 'pointer' }}
-                  filter="url(#ms-node-shadow)"
-                >
-                  {/* Selection outer focus ring */}
-                  {isSelected && (
-                    <rect
-                      x={left - 3.5}
-                      y={top - 3.5}
-                      width={PEER_W + 7}
-                      height={PEER_H + 7}
-                      rx={17}
-                      fill="none"
-                      stroke="var(--accent)"
-                      strokeOpacity="0.35"
-                      strokeWidth="2.5"
-                    />
-                  )}
-
-                  {/* Solid card background */}
-                  <rect
-                    x={left}
-                    y={top}
-                    width={PEER_W}
-                    height={PEER_H}
-                    rx={14}
-                    fill="var(--bg-surface)"
-                    stroke={isSelected ? 'var(--accent)' : statusColor}
-                    strokeOpacity={isSelected ? 1 : reachable ? 0.55 : 0.35}
-                    strokeWidth={isSelected ? 2 : 1.4}
-                  />
-
-                  {/* Device icon container */}
-                  <rect
-                    x={left + 11}
-                    y={top + 13}
-                    width={34}
-                    height={34}
-                    rx={10}
-                    fill={iconBg}
-                  />
-                  <g transform={`translate(${left + 28}, ${top + 30})`}>
-                    {renderNodeGlyph(dev.role, dev.name, statusColor)}
-                  </g>
-
-                  {/* Node title */}
-                  <text
-                    x={left + 54}
-                    y={top + 27}
-                    textAnchor="start"
-                    fill="var(--text-primary)"
-                    fontSize="12.5"
-                    fontWeight="700"
-                  >
-                    {displayName}
-                  </text>
-
-                  {/* Live status dot + subtitle */}
-                  <circle
-                    cx={left + 57.5}
-                    cy={top + 41}
-                    r={3.2}
-                    fill={statusColor}
-                  />
-                  <text
-                    x={left + 65}
-                    y={top + 44.5}
-                    textAnchor="start"
-                    fill="var(--text-secondary)"
-                    fontSize="10.2"
-                    fontWeight="500"
-                  >
-                    {subText}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* LAYER 4: Central Owner Hub Card (Hero Focal Point) */}
-            {owner && (() => {
-              const isSelected = selectedDevice?.id === owner.id;
-              const left = cx - OWNER_W / 2;
-              const top = cy - OWNER_H / 2;
-
-              return (
-                <g
-                  onClick={() => setSelectedId(owner.id)}
-                  style={{ cursor: 'pointer' }}
-                  filter="url(#ms-node-shadow)"
-                >
-                  {/* Soft accent halo ring */}
-                  <rect
-                    x={left - 4}
-                    y={top - 4}
-                    width={OWNER_W + 8}
-                    height={OWNER_H + 8}
-                    rx={19}
-                    fill="none"
-                    stroke="var(--accent)"
-                    strokeOpacity={isSelected ? 0.45 : 0.18}
-                    strokeWidth="3"
-                  />
-
-                  {/* Card body */}
-                  <rect
-                    x={left}
-                    y={top}
-                    width={OWNER_W}
-                    height={OWNER_H}
-                    rx={15}
-                    fill="var(--bg-surface)"
-                    stroke="var(--accent)"
-                    strokeWidth="2.2"
-                  />
-
-                  {/* Accent hub badge */}
-                  <rect
-                    x={left + 11}
-                    y={top + 13}
-                    width={36}
-                    height={36}
-                    rx={10}
-                    fill="var(--accent-soft)"
-                  />
-                  <g transform={`translate(${left + 29}, ${top + 31})`}>
-                    {renderNodeGlyph('owner', owner.name, 'var(--accent)')}
-                  </g>
-
-                  <text
-                    x={left + 56}
-                    y={top + 28}
-                    textAnchor="start"
-                    fill="var(--text-primary)"
-                    fontSize="13.5"
-                    fontWeight="700"
-                  >
-                    {owner.name}
-                  </text>
-                  <text
-                    x={left + 56}
-                    y={top + 45}
-                    textAnchor="start"
-                    fill="var(--accent)"
-                    fontSize="10.5"
-                    fontWeight="600"
-                  >
-                    {lang === 'ru' ? 'Ваш узел · Центр' : 'Owner Hub'}
-                  </text>
-                </g>
-              );
-            })()}
-          </svg>
-
-          {/* Compact Legend Footer */}
-          <div className="mt-2 pt-2.5 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <div className="flex flex-wrap items-center gap-3.5">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-4 h-0.5 bg-[var(--accent)] inline-block rounded" />
-                <span>LAN</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-4 h-0.5 border-t-2 border-dashed border-[var(--status-ok)] inline-block" />
-                <span>Yggdrasil / Tor</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-4 h-0.5 border-t-2 border-dashed border-[var(--status-warn)] inline-block" />
-                <span>{lang === 'ru' ? 'Друзья (по правам)' : 'Friends (scoped)'}</span>
-              </span>
-            </div>
-            <span>
-              {lang === 'ru'
-                ? 'Нажмите на любой узел на схеме'
-                : 'Click any node on the map'}
-            </span>
-          </div>
-        </div>
-
-        {/* Right Column: Live Selected Node Inspector + Invite / LAN Help */}
-        <div className="lg:col-span-4 flex flex-col justify-between gap-4">
-          {selectedDevice && (
-            <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {lang === 'ru' ? 'Выбранный узел' : 'Selected Node'}
-                  </div>
-                  <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                    {selectedDevice.name}
-                  </div>
-                  <div className="text-xs text-[var(--text-secondary)]">
-                    {selectedDevice.alias} ·{' '}
-                    {selectedDevice.role === 'owner'
-                      ? lang === 'ru'
-                        ? 'Владелец'
-                        : 'Owner'
-                      : selectedDevice.role === 'family'
-                        ? lang === 'ru'
-                          ? 'Семья'
-                          : 'Family'
-                        : lang === 'ru'
-                          ? 'Друзья'
-                          : 'Friends'}
-                  </div>
-                </div>
-                <span
-                  className="px-2 py-0.5 rounded-md text-[11px] font-semibold shrink-0"
-                  style={{
-                    backgroundColor: selectedReach?.reachable
-                      ? 'var(--status-ok-soft)'
-                      : 'var(--bg-subtle)',
-                    color: selectedReach?.reachable
-                      ? 'var(--status-ok)'
-                      : 'var(--text-muted)',
-                  }}
-                >
-                  {selectedDevice.isCurrent
-                    ? lang === 'ru'
-                      ? 'Локальный'
-                      : 'Local'
-                    : selectedReach?.reachable
-                      ? lang === 'ru'
-                        ? 'В сети'
-                        : 'Online'
-                      : lang === 'ru'
-                        ? 'Не в сети'
-                        : 'Offline'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                  <div className="text-[10px] text-[var(--text-muted)]">
-                    {lang === 'ru' ? 'Активный канал' : 'Active Link'}
-                  </div>
-                  <div className="font-semibold text-[var(--text-primary)] mt-0.5 tabular-nums">
-                    {selectedReach
-                      ? transportShortLabel(selectedReach.effectiveTransport)
-                      : transportShortLabel(selectedDevice.activeTransport)}
-                    {selectedDevice.latencyMs !== undefined && selectedReach?.reachable
-                      ? ` · ${selectedDevice.latencyMs}ms`
-                      : ''}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                  <div className="text-[10px] text-[var(--text-muted)]">
-                    {lang === 'ru' ? 'Синхронизация' : 'Last Sync'}
-                  </div>
-                  <div className="font-semibold text-[var(--text-primary)] mt-0.5 truncate">
-                    {selectedDevice.lastSync}
-                  </div>
-                </div>
-              </div>
-
-              <div className="text-[11px] font-mono text-[var(--text-muted)] px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] truncate">
-                {selectedDevice.address}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                {!selectedDevice.isCurrent && selectedReach?.reachable && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onStartCall(selectedDevice.name, selectedDevice.address, 'video')
-                      }
-                      className="ms-btn-primary text-xs py-1.5 px-3 flex-1"
-                    >
-                      <Icon name="video" size={14} />
-                      <span>{lang === 'ru' ? 'Видеозвонок' : 'Video Call'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onStartCall(selectedDevice.name, selectedDevice.address, 'audio')
-                      }
-                      className="ms-btn-secondary text-xs py-1.5 px-3"
-                    >
-                      <Icon name="phone" size={14} />
-                      <span>{lang === 'ru' ? 'Аудио' : 'Audio'}</span>
-                    </button>
-                  </>
-                )}
-                {onOpenLanHelp && (
-                  <button
-                    type="button"
-                    onClick={onOpenLanHelp}
-                    className="ms-btn-ghost text-xs py-1.5 px-2 text-[var(--accent)] w-full justify-start"
-                  >
-                    <Icon name="wifi" size={14} />
-                    <span>
-                      {lang === 'ru'
-                        ? 'Помощь с настройкой локальной сети →'
-                        : 'LAN setup assistant →'}
-                    </span>
-                  </button>
-                )}
-              </div>
+                {ru ? 'Только семья' : 'Family only'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOthers(true)}
+                aria-pressed={showOthers}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors min-h-[36px] ${
+                  showOthers
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {ru ? `Семья и контакты (+${otherViews.length})` : `Family and contacts (+${otherViews.length})`}
+              </button>
             </div>
           )}
-
-          {invitePanel}
+          <button
+            type="button"
+            onClick={() => void load(true)}
+            disabled={refreshing}
+            aria-label={ru ? 'Обновить карту связи' : 'Refresh the connection map'}
+            className="ms-btn-secondary text-xs min-h-[36px] px-3"
+          >
+            <Icon name="sync" size={14} className={refreshing ? 'animate-spin motion-reduce:animate-none' : ''} />
+            <span>{ru ? 'Обновить' : 'Refresh'}</span>
+          </button>
         </div>
       </div>
+
+      {state === 'loading' && (
+        <p className="text-xs text-[var(--text-secondary)] flex items-center gap-2" data-testid="topology-loading">
+          <Icon name="clock" size={14} className="text-[var(--text-muted)]" />
+          <span>{ru ? 'Собираем данные о связи…' : 'Gathering connection data…'}</span>
+        </p>
+      )}
+
+      {(state === 'unavailable' || state === 'retry') && (
+        <div className="space-y-3">
+          <p
+            data-testid={state === 'unavailable' ? 'topology-unavailable' : 'topology-retry'}
+            className="flex items-start gap-2 text-xs text-[var(--text-secondary)] px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] leading-relaxed"
+          >
+            <Icon name="info" size={15} className="mt-0.5 shrink-0 text-[var(--text-muted)]" />
+            <span>
+              {state === 'unavailable'
+                ? ru
+                  ? `Карта связи недоступна на этом узле. Она появится после обновления приложения на этом устройстве.${fallbackDevices.length > 0 ? ' Ниже список устройств семьи.' : ''}`
+                  : `The connection map is not available on this node. It will appear after the app on this device is updated.${fallbackDevices.length > 0 ? ' Family devices are listed below.' : ''}`
+                : ru
+                  ? `Карта пока не загрузилась. Нажмите «Обновить» через минуту.${fallbackDevices.length > 0 ? ' Ниже список устройств семьи.' : ''}`
+                  : `The map has not loaded yet. Press "Refresh" in a minute.${fallbackDevices.length > 0 ? ' Family devices are listed below.' : ''}`}
+            </span>
+          </p>
+          {fallbackDevices.length > 0 && (
+            <ul className="grid grid-cols-1 md:grid-cols-2 gap-2.5" data-testid="topology-fallback">
+              {fallbackDevices.map((d) => (
+                <li
+                  key={d.id}
+                  className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex items-start justify-between gap-2 min-w-0"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[var(--text-primary)] break-words">{d.name}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] break-words">{d.lastSync}</div>
+                  </div>
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold shrink-0"
+                    style={{
+                      backgroundColor: d.online ? 'var(--status-ok-soft)' : 'var(--bg-subtle)',
+                      color: d.online ? 'var(--status-ok)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <Icon name={d.online ? 'check' : 'info'} size={12} />
+                    <span>{d.online ? (ru ? 'Недавно на связи' : 'Recently in contact') : ru ? 'Нет недавней связи' : 'No recent contact'}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {state === 'ok' && topo && staleNote && (
+        <p
+          data-testid="topology-stale"
+          className="flex items-start gap-2 text-xs text-[var(--text-secondary)] px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] leading-relaxed"
+        >
+          <Icon name="info" size={15} className="mt-0.5 shrink-0 text-[var(--text-muted)]" />
+          <span>
+            {ru
+              ? 'Не удалось обновить карту, показаны прежние данные. Попробуем ещё раз чуть позже.'
+              : 'Could not refresh the map, the previous data is shown. We will try again a bit later.'}
+          </span>
+        </p>
+      )}
+
+      {state === 'ok' && topo && (
+        <div className="space-y-3">
+          {/* Центр карты: этот компьютер */}
+          <div
+            data-testid="topology-self"
+            className="p-3.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)] flex flex-wrap items-center gap-x-3 gap-y-2"
+          >
+            <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-[var(--bg-surface)] text-[var(--accent)]" aria-hidden="true">
+              <Icon name="device" size={17} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-[var(--text-primary)] break-words">{self?.name || (ru ? 'Этот компьютер' : 'This computer')}</div>
+              <div className="text-[11px] text-[var(--text-secondary)]">{ru ? 'Этот компьютер · центр карты' : 'This computer · center of the map'}</div>
+            </div>
+            {self && self.roles.some((r) => ROLE_LABEL[r]) && (
+              <div className="flex flex-wrap gap-1.5">
+                {self.roles
+                  .filter((r) => ROLE_LABEL[r])
+                  .map((r) => (
+                    <span
+                      key={r}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-hairline)]"
+                    >
+                      {ru ? ROLE_LABEL[r].ru : ROLE_LABEL[r].en}
+                    </span>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          {shown.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)] px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]" data-testid="topology-empty">
+              {ru
+                ? 'Других устройств на карте пока нет. Добавьте устройство по приглашению, и здесь появится связь с ним.'
+                : 'There are no other devices on the map yet. Add a device by invitation and its connection will appear here.'}
+            </p>
+          ) : (
+            <ul className="grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="topology-list" aria-label={ru ? 'Устройства и связь с ними' : 'Devices and their connections'}>
+              {shown.map(renderNode)}
+            </ul>
+          )}
+
+          {truncatedTotal > 0 && (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {ru ? `Показаны не все устройства: ещё ${truncatedTotal}.` : `Not every device is shown: ${truncatedTotal} more.`}
+            </p>
+          )}
+
+          {/* Условные обозначения */}
+          <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--text-muted)]">
+            {(['ok', 'stale', 'failing'] as TopoEdgeStatus[]).map((s) => (
+              <span key={s} className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="w-5 h-0 inline-block"
+                  style={{ borderTopWidth: 2, borderTopStyle: EDGE_STATUS[s].line, borderTopColor: EDGE_STATUS[s].color }}
+                />
+                <span>{ru ? EDGE_STATUS[s].ru : EDGE_STATUS[s].en}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {onOpenLanHelp && (
+        <button
+          type="button"
+          onClick={onOpenLanHelp}
+          className="ms-btn-ghost text-xs py-1.5 px-2 min-h-[44px] text-[var(--accent)] justify-start whitespace-normal text-left"
+        >
+          <Icon name="wifi" size={14} />
+          <span>{ru ? 'Помощь с настройкой локальной сети →' : 'Local network help →'}</span>
+        </button>
+      )}
+
+      {invitePanel}
     </div>
   );
 };

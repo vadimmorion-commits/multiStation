@@ -146,7 +146,7 @@ pub fn addresses(node: &Node) -> Vec<String> {
     }
     // Мы хаб: отвечаем за подключённых к нам устройства по своим внешним адресам.
     if hub_enabled(node) || hub_contacts_enabled(node) {
-        let mut bases = vec![node.advertise_url.trim_end_matches('/').to_string()];
+        let mut bases = vec![node.advertise_url().trim_end_matches('/').to_string()];
         bases.extend(crate::reach::extra_addresses(node));
         let hub = node.tunnel.hub.lock().expect("tunnel lock");
         for (id, slot) in &hub.slots {
@@ -158,6 +158,52 @@ pub fn addresses(node: &Node) -> Vec<String> {
         }
     }
     out
+}
+
+/// Живые связи через посредника с давностью последнего ответа в секундах (для карты сети; адреса не отдаются).
+#[derive(Clone, Debug, Default)]
+pub struct Links {
+    /// Этот узел — посредник: кто сейчас забирает у него запросы. Ключ — device_id устройства семьи или
+    /// `c-<contact_id>` для друга/соседа.
+    pub hub_slots: Vec<(String, i64)>,
+    /// Посредники семьи, к которым подключён этот узел: device_id.
+    pub hubs: Vec<(String, i64)>,
+    /// Посредники из друзей и соседей, к которым подключён этот узел: contact_id.
+    pub contact_hubs: Vec<(String, i64)>,
+}
+
+/// Связи через посредника, свежие по тем же правилам, что и [`status`].
+pub fn links(node: &Node) -> Links {
+    let hub = node.tunnel.hub.lock().expect("tunnel lock");
+    let client = node.tunnel.client.lock().expect("tunnel lock");
+    let fresh = |seen: &Instant, limit: u64| (seen.elapsed() < Duration::from_secs(limit)).then(|| seen.elapsed().as_secs() as i64);
+    Links {
+        hub_slots: hub.slots.iter().filter_map(|(id, s)| Some((id.clone(), fresh(&s.last_seen, SLOT_FRESH_SECS)?))).collect(),
+        hubs: client.connected.iter().filter_map(|(id, (_, seen))| Some((id.clone(), fresh(seen, SLOT_FRESH_SECS + 30)?))).collect(),
+        contact_hubs: client
+            .contact_hubs
+            .iter()
+            .filter_map(|(id, (_, seen))| Some((id.clone(), fresh(seen, SLOT_FRESH_SECS + 30)?)))
+            .collect(),
+    }
+}
+
+/// Только для тестов: отметить живые связи через посредника (без настоящего долгого опроса).
+#[cfg(test)]
+pub(crate) fn test_mark_links(node: &Node, hub_slot: Option<(&str, &str)>, hub: Option<&str>, contact_hub: Option<&str>) {
+    if let Some((key, name)) = hub_slot {
+        node.tunnel.hub.lock().unwrap().slots.insert(
+            key.to_string(),
+            Slot { name: name.to_string(), jobs: VecDeque::new(), last_seen: Instant::now(), notify: Arc::new(Notify::new()) },
+        );
+    }
+    let mut c = node.tunnel.client.lock().unwrap();
+    if let Some(id) = hub {
+        c.connected.insert(id.to_string(), ("http://192.168.1.77:4000".into(), Instant::now()));
+    }
+    if let Some(id) = contact_hub {
+        c.contact_hubs.insert(id.to_string(), ("http://203.0.113.9:4000/t/slot".into(), Instant::now()));
+    }
 }
 
 pub fn status(node: &Node) -> Value {

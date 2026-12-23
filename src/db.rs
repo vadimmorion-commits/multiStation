@@ -705,7 +705,12 @@ pub struct Node {
     pub node_name: String,
     pub local_port: u16,
     pub peer_port: u16,
-    pub advertise_url: String,
+    /// Объявленный адрес peer API ([`Node::advertise_url`]). Меняется без перезапуска, если он определён автоматически
+    /// (`advertise_auto`) и сменилась сеть (`reach::refresh_advertise_to`).
+    advertise: RwLock<String>,
+    /// Адрес определён узлом сам (по адресу в сети при запуске), а не задан владельцем (`--advertise-url`): только такой
+    /// адрес обновляется при смене сети. Ставит `server::start`; `Node::open` — всегда `false` (адрес из конфигурации).
+    pub advertise_auto: std::sync::atomic::AtomicBool,
     pub http: reqwest::Client,
     pub local_token: String,
     pub login_failures: Mutex<std::collections::HashMap<String, (u32, i64)>>,
@@ -788,9 +793,12 @@ impl Node {
             node_name: config.node_name,
             local_port: config.local_port,
             peer_port: config.peer_port,
-            advertise_url: config
-                .advertise_url
-                .unwrap_or_else(|| format!("http://127.0.0.1:{}", config.peer_port)),
+            advertise: RwLock::new(
+                config
+                    .advertise_url
+                    .unwrap_or_else(|| format!("http://127.0.0.1:{}", config.peer_port)),
+            ),
+            advertise_auto: std::sync::atomic::AtomicBool::new(false),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?,
@@ -813,6 +821,17 @@ impl Node {
 
     pub fn identity(&self) -> Identity {
         self.identity.read().expect("identity lock").clone()
+    }
+
+    /// Текущий объявленный адрес peer API (`http://<адрес>:<peer_port>` или заданный владельцем).
+    pub fn advertise_url(&self) -> String {
+        self.advertise.read().expect("advertise lock").clone()
+    }
+
+    /// Заменяет объявленный адрес; возвращает прежний. Решение, можно ли менять, — у вызывающего
+    /// (`reach::refresh_advertise_to` меняет только автоматически определённый адрес).
+    pub fn set_advertise_url(&self, url: String) -> String {
+        std::mem::replace(&mut *self.advertise.write().expect("advertise lock"), url)
     }
 
     /// Владеет ли этот узел каталогом данных (и, значит, разбором упорядочивания после сбоя).

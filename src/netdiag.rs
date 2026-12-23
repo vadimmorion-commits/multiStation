@@ -259,6 +259,9 @@ pub struct Facts {
     /// Есть глобальный IPv6-адрес по маршруту в интернет (независимо от «Доступа снаружи»).
     pub ipv6_global: bool,
     pub advertise_url: String,
+    /// Адрес определён узлом сам (`Node::advertise_auto`): публичный автоадрес интернет не открывает
+    /// (`reach::owner_advertised_publicly`).
+    pub advertise_auto: bool,
     pub profile: ProfileFacts,
     pub firewall: FirewallFacts,
     pub discovery_state: u8,
@@ -361,7 +364,8 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
         local_ip,
         lan_ip,
         ipv6_global,
-        advertise_url: node.advertise_url.clone(),
+        advertise_url: node.advertise_url(),
+        advertise_auto: node.advertise_auto.load(Ordering::Relaxed),
         profile,
         firewall,
         discovery_state: node.discovery_state.load(Ordering::Relaxed),
@@ -1183,7 +1187,10 @@ fn fallback_port_taken(reason: &str) -> bool {
 
 /// Должен ли узел принимать подключения из интернета: «Доступ снаружи», посредник или публичный адрес.
 fn external_wanted(f: &Facts) -> bool {
-    f.reach_enabled || f.hub_enabled || f.hub_contacts_enabled || crate::reach::advertised_publicly(&f.advertise_url)
+    f.reach_enabled
+        || f.hub_enabled
+        || f.hub_contacts_enabled
+        || crate::reach::owner_advertised_publicly(&f.advertise_url, f.advertise_auto)
 }
 
 pub fn evaluate(f: &Facts) -> Report {
@@ -1554,7 +1561,15 @@ fn advertise_url(f: &Facts) -> Check {
         return check(CHECK_ADVERTISE_URL, Status::Warn, "link_local", T, "Сообщаемый адрес выдан без роутера: другие устройства могут его не найти.".into())
             .fix("Переподключитесь к Wi-Fi и перезапустите приложение.");
     }
-    if crate::reach::advertised_publicly(&f.advertise_url) {
+    if crate::reach::advertised_publicly(&f.advertise_url) && f.advertise_auto {
+        check(
+            CHECK_ADVERTISE_URL,
+            Status::Ok,
+            "public",
+            T,
+            "Другим устройствам сообщается публичный адрес, определённый автоматически: из интернета узел подключения не принимает, пока вы не включите «Доступ снаружи» или не зададите адрес сами.".into(),
+        )
+    } else if crate::reach::advertised_publicly(&f.advertise_url) {
         check(CHECK_ADVERTISE_URL, Status::Ok, "public", T, "Другим устройствам сообщается публичный адрес: подключиться можно из интернета.".into())
     } else {
         check(CHECK_ADVERTISE_URL, Status::Ok, "lan", T, "Другим устройствам сообщается адрес в вашей локальной сети.".into())
@@ -1591,7 +1606,7 @@ fn advertise_actual(f: &Facts) -> Check {
 
 fn external_access(f: &Facts) -> Check {
     const T: &str = "Доступ из интернета";
-    if crate::reach::advertised_publicly(&f.advertise_url) {
+    if crate::reach::owner_advertised_publicly(&f.advertise_url, f.advertise_auto) {
         return check(CHECK_EXTERNAL_ACCESS, Status::Ok, "public_address", T, "Устройство объявлено по публичному адресу и принимает подключения из интернета.".into());
     }
     if f.reach_enabled {
@@ -1866,6 +1881,18 @@ mod tests {
         assert_eq!(get(&r, CHECK_ADVERTISE_ACTUAL).status, Status::Unknown, "публичный адрес с LAN не сравнивается");
         assert_eq!(get(&r, CHECK_EXTERNAL_ACCESS).reason, "public_address");
         assert_eq!(r.network_condition, "normal");
+
+        // Тот же публичный адрес, но определённый узлом сам: интернет он не открывает (как `reach::external_allowed`).
+        let mut auto = f.clone();
+        auto.advertise_auto = true;
+        let r = evaluate(&auto);
+        let c = get(&r, CHECK_ADVERTISE_URL);
+        assert_eq!(c.reason, "public");
+        assert!(c.detail.contains("не принимает"), "{}", c.detail);
+        assert_eq!(get(&r, CHECK_EXTERNAL_ACCESS).reason, "off");
+        auto.reach_enabled = true;
+        auto.upnp_state = "mapped".into();
+        assert_eq!(get(&evaluate(&auto), CHECK_EXTERNAL_ACCESS).reason, "router_port");
 
         f.advertise_url = "https://node.example.org".into();
         let r = evaluate(&f);
