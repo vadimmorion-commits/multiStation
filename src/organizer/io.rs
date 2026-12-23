@@ -11,6 +11,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -1033,7 +1034,8 @@ pub fn move_verified(
         let _ = fs::remove_file(lp(&dst));
         return Err(e);
     }
-    match quarantine_put(q, source_root, &src, Some(&copy.sha_src)) {
+    let q = QuarantineCtx { reason: Q_MOVE_SOURCE, ..*q };
+    match quarantine_put(&q, source_root, &src, Some(&copy.sha_src)) {
         Ok(entry) => Ok(MoveOutcome {
             method: MoveMethod::CopyAndQuarantine,
             size: copy.size,
@@ -1051,7 +1053,18 @@ pub fn move_verified(
 
 // ---------- карантин ----------
 
+/// Причина записи карантина (`org_quarantine.reason`): по ней откат отличает заменённый файл и оригинал переноса
+/// от копии, которую убрал в карантин сам откат. Пустая причина — запись старой версии (до столбца `reason`).
+pub const Q_REPLACED: &str = "replaced";
+/// Оригинал переноса между томами.
+pub const Q_MOVE_SOURCE: &str = "move_source";
+/// Дубликат, убранный операцией `quarantine`.
+pub const Q_DUPLICATE: &str = "duplicate";
+/// Файл пакета, убранный с приёмника откатом.
+pub const Q_ROLLBACK: &str = "rollback";
+
 /// Контекст записи в карантин: база (блокируется коротко, не на время работы с файлами), пакет, время.
+#[derive(Clone, Copy)]
 pub struct QuarantineCtx<'a> {
     pub db: &'a Mutex<Connection>,
     pub batch_id: &'a str,
@@ -1060,6 +1073,8 @@ pub struct QuarantineCtx<'a> {
     pub now: i64,
     /// Срок хранения в днях (см. [`crate::organizer::quarantine_days`]).
     pub retention_days: i64,
+    /// Причина записи: [`Q_REPLACED`], [`Q_MOVE_SOURCE`], [`Q_DUPLICATE`], [`Q_ROLLBACK`] (или пусто).
+    pub reason: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1135,8 +1150,8 @@ pub fn quarantine_put(ctx: &QuarantineCtx<'_>, root: &Path, file: &Path, sha256:
     let id = {
         let conn = ctx.db.lock().expect("db lock");
         conn.execute(
-            "INSERT INTO org_quarantine(batch_id, op_id, root, original_path, quarantine_path, size, sha256, mtime, state, created_at, expires_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'moving', ?9, ?10)",
+            "INSERT INTO org_quarantine(batch_id, op_id, root, original_path, quarantine_path, size, sha256, mtime, state, created_at, expires_at, reason)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'moving', ?9, ?10, ?11)",
             params![
                 ctx.batch_id,
                 ctx.op_id,
@@ -1147,7 +1162,8 @@ pub fn quarantine_put(ctx: &QuarantineCtx<'_>, root: &Path, file: &Path, sha256:
                 sha256.unwrap_or(""),
                 mtime,
                 ctx.now,
-                expires_at
+                expires_at,
+                ctx.reason
             ],
         )
         .map_err(|e| IoError::Io { path: file_c.clone(), source: io::Error::other(e.to_string()) })?;
@@ -1169,46 +1185,205 @@ pub fn quarantine_put(ctx: &QuarantineCtx<'_>, root: &Path, file: &Path, sha256:
     Ok(QuarantineEntry { id, original_path: file_c, quarantine_path: target, size: meta.len(), expires_at })
 }
 
-/// Восстановление после сбоя процесса во время [`quarantine_put`]: записи в состоянии `moving`.
-/// - файл на месте источника, в карантине нет — `cancelled` (перенос не состоялся);
-/// - файл в карантине, на месте источника нет — `held` (перенос состоялся, срок хранения прежний);
-/// - есть и там, и там (копия между томами без удаления оригинала) — копия в карантине удаляется, `cancelled`;
-/// - нет нигде — `cancelled` с пометкой в `error`.
-///
-/// Вызывается при открытии узла; блокировка БД у вызывающего, файловые операции короткие (метаданные).
-/// Возвращает число обработанных записей.
-pub fn quarantine_recover(conn: &Connection, _now: i64) -> usize {
-    let rows: Vec<(i64, String, String)> = match conn
-        .prepare("SELECT quarantine_id, original_path, quarantine_path FROM org_quarantine WHERE state='moving'")
-        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>())
-    {
-        Ok(r) => r,
-        Err(_) => return 0,
-    };
-    let n = rows.len();
-    for (id, original, qpath) in rows {
-        let (original, qpath) = (PathBuf::from(original), PathBuf::from(qpath));
-        let (at_src, at_q) = (exists(&original), exists(&qpath));
-        let (state, error): (&str, Option<&str>) = match (at_src, at_q) {
+/// Доступность корней карантина (том подключён) на один проход по записям: каждый корень проверяется один раз.
+#[derive(Default)]
+struct RootCache(HashMap<String, bool>);
+
+impl RootCache {
+    fn available(&mut self, root: &str) -> bool {
+        *self
+            .0
+            .entry(root.to_string())
+            .or_insert_with(|| fs::metadata(lp(Path::new(root))).map(|m| m.is_dir()).unwrap_or(false))
+    }
+}
+
+/// Запись карантина в промежуточном состоянии (`moving`, `restoring`, `purging`), оставшаяся после сбоя.
+struct RecoverRow {
+    id: i64,
+    state: String,
+    root: String,
+    original: PathBuf,
+    qpath: PathBuf,
+    restored_path: String,
+}
+
+/// Что сделать с записью: новое состояние, пометка в `error`.
+struct RecoverFix {
+    id: i64,
+    from: String,
+    state: &'static str,
+    error: Option<&'static str>,
+}
+
+fn recover_rows(conn: &Connection) -> Vec<RecoverRow> {
+    conn.prepare(
+        "SELECT quarantine_id, state, root, original_path, quarantine_path, restored_path FROM org_quarantine \
+         WHERE state IN ('moving','restoring','purging') ORDER BY quarantine_id",
+    )
+    .and_then(|mut st| {
+        st.query_map([], |r| {
+            Ok(RecoverRow {
+                id: r.get(0)?,
+                state: r.get(1)?,
+                root: r.get(2)?,
+                original: PathBuf::from(r.get::<_, String>(3)?),
+                qpath: PathBuf::from(r.get::<_, String>(4)?),
+                restored_path: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()
+    })
+    .unwrap_or_default()
+}
+
+/// Совпадают ли два файла: размер и SHA-256. `None` — прочитать не удалось (занят и т. п.), решать позже.
+fn same_content(a: &Path, b: &Path) -> Option<bool> {
+    let (ma, mb) = (fs::metadata(lp(a)).ok()?, fs::metadata(lp(b)).ok()?);
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return Some(false);
+    }
+    let (ha, _) = hash_file(a).ok()?;
+    let (hb, _) = hash_file(b).ok()?;
+    Some(ha == hb)
+}
+
+/// Решение по записи по факту на диске (без блокировки БД: хэши могут быть долгими). `None` — оставить как есть:
+/// корень недоступен (флешка, NAS отключены — «нет нигде» ничего не доказывает) или файл не прочитать.
+fn recover_decide(row: &RecoverRow, roots: &mut RootCache) -> Option<RecoverFix> {
+    if !roots.available(&row.root) {
+        return None;
+    }
+    let at_q = exists(&row.qpath);
+    let (state, error): (&'static str, Option<&'static str>) = match row.state.as_str() {
+        "moving" => match (exists(&row.original), at_q) {
             (false, true) => ("held", None),
             (true, false) => ("cancelled", None),
-            (true, true) => {
-                let _ = fs::remove_file(lp(&qpath));
-                ("cancelled", Some("interrupted copy removed from quarantine"))
-            }
+            // Есть и там, и там: копия между томами без удаления оригинала — или на прежнем месте уже другой файл.
+            // Копия в карантине удаляется, только если она совпадает с оригиналом по размеру и SHA-256.
+            (true, true) => match same_content(&row.qpath, &row.original) {
+                Some(true) => {
+                    if fs::remove_file(lp(&row.qpath)).is_err() {
+                        return None;
+                    }
+                    ("cancelled", Some("interrupted copy removed from quarantine"))
+                }
+                Some(false) => ("held", Some("interrupted move: another file is at the original path, quarantine copy kept")),
+                None => return None,
+            },
             (false, false) => ("cancelled", Some("file not found after interrupted move")),
-        };
-        let _ = conn.execute(
-            "UPDATE org_quarantine SET state=?2, error=COALESCE(?3, error) WHERE quarantine_id=?1 AND state='moving'",
-            params![id, state, error],
-        );
+        },
+        // Возврат оборвался: файл ещё в карантине — возврата не было; на новом месте — возврат состоялся.
+        "restoring" => {
+            if at_q {
+                ("held", None)
+            } else if !row.restored_path.is_empty() && exists(Path::new(&row.restored_path)) {
+                ("restored", None)
+            } else {
+                ("purged", Some("file not found after interrupted restore"))
+            }
+        }
+        // Очистка оборвалась: файл на месте — очистка повторится в следующий раз.
+        "purging" => {
+            if at_q {
+                ("held", None)
+            } else {
+                ("purged", None)
+            }
+        }
+        _ => return None,
+    };
+    Some(RecoverFix { id: row.id, from: row.state.clone(), state, error })
+}
+
+fn recover_write(conn: &Connection, fix: &RecoverFix, now: i64) -> usize {
+    conn.execute(
+        "UPDATE org_quarantine SET state=?2, error=COALESCE(?3, error), \
+         restored_at=CASE WHEN ?2='restored' THEN COALESCE(restored_at, ?4) ELSE restored_at END, \
+         restored_path=CASE WHEN ?2='held' THEN '' ELSE restored_path END, \
+         purged_at=CASE WHEN ?2='purged' THEN COALESCE(purged_at, ?4) ELSE purged_at END \
+         WHERE quarantine_id=?1 AND state=?5",
+        params![fix.id, fix.state, fix.error, now, fix.from],
+    )
+    .unwrap_or(0)
+}
+
+/// Восстановление после сбоя процесса посреди работы с карантином. Записи `moving` ([`quarantine_put`]):
+/// - файл на месте источника, в карантине нет — `cancelled` (перенос не состоялся);
+/// - файл в карантине, на месте источника нет — `held` (перенос состоялся, срок хранения прежний);
+/// - есть и там, и там: копия в карантине совпадает с оригиналом по размеру и SHA-256 — она удаляется,
+///   `cancelled`; не совпадает (на прежнем месте уже другой файл) — `held`, копия остаётся;
+/// - нет нигде — `cancelled` с пометкой в `error`.
+///
+/// Записи `restoring` ([`quarantine_restore_with`]) и `purging` ([`quarantine_purge_expired`]) доводятся по факту:
+/// файл в карантине — снова `held`, файл на новом месте — `restored`, удалён — `purged`.
+/// Записи с недоступным корнем (том отключён) не трогаются: разберутся, когда том вернётся.
+///
+/// Вызывается при открытии узла на ещё не разделённом соединении (файловые проверки идут на нём же).
+/// Возвращает число исправленных записей. Под общей блокировкой узла — [`quarantine_recover_db`].
+pub fn quarantine_recover(conn: &Connection, now: i64) -> usize {
+    let mut roots = RootCache::default();
+    recover_rows(conn)
+        .iter()
+        .filter_map(|row| recover_decide(row, &mut roots))
+        .map(|fix| recover_write(conn, &fix, now))
+        .sum()
+}
+
+/// [`quarantine_recover`] для живого узла: записи читаются короткой блокировкой, файлы проверяются (и хэшируются)
+/// без неё, итог пишется условными обновлениями под короткой блокировкой.
+pub fn quarantine_recover_db(db: &Mutex<Connection>, now: i64) -> usize {
+    let rows = {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        recover_rows(&conn)
+    };
+    if rows.is_empty() {
+        return 0;
     }
-    n
+    let mut roots = RootCache::default();
+    let fixes: Vec<RecoverFix> = rows.iter().filter_map(|row| recover_decide(row, &mut roots)).collect();
+    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+    fixes.iter().map(|fix| recover_write(&conn, fix, now)).sum()
+}
+
+/// Как возвращать файл из карантина ([`quarantine_restore_with`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RestoreOpts<'a> {
+    /// Каталог данных узла: возврат в него запрещён (как и в системные папки).
+    pub data_dir: Option<&'a Path>,
+    /// Только на прежнее место: если оно занято, [`IoError::Exists`] (для отката пакета, чтобы ссылки
+    /// медиатеки и журнал указывали на настоящий путь). Без флага занятое место даёт имя « (2)».
+    pub exact: bool,
+}
+
+/// Причина отказа вернуть запись, которая не в состоянии `held`.
+fn state_refusal(state: &str) -> &'static str {
+    match state {
+        "purging" => "quarantine entry is being purged",
+        "purged" => "quarantine entry was purged",
+        "restoring" => "quarantine entry is being restored",
+        "restored" => "quarantine entry was already restored",
+        "moving" => "quarantine entry is still being moved",
+        "" => "quarantine entry not found",
+        _ => "quarantine entry is not held",
+    }
 }
 
 /// Возвращает файл из карантина на прежнее место. Если там уже есть файл (например, новая копия), ничего не
 /// затирается: восстановленный получает имя « (2)». Возвращает итоговый путь.
 pub fn quarantine_restore(db: &Mutex<Connection>, quarantine_id: i64, now: i64) -> Result<PathBuf, IoError> {
+    quarantine_restore_with(db, quarantine_id, now, RestoreOpts::default())
+}
+
+/// Возврат из карантина с проверкой пути: прежнее место проверяется [`PathGuard`] от корня записи (ссылка или
+/// junction, появившиеся после пакета, не уведут файл за пределы корня или в системную папку), родительская
+/// папка должна быть доступна (том подключён).
+pub fn quarantine_restore_with(
+    db: &Mutex<Connection>,
+    quarantine_id: i64,
+    now: i64,
+    opts: RestoreOpts<'_>,
+) -> Result<PathBuf, IoError> {
     let row: Option<(String, String, String, String)> = {
         let conn = db.lock().expect("db lock");
         conn.query_row(
@@ -1224,24 +1399,58 @@ pub fn quarantine_restore(db: &Mutex<Connection>, quarantine_id: i64, now: i64) 
     };
     let (original, qpath) = (PathBuf::from(original), PathBuf::from(qpath));
     if state != "held" {
-        return Err(not_allowed(&qpath, "quarantine entry is not held"));
+        return Err(not_allowed(&qpath, state_refusal(&state)));
     }
     if !exists(&qpath) {
         return Err(IoError::NotFound(qpath));
     }
+    let guard = PathGuard::new(&[PathBuf::from(&root)], opts.data_dir)?;
+    guard.check_target(&original)?;
     let parent = original.parent().map(Path::to_path_buf).ok_or_else(|| not_allowed(&original, "no parent folder"))?;
     ensure_dir(&parent)?;
     let target = if exists(&original) {
+        if opts.exact {
+            return Err(IoError::Exists(original));
+        }
         let name = original.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
         unique_name(&parent, &name)?
     } else {
         original.clone()
     };
-    relocate(&qpath, &target)?;
+    // Условный захват записи `held → restoring` до переноса файла: параллельная очистка по сроку (она захватывает
+    // `held → purging`) и второй возврат получают честный отказ, а не «файл пропал». Путь возврата пишется сразу,
+    // чтобы после обрыва процесса [`quarantine_recover`] нашёл файл на новом месте.
+    let claimed = {
+        let conn = db.lock().expect("db lock");
+        conn.execute(
+            "UPDATE org_quarantine SET state='restoring', restored_path=?2 WHERE quarantine_id=?1 AND state='held'",
+            params![quarantine_id, target.to_string_lossy()],
+        )
+        .map_err(|e| IoError::Io { path: qpath.clone(), source: io::Error::other(e.to_string()) })?
+    };
+    if claimed == 0 {
+        let now_state: String = db
+            .lock()
+            .expect("db lock")
+            .query_row("SELECT state FROM org_quarantine WHERE quarantine_id=?1", params![quarantine_id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        return Err(not_allowed(&qpath, state_refusal(&now_state)));
+    }
+    if let Err(e) = relocate(&qpath, &target) {
+        let conn = db.lock().expect("db lock");
+        let _ = conn.execute(
+            "UPDATE org_quarantine SET state='held', restored_path='' WHERE quarantine_id=?1 AND state='restoring'",
+            params![quarantine_id],
+        );
+        return Err(e);
+    }
     {
         let conn = db.lock().expect("db lock");
         let _ = conn.execute(
-            "UPDATE org_quarantine SET state='restored', restored_at=?2, restored_path=?3 WHERE quarantine_id=?1",
+            "UPDATE org_quarantine SET state='restored', restored_at=?2, restored_path=?3 WHERE quarantine_id=?1 AND state='restoring'",
             params![quarantine_id, now, target.to_string_lossy()],
         );
     }
@@ -1249,6 +1458,46 @@ pub fn quarantine_restore(db: &Mutex<Connection>, quarantine_id: i64, now: i64) 
         prune_empty_dirs(p, &quarantine_dir(Path::new(&root)));
     }
     Ok(target)
+}
+
+/// Сверка карантина с диском после восстановления базы из резервной копии: копия могла застать записи `held`,
+/// которые потом вернули или очистили. Запись проверяется, только если корень доступен (том подключён):
+/// файла в карантине нет, а оригинал на месте — `restored`; нет нигде — `purged` с пометкой в `error`.
+/// Файлы в `.dpp-quarantine`, попавшие туда после копии, записей не имеют и остаются на диске (их не удаляем).
+/// Возвращает число исправленных записей.
+pub fn quarantine_sync_after_restore(conn: &Connection, now: i64) -> usize {
+    let rows: Vec<(i64, String, String, String)> = match conn
+        .prepare("SELECT quarantine_id, root, original_path, quarantine_path FROM org_quarantine WHERE state='held'")
+        .and_then(|mut st| {
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<Vec<_>, _>>()
+        }) {
+        Ok(r) => r,
+        Err(_) => return 0,
+    };
+    let mut fixed = 0;
+    // Доступность корня проверяется один раз на корень: при тысячах записей на отключённом NAS каждый лишний
+    // `stat` ждал бы сетевого таймаута.
+    let mut roots = RootCache::default();
+    for (id, root, original, qpath) in rows {
+        if !roots.available(&root) || exists(Path::new(&qpath)) {
+            continue;
+        }
+        let n = if exists(Path::new(&original)) {
+            conn.execute(
+                "UPDATE org_quarantine SET state='restored', restored_at=?2, restored_path=original_path, \
+                 error='after database restore: file is back in place' WHERE quarantine_id=?1 AND state='held'",
+                params![id, now],
+            )
+        } else {
+            conn.execute(
+                "UPDATE org_quarantine SET state='purged', purged_at=?2, \
+                 error='after database restore: file is missing' WHERE quarantine_id=?1 AND state='held'",
+                params![id, now],
+            )
+        };
+        fixed += n.unwrap_or(0);
+    }
+    fixed
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1273,7 +1522,25 @@ pub fn quarantine_purge_expired(db: &Mutex<Connection>, now: i64) -> Result<Purg
         rows
     };
     let mut report = PurgeReport::default();
+    let mut roots = RootCache::default();
     for (id, root, qpath, size) in rows {
+        // Том с карантином отключён: «файла нет» ничего не значит, запись ждёт следующего раза.
+        if !roots.available(&root) {
+            continue;
+        }
+        // Сначала условный захват `held → purging`: запись, которую в это время возвращают (`restoring`), не
+        // трогается, а возврат после захвата получает отказ «запись очищается», а не «файл удалён».
+        let claimed = db
+            .lock()
+            .expect("db lock")
+            .execute(
+                "UPDATE org_quarantine SET state='purging' WHERE quarantine_id=?1 AND state='held' AND expires_at <= ?2",
+                params![id, now],
+            )
+            .unwrap_or(0);
+        if claimed == 0 {
+            continue;
+        }
         let qpath = PathBuf::from(qpath);
         let removed = match fs::remove_file(lp(&qpath)) {
             Ok(()) => Ok(size.max(0) as u64),
@@ -1283,7 +1550,10 @@ pub fn quarantine_purge_expired(db: &Mutex<Connection>, now: i64) -> Result<Purg
         let conn = db.lock().expect("db lock");
         match removed {
             Ok(bytes) => {
-                let _ = conn.execute("UPDATE org_quarantine SET state='purged', purged_at=?2 WHERE quarantine_id=?1", params![id, now]);
+                let _ = conn.execute(
+                    "UPDATE org_quarantine SET state='purged', purged_at=?2 WHERE quarantine_id=?1 AND state='purging'",
+                    params![id, now],
+                );
                 report.purged += 1;
                 report.bytes += bytes;
                 drop(conn);
@@ -1292,7 +1562,10 @@ pub fn quarantine_purge_expired(db: &Mutex<Connection>, now: i64) -> Result<Purg
                 }
             }
             Err(e) => {
-                let _ = conn.execute("UPDATE org_quarantine SET error=?2 WHERE quarantine_id=?1", params![id, e.to_string()]);
+                let _ = conn.execute(
+                    "UPDATE org_quarantine SET state='held', error=?2 WHERE quarantine_id=?1 AND state='purging'",
+                    params![id, e.to_string()],
+                );
                 report.failed.push((id, e.code().to_string()));
             }
         }

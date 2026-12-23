@@ -336,6 +336,9 @@ pub struct PlannedOp {
     pub date_source: &'static str,
     pub date: String,
     pub media: &'static str,
+    /// Для `conflict=replace`: размер, время изменения и (если считался) SHA-256 файла на месте назначения,
+    /// каким его видел предпросмотр. Исполнитель сверяет их перед заменой ([`super::apply`]).
+    pub replaced: Option<(u64, i64, String)>,
 }
 
 impl PlannedOp {
@@ -739,6 +742,7 @@ fn new_op(e: &Entry, kind: &'static str) -> PlannedOp {
         date_source: "",
         date: String::new(),
         media: e.kind.as_str(),
+        replaced: None,
     }
 }
 
@@ -964,6 +968,7 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
         let dst_meta = fs::metadata(io::long_path(&want)).ok();
         let is_dir = dst_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
         let mut identical = false;
+        let mut dst_hash = String::new();
         if !is_dir {
             if let Some(m) = &dst_meta {
                 if m.len() == entries[winner].size && entries[winner].size > 0 {
@@ -977,6 +982,7 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
                     }
                     let dst_h = io::hash_file(&want).ok().map(|(h, _)| h);
                     identical = src_h.is_some() && src_h == dst_h;
+                    dst_hash = dst_h.unwrap_or_default();
                 }
             }
         }
@@ -991,6 +997,8 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
                 let dst_mtime = dst_meta.as_ref().and_then(|m| m.modified().ok()).map(io::unix_secs).unwrap_or(0);
                 if entries[winner].mtime > dst_mtime {
                     ops[winner].conflict = "replace";
+                    let dst_len = dst_meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                    ops[winner].replaced = Some((dst_len, dst_mtime, dst_hash.clone()));
                     final_dst[winner] = Some(want);
                 } else {
                     ops[winner].conflict = "exists_newer";
@@ -1085,13 +1093,16 @@ fn db_err(e: rusqlite::Error) -> PlanError {
 }
 
 fn op_meta(op: &PlannedOp) -> String {
-    json!({
+    let mut m = json!({
         "reason": op.reason,
         "date": op.date,
         "date_source": op.date_source,
         "media": op.media,
-    })
-    .to_string()
+    });
+    if let Some((size, mtime, sha)) = &op.replaced {
+        m["replaced"] = json!({ "size": size, "mtime": mtime, "sha256": sha });
+    }
+    m.to_string()
 }
 
 /// Записывает пакет и операции постранично (замок БД не держится дольше одной порции). Возвращает `batch_id`.
@@ -1170,11 +1181,21 @@ pub fn store(
     Ok(batch_id)
 }
 
-/// Удаляет пакет вместе с операциями (только для неподтверждённых планов).
-pub fn discard(db: &Mutex<Connection>, batch_id: &str) {
-    let conn = db.lock().expect("db lock");
-    let _ = conn.execute("DELETE FROM org_ops WHERE batch_id=?1", [batch_id]);
-    let _ = conn.execute("DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'", [batch_id]);
+/// Удаляет пакет вместе с операциями, только если он всё ещё не подтверждён (`planned`): проверка состояния и
+/// удаление идут одной транзакцией, поэтому пакет, который успел начать применяться, не теряет журнал.
+/// Возвращает `true`, если пакет удалён.
+pub fn discard(db: &Mutex<Connection>, batch_id: &str) -> bool {
+    let mut conn = db.lock().expect("db lock");
+    let res = (|| -> rusqlite::Result<bool> {
+        let tx = conn.transaction()?;
+        let n = tx.execute("DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'", [batch_id])?;
+        if n > 0 {
+            tx.execute("DELETE FROM org_ops WHERE batch_id=?1", [batch_id])?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    })();
+    res.unwrap_or(false)
 }
 
 /// Хранит только последние [`KEEP_PLANNED_BATCHES`] планов в состоянии `planned`.
@@ -1190,8 +1211,9 @@ fn prune_planned(db: &Mutex<Connection>, current: &str) {
         })
         .unwrap_or_default();
     for id in old {
-        let _ = conn.execute("DELETE FROM org_ops WHERE batch_id=?1", [&id]);
-        let _ = conn.execute("DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'", [&id]);
+        if conn.execute("DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'", [&id]).unwrap_or(0) > 0 {
+            let _ = conn.execute("DELETE FROM org_ops WHERE batch_id=?1", [&id]);
+        }
     }
 }
 
