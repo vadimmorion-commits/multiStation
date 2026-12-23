@@ -28,6 +28,10 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
+# Только чтение реестра Windows в диагностике сети (правила брандмауэра, включён ли он); уже в vendor/ как транзитивная.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [features]
 # Только для разработки и e2e-тестов: разрешает DPP_ALLOW_UNOFFICIAL=1. В релизной сборке НЕ включается
 # (scripts/build_installer.ps1 проверяет, что строки DPP_ALLOW_UNOFFICIAL в exe нет).

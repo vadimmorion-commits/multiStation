@@ -187,7 +187,13 @@ pub fn external_allowed(node: &Node) -> bool {
         || crate::tunnel::hub_contacts_enabled(node)
 }
 
-/// Объявленный адрес узла публичный: не loopback/частный/link-local/ULA и не `.local`.
+/// Суффиксы имён своей сети (mDNS, роутеры, RFC 8375 `home.arpa`, ICANN `internal`): такие имена из интернета не
+/// разрешаются, поэтому интернет они не открывают.
+const LOCAL_NAME_SUFFIXES: [&str; 7] = ["local", "lan", "home.arpa", "home", "internal", "localdomain", "localhost"];
+
+/// Объявленный адрес узла публичный: публичный IP или публичное доменное имя. Не публичны loopback, частные,
+/// link-local, ULA и имена своей сети: без точки (`mypc`) или с локальным суффиксом (`mypc.lan`, `nas.local`,
+/// `router.home.arpa`; регистр не важен).
 pub fn advertised_publicly(advertise_url: &str) -> bool {
     let rest = advertise_url.split("://").nth(1).unwrap_or(advertise_url);
     let authority = rest.split('/').next().unwrap_or_default();
@@ -195,14 +201,16 @@ pub fn advertised_publicly(advertise_url: &str) -> bool {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
         None => authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority),
     };
-    let host = host.trim().trim_end_matches('.');
-    if host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
         return false;
     }
-    match host.parse::<IpAddr>() {
-        Ok(ip) => !is_local_source(&ip),
-        Err(_) => true,
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return !is_local_source(&ip);
     }
+    let local_name = !host.contains('.')
+        || LOCAL_NAME_SUFFIXES.iter().any(|s| host == *s || host.ends_with(&format!(".{s}")));
+    !local_name
 }
 
 // ---------- UPnP IGD ----------
@@ -460,6 +468,69 @@ mod tests {
         assert!(advertised_publicly("https://node.example.org"));
         assert!(advertised_publicly("http://[2001:db8::5]:4000"));
         assert!(advertised_publicly("http://[200:dead::1]:4000"), "Yggdrasil объявлен владельцем");
+        // Имена своей сети интернет не открывают (решение владельца: публичный домен/IP — да, локальные суффиксы — нет).
+        for local in [
+            "http://mypc.lan:4000",
+            "http://MYPC.LAN:4000",
+            "http://mypc.lan.:4000",
+            "http://my-pc.local:4000",
+            "http://My-PC.Local",
+            "http://router.home.arpa:4000",
+            "http://nas.home:4000",
+            "http://nas.internal:4000",
+            "http://pc.localdomain:4000",
+            "http://mypc:4000",
+            "http://localhost:4000",
+            "http://app.localhost:4000",
+        ] {
+            assert!(!advertised_publicly(local), "{local} — имя своей сети");
+        }
+        for public in ["https://node.example.org", "http://lan.example.com:4000", "http://local.example.net", "https://my.home.example.org"] {
+            assert!(advertised_publicly(public), "{public} — публичный домен");
+        }
+    }
+
+    fn node_advertised(dir: &std::path::Path, advertise: &str) -> Arc<Node> {
+        Node::open(crate::NodeConfig {
+            data_dir: dir.to_path_buf(),
+            node_name: "reach".into(),
+            local_port: 0,
+            peer_port: 4000,
+            advertise_url: Some(advertise.to_string()),
+        })
+        .unwrap()
+    }
+
+    /// `dos_guard`: узел, объявленный по имени своей сети, интернет не пускает; по публичному домену — пускает.
+    #[tokio::test]
+    async fn dos_guard_keeps_internet_out_for_local_host_names() {
+        use tower::ServiceExt;
+        async fn health_from(node: &Arc<Node>, from: &str) -> u16 {
+            let mut req = axum::http::Request::builder().uri("/api/peer/health").body(axum::body::Body::empty()).unwrap();
+            let addr: SocketAddr = from.parse().unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+            crate::api::peer_router(Arc::clone(node)).oneshot(req).await.unwrap().status().as_u16()
+        }
+        for (advertise, internet) in [
+            ("http://mypc.lan:4000", false),
+            ("http://my-pc.local:4000", false),
+            ("http://router.home.arpa:4000", false),
+            ("http://mypc:4000", false),
+            ("https://node.example.org", true),
+            ("http://203.0.113.7:4000", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let node = node_advertised(dir.path(), advertise);
+            assert_eq!(external_allowed(&node), internet, "{advertise}");
+            assert_eq!(health_from(&node, "192.168.1.20:5000").await, 200, "своя сеть отвечает всегда: {advertise}");
+            let expected = if internet { 200 } else { 403 };
+            assert_eq!(health_from(&node, "203.0.113.9:5000").await, expected, "{advertise}");
+            assert_eq!(health_from(&node, "[2001:db8::1]:5000").await, expected, "{advertise}");
+            // «Доступ снаружи» по-прежнему открывает интернет и узлу с локальным именем.
+            node.set_setting(ENABLED_SETTING, "1").unwrap();
+            assert!(external_allowed(&node));
+            assert_eq!(health_from(&node, "203.0.113.9:5000").await, 200, "{advertise}");
+        }
     }
 
     #[test]

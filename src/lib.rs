@@ -29,6 +29,7 @@ pub mod media_bridge;
 pub mod photos;
 pub mod platform;
 pub mod reach;
+pub mod netdiag;
 pub mod tunnel;
 pub mod roles;
 pub mod tls;

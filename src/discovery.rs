@@ -78,10 +78,20 @@ fn start_announcer(node: Arc<Node>) {
     });
 }
 
+/// Состояние приёма обнаружения (`Node::discovery_state`): не запускался, слушает UDP, порт занят.
+pub const STATE_NOT_STARTED: u8 = 0;
+pub const STATE_LISTENING: u8 = 1;
+pub const STATE_BIND_FAILED: u8 = 2;
+
 pub fn spawn(node: Arc<Node>) {
-    if let Err(_e) = start_listener(Arc::clone(&node)) {
-        eprintln!("discovery: cannot bind UDP port {DISCOVERY_PORT}, LAN discovery is off");
-    }
+    let state = match start_listener(Arc::clone(&node)) {
+        Ok(()) => STATE_LISTENING,
+        Err(_e) => {
+            eprintln!("discovery: cannot bind UDP port {DISCOVERY_PORT}, LAN discovery is off");
+            STATE_BIND_FAILED
+        }
+    };
+    node.discovery_state.store(state, std::sync::atomic::Ordering::Relaxed);
     start_announcer(node);
 }
 
@@ -96,6 +106,8 @@ pub fn local_ip() -> Option<String> {
 /// Убирает устаревшие записи; вызывается перед отдачей списка.
 pub fn list(node: &Node) -> Vec<Value> {
     let now = crypto::now_unix();
+    // Своя семья — совпадающий непустой network_id: узел без семьи и сосед без семьи — не «одна сеть».
+    let mine = node.network_id().unwrap_or_default();
     let mut peers = node.discovered.lock().expect("discovery lock");
     peers.retain(|_, (_, _, _, seen)| now - *seen <= PEER_TTL_SECS);
     let mut rows: Vec<Value> = peers
@@ -107,7 +119,7 @@ pub fn list(node: &Node) -> Vec<Value> {
                 "peer_url": url,
                 "network_id": network_id,
                 "last_seen_secs_ago": now - seen,
-                "same_network": *network_id == node.network_id().unwrap_or_default(),
+                "same_network": !mine.is_empty() && *network_id == mine,
             })
         })
         .collect();

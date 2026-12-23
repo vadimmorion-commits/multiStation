@@ -20,7 +20,7 @@
   - [x] `std::thread::sleep` в async `discovery::probe` → `tokio::time::sleep`.
   - [x] Тесты: функция firewall_command; dual-stack/fallback listener (в первом заходе — только IPv4, дописаны по ревью);
         Playwright 420 px.
-- [ ] **Блок 2. Сеть: движок диагностики** (`src/netdiag.rs`, `GET /api/network/diagnose`, коды
+- [x] **Блок 2. Сеть: движок диагностики** (`src/netdiag.rs`, `GET /api/network/diagnose`, коды
   `ok|warn|fail|unknown`, `condition` из проверок; S–M).
 - [ ] **Блок 3. Сеть: автопомощь и карта сети** (`GET /api/network/topology`, `READY_TRANSPORTS` без
   `proxy_tunnel`, правило брандмауэра через UAC-помощник блока 5, `refresh_advertise` при смене сети; M).
@@ -145,5 +145,126 @@
 Не проверено: Linux/macOS/Android (SO_REUSEADDR, поведение dual-stack, тест с занятым `[::]` там не запускался),
 реальные команды брандмауэра в PowerShell (своя сеть и внешняя: проверены текст и разбор кавычек, не запуск от
 администратора), реальный глобальный IPv6-клиент (источник подставлялся в `ConnectInfo`).
+
+### Блок 2 — Сеть: движок диагностики (2026-12-23)
+- `src/netdiag.rs`, маршрут `GET /api/network/diagnose` в локальном роутере (за `local_auth`, без токена — 401).
+  Ответ: `{condition, network_condition, checked_at, checks: [{code, status, reason, title, detail, fix_hint}]}`.
+  `status` — `ok|warn|fail|unknown`; `condition` — худший статус (`fail` > `warn` > `ok`; `unknown` итог не портит,
+  `unknown` целиком — только если ни одна проверка не ответила); `network_condition` — `offline` (нет сети),
+  `restricted` (warn/fail у слушателя, самопроверки, профиля или брандмауэра), `normal` (публичный адрес, порт на роутере,
+  IPv6, посредник), иначе `lan_only` — под `NetworkCondition` веба (подключение — блок 3). `reason` — стабильный код
+  состояния внутри проверки для переводов. Тексты — короткие русские фразы без адресов, кодов HTTP, «ошибок» и текста ОС.
+- Устройство: [`collect`] собирает факты, чистая [`evaluate`] делает из них проверки (тесты на подменных фактах). Всё
+  синхронное (замки базы, состояния reach/tunnel/discovery) — до первого `await`; пробы параллельно через `tokio::join!`:
+  самопроверка порта (≤2 с HTTP + ≤1 с TCP), устройства семьи (`join_all`, ≤2,5 с каждое, не больше 32), профиль сети и
+  брандмауэр (≤3 с каждое).
+- Коды (константы `CHECK_*`, порядок `ALL_CHECKS`): `peer_listener` (не запущен / dual-stack / откат на IPv4, причина
+  «порт занят» по 10048/98/48 или «IPv6 недоступен»), `port_local` (`/api/peer/health` на 127.0.0.1 своего порта и
+  совпадение device_id; при TLS или запрете peer API — TCP-соединение), `local_address` (нет сети, 169.254, своя сеть,
+  100.64/10, напрямую), `network_profile`, `firewall_rule`, `discovery`, `advertise_url` (нет, сам компьютер, link-local,
+  своя сеть, публичный), `advertise_actual` (совпадает ли с адресом по маршруту в интернет или к роутеру — с VPN они
+  разные), `external_access` (выключен; публичный адрес; UPnP mapped/not_public→CGNAT/no_gateway/failed, IPv6; посредник;
+  везде «подключение снаружи пока никто не проверял»), `hub`, `family_devices` (все/часть отвечают, недавняя синхронизация
+  до 24 ч, давно, никогда; адреса и id в ответ не попадают), `contacts` (нет, последний обмен, свои сообщения в очереди).
+- Windows, только чтение, без окон консоли. Профиль сети — `Get-NetConnectionProfile` (`powershell.exe -NoProfile
+  -NonInteractive`, `CREATE_NO_WINDOW`, `kill_on_drop`) в фоне с кэшем 60 с и одним чтением за раз: на этом ПК под
+  нагрузкой PowerShell запускался 6 с, сам запрос — 4 с, поэтому первого ответа диагностика ждёт ≤3 с (иначе
+  `unknown/pending`), дальше сразу отдаёт последний ответ и обновляет устаревший в фоне. Профиль — самый строгий среди подключений с выходом в интернет. Брандмауэр — WinAPI-чтение реестра
+  `HKLM\SYSTEM\…\FirewallPolicy\FirewallRules` и `EnableFirewall` трёх профилей (`Get-NetFirewallRule` здесь шёл 56 с):
+  учитываются включённые входящие правила без программы или для своего exe (переменные `%…%` раскрываются), без `Svc`/`PFN`;
+  порты, диапазоны, протокол, профили; запрет сильнее разрешения; разрешение только для другого профиля —
+  `other_profile`. Команды брандмауэра не выполняются — подсказка ведёт к «Помощь по локальной сети».
+  Не-Windows: `network_profile` и `firewall_rule` — `unknown/not_windows`.
+- `src/db.rs::Node`: `peer_listening`, `peer_bind_fallback` (заполняет `server::record_peer_bind`), `discovery_state`
+  (`discovery::spawn`: `STATE_NOT_STARTED|LISTENING|BIND_FAILED`). `Cargo.toml`: `windows-sys 0.61` только для Windows
+  (`Win32_Foundation`, `Win32_System_Registry`; уже был в `vendor/` транзитивно, `Cargo.lock` +1 строка).
+- Тесты `netdiag::tests::*` (16): стабильные коды и порядок; здоровый домашний узел `ok`/`lan_only`; нет слушателя и откат
+  dual-stack → `warn` (тексты ОС не попадают в ответ); исходы самопроверки; публичный/частный/loopback/доменный
+  `advertise_url` и `advertise_actual` (в т.ч. VPN); виды адресов; без семьи `unknown`, без контактов `ok`, очередь → `warn`;
+  `condition` из худшей проверки; не-Windows → `unknown`; разбор профилей и правил реестра (диапазоны, `RPC`, чужая
+  программа, `%VAR%`, запрет сильнее разрешения, другой профиль, выключенный брандмауэр); внешний доступ и посредник;
+  «спокойные» тексты без кодов/адресов/токенов; **настоящие сокеты**: слушатель узла A на порту от ОС
+  (`bind_peer_listener(0)`), узел B отвечает, у C порт закрыт, у D нет адреса → `some_reachable` «1 из 3», `port_local`
+  `answers`, в ответе нет токена, ключа, id и адресов; маршрут без токена и с чужим токеном — 401, с токеном — 200 и 12 проверок.
+- Прогоны: `cargo test --offline --lib netdiag` — 16 passed. Полный `cargo test --offline` (параллельно): lib 139 passed,
+  `tests/chat.rs` 4 из 18 упали по таймауту reqwest 20 с (ПК под нагрузкой); повтор `--no-fail-fast -- --test-threads=1`:
+  lib 139, chat 18, organizer 80, syshelp_status 1 — все прошли; mvp1 69/70 — упал `dos_rate_limit_and_ip_block_after_auth_failures`
+  (140 запросов не успели упереться в предел за окно: прогон mvp1 шёл 1051 с), отдельно он проходит (1 passed, 0,99 с).
+  Код ограничителя и `/api/peer/health` в этом блоке не менялись.
+- Проверено на этом ПК (временный тест, удалён): первый вызов 3,05 с (ждал профиль), повторный 0,13 с; Windows
+  определила сеть как **общедоступную** → `network_profile: warn/public`; правил MultiStation в брандмауэре нет → `no_rule`.
+
+Не проверено: Linux/macOS/Android (сборка и тесты только на Windows; Windows-проверки там `unknown` по коду), групповые
+политики брандмауэра (`HKLM\SOFTWARE\Policies\…\FirewallRules` не читаются) и сторонние брандмауэры (FortiClient и т. п.),
+правила с ограничением удалённых адресов (`RA4/RA6` не учитываются), правило, созданное настоящей командой из
+«Помощь по локальной сети» (проверен разбор строк реестра того же формата), Windows без PowerShell или с запретом на
+него (будет `unavailable`), реальный UPnP-роутер и CGNAT (состояния берутся из `reach::status`), реальное
+обнаружение соседей (в тестах `discovery::spawn` не запускается — UDP 43100 не занимается), веб-интерфейс (блок 3).
+
+#### Блок 2 — исправления по независимому ревью (2026-12-23)
+Правки: `src/netdiag.rs`; минимально `src/reach.rs` (п. 10) и `src/discovery.rs` (п. 9). Тест на каждый пункт.
+1. **RA4/RA6.** `FwRule.remote: RemoteScope {lan, internet}`: без `RA4/RA6` или `*`/`0.0.0.0-255.255.255.255` — всё;
+   `LocalSubnet`/`IntrAnet` и частный диапазон (больше одного адреса), **в котором есть адрес устройства**, — своя сеть;
+   `Internet` — интернет; один адрес, `DNS`/`DHCP`/…, публичные адреса, чужая частная подсеть — отдельные адреса.
+   `fw_verdict(…, Source::Lan|Internet, …)`: запрет действует, только если покрывает источник целиком (запрет для
+   конкретного адреса — не полный запрет). При «Доступе снаружи», посреднике или публичном `advertise_url` своя сеть
+   проходит, а интернет нет → `warn/local_only_rule`, подсказка — команда из блока «Доступ из интернета» в «Помощь по
+   локальной сети»; `network_condition` тогда `restricted` (не `normal`). Разрешение нашей программе/порту только для
+   отдельных адресов — `warn/limited_rule`. Найдено на этом ПК: групповая политика разрешает всё с офисных подсетей
+   администраторов (частный диапазон без адреса устройства) — первая версия правки сочла бы это «своей сетью» и сказала
+   «разрешено»; теперь такие правила (без программы и портов, `targeted=false`) не дают ни `allowed`, ни `limited_rule`.
+2. **Политики и профиль.** `FwProfile {enabled, block_all, block_all_by_policy, default_allow, local_rules_ignored}` из
+   локальных ключей и `HKLM\SOFTWARE\Policies\Microsoft\WindowsFirewall\{Domain,Private,Public}Profile` (политика
+   сильнее): `DoNotAllowExceptions=1` → `warn/block_all` (подсказка — снять флажок или к администратору, если политикой),
+   `DefaultInboundAction=0` → `ok/default_allow` (запрет всё равно сильнее), `AllowLocalPolicyMerge=0` → локальные правила
+   не учитываются, `warn/local_rules_ignored`, если разрешение было только локальным. Правила политики
+   (`…\WindowsFirewall\FirewallRules`) и MDM (`…\FirewallPolicy\Mdm\FirewallRules`, если есть) читаются тем же разбором
+   (`policy=true`). Любая неудача чтения (кроме «нет ключа/значения») — `unknown/unavailable`.
+3. `peer_listener/ipv4_only` — `ok`, сеть не `restricted` (тест: `lan_only`, с портом на роутере — `normal`);
+   `ipv4_only_port_taken` остаётся `warn` (на IPv6-порту отвечает чужая программа).
+4. `other_profile`: общедоступная — «отметьте частной»; уже частная — «сеть уже частная, правило для других типов» +
+   команда; доменная — команда (она добавляет и доменную) или администратор, без «смените тип». Профиль не определён —
+   отдельный `profile_unknown` (`unknown`) либо `allowed_any_profile`, если пропускает во всех профилях.
+5. Общедоступная сеть с выключенным для неё брандмауэром — `network_profile: ok/public_firewall_off`.
+6. Скрипт профиля отдаёт `InterfaceIndex` профилей и адреса интерфейсов (.NET `NetworkInterface`, без CIM; на этом ПК
+   1,0–2,3 с, повтор из кэша 0,04–0,08 с). `current_category(info, [lan_ip, local_ip])` берёт профиль интерфейса с этим
+   адресом; Hyper-V/WSL/VPN с общедоступным профилем на итог не влияют; не сопоставилось — `unknown/not_matched`.
+7. `family_rows` → `Result`, `contact_facts` → `Option`; ошибка базы (в т.ч. ошибка строки) — `unknown/unavailable`.
+8. `RegQueryInfoKeyW` с ошибкой — `Err` → `unavailable`; `ERROR_MORE_DATA` — буферы растут (до 4 раз), значение
+   перечитывается, иначе `unavailable`; `dword`/`string_values` различают «нет» и «не прочиталось».
+9. `family_neighbors`: без своей семьи — 0, текст без «из вашей семьи»; `discovery::list` — `same_network` только при
+   непустом совпадающем `network_id` (раньше пустой == пустой давал `true`).
+10. `reach::advertised_publicly`: имя без точки и суффиксы `local`, `lan`, `home.arpa`, `home`, `internal`,
+    `localdomain`, `localhost` (без учёта регистра и точки в конце) — не публичный адрес. Это меняет и
+    `external_allowed`/`dos_guard`, как решил владелец: публичный домен/IP пускает интернет, локальные имена — нет;
+    «Доступ снаружи» и посредник работают как прежде (тест `reach::tests::dos_guard_keeps_internet_out_for_local_host_names`).
+11. Нет IPv4-маршрута в интернет, есть адрес к роутеру — `warn/no_internet`, `lan_only`; есть только глобальный IPv6
+    (`reach::global_ipv6`) — `ok/ipv6_only`; без того и другого — `fail/no_network`, `offline`.
+12. Пробы — свой клиент `redirect::Policy::none()` (3xx — «не ответил»), адрес проверки только `http`/`https`
+    (`health_url`); самопроверка 127.0.0.1 — клиентом `no_proxy()`.
+13. `contacts`: очередь — `ok/queued` без подсказки; счётчик — `friend`, `neighbor`, `trial` до `trial_until`.
+14. Не-Windows: `reason` `not_supported`, заголовки «Профиль сети»/«Брандмауэр», текст «на этой системе не проверяется».
+
+Новые коды `reason`: `firewall_rule` — `block_all`, `default_allow`, `local_rules_ignored`, `limited_rule`,
+`local_only_rule`, `profile_unknown`, `allowed_any_profile`, `not_supported`; `network_profile` — `not_matched`,
+`public_firewall_off`, `not_supported`; `local_address` — `no_internet`, `ipv6_only`; `family_devices`/`contacts` —
+`unavailable`. Переименован `not_windows` → `not_supported` (веб его ещё не использует).
+
+Тесты `netdiag::tests::*` — 26 (было 16; новые: нет маршрута по умолчанию, ошибки базы, активные контакты, соседи без
+семьи, профиль по интерфейсу, общедоступная с выключенным брандмауэром, тексты `other_profile`, удалённые адреса правил,
+`local_only_rule` при трёх способах внешнего доступа, «блокировать все»/по умолчанию/групповая политика, адреса проб;
+в тесте на настоящих сокетах добавлены устройство с редиректом и с `ftp://` → «1 из 5»); `reach::tests` — 8.
+Проверено на этом ПК (временный тест, удалён): реестр, политика (3 правила GPO), профиль по интерфейсу → `public`,
+брандмауэр → `no_rule` (как и в блоке 2).
+Прогоны: `cargo check --offline --all-targets` — без новых предупреждений; `cargo test --offline --lib netdiag` — 26 passed;
+`--lib reach` — 8 passed; `--lib dos` — 5 passed (4 `dos::tests` + новый тест `dos_guard` в `reach`); `--lib external_access` — 4 passed.
+Полный `cargo test --offline --no-fail-fast` (параллельно, без повторов): lib 149, chat 18, mvp1 70 (в т.ч.
+`dos_rate_limit_and_ip_block_after_auth_failures`, на этот раз без флейка), organizer 80, syshelp_status 1 — все прошли.
+
+Не исправлено / не проверено: подстановка своей сети по `lan_ip` работает только когда маршрут к 192.168.0.1 есть
+(сеть 10.x без маршрута по умолчанию останется `no_network`); `RmtIntrAnet`, `Ply2Renders`, интерфейсные ограничения
+правил (`IF`, `IFType`), `Edge`, IPsec-правила и сторонние брандмауэры не учитываются; запись `RA4` без `RA6` (и
+наоборот) считается для обоих семейств адресов; MDM-путь реестра проверен только на отсутствие ключа; самопроверка без
+прокси тестом не покрыта (смена `HTTP_PROXY` мешала бы параллельным тестам); Linux/macOS/Android — только по коду.
 
 _(заполняется по мере выполнения блоков)_

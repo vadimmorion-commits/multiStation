@@ -43,6 +43,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/network/invite", post(network_invite))
         .route("/api/network/join", post(network_join))
         .route("/api/network/lan-info", get(network_lan_info))
+        .route("/api/network/diagnose", get(crate::netdiag::diagnose_route))
         .route("/api/sync/run", post(sync_run))
         .route("/api/sync/settings", get(sync::sync_settings_get).post(sync::sync_settings_put).put(sync::sync_settings_put))
         .route("/api/autostart", get(crate::autostart::get).post(crate::autostart::set).put(crate::autostart::set))
