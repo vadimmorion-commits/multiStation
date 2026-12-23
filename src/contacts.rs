@@ -283,7 +283,7 @@ fn signing_key_of(key: &FamKey) -> AppResult<ed25519_dalek::SigningKey> {
 
 /// Адреса всех активных устройств семьи: любое из них может ответить контакту.
 fn family_addresses(node: &Node) -> Vec<String> {
-    let mut out = vec![node.advertise_url.trim_end_matches('/').to_string()];
+    let mut out = vec![node.advertise_url().trim_end_matches('/').to_string()];
     for a in crate::reach::extra_addresses(node).into_iter().chain(crate::tunnel::addresses(node)) {
         if !out.contains(&a) {
             out.push(a);

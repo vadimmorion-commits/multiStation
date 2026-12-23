@@ -3,6 +3,7 @@ import { Lang } from '../types';
 import { Icon } from './Icons';
 import { fetchLanInfo, LanInfo, nodeApi } from '../api';
 import { copyText } from '../lib/clipboard';
+import { NetworkCheckPanel } from './NetworkCheckPanel';
 
 interface LanSetupAssistantProps {
   lang: Lang;
@@ -392,6 +393,9 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
           ))}
         </div>
       </section>
+
+      {/* Проверка сети на узле: подключение, брандмауэр, доступ снаружи */}
+      <NetworkCheckPanel lang={lang} />
 
       {/* Auto-Discovered LAN Devices Ready to Pair in 1 Click */}
       <section className="ms-card p-5 space-y-3">

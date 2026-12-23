@@ -70,7 +70,7 @@ pub fn build_invite(
         network_id,
         network_name,
         invite_secret,
-        url: node.advertise_url.clone(),
+        url: node.advertise_url(),
         expires_at: crypto::now_unix() + INVITE_TTL_SECS,
         invite_signature: String::new(),
     };
@@ -330,7 +330,7 @@ pub fn create_network(node: &Node, name: &str) -> AppResult<Value> {
             "device_id": identity.device_id,
             "name": identity.name,
             "public_key": identity.public_key,
-            "address": node.advertise_url,
+            "address": node.advertise_url(),
             "joined_at": now,
         }),
     )?;
@@ -390,7 +390,7 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
         "device_id": identity.device_id,
         "device_name": identity.name,
         "public_key": identity.public_key,
-        "listen_url": node.advertise_url,
+        "listen_url": node.advertise_url(),
     });
     let response = signed_join_request(node.as_ref(), &invite.url, body).await?;
     let network_name = response
@@ -458,7 +458,7 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
                 invite.network_id,
                 identity.name,
                 identity.public_key,
-                node.advertise_url,
+                node.advertise_url(),
                 now
             ],
         )?;
@@ -581,7 +581,7 @@ async fn sync_peer_inner(
                     "network_id": network_id,
                     "have": have,
                     "limit": 200,
-                    "listen_url": node.advertise_url,
+                    "listen_url": node.advertise_url(),
                     "caps": [crate::events::CAP_REDACTED],
                 }),
             )
@@ -594,6 +594,9 @@ async fn sync_peer_inner(
         peer_redacted_ok = response.caps.iter().any(|c| c == crate::events::CAP_REDACTED);
         peer_have = response.have.clone();
         remember_peer_have(node, peer_device_id, &peer_have);
+        // Устройство ответило по своему адресу из `devices` (оба вызова `sync_peer` берут его оттуда): адрес верный,
+        // и его ответный список `peers` (где есть и его строка) не должен его затирать.
+        note_direct_address(node, peer_device_id);
         remember_peers(node, &response.peers);
         let applied = events.iter().try_for_each(|event| apply_one(node, event));
         // Вычищенное при применении (удалено у всех): вложения и WAL.
@@ -706,10 +709,21 @@ fn remember_peer_have(node: &Node, peer_device_id: &str, have: &BTreeMap<String,
     }
 }
 
+/// Адреса устройств из списка `peers` ответа другого устройства. Не перезаписываются строки, которые этот узел знает
+/// точнее: своя (её адрес — свой `advertise_url`, его ведёт сам узел) и устройства, чей адрес недавно подтверждён
+/// напрямую ([`PeerSeen::address_at`]): чужой список мог устареть (устройство сменило сеть и сообщило новый адрес
+/// только нам).
 fn remember_peers(node: &Node, peers: &[PeerInfo]) {
+    let me = node.identity().device_id;
+    let now = crypto::now_unix();
+    let fresh = direct_address_fresh_secs(node);
+    let seen = peers_seen(node);
     let Ok(conn) = node.db.lock() else { return };
     for peer in peers {
-        if peer.address.is_empty() {
+        if peer.address.is_empty() || peer.device_id == me {
+            continue;
+        }
+        if seen.get(&peer.device_id).and_then(|s| s.address_at).is_some_and(|at| now - at <= fresh) {
             continue;
         }
         let _ = conn.execute(
@@ -770,6 +784,54 @@ pub struct BgSyncState {
     busy: std::sync::atomic::AtomicBool,
     /// Неудачи подряд по устройствам семьи.
     failures: std::sync::Mutex<HashMap<String, u32>>,
+    /// Связь с устройствами семьи из первых рук (в памяти, до перезапуска): [`PeerSeen`] по device_id.
+    seen: std::sync::Mutex<HashMap<String, PeerSeen>>,
+}
+
+/// Что узел знает о связи с устройством семьи из первых рук (без записи в базу; после перезапуска — пусто).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerSeen {
+    /// Последний входящий подписанный запрос синхронизации от устройства (`/api/peer/sync/pull|push`), unix-секунды.
+    /// Устройство за CGNAT само тянет данные: исходящая синхронизация к нему не проходит, а связь есть.
+    pub inbound_at: Option<i64>,
+    /// Когда адрес устройства подтверждён напрямую: устройство само сообщило его (`listen_url` во входящем запросе)
+    /// или исходящая синхронизация по нему получила ответ. Пока подтверждение свежее
+    /// ([`direct_address_fresh_secs`]), адрес из чужого списка `peers` его не затирает.
+    pub address_at: Option<i64>,
+}
+
+/// Отметить входящий подписанный запрос синхронизации от устройства семьи; `with_address` — оно сообщило свой адрес.
+pub fn note_inbound(node: &Node, device_id: &str, with_address: bool) {
+    let now = crypto::now_unix();
+    let mut seen = node.bg_sync.seen.lock().expect("sync seen lock");
+    let entry = seen.entry(device_id.to_string()).or_default();
+    entry.inbound_at = Some(now);
+    if with_address {
+        entry.address_at = Some(now);
+    }
+}
+
+/// Отметить, что адрес устройства подтверждён напрямую (исходящая синхронизация по нему получила ответ).
+pub fn note_direct_address(node: &Node, device_id: &str) {
+    let now = crypto::now_unix();
+    node.bg_sync.seen.lock().expect("sync seen lock").entry(device_id.to_string()).or_default().address_at = Some(now);
+}
+
+/// Только для тестов: подставить время входящего запроса.
+#[cfg(test)]
+pub(crate) fn test_set_inbound_at(node: &Node, device_id: &str, at: i64) {
+    node.bg_sync.seen.lock().unwrap().entry(device_id.to_string()).or_default().inbound_at = Some(at);
+}
+
+/// Связь из первых рук со всеми устройствами (копия; замок отпускается сразу).
+pub fn peers_seen(node: &Node) -> HashMap<String, PeerSeen> {
+    node.bg_sync.seen.lock().expect("sync seen lock").clone()
+}
+
+/// Сколько секунд напрямую подтверждённый адрес считается свежим: не меньше 15 минут и двух интервалов фоновой
+/// синхронизации (как свежесть связи на карте сети).
+pub fn direct_address_fresh_secs(node: &Node) -> i64 {
+    900.max((sync_interval_secs(node) as i64).saturating_mul(2))
 }
 
 /// Метка занятости: пока жива, фоновая синхронизация не стартует. Ручной запуск тоже берёт её,
@@ -914,3 +976,79 @@ pub async fn sync_settings_put(
 }
 
 pub fn _unused_map(_: &HashMap<String, String>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_node(dir: &std::path::Path) -> Arc<Node> {
+        Node::open(crate::NodeConfig {
+            data_dir: dir.to_path_buf(),
+            node_name: "Я".into(),
+            local_port: 0,
+            peer_port: 4061,
+            advertise_url: Some("http://192.168.1.5:4061".into()),
+        })
+        .unwrap()
+    }
+
+    fn address_of(node: &Node, id: &str) -> Option<String> {
+        node.db.lock().unwrap().query_row("SELECT address FROM devices WHERE device_id=?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    fn peer(id: &str, address: &str) -> PeerInfo {
+        PeerInfo { device_id: id.into(), name: id.into(), public_key: "pk".into(), address: address.into() }
+    }
+
+    /// Чужой список `peers` не затирает свою строку и адрес, недавно подтверждённый напрямую; остальные адреса
+    /// обновляются; устаревшее подтверждение больше не защищает.
+    #[test]
+    fn remember_peers_keeps_rows_known_first_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        create_network(&node, "Семья").unwrap();
+        let net = node.network_id().unwrap();
+        let me = node.identity().device_id;
+        for (id, addr) in [("dev-direct", "http://192.168.1.20:4061"), ("dev-other", "http://192.168.1.30:4061")] {
+            node.db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO devices(device_id, network_id, name, public_key, status, address, joined_at)
+                     VALUES(?1, ?2, ?1, 'pk', 'active', ?3, '2026-12-01T00:00:00Z')",
+                    rusqlite::params![id, net, addr],
+                )
+                .unwrap();
+        }
+        // dev-direct сам сообщил свой адрес (входящая синхронизация с listen_url).
+        note_inbound(&node, "dev-direct", true);
+        remember_peers(
+            &node,
+            &[
+                peer(&me, "http://10.0.0.1:4061"),
+                peer("dev-direct", "http://10.0.0.2:4061"),
+                peer("dev-other", "http://10.0.0.3:4061"),
+                peer("dev-empty", ""),
+            ],
+        );
+        assert_eq!(address_of(&node, &me).as_deref(), Some("http://192.168.1.5:4061"), "своя строка — только свой адрес");
+        assert_eq!(address_of(&node, "dev-direct").as_deref(), Some("http://192.168.1.20:4061"), "подтверждён напрямую");
+        assert_eq!(address_of(&node, "dev-other").as_deref(), Some("http://10.0.0.3:4061"), "из чужого списка — можно");
+
+        // Исходящая синхронизация получила ответ — тоже прямое подтверждение.
+        note_direct_address(&node, "dev-other");
+        remember_peers(&node, &[peer("dev-other", "http://10.0.0.99:4061")]);
+        assert_eq!(address_of(&node, "dev-other").as_deref(), Some("http://10.0.0.3:4061"));
+
+        // Подтверждение устарело — чужой список снова может обновить адрес.
+        let old = crypto::now_unix() - direct_address_fresh_secs(&node) - 5;
+        node.bg_sync.seen.lock().unwrap().get_mut("dev-direct").unwrap().address_at = Some(old);
+        remember_peers(&node, &[peer("dev-direct", "http://10.0.0.2:4061")]);
+        assert_eq!(address_of(&node, "dev-direct").as_deref(), Some("http://10.0.0.2:4061"));
+
+        let seen = peers_seen(&node);
+        assert!(seen["dev-direct"].inbound_at.is_some());
+        assert_eq!(seen["dev-other"].inbound_at, None, "исходящая синхронизация — не входящий запрос");
+        assert!(direct_address_fresh_secs(&node) >= 900);
+    }
+}

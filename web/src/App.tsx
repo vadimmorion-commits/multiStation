@@ -66,6 +66,14 @@ import { ONLINE_WINDOW_MS } from './lib/family';
 import { notifyError, onToast, markNoticesSeen, clearNotices, refreshServerNotices, useNotices, ToastKind } from './lib/notify';
 import { useDevicePresence } from './lib/presence';
 import { useChatActions } from './lib/useChatActions';
+import {
+  DETECTED_TTL_MS,
+  DetectedCondition,
+  ManualCondition,
+  detectedCondition,
+  resolveCondition,
+  subscribeDetectedCondition,
+} from './lib/netcond';
 import { isChatMuted, localizeChats } from './lib/chatLabels';
 import {
   hydrate,
@@ -168,7 +176,23 @@ export default function App() {
   const { notices, unread: unreadNotices } = useNotices();
 
   // Domain state (rich working states out-of-the-box)
-  const [networkCondition, setNetworkCondition] = useState<NetworkCondition>('normal');
+  // Состояние сети. Ручной выбор (симулятор в «Обзоре») и определённое узлом состояние (проверка сети) хранятся
+  // раздельно. Свежее (не старше 5 минут) определённое узлом побеждает более ранний ручной выбор; более поздний
+  // ручной выбор побеждает проверку; устаревшее определённое состояние не учитывается, остаётся ручной выбор.
+  const [manualCondition, setManualCondition] = useState<ManualCondition>({ condition: 'normal', at: 0 });
+  const [detected, setDetected] = useState<DetectedCondition | null>(() => detectedCondition());
+  const [, bumpCondition] = useState(0);
+  useEffect(() => subscribeDetectedCondition(setDetected), []);
+  useEffect(() => {
+    // Перерисовка в момент, когда определённое состояние устареет.
+    if (!detected) return;
+    const left = detected.at + DETECTED_TTL_MS - Date.now();
+    if (left <= 0) return;
+    const t = window.setTimeout(() => bumpCondition((n) => n + 1), left + 50);
+    return () => window.clearTimeout(t);
+  }, [detected]);
+  const { condition: networkCondition, source: conditionSource } = resolveCondition(manualCondition, detected, Date.now());
+  const chooseCondition = (condition: NetworkCondition) => setManualCondition({ condition, at: Date.now() });
   const [chats, setChats] = useState<ChatThread[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [videos, setVideos] = useState<VideoItem[]>([]);
@@ -1188,15 +1212,24 @@ export default function App() {
     peerDevice: string,
     mode: 'video' | 'audio'
   ) => {
+    // Состояние берём на момент нажатия: устаревшее определённое узлом «нет сети» звонок не блокирует.
+    const { condition: nowCondition, source: nowSource } = resolveCondition(manualCondition, detected, Date.now());
+    const ruLang = settings.lang === 'ru';
+    // Названия каналов — только для ручного симулятора. Состояние, определённое узлом, не соответствует
+    // конкретному каналу (Yggdrasil / LAN Direct), поэтому для него подпись нейтральная.
     const transportLabel =
-      networkCondition === 'normal'
-        ? 'LAN WebRTC'
-        : networkCondition === 'restricted'
-          ? 'Yggdrasil WebRTC'
-          : networkCondition === 'lan_only'
-            ? 'LAN Direct'
-            : 'Offline Queue';
-    if (networkCondition === 'offline') {
+      nowSource.kind === 'detected'
+        ? nowCondition === 'lan_only'
+          ? ruLang ? 'В своей сети' : 'On your network'
+          : ruLang ? 'Автовыбор канала' : 'Automatic channel'
+        : nowCondition === 'normal'
+          ? 'LAN WebRTC'
+          : nowCondition === 'restricted'
+            ? 'Yggdrasil WebRTC'
+            : nowCondition === 'lan_only'
+              ? 'LAN Direct'
+              : 'Offline Queue';
+    if (nowCondition === 'offline') {
       showToast(
         settings.lang === 'ru'
           ? 'Нет сети для звонка — запишите голосовое сообщение в чате'
@@ -1667,7 +1700,8 @@ export default function App() {
               photosCount={photos.length}
               filesCount={files.length}
               networkCondition={networkCondition}
-              onChangeCondition={setNetworkCondition}
+              conditionSource={conditionSource}
+              onChangeCondition={chooseCondition}
               onNavigate={navigate}
               onStartCall={handleStartCall}
               onResolveRequest={handleResolveRequest}

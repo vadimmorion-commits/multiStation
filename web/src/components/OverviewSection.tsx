@@ -15,6 +15,7 @@ import { Icon } from './Icons';
 import { VideoThumb } from './VideoThumb';
 import { planTransportRoute } from '../data/transports';
 import { nodeApi } from '../api';
+import { ConditionSource, detectedLabel, formatCheckTime } from '../lib/netcond';
 
 interface DashWidget {
   id: string;
@@ -37,6 +38,8 @@ interface OverviewSectionProps {
   photosCount: number;
   filesCount: number;
   networkCondition: NetworkCondition;
+  /** Откуда взято состояние: ручной выбор или проверка сети на узле (с временем проверки). */
+  conditionSource?: ConditionSource;
   onChangeCondition: (cond: NetworkCondition) => void;
   onNavigate: (sec: SectionId, mediaTab?: MediaTab) => void;
   onStartCall: (peerName: string, peerDevice: string, mode: 'video' | 'audio') => void;
@@ -56,6 +59,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   photosCount,
   filesCount,
   networkCondition,
+  conditionSource = { kind: 'manual' },
   onChangeCondition,
   onNavigate,
   onStartCall,
@@ -75,6 +79,8 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   const unreadTotal = chats.reduce((acc, c) => acc + c.unread, 0);
   const pendingRequests = accessRequests.filter((r) => r.status === 'pending');
   const onlineDevices = devices.filter((d) => d.online).length;
+  const detectedByNode = conditionSource.kind === 'detected';
+  // Канал по ручному состоянию — только для симулятора; для определённого узлом состояния конкретный канал не выдумываем.
   const primaryRoute = planTransportRoute('text', networkCondition)[0];
   const featuredVideo = videos.find((v) => v.progressSec > 0) ?? videos[0];
   const featuredTrack = tracks[0];
@@ -159,15 +165,35 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
             <div className="text-xs font-medium text-[var(--text-muted)]">
               {tr(lang, 'ovActiveChannel')}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-primary)] font-medium">
-              <Icon name={primaryRoute.spec.icon} size={17} className="text-[var(--accent)]" />
-              <span>
-                {lang === 'ru' ? primaryRoute.spec.nameRu : primaryRoute.spec.nameEn}
-              </span>
-              <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
-              <span className="text-xs font-normal text-[var(--text-secondary)] tabular-nums">
-                {primaryRoute.spec.bandwidthLabel} · {primaryRoute.spec.latencyLabel}
-              </span>
+            {detectedByNode ? (
+              <div
+                className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-primary)] font-medium"
+                data-testid="cond-detected"
+                data-condition={networkCondition}
+              >
+                <Icon name="shield" size={17} className="text-[var(--accent)]" />
+                <span>{detectedLabel(networkCondition, lang)}</span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-primary)] font-medium">
+                <Icon name={primaryRoute.spec.icon} size={17} className="text-[var(--accent)]" />
+                <span>
+                  {lang === 'ru' ? primaryRoute.spec.nameRu : primaryRoute.spec.nameEn}
+                </span>
+                <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
+                <span className="text-xs font-normal text-[var(--text-secondary)] tabular-nums">
+                  {primaryRoute.spec.bandwidthLabel} · {primaryRoute.spec.latencyLabel}
+                </span>
+              </div>
+            )}
+            <div className="text-[11px] text-[var(--text-secondary)]" data-testid="cond-source" data-source={conditionSource.kind}>
+              {conditionSource.kind === 'detected'
+                ? lang === 'ru'
+                  ? `По проверке сети в ${formatCheckTime(conditionSource.at, lang)}. Кнопки справа — ручной выбор для проверки сценариев.`
+                  : `From the network check at ${formatCheckTime(conditionSource.at, lang)}. The buttons on the right are a manual choice for trying scenarios.`
+                : lang === 'ru'
+                  ? 'Выбрано вручную (для проверки сценариев). Настоящее состояние сети покажет «Проверка сети».'
+                  : 'Chosen manually (for trying scenarios). The network check shows the real state.'}
             </div>
           </div>
 
@@ -177,8 +203,9 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => onChangeCondition(opt.id)}
+                aria-pressed={!detectedByNode && networkCondition === opt.id}
                 className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  networkCondition === opt.id
+                  !detectedByNode && networkCondition === opt.id
                     ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}

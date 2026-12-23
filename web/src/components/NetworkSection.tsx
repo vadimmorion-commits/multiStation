@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppSettings, PayloadType, TransportId } from '../types';
 import { tr } from '../i18n';
+import { fetchTransportSettings } from '../api';
 import { Icon } from './Icons';
 import { planTransportRoute, TRANSPORT_SPECS } from '../data/transports';
 import { LanSetupAssistant } from './LanSetupAssistant';
@@ -21,10 +22,19 @@ interface NetworkSectionProps {
 
 type NetTab = 'family' | 'lan_help' | 'blacklist' | 'transports';
 
-/** Каналы, которые реально работают в узле сегодня. Остальные показываются как «в разработке». */
-const READY_TRANSPORTS: TransportId[] = ['lan_http', 'https_direct', 'offline_bundle'];
+/** Каналы, которые реально работают в узле сегодня (запасной список, если узел не прислал поле `ready`). */
+const DEFAULT_READY_TRANSPORTS: TransportId[] = ['lan_http', 'https_direct', 'offline_bundle'];
 
-/** Переключатели «разрешённых сетей» и их соответствие реализации (/api/transport/settings). */
+/** Имя канала в узле (/api/transport/settings) и соответствующий ему канал интерфейса. */
+const NODE_TRANSPORT_ID: Record<string, TransportId> = {
+  lan: 'lan_http',
+  https: 'https_direct',
+  bundle: 'offline_bundle',
+  ygg: 'yggdrasil',
+  onion: 'tor_onion',
+};
+
+/** Переключатели «разрешённых сетей»; `ready` здесь — запасное значение, если узел не прислал свой (/api/transport/settings). */
 const TRANSPORT_SWITCHES: { name: string; labelRu: string; labelEn: string; ready: boolean }[] = [
   { name: 'lan', labelRu: 'Локальная сеть (LAN)', labelEn: 'Local network (LAN)', ready: true },
   { name: 'https', labelRu: 'HTTPS (интернет)', labelEn: 'HTTPS (internet)', ready: true },
@@ -46,10 +56,30 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
   const [tab, setTab] = useState<NetTab>('family');
   const [payload, setPayload] = useState<PayloadType>('text');
   const { state: family, reload } = useFamily();
+  // Готовность каналов берётся из ответа узла (`ready`); старый узел поля не шлёт — тогда прежний список.
+  const [nodeReady, setNodeReady] = useState<Record<string, boolean> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchTransportSettings()
+      .then((list) => {
+        const map: Record<string, boolean> = {};
+        for (const t of list) if (typeof t.ready === 'boolean') map[t.transport] = t.ready;
+        if (alive && Object.keys(map).length) setNodeReady(map);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const isReadyName = (name: string, fallback: boolean) => (nodeReady && name in nodeReady ? nodeReady[name] : fallback);
+  const READY_TRANSPORTS: TransportId[] = nodeReady
+    ? (Object.keys(NODE_TRANSPORT_ID).filter((n) => isReadyName(n, false)).map((n) => NODE_TRANSPORT_ID[n]) as TransportId[])
+    : DEFAULT_READY_TRANSPORTS;
 
   const pendingCount = family.devices.filter((d) => d.status === 'pending').length;
 
-  const readyEnabled = TRANSPORT_SWITCHES.filter((s) => s.ready && enabledTransports.includes(s.name));
+  const switches = TRANSPORT_SWITCHES.map((s) => ({ ...s, ready: isReadyName(s.name, s.ready) }));
+  const readyEnabled = switches.filter((s) => s.ready && enabledTransports.includes(s.name));
   const plannedRoute = planTransportRoute(payload, 'normal').filter((s) => READY_TRANSPORTS.includes(s.spec.id));
 
   const payloads: { id: PayloadType; label: string }[] = [
@@ -135,7 +165,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {TRANSPORT_SWITCHES.map((item) => {
+              {switches.map((item) => {
                 const isOn = enabledTransports.includes(item.name);
                 const lastOne = item.ready && isOn && readyEnabled.length === 1;
                 return (

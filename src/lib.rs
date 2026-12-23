@@ -30,6 +30,7 @@ pub mod photos;
 pub mod platform;
 pub mod reach;
 pub mod netdiag;
+pub mod topology;
 pub mod tunnel;
 pub mod roles;
 pub mod tls;

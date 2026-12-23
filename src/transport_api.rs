@@ -62,6 +62,25 @@ const TRANSPORTS: [Transport; 5] = [
 
 const ENABLED_KEY: &str = "enabled_transports";
 
+/// Транспорт действительно работает на этом узле сейчас: локальная сеть и прямой HTTP(S) — обычные запросы peer API,
+/// пакет — `/api/bundle/export|import`. Yggdrasil — те же HTTP-запросы по адресу 0200::/7, своего клиента у узла нет:
+/// готов, только если демон Yggdrasil запущен на этом компьютере (`ygg_ready`: есть свой адрес 0200::/7 —
+/// [`crate::reach::yggdrasil_address`]) и peer-порт слушает IPv6 (dual-stack), иначе узлы Yggdrasil до него не
+/// достучатся. Tor — только в плане (`docs/plans/wave-5-blocks-2026-12-23.md`, блоки 20–21): подключения нет. Прокси
+/// (`proxy_url`) — не транспорт и к запросам не применяется, поэтому в этом списке его нет вовсе.
+pub fn is_ready(t: Transport, ygg_ready: bool) -> bool {
+    match t {
+        Transport::Lan | Transport::Https | Transport::Bundle => true,
+        Transport::Ygg => ygg_ready,
+        Transport::Onion => false,
+    }
+}
+
+/// Yggdrasil готов на этом узле: есть свой адрес 0200::/7 и peer-порт слушает IPv6.
+pub fn ygg_ready(node: &Node) -> bool {
+    node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed) && crate::reach::yggdrasil_address().is_some()
+}
+
 fn transport_name(t: Transport) -> &'static str {
     match t {
         Transport::Lan => "lan",
@@ -110,12 +129,14 @@ pub struct TransportSettingsBody {
 /// Текущие переключатели сетей: какие технологии разрешены для связи.
 pub async fn transport_settings(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let enabled = enabled_transports(&node);
+    let ygg = ygg_ready(&node);
     let list: Vec<Value> = TRANSPORTS
         .iter()
         .map(|t| {
             json!({
                 "transport": transport_name(*t),
                 "enabled": enabled.contains(t),
+                "ready": is_ready(*t, ygg),
             })
         })
         .collect();
@@ -218,3 +239,35 @@ pub async fn probe_route(
 }
 
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Готовыми помечены только транспорты, которые узел умеет сам; прокси в списке нет.
+    #[tokio::test]
+    async fn settings_mark_only_working_transports_ready_and_list_no_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(crate::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "t".into(),
+            local_port: 0,
+            peer_port: 4000,
+            advertise_url: Some("http://192.168.1.5:4000".into()),
+        })
+        .unwrap();
+        let Json(v) = transport_settings(State(Arc::clone(&node))).await.unwrap();
+        let list = v["transports"].as_array().unwrap();
+        let ready: Vec<&str> = list.iter().filter(|t| t["ready"] == true).map(|t| t["transport"].as_str().unwrap()).collect();
+        assert_eq!(ready, vec!["lan", "https", "bundle"], "peer-порт без IPv6 — Yggdrasil не готов");
+        assert!(!ygg_ready(&node));
+        // Yggdrasil готов только при своём адресе 0200::/7 и IPv6 на peer-порту; Tor — никогда.
+        assert!(is_ready(Transport::Ygg, true) && !is_ready(Transport::Ygg, false));
+        assert!(!is_ready(Transport::Onion, true));
+        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(ygg_ready(&node), crate::reach::yggdrasil_address().is_some());
+        let all: Vec<&str> = list.iter().map(|t| t["transport"].as_str().unwrap()).collect();
+        assert_eq!(all, vec!["lan", "ygg", "onion", "https", "bundle"]);
+        assert!(!v.to_string().contains("proxy"), "{v}");
+        assert!(parse_transport("proxy_tunnel").is_none() && parse_transport("proxy").is_none());
+    }
+}

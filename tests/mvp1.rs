@@ -419,7 +419,7 @@ async fn three_nodes_converge_preserve_conflicts_tombstones_and_revoke() {
     let resp = signed_post_json(
         &b.node,
         &pull_url,
-        json!({"network_id": a.get("/api/network").await["network_id"], "have": have, "limit": 2, "listen_url": b.node.advertise_url}),
+        json!({"network_id": a.get("/api/network").await["network_id"], "have": have, "limit": 2, "listen_url": b.node.advertise_url()}),
     )
     .await
     .unwrap();
@@ -441,7 +441,7 @@ async fn three_nodes_converge_preserve_conflicts_tombstones_and_revoke() {
     let rogue_resp = signed_post_json(
         &rogue.node,
         &pull_url,
-        json!({"network_id": a.get("/api/network").await["network_id"], "have": have_b, "limit": 10, "listen_url": rogue.node.advertise_url}),
+        json!({"network_id": a.get("/api/network").await["network_id"], "have": have_b, "limit": 10, "listen_url": rogue.node.advertise_url()}),
     )
     .await
     .unwrap();
@@ -464,7 +464,7 @@ async fn three_nodes_converge_preserve_conflicts_tombstones_and_revoke() {
         "network_id": a.get("/api/network").await["network_id"],
         "have": have_b,
         "limit": 1,
-        "listen_url": b.node.advertise_url,
+        "listen_url": b.node.advertise_url(),
     }))
     .unwrap();
     let nonce = "fixed-replay-nonce-for-test";
@@ -497,7 +497,7 @@ async fn three_nodes_converge_preserve_conflicts_tombstones_and_revoke() {
     let c_to_b = signed_post_json(
         &c.node,
         &format!("{}/api/peer/sync/pull", b.peer),
-        json!({"network_id": b.get("/api/network").await["network_id"], "have": {}, "limit": 10, "listen_url": c.node.advertise_url}),
+        json!({"network_id": b.get("/api/network").await["network_id"], "have": {}, "limit": 10, "listen_url": c.node.advertise_url()}),
     )
     .await
     .unwrap();
@@ -928,6 +928,123 @@ async fn lan_discovery_lists_peers_and_verifies_peer_address() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = a.post_status(&format!("/api/devices/{}/address", b.id()), json!({"address": a.peer})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Карта сети на настоящих узлах: связь с устройством семьи — по адресу и исходу синхронизации; без токена — 401;
+/// в ответе нет адресов, портов, ключей, токена и полных device_id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn network_topology_reflects_real_family_sync_without_secrets() {
+    let a = TestNode::start("A").await;
+    create_network(&a).await;
+    let code = invite_code(&a).await;
+    let mut b = TestNode::start("B").await;
+    join_with_approval(&a, &b, &code).await;
+
+    let no_token = reqwest::Client::new().get(format!("{}/api/network/topology", a.local)).send().await.unwrap();
+    assert_eq!(no_token.status(), StatusCode::UNAUTHORIZED);
+
+    let t = a.get("/api/network/topology").await;
+    let dev_b = t["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "B").expect("B на карте").clone();
+    assert_eq!(dev_b["kind"], "family");
+    let short: String = b.id().chars().take(6).collect();
+    assert_eq!(dev_b["short_id"], short);
+    let edge = |t: &Value| t["edges"].as_array().unwrap().iter().find(|e| e["to"] == dev_b["id"]).unwrap().clone();
+    assert_eq!(edge(&t)["via"], "same_computer", "оба узла на этом компьютере (127.0.0.1)");
+    // A сам ещё не синхронизировался, но B при присоединении уже тянул данные с A — связь есть.
+    assert_eq!(edge(&t)["last_sync_ago"], Value::Null, "{t}");
+    assert!(edge(&t)["last_inbound_ago"].as_i64().is_some(), "{t}");
+    assert_eq!(edge(&t)["status"], "ok", "входящая синхронизация при присоединении: {t}");
+
+    a.sync_all().await;
+    let t = a.get("/api/network/topology").await;
+    let e = edge(&t);
+    assert_eq!((e["kind"].as_str(), e["status"].as_str()), (Some("family"), Some("ok")), "{t}");
+    assert!(e["last_sync_ago"].as_i64().is_some_and(|s| (0..60).contains(&s)), "{e}");
+    assert!(e["last_contact_ago"].as_i64().is_some(), "{e}");
+    assert_eq!(t["this"]["in_family"], true);
+
+    let text = t.to_string();
+    let ia = a.node.identity();
+    let ib = b.node.identity();
+    let secrets = [
+        "127.0.0.1".to_string(),
+        format!(":{}", a.node.peer_port),
+        format!(":{}", b.node.peer_port),
+        a.token.clone(),
+        a.id(),
+        b.id(),
+        ia.public_key,
+        ib.public_key,
+        ia.private_key_b64,
+    ];
+    for secret in &secrets {
+        assert!(!text.contains(secret.as_str()), "в карте не должно быть «{secret}»: {text}");
+    }
+
+    // B выключен: следующая синхронизация не удалась — ребро «failing», устройство не в сети.
+    b.stop();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.sync_all().await;
+    let t = a.get("/api/network/topology").await;
+    assert_eq!(edge(&t)["status"], "failing", "{t}");
+    let dev_b = t["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "B").unwrap();
+    assert_eq!(dev_b["online"], false);
+}
+
+/// Устройство за CGNAT: до B не достучаться (его адрес никуда не ведёт), но B сам синхронизируется с A — на карте A
+/// связь с B «ok» и B в сети, хотя исходящая синхронизация A к B не проходит.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn network_topology_counts_inbound_sync_from_unreachable_device() {
+    let a = TestNode::start("A").await;
+    create_network(&a).await;
+    let code = invite_code(&a).await;
+    let b = TestNode::start("B").await;
+    join_with_approval(&a, &b, &code).await;
+    // B сообщает адрес, по которому его не достать (как за CGNAT): порт 9 на этом компьютере никто не слушает.
+    b.node.set_advertise_url("http://127.0.0.1:9".into());
+    let pulled = b.sync_all().await;
+    assert_eq!(pulled["results"][0]["success"], true, "B сам синхронизируется с A: {pulled}");
+    let failed = a.sync_all().await;
+    assert_eq!(failed["results"][0]["success"], false, "A до B не достучаться: {failed}");
+
+    let t = a.get("/api/network/topology").await;
+    let dev_b = t["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "B").expect("B на карте").clone();
+    let e = t["edges"].as_array().unwrap().iter().find(|e| e["to"] == dev_b["id"]).unwrap().clone();
+    assert_eq!(e["status"], "ok", "входящая синхронизация — связь есть: {t}");
+    assert_eq!(dev_b["online"], true, "{t}");
+    assert!(e["last_inbound_ago"].as_i64().is_some_and(|s| (0..60).contains(&s)), "{e}");
+    assert!(e["last_contact_ago"].as_i64().is_some_and(|s| (0..60).contains(&s)), "{e}");
+    assert!(!t.to_string().contains(":9\""), "без адресов: {t}");
+}
+
+/// Смена сети у узла с автоматическим адресом: новый адрес без перезапуска, семья узнаёт его при следующей
+/// синхронизации; узел с адресом, заданным владельцем, свой адрес не меняет.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_advertise_change_reaches_family_on_next_sync() {
+    let a = TestNode::start("A").await;
+    create_network(&a).await;
+    let code = invite_code(&a).await;
+    let b = TestNode::start("B").await;
+    join_with_approval(&a, &b, &code).await;
+    b.sync_all().await;
+    let address_of_b = |devs: &Value| {
+        devs["devices"].as_array().unwrap().iter().find(|d| d["device_id"] == b.id().as_str()).unwrap()["address"].clone()
+    };
+    assert_eq!(address_of_b(&a.get("/api/devices").await), b.peer);
+
+    // Адрес B задан явно (как `--advertise-url`): смена сети его не трогает.
+    let new_ip: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+    assert_eq!(dpp::reach::refresh_advertise_to(&b.node, Some(new_ip)), None);
+    assert_eq!(b.node.advertise_url(), b.peer);
+
+    // Тот же узел с автоматическим адресом: сеть сменилась.
+    b.node.advertise_auto.store(true, std::sync::atomic::Ordering::Relaxed);
+    let moved = format!("http://127.0.0.2:{}", b.node.peer_port);
+    assert_eq!(dpp::reach::refresh_advertise_to(&b.node, Some(new_ip)).as_deref(), Some(moved.as_str()));
+    assert_eq!(b.node.advertise_url(), moved);
+    assert_eq!(b.get("/api/status").await["node"]["peer_url"], moved.as_str());
+    b.sync_all().await;
+    assert_eq!(address_of_b(&a.get("/api/devices").await), moved.as_str(), "семья узнала новый адрес");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

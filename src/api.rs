@@ -44,6 +44,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/network/join", post(network_join))
         .route("/api/network/lan-info", get(network_lan_info))
         .route("/api/network/diagnose", get(crate::netdiag::diagnose_route))
+        .route("/api/network/topology", get(crate::topology::topology_route))
         .route("/api/sync/run", post(sync_run))
         .route("/api/sync/settings", get(sync::sync_settings_get).post(sync::sync_settings_put).put(sync::sync_settings_put))
         .route("/api/autostart", get(crate::autostart::get).post(crate::autostart::set).put(crate::autostart::set))
@@ -606,7 +607,7 @@ async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
         },
         "node": {
             "local_url": format!("http://127.0.0.1:{}", node.local_port),
-            "peer_url": node.advertise_url,
+            "peer_url": node.advertise_url(),
             "data_dir": node.data_dir,
             "version": env!("CARGO_PKG_VERSION"),
             "demo": node.demo_mode,
@@ -705,8 +706,8 @@ async fn network_create(State(node): State<Arc<Node>>, Json(body): Json<NetworkC
 
 async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let lan_ip = crate::discovery::local_ip();
-    let adv_host = node
-        .advertise_url
+    let advertise_url = node.advertise_url();
+    let adv_host = advertise_url
         .trim_start_matches("http://")
         .trim_start_matches("https://")
         .split('/')
@@ -734,7 +735,7 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     let firewall_command_remove_external = is_windows.then(|| remove_external_firewall_command(port));
     Ok(Json(json!({
         "lan_ip": lan_ip,
-        "advertise_url": node.advertise_url,
+        "advertise_url": advertise_url,
         "advertised_on_lan": advertised_on_lan,
         "peer_port": port,
         "discovery_port": dport,
@@ -3315,6 +3316,8 @@ async fn peer_pull(
     if request.network_id != auth.network_id {
         return Err(AppError::forbidden("network mismatch"));
     }
+    // Связь есть, даже если до устройства не достучаться (CGNAT): оно само тянет данные (карта сети).
+    crate::sync::note_inbound(&node, &auth.device_id, !request.listen_url.is_empty());
     if !request.listen_url.is_empty() {
         let conn = conn_lock(&node);
         conn.execute(
@@ -3362,6 +3365,7 @@ async fn peer_push(
     if request.network_id != auth.network_id {
         return Err(AppError::forbidden("network mismatch"));
     }
+    crate::sync::note_inbound(&node, &auth.device_id, false);
     let mut accepted = 0u64;
     let mut duplicates = 0u64;
     let mut errors = Vec::new();

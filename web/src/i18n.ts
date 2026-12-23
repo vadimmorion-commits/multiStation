@@ -1220,3 +1220,416 @@ const dict: Record<Lang, Record<string, string>> = {
 export function tr(lang: Lang, key: string): string {
   return dict[lang][key] ?? dict.ru[key] ?? key;
 }
+
+// ---------- Проверка сети: переводы текстов ядра ----------
+// Узел присылает готовые русские тексты (title, detail, fix_hint) и стабильные коды `code` / `reason`.
+// Для английского интерфейса здесь есть переводы заголовков и самых частых состояний.
+// Перевод с данными (`T(ru, en)`) сверяется с русским текстом узла по шаблону: `{n}` и `{m}` — числа (порт, счётчик),
+// `{ago}` — «5 мин назад», `{last}` — «последний обмен — …», `{udp}` — необязательная приписка про поиск соседей.
+// Число берётся из места шаблона, а не «любое число из текста» (в тексте могут быть IPv4/IPv6). Если текст узла не
+// сошёлся с шаблоном (формулировку поменяли, другой вариант причины), показывается текст узла как есть.
+// Простая строка — перевод без данных; она не сверяется с текстом узла (причина однозначно определяет фразу).
+
+const DIAG_TITLES_EN: Record<string, string> = {
+  peer_listener: 'Accepting connections',
+  port_local: 'Port self-check',
+  local_address: 'Network connection',
+  network_profile: 'Windows network profile',
+  firewall_rule: 'Windows firewall',
+  discovery: 'Nearby device discovery',
+  advertise_url: 'Address shared with other devices',
+  advertise_actual: 'Address is up to date',
+  external_access: 'Access from the internet',
+  hub: 'Relay',
+  family_devices: 'Family devices',
+  contacts: 'Other families\u2019 contacts',
+};
+
+type DiagTpl = string | { ru: string; en: string };
+
+interface DiagReasonEn {
+  detail?: DiagTpl | DiagTpl[];
+  fix?: DiagTpl | DiagTpl[];
+}
+
+const T = (ru: string, en: string): DiagTpl => ({ ru, en });
+
+const AGO_RU = '(?:только что|\\d+ мин назад|\\d+ ч назад|\\d+ дн\\. назад)';
+const UDP_NOTE_RU = ' Для поиска соседей \\(UDP \\d+\\) разрешения не найдено — устройство можно добавить по приглашению\\.';
+
+const SLOT_RE: Record<string, string> = {
+  n: '(\\d+)',
+  m: '(\\d+)',
+  ago: `(${AGO_RU})`,
+  last: `(последний обмен — ${AGO_RU}|обмена сообщениями ещё не было)`,
+  udp: `((?:${UDP_NOTE_RU})?)`,
+};
+
+function agoEn(ru: string): string {
+  if (ru === 'только что') return 'just now';
+  const m = ru.match(/^(\d+) (мин|ч|дн\.) назад$/);
+  if (!m) return ru;
+  return `${m[1]} ${m[2] === 'мин' ? 'min' : m[2] === 'ч' ? 'h' : 'd'} ago`;
+}
+
+function slotEn(name: string, value: string): string {
+  if (name === 'ago') return agoEn(value);
+  if (name === 'last') {
+    const m = value.match(/^последний обмен — (.+)$/);
+    return m ? `last exchange: ${agoEn(m[1])}` : 'no messages exchanged yet';
+  }
+  if (name === 'udp') {
+    const m = value.match(/UDP (\d+)/);
+    return m ? ` No allow rule was found for nearby device discovery (UDP ${m[1]}): the device can be added by invitation.` : '';
+  }
+  return value;
+}
+
+const compiled = new Map<string, { re: RegExp; slots: string[] }>();
+
+function compileRu(ru: string): { re: RegExp; slots: string[] } {
+  const hit = compiled.get(ru);
+  if (hit) return hit;
+  const slots: string[] = [];
+  let src = '';
+  for (const part of ru.split(/(\{(?:n|m|ago|last|udp)\})/)) {
+    const slot = part.match(/^\{(n|m|ago|last|udp)\}$/);
+    if (slot) {
+      slots.push(slot[1]);
+      src += SLOT_RE[slot[1]];
+    } else {
+      src += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  const out = { re: new RegExp(`^${src}$`), slots };
+  compiled.set(ru, out);
+  return out;
+}
+
+/** Перевод одного шаблона: null, если текст узла не сошёлся с русским шаблоном. */
+function applyTpl(t: Exclude<DiagTpl, string>, source: string): string | null {
+  const { re, slots } = compileRu(t.ru);
+  const m = source.match(re);
+  if (!m) return null;
+  const values: Record<string, string> = {};
+  slots.forEach((s, i) => {
+    values[s] = m[i + 1] ?? '';
+  });
+  // В английском шаблоне допустим `{n}` и `{m}` в любом числе повторов.
+  return t.en.replace(/\{(n|m|ago|last|udp)\}/g, (_x, name: string) => slotEn(name, values[name] ?? ''));
+}
+
+function translateTpl(tpl: DiagTpl | DiagTpl[] | undefined, source: string): string | null {
+  if (tpl === undefined) return null;
+  for (const t of Array.isArray(tpl) ? tpl : [tpl]) {
+    if (typeof t === 'string') return t;
+    const out = applyTpl(t, source);
+    if (out !== null) return out;
+  }
+  return null;
+}
+
+const HINT_FW_LAN_RU =
+  'Скопируйте команду в разделе «Сеть → Помощь по локальной сети» и выполните её в PowerShell от имени администратора.';
+const HINT_FW_LAN_EN =
+  'Copy the command in "Network → Local network help" and run it in PowerShell as administrator.';
+const HINT_UPNP_RU = 'Включите UPnP в настройках роутера или откройте на нём порт {n} вручную. Другой путь — посредник семьи.';
+const HINT_UPNP_EN = 'Turn on UPnP in the router settings or open port {n} on it manually. Another way is a family relay.';
+
+const DIAG_REASONS_EN: Record<string, DiagReasonEn> = {
+  'peer_listener.not_listening': {
+    detail: 'The app is not accepting connections from other devices right now.',
+    fix: T(
+      'Перезапустите приложение. Если не поможет, проверьте, не занят ли порт {n} другой программой.',
+      'Restart the app. If that does not help, check whether another program is using port {n}.',
+    ),
+  },
+  'peer_listener.dual_stack': {
+    detail: T('Порт {n} принимает подключения по IPv4 и IPv6.', 'Port {n} accepts connections over IPv4 and IPv6.'),
+  },
+  'peer_listener.ipv4_only': {
+    detail: T(
+      'Порт {n} принимает подключения по IPv4: IPv6 на этом устройстве недоступен. В своей сети устройства подключаются как обычно.',
+      'Port {n} accepts connections over IPv4: IPv6 is not available on this device. Devices on your network connect as usual.',
+    ),
+  },
+  'peer_listener.ipv4_only_port_taken': {
+    detail: T(
+      'Порт {n} принимает подключения только по IPv4: вариант с IPv6 занят другой программой. В своей сети устройства подключаются как обычно.',
+      'Port {n} accepts connections over IPv4 only: the IPv6 variant is taken by another program. Devices on your network connect as usual.',
+    ),
+    fix: 'Close the second copy of the app or the program using this port, then restart the app.',
+  },
+  'port_local.not_checked': { detail: 'Not checked: the app is not accepting connections.' },
+  'port_local.answers': { detail: T('Порт {n} отвечает с этого компьютера.', 'Port {n} answers from this computer.') },
+  'port_local.accepts': { detail: T('Порт {n} принимает подключения с этого компьютера.', 'Port {n} accepts connections from this computer.') },
+  'port_local.other_program': {
+    detail: T('На порту {n} отвечает другая программа.', 'Another program answers on port {n}.'),
+    fix: 'Close it or choose another port and restart the app.',
+  },
+  'port_local.no_answer': {
+    detail: T('Порт {n} не ответил даже с этого компьютера.', 'Port {n} did not answer even from this computer.'),
+    fix: 'Restart the app.',
+  },
+  'local_address.lan': { detail: 'The device is on a local network (through a router).' },
+  'local_address.public': { detail: 'The device is connected to the internet directly, without a router.' },
+  'local_address.carrier': { detail: 'The device is connected through a mobile network, VPN or carrier network.' },
+  'local_address.ipv6_only': {
+    detail: [
+      T('Устройство в своей сети, в интернет выходит только по IPv6.', 'The device is on your network and reaches the internet only over IPv6.'),
+      T('Устройство подключено к интернету только по IPv6.', 'The device is connected to the internet only over IPv6.'),
+    ],
+  },
+  'local_address.no_network': { detail: 'The device is not connected to a network right now.', fix: 'Check Wi-Fi or the cable.' },
+  'local_address.no_router_address': {
+    detail: 'The router has not given this device an address: other devices will not see it.',
+    fix: 'Reconnect to Wi-Fi or restart the router.',
+  },
+  'local_address.no_internet': {
+    detail: 'The device is on your network, but there is no internet access right now: connections work only from your own network.',
+    fix: 'Check that the router is connected to the internet.',
+  },
+  'network_profile.private': { detail: 'Windows treats this network as private.' },
+  'network_profile.domain': { detail: 'Work domain network.' },
+  'network_profile.public': {
+    detail: 'Windows treats this network as public: connections from family devices may not get through.',
+    fix: 'If this is your home network: "Settings → Network & Internet → connection properties" and choose "Private network".',
+  },
+  'network_profile.public_firewall_off': {
+    detail: 'Windows treats this network as public, but the firewall is off for it, so connections are not affected.',
+  },
+  'network_profile.not_matched': {
+    detail: 'Could not tell which connection leads to your network, so the profile was not checked.',
+  },
+  'network_profile.no_profile': { detail: 'Windows does not report any active connections.' },
+  'network_profile.pending': { detail: 'The network profile is still being determined. Repeat the check in a few seconds.' },
+  'network_profile.unavailable': { detail: 'Windows did not report the network profile.' },
+  'network_profile.not_supported': { detail: 'The network profile is not checked on this system.' },
+  'firewall_rule.not_supported': { detail: 'The firewall is not checked on this system.' },
+  'firewall_rule.unavailable': { detail: 'Could not read the firewall rules.' },
+  'firewall_rule.allowed': {
+    detail: T('Брандмауэр пропускает подключения к порту {n}.{udp}', 'The firewall allows connections to port {n}.{udp}'),
+  },
+  'firewall_rule.allowed_any_profile': {
+    detail: T(
+      'Брандмауэр пропускает подключения к порту {n} в сетях любого типа.',
+      'The firewall allows connections to port {n} on networks of any type.',
+    ),
+  },
+  'firewall_rule.default_allow': {
+    detail: T(
+      'Брандмауэр для этой сети пропускает входящие подключения без отдельного правила, в том числе к порту {n}.{udp}',
+      'The firewall for this network lets inbound connections through without a separate rule, including to port {n}.{udp}',
+    ),
+  },
+  'firewall_rule.profile_unknown': {
+    detail: T(
+      'Профиль сети не определён, поэтому неясно, какие правила брандмауэра действуют для порта {n}.',
+      'The network profile is not known, so it is unclear which firewall rules apply to port {n}.',
+    ),
+  },
+  'firewall_rule.firewall_off': { detail: 'Windows Firewall is off for this network and does not get in the way.' },
+  'firewall_rule.block_all': {
+    detail: 'Windows Firewall for this network does not let inbound connections through, even allowed ones.',
+    fix: [
+      T('Так настроено политикой организации — обратитесь к администратору.', 'This is set by your organization\u2019s policy: contact the administrator.'),
+      T(
+        '«Безопасность Windows → Брандмауэр и защита сети» → эта сеть: снимите флажок «Блокировать все входящие подключения».',
+        'Open "Windows Security → Firewall & network protection", choose this network and clear "Block all incoming connections".',
+      ),
+    ],
+  },
+  'firewall_rule.other_profile': {
+    detail: [
+      T(
+        'Разрешение для порта {n} есть, но для сетей другого типа, а эта сеть отмечена как общедоступная.',
+        'There is an allow rule for port {n}, but for other network types, and this network is marked as public.',
+      ),
+      T(
+        'Сеть уже частная, но разрешение для порта {n} действует только в сетях другого типа.',
+        'The network is already private, but the allow rule for port {n} applies only to other network types.',
+      ),
+      T(
+        'Это сеть рабочего домена, а разрешение для порта {n} действует только в сетях другого типа.',
+        'This is a work domain network, and the allow rule for port {n} applies only to other network types.',
+      ),
+    ],
+    fix: [
+      T(
+        'Если это ваша домашняя сеть, отметьте её как частную (см. «Профиль сети Windows»).',
+        'If this is your home network, mark it as private (see "Windows network profile").',
+      ),
+      T(HINT_FW_LAN_RU, HINT_FW_LAN_EN),
+      T(
+        'Выполните команду из раздела «Сеть → Помощь по локальной сети» в PowerShell от имени администратора (она добавляет правило и для доменной сети) или обратитесь к администратору.',
+        'Run the command from "Network → Local network help" in PowerShell as administrator (it adds the rule for the domain network too) or contact the administrator.',
+      ),
+    ],
+  },
+  'firewall_rule.no_rule': {
+    detail: T(
+      'Разрешения для порта {n} не найдено: устройства семьи могут не подключиться.',
+      'No allow rule for port {n} was found: family devices may not be able to connect.',
+    ),
+    fix: HINT_FW_LAN_EN,
+  },
+  'firewall_rule.blocked': {
+    detail: T(
+      'В брандмауэре Windows есть запрет входящих подключений к приложению или порту {n}.',
+      'Windows Firewall has a rule blocking inbound connections to the app or port {n}.',
+    ),
+    fix: 'Open "Windows Defender Firewall → Allow an app through firewall", find the app and allow it for private networks.',
+  },
+  'firewall_rule.limited_rule': {
+    detail: T(
+      'Разрешение для порта {n} действует только для отдельных адресов: другие устройства семьи могут не подключиться.',
+      'The allow rule for port {n} applies only to certain addresses: other family devices may not connect.',
+    ),
+    fix: HINT_FW_LAN_EN,
+  },
+  'firewall_rule.local_only_rule': {
+    detail: T(
+      'Брандмауэр пропускает подключения к порту {n} только из вашей сети: из интернета они не пройдут.',
+      'The firewall allows connections to port {n} only from your network: from the internet they will not get through.',
+    ),
+    fix: 'Copy the command from the "Access from the internet" block in "Network → Local network help" and run it in PowerShell as administrator.',
+  },
+  'firewall_rule.local_rules_ignored': {
+    detail: T(
+      'Разрешение для порта {n} есть, но политика организации не применяет локальные правила брандмауэра.',
+      'There is an allow rule for port {n}, but your organization\u2019s policy does not apply local firewall rules.',
+    ),
+    fix: T(
+      'Попросите администратора разрешить входящие подключения к порту {n} для приложения.',
+      'Ask the administrator to allow inbound connections to port {n} for the app.',
+    ),
+  },
+  'discovery.no_neighbors': { detail: 'Discovery is running, no nearby devices are visible right now.' },
+  'discovery.neighbors': {
+    detail: [
+      T('Рядом видно устройств: {n}.', 'Devices visible nearby: {n}.'),
+      T('Рядом видно устройств: {n} (из вашей семьи: {m}).', 'Devices visible nearby: {n} (from your family: {m}).'),
+    ],
+  },
+  'discovery.port_busy': {
+    detail: T(
+      'Поиск соседей выключен: порт UDP {n} занят другой программой или второй копией приложения. Добавить устройство можно по приглашению.',
+      'Neighbor discovery is off: UDP port {n} is used by another program or a second copy of the app. A device can be added by invitation.',
+    ),
+    fix: 'Close the second copy of the app and restart it.',
+  },
+  'discovery.not_started': { detail: 'Nearby device discovery was not started.' },
+  'advertise_url.missing': { detail: 'No address is set for other devices.', fix: 'Restart the app: the address will be detected again.' },
+  'advertise_url.loopback': {
+    detail: 'Other devices are told this computer\u2019s own address: it works only from here.',
+    fix: 'Connect to a network and restart the app.',
+  },
+  'advertise_url.lan': { detail: 'Other devices are told an address on your local network.' },
+  'advertise_url.public': {
+    detail: [
+      T(
+        'Другим устройствам сообщается публичный адрес, определённый автоматически: из интернета узел подключения не принимает, пока вы не включите «Доступ снаружи» или не зададите адрес сами.',
+        'Other devices are told a public address detected automatically: the node does not accept connections from the internet until you turn on "Outside access" or set the address yourself.',
+      ),
+      T(
+        'Другим устройствам сообщается публичный адрес: подключиться можно из интернета.',
+        'Other devices are told a public address: connecting from the internet is possible.',
+      ),
+    ],
+  },
+  'advertise_url.link_local': {
+    detail: 'The shared address was assigned without a router: other devices may not find it.',
+    fix: 'Reconnect to Wi-Fi and restart the app.',
+  },
+  'advertise_actual.current': { detail: 'The shared address matches the current address on the network.' },
+  'advertise_actual.no_network': { detail: 'There is no network right now, nothing to compare with.' },
+  'advertise_actual.changed': {
+    detail: 'The address on the network changed after the app started: other devices may look for it at the old address.',
+    fix: 'Restart the app: the address will be updated.',
+  },
+  'external_access.off': { detail: '"Outside access" is off: the device accepts connections only from its own network.' },
+  'external_access.public_address': {
+    detail: 'The device is announced at a public address and accepts connections from the internet.',
+  },
+  'external_access.router_port': {
+    detail: 'The router opened the port for connections from the internet. Nobody has tried connecting from outside yet.',
+  },
+  'external_access.router_port_ipv6': {
+    detail: 'The router opened the port, and IPv6 is available too. Nobody has tried connecting from outside yet.',
+  },
+  'external_access.ipv6': {
+    detail: 'Connections from the internet are possible over IPv6. Nobody has tried connecting from outside yet.',
+  },
+  'external_access.hub': { detail: 'The device works as a relay and accepts connections from the internet.' },
+  'external_access.no_upnp': {
+    detail: 'The router did not open the port automatically: UPnP is off or not supported.',
+    fix: T(HINT_UPNP_RU, HINT_UPNP_EN),
+  },
+  'external_access.router_refused': {
+    detail: 'The router did not agree to open the port.',
+    fix: T(HINT_UPNP_RU, HINT_UPNP_EN),
+  },
+  'external_access.carrier_nat': {
+    detail: 'The provider gives one shared address to many customers, so the device cannot be reached directly from the internet.',
+    fix: 'A relay will help: a family device with a public address (for example, a VPS).',
+  },
+  'external_access.pending': { detail: 'Access from the internet is still being checked.' },
+  'hub.connected': { detail: 'Connected to the family relay.' },
+  'hub.not_connected': {
+    detail: 'The family relay is not answering right now: connections through it do not get through.',
+    fix: 'Check that the relay device is on and reachable.',
+  },
+  'hub.contact_hub': { detail: 'Connected to a relay from friends or neighbors.' },
+  'hub.not_used': { detail: 'No relay is used.' },
+  'hub.serving': { detail: T('Устройство — посредник. Подключено устройств: {n}.', 'This device is a relay. Connected devices: {n}.') },
+  'family_devices.no_family': { detail: 'A family has not been created on this device yet.' },
+  'family_devices.unavailable': { detail: 'Could not read the family device list right now. Repeat the check.' },
+  'family_devices.alone': { detail: 'There are no other devices in the family yet.' },
+  'family_devices.all_reachable': { detail: T('На связи все устройства семьи: {n}.', 'All family devices are reachable: {n}.') },
+  'family_devices.some_reachable': {
+    detail: T(
+      'Сейчас отвечают {n} из {m}; остальные, возможно, выключены или в другой сети.',
+      '{n} of {m} are answering now; the others may be off or on another network.',
+    ),
+  },
+  'family_devices.recently_synced': {
+    detail: T(
+      'Сейчас никто не ответил, последняя связь — {ago}. Устройства, возможно, выключены или в другой сети.',
+      'Nobody answered just now; last contact: {ago}. The devices may be off or on another network.',
+    ),
+  },
+  'family_devices.long_ago': {
+    detail: T('Сейчас никто не ответил, последняя связь — {ago}.', 'Nobody answered just now; last contact: {ago}.'),
+    fix: 'Turn on another family device on the same network or set up a relay.',
+  },
+  'family_devices.never': {
+    detail: 'There has been no contact with other family devices yet.',
+    fix: 'Turn on another family device on the same network or add it again by invitation.',
+  },
+  'contacts.unavailable': { detail: 'Could not read the contacts right now. Repeat the check.' },
+  'contacts.none': { detail: 'There are no contacts from other families yet.' },
+  'contacts.ok': { detail: T('Контактов: {n}; {last}.', 'Contacts: {n}; {last}.') },
+  'contacts.queued': {
+    detail: T(
+      'Контактов: {n}; {last}. Ждут доставки сообщений: {m} — они уйдут, когда контакт будет на связи.',
+      'Contacts: {n}; {last}. Messages waiting for delivery: {m}; they will go out when the contact is online.',
+    ),
+  },
+};
+
+export interface DiagTextInput {
+  code: string;
+  reason: string;
+  title: string;
+  detail: string;
+  fix_hint: string | null;
+}
+
+/** Тексты проверки на языке интерфейса. Русский — как прислал узел; английский — по словарю, иначе текст узла. */
+export function diagText(lang: Lang, c: DiagTextInput): { title: string; detail: string; fix: string | null } {
+  if (lang === 'ru') return { title: c.title, detail: c.detail, fix: c.fix_hint };
+  const r = DIAG_REASONS_EN[`${c.code}.${c.reason}`];
+  const detail = translateTpl(r?.detail, c.detail) || c.detail;
+  const fix = c.fix_hint ? translateTpl(r?.fix, c.fix_hint) || c.fix_hint : null;
+  return { title: DIAG_TITLES_EN[c.code] || c.title, detail, fix };
+}
