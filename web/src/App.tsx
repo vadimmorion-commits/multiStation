@@ -10,12 +10,9 @@ import {
   AppSettings,
   AudioDeviceOption,
   BackupSnapshot,
-  BlacklistEntry,
   CalendarEvent,
   ChatThread,
   CodecPlugin,
-  ConnectionKnock,
-  DuplicateGroup,
   ExternalStream,
   IncomingCallEvent,
   MediaResumePrompt,
@@ -27,7 +24,6 @@ import {
   NetworkCondition,
   NetworkDevice,
   NoteItem,
-  OrganizerPlanItem,
   PhotoItem,
   PresenceMode,
   SectionId,
@@ -77,7 +73,6 @@ import {
   saveTask as apiSaveTask,
   toggleTask as apiToggleTask,
   saveLibraryEntry as apiSaveLibrary,
-  renameDeviceAlias as apiRenameAlias,
   runSync as apiRunSync,
   createBackup as apiCreateBackup,
   deleteFile as apiDeleteFile,
@@ -92,7 +87,6 @@ import {
   setupTotp as apiSetupTotp,
   enableTotp as apiEnableTotp,
   disableTotp as apiDisableTotp,
-  joinNetwork as apiJoinNetwork,
   fetchTransportSettings as apiTransportSettings,
   saveTransportSettings as apiSaveTransportSettings,
   fetchFramePhotos,
@@ -200,8 +194,6 @@ export default function App() {
     'https',
     'bundle',
   ]);
-  const [knocks, setKnocks] = useState<ConnectionKnock[]>([]);
-  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>([]);
   const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>([]);
 
   // Реальные аудио/видео устройства из браузера; подписи появляются после первого доступа.
@@ -246,8 +238,6 @@ export default function App() {
   // Local Smart Organizer & Unified LAN Catalog / Duplicates
   const [organizerOpen, setOrganizerOpen] = useState(false);
   const [organizerDomain, setOrganizerDomain] = useState<'media' | 'documents'>('media');
-  const [organizerPlan, setOrganizerPlan] = useState<OrganizerPlanItem[]>([]);
-  const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
 
   // Presence / Activity Mode, Auto-Away, Media Interrupt & Incoming Alerts
   const [activeChatId, setActiveChatId] = useState<string>('');
@@ -347,9 +337,6 @@ export default function App() {
           setStreams([]);
           setPlugins([]);
           setAccessRequests([]);
-          setKnocks([]);
-          setBlacklist([]);
-          setDuplicates([]);
           fetchFramePhotos()
             .then((items) => {
               if (cancelled) return;
@@ -977,6 +964,13 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callState.active]);
 
+  // Имена в демо-симуляторе (виден только при «Технических подробностях») зависят от языка интерфейса.
+  const demoNames = {
+    system: settings.lang === 'ru' ? 'Система' : 'System',
+    elena: settings.lang === 'ru' ? 'Елена' : 'Elena',
+    elenaLaptop: settings.lang === 'ru' ? 'Елена (Ноутбук)' : 'Elena (Laptop)',
+  };
+
   const getNowTime = () => {
     const now = new Date();
     return `${String(now.getHours()).padStart(2, '0')}:${String(
@@ -987,7 +981,7 @@ export default function App() {
   const handleSimulateIncomingCall = () => {
     const time = getNowTime();
     const targetChatId = 'chat-elena';
-    const peerName = 'Елена (Ноутбук)';
+    const peerName = demoNames.elenaLaptop;
     const peerDevice = '192.168.0.108 · LAN WebRTC';
 
     // Mode 1: Do Not Disturb -> completely silent, zero rings/alerts, media keeps playing, logged in chat
@@ -1006,7 +1000,7 @@ export default function App() {
                   {
                     id: `sys-${Date.now()}`,
                     senderId: 'system',
-                    senderName: 'Система',
+                    senderName: demoNames.system,
                     isMe: false,
                     isSystem: true,
                     text:
@@ -1040,7 +1034,7 @@ export default function App() {
                   {
                     id: `sys-${Date.now()}`,
                     senderId: 'system',
-                    senderName: 'Система',
+                    senderName: demoNames.system,
                     isMe: false,
                     isSystem: true,
                     text:
@@ -1096,7 +1090,7 @@ export default function App() {
                 {
                   id: `inc-${Date.now()}`,
                   senderId: 'elena',
-                  senderName: 'Елена',
+                  senderName: demoNames.elena,
                   isMe: false,
                   text: sampleText,
                   time,
@@ -1123,7 +1117,7 @@ export default function App() {
       setIncomingAlert({
         id: `al-${Date.now()}`,
         chatId: targetChatId,
-        senderName: 'Елена (Ноутбук)',
+        senderName: demoNames.elenaLaptop,
         preview: sampleText,
         interruptMedia: true,
       });
@@ -1134,7 +1128,7 @@ export default function App() {
     setIncomingAlert({
       id: `al-${Date.now()}`,
       chatId: targetChatId,
-      senderName: 'Елена (Ноутбук)',
+      senderName: demoNames.elenaLaptop,
       preview: sampleText,
       interruptMedia: false,
       autoCloseMs: 5000,
@@ -1250,7 +1244,8 @@ export default function App() {
   };
 
   // Sidebar navigation structure (clean 4 clusters, respecting hiddenSections)
-  const unreadChatsCount = chats.reduce((acc, c) => acc + c.unread, 0);
+  // Заглушённые чаты не добавляют число в значок раздела «Чаты» (этим они отличаются от обычных).
+  const unreadChatsCount = chats.reduce((acc, c) => (isChatMuted(c) ? acc : acc + c.unread), 0);
   const pendingApprovalsCount = accessRequests.filter((r) => r.status === 'pending').length;
 
   const navGroups: {
@@ -2096,209 +2091,7 @@ export default function App() {
                   })
                   .catch(() => {});
               }}
-              devices={devices}
-              knocks={knocks}
-              blacklist={blacklist}
-              networkCondition={networkCondition}
-              onChangeCondition={setNetworkCondition}
-              onUpdateSettings={updateSettings}
-              onRenameAlias={(id, alias) => {
-                apiRenameAlias(id, alias).catch((e) => notifyError(e, 'save'));
-                setDevices((prev) =>
-                  prev.map((d) => (d.id === id ? { ...d, alias } : d))
-                );
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Псевдоним устройства обновлён'
-                    : 'Device alias updated'
-                );
-              }}
-              onToggleScope={(id, scope) =>
-                setDevices((prev) =>
-                  prev.map((d) => {
-                    if (d.id !== id) return d;
-                    const exists = d.scopes.includes(scope);
-                    return {
-                      ...d,
-                      scopes: exists
-                        ? d.scopes.filter((s) => s !== scope)
-                        : [...d.scopes, scope],
-                    };
-                  })
-                )
-              }
-              onApproveKnock={(knockId) => {
-                const target = knocks.find((k) => k.id === knockId);
-                if (!target) return;
-                setKnocks((prev) =>
-                  prev.map((k) => (k.id === knockId ? { ...k, status: 'approved' } : k))
-                );
-                setDevices((prev) => [
-                  ...prev,
-                  {
-                    id: `peer-${Date.now()}`,
-                    name: target.displayName,
-                    alias: 'Друзья · Подтверждён вручную',
-                    role: 'guest_hub',
-                    online: true,
-                    activeTransport: target.transportHint.startsWith('LAN')
-                      ? 'lan_http'
-                      : 'yggdrasil',
-                    latencyMs: target.transportHint.startsWith('LAN') ? 4 : 58,
-                    address: target.transportHint,
-                    lastSync: 'Только что',
-                    scopes: ['messenger'],
-                  },
-                ]);
-                showToast(
-                  settings.lang === 'ru'
-                    ? `${target.displayName} добавлен в круг друзей`
-                    : `${target.displayName} approved as a friend peer`
-                );
-              }}
-              onRejectKnock={(knockId) => {
-                const target = knocks.find((k) => k.id === knockId);
-                if (!target) return;
-                const willAutoBlock = target.knockCount >= settings.maxKnockAttempts;
-                if (willAutoBlock) {
-                  setKnocks((prev) =>
-                    prev.map((k) => (k.id === knockId ? { ...k, status: 'blocked' } : k))
-                  );
-                  setBlacklist((prev) => [
-                    {
-                      id: `bl-${Date.now()}`,
-                      peerId: target.peerId,
-                      displayName: target.displayName,
-                      reason:
-                        settings.lang === 'ru'
-                          ? `Автоблокировка: исчерпан лимит стуков (${target.knockCount}/${settings.maxKnockAttempts})`
-                          : `Auto-blocked after ${target.knockCount}/${settings.maxKnockAttempts} knocks`,
-                      blockedAt: 'Только что',
-                      knocksBeforeBlock: target.knockCount,
-                    },
-                    ...prev,
-                  ]);
-                  showToast(
-                    settings.lang === 'ru'
-                      ? `${target.displayName} достиг лимита стуков и отправлен в чёрный список`
-                      : `${target.displayName} reached knock limit and was blacklisted`
-                  );
-                } else {
-                  setKnocks((prev) =>
-                    prev.map((k) =>
-                      k.id === knockId
-                        ? {
-                            ...k,
-                            knockCount: k.knockCount + 1,
-                            lastKnockAt: 'Только что',
-                          }
-                        : k
-                    )
-                  );
-                  showToast(
-                    settings.lang === 'ru'
-                      ? `Запрос отклонён (осталось попыток: ${settings.maxKnockAttempts - target.knockCount})`
-                      : `Knock rejected (${settings.maxKnockAttempts - target.knockCount} attempts left)`
-                  );
-                }
-              }}
-              onBlacklistKnock={(knockId) => {
-                const target = knocks.find((k) => k.id === knockId);
-                if (!target) return;
-                setKnocks((prev) =>
-                  prev.map((k) => (k.id === knockId ? { ...k, status: 'blocked' } : k))
-                );
-                setBlacklist((prev) => [
-                  {
-                    id: `bl-${Date.now()}`,
-                    peerId: target.peerId,
-                    displayName: target.displayName,
-                    reason:
-                      settings.lang === 'ru'
-                        ? 'Отправлен в чёрный список сразу владельцем'
-                        : 'Blacklisted immediately by owner',
-                    blockedAt: 'Только что',
-                    knocksBeforeBlock: target.knockCount,
-                  },
-                  ...prev,
-                ]);
-                showToast(
-                  settings.lang === 'ru'
-                    ? `${target.displayName} в чёрном списке — повторные стуки заблокированы навсегда`
-                    : `${target.displayName} blacklisted — future knocks blocked permanently`
-                );
-              }}
-              onManualBlacklist={(peerId, displayName, reason) => {
-                setBlacklist((prev) => [
-                  {
-                    id: `bl-${Date.now()}`,
-                    peerId,
-                    displayName,
-                    reason,
-                    blockedAt: 'Только что',
-                    knocksBeforeBlock: 0,
-                  },
-                  ...prev,
-                ]);
-                showToast(
-                  settings.lang === 'ru'
-                    ? `Узел «${displayName}» добавлен в чёрный список`
-                    : `Peer "${displayName}" added to blacklist`
-                );
-              }}
-              onUnblockPeer={(entryId) => {
-                setBlacklist((prev) => prev.filter((b) => b.id !== entryId));
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Узел удалён из чёрного списка'
-                    : 'Peer removed from blacklist'
-                );
-              }}
-              onSimulateKnock={() => {
-                const num = knocks.length + 1;
-                setKnocks((prev) => [
-                  {
-                    id: `kn-${Date.now()}`,
-                    peerId: `ed25519:7f${num}b...90a${num}`,
-                    displayName:
-                      settings.lang === 'ru'
-                        ? `Внешний узел #${num}`
-                        : `External Peer #${num}`,
-                    relationHint:
-                      settings.lang === 'ru'
-                        ? 'Новый запрос на подключение'
-                        : 'New incoming knock',
-                    requestedAccess:
-                      settings.lang === 'ru'
-                        ? 'Просит доступ к чату и общему фотоальбому'
-                        : 'Requests access to chat and shared photo album',
-                    transportHint: 'Yggdrasil · [202:5c1a::8]',
-                    knockCount: 1,
-                    lastKnockAt: 'Только что',
-                    status: 'pending',
-                  },
-                  ...prev,
-                ]);
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Поступил тестовый запрос на подключение'
-                    : 'Simulated incoming connection knock'
-                );
-              }}
               onStartCall={handleStartCall}
-              onJoinNetwork={(inviteCode) => {
-                apiJoinNetwork(inviteCode)
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.devices.length) setDevices(d.devices);
-                    showToast(
-                      settings.lang === 'ru'
-                        ? 'Запрос на вступление отправлен владельцу сети'
-                        : 'Join request sent for owner approval'
-                    );
-                  })
-                  .catch((err) => notifyError(err, 'join'));
-              }}
               enabledTransports={enabledTransports}
               onToggleTransport={(name, enabled) => {
                 const next = enabled
@@ -2675,79 +2468,10 @@ export default function App() {
       />
 
       <SmartOrganizerModal
-        open={false}
+        open={organizerOpen}
         initialDomain={organizerDomain}
-        settings={settings}
-        planItems={organizerPlan}
-        duplicates={duplicates}
+        lang={settings.lang}
         onClose={() => setOrganizerOpen(false)}
-        onUpdateSettings={updateSettings}
-        onApplyPlan={(dom, virtualOnly) => {
-          setOrganizerPlan((prev) =>
-            prev.map((item) =>
-              item.domain === dom
-                ? { ...item, applied: true, linkedOnly: virtualOnly }
-                : item
-            )
-          );
-          showToast(
-            virtualOnly
-              ? settings.lang === 'ru'
-                ? 'Виртуальные ссылки и общий индекс обновлены без переноса файлов'
-                : 'Virtual index links built without moving physical files'
-              : settings.lang === 'ru'
-                ? 'План упорядочивания применён (доступен откат в 1 клик)'
-                : 'Catalog plan applied (1-click undo available)'
-          );
-        }}
-        onUndoPlan={(dom) => {
-          setOrganizerPlan((prev) =>
-            prev.map((item) =>
-              item.domain === dom
-                ? { ...item, applied: false, linkedOnly: false }
-                : item
-            )
-          );
-          showToast(
-            settings.lang === 'ru'
-              ? 'Изменения каталогизатора отменены — файлы на прежних путях'
-              : 'Organizer changes reverted to original paths'
-          );
-        }}
-        onResolveDuplicateCopy={(groupId, copyId, action) => {
-          setDuplicates((prev) =>
-            prev.map((g) =>
-              g.id !== groupId
-                ? g
-                : {
-                    ...g,
-                    copies: g.copies.map((c) =>
-                      c.id === copyId ? { ...c, status: action } : c
-                    ),
-                  }
-            )
-          );
-          showToast(
-            action === 'linked'
-              ? settings.lang === 'ru'
-                ? 'Дубль заменён на ссылку к основному узлу — место освобождено'
-                : 'Duplicate replaced with index link to primary node'
-              : action === 'quarantined'
-                ? settings.lang === 'ru'
-                  ? `Копия перемещена в безопасный карантин на ${settings.quarantineDays} дн.`
-                  : `Copy moved to ${settings.quarantineDays}-day safety quarantine`
-                : settings.lang === 'ru'
-                  ? 'Копия восстановлена из карантина'
-                  : 'Copy restored from quarantine'
-          );
-        }}
-        onRebuildIndex={() =>
-          showToast(
-            settings.lang === 'ru'
-              ? 'Общий индекс локальной сети перестроен по SHA-256 на 3 узлах'
-              : 'Unified LAN SHA-256 index rebuilt across 3 nodes'
-          )
-        }
       />
 
       <IncomingEventOverlay
@@ -2778,7 +2502,7 @@ export default function App() {
                         {
                           id: `sys-${Date.now()}`,
                           senderId: 'system',
-                          senderName: 'Система',
+                          senderName: demoNames.system,
                           isMe: false,
                           isSystem: true,
                           text:

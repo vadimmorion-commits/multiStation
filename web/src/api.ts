@@ -518,10 +518,6 @@ export async function restoreBackup(id: string, passphrase?: string): Promise<vo
 
 // ---------- Устройства и синхронизация ----------
 
-export async function renameDeviceAlias(id: string, alias: string): Promise<void> {
-  await fetchJson('/api/aliases', 'POST', { device_id: id, alias });
-}
-
 export async function runSync(): Promise<void> {
   await fetchJson('/api/sync/run', 'POST', {});
 }
@@ -683,17 +679,19 @@ export async function saveBackground(keepRunning: boolean): Promise<boolean> {
 export interface AutostartInfo {
   supported: boolean;
   enabled: boolean;
+  /** Платформа узла (windows, macos, linux), если сервер её отдаёт: от неё зависит подпись переключателя. */
+  platform?: string;
 }
 
 /** Автозапуск узла при входе в систему: {supported, enabled}; только взрослый (у ребёнка 403). */
 export async function fetchAutostart(): Promise<AutostartInfo> {
   const r = await fetchJson('/api/autostart');
-  return { supported: !!r?.supported, enabled: !!r?.enabled };
+  return { supported: !!r?.supported, enabled: !!r?.enabled, platform: typeof r?.platform === 'string' ? r.platform : undefined };
 }
 
 export async function saveAutostart(enabled: boolean): Promise<AutostartInfo> {
   const r = await fetchJson('/api/autostart', 'POST', { enabled });
-  return { supported: !!r?.supported, enabled: !!r?.enabled };
+  return { supported: !!r?.supported, enabled: !!r?.enabled, platform: typeof r?.platform === 'string' ? r.platform : undefined };
 }
 
 export async function quitApp(): Promise<void> {
@@ -718,7 +716,14 @@ export interface LanInfo {
     same_network: boolean;
     last_seen_secs_ago: number;
   }[];
-  firewall_command: string;
+  /** Команда PowerShell для брандмауэра Windows. На других системах узел может её не присылать. */
+  firewall_command?: string | null;
+  /** Правило для доступа из интернета (любые адреса). null, если «Доступ снаружи» выключен или система не Windows. */
+  firewall_command_external?: string | null;
+  /** Команда, которая убирает внешнее правило. null, если система не Windows. */
+  firewall_command_remove_external?: string | null;
+  /** Узел работает на Windows (если узел присылает признак). */
+  is_windows?: boolean;
 }
 
 export async function fetchLanInfo(): Promise<LanInfo> {
@@ -806,10 +811,6 @@ export async function applyUpdate(): Promise<void> {
 
 // ---------- Сеть ----------
 
-export async function joinNetwork(inviteCode: string): Promise<any> {
-  return fetchJson('/api/network/join', 'POST', { invite_code: inviteCode });
-}
-
 // ---------- Звонки ----------
 
 export async function sendCallSignal(
@@ -862,3 +863,275 @@ export async function enableTotp(code: string): Promise<NodeSecurityStatus> {
 export async function disableTotp(password: string): Promise<NodeSecurityStatus> {
   return fetchJson('/api/security/totp/disable', 'POST', { password: password || null });
 }
+
+// ---------- Упорядочивание медиатеки (организатор) ----------
+
+export interface OrgExcludes {
+  masks: string[];
+  min_size: number;
+  max_size: number;
+  min_age_days: number;
+  max_age_days: number;
+}
+
+export interface OrgProfile {
+  profile_id?: string;
+  builtin?: boolean;
+  created_at?: number;
+  updated_at?: number;
+  name: string;
+  principle: string;
+  template: string;
+  sources: string[];
+  dest_root: string;
+  exclude: OrgExcludes;
+  types: string[];
+  mode: 'copy' | 'move' | string;
+  conflict_policy: 'rename' | 'skip' | 'keep_newer' | 'keep_both' | string;
+  duplicate_policy: 'skip' | 'quarantine' | 'keep' | string;
+  project: string;
+  max_depth: number;
+  max_files: number;
+}
+
+export interface OrgSummary {
+  total: number;
+  move: number;
+  copy: number;
+  skip: number;
+  quarantine: number;
+  conflicts: number;
+  duplicates: number;
+  warnings: number;
+  bytes: number;
+  excluded: number;
+  unreadable_dirs: number;
+  skipped_links: number;
+  truncated: boolean;
+  depth_limited: boolean;
+  free_bytes: number;
+  needed_bytes: number;
+  enough_space: boolean;
+  notes: string[];
+}
+
+export interface OrgWarning {
+  code: string;
+  text: string;
+}
+
+export interface OrgOp {
+  seq: number;
+  kind: 'copy' | 'move' | 'skip' | 'quarantine' | string;
+  src: string;
+  dst: string;
+  state: string;
+  size: number;
+  mtime: number;
+  conflict: string;
+  conflict_text: string;
+  reason: string;
+  reason_text: string;
+  dup_of: string;
+  warnings: OrgWarning[];
+  date: string;
+  date_source: string;
+}
+
+export interface OrgOpsPage {
+  batch_id: string;
+  state: string;
+  filter: string;
+  page: number;
+  page_size: number;
+  total: number;
+  pages: number;
+  ops: OrgOp[];
+}
+
+/** Живые счётчики операций пакета (из журнала, обновляются после каждой операции). */
+export interface OrgProgress {
+  total: number;
+  done: number;
+  skipped: number;
+  busy: number;
+  failed: number;
+  pending: number;
+  in_progress: number;
+  rolled_back: number;
+  rollback_skipped: number;
+  bytes_done: number;
+}
+
+export interface OrgBatch {
+  batch_id: string;
+  state: string;
+  mode: string;
+  sources: string[];
+  ops_total: number;
+  bytes_total: number;
+  profile: OrgProfile;
+  summary: OrgSummary;
+  created_at: number;
+  /** Причина остановки: interrupted (обрыв процесса), busy и т. п. */
+  error: string;
+  /** Файл, над которым идёт работа (может отставать на доли секунды). */
+  current_path: string;
+  ops_done: number;
+  bytes_done: number;
+  /** Для пакета сейчас выполняется задача узла. */
+  running: boolean;
+  job: 'apply' | 'rollback' | null;
+  pause_requested: boolean;
+  progress: OrgProgress;
+}
+
+export interface OrgApplyResult {
+  batch_id: string;
+  state: string;
+  total: number;
+  done: number;
+  skipped: number;
+  busy: number;
+  failed: number;
+  pending: number;
+  bytes_done: number;
+  error: string;
+}
+
+export interface OrgRollbackSkip {
+  op_id: number;
+  kind: string;
+  src: string;
+  dst: string;
+  error: string;
+}
+
+export interface OrgRollbackResult {
+  batch_id: string;
+  state: string;
+  rolled_back: number;
+  rollback_skipped: number;
+  /** Список пропусков приходит только в синхронном ответе; при откате в фоне его нет. */
+  skipped: OrgRollbackSkip[];
+  replaced_restored?: number;
+  /** Первая причина пропуска (код), если список пропусков недоступен. */
+  error?: string;
+}
+
+/** Ответ 202: работа запущена в фоне, ход и итог смотреть через GET пакета. */
+export interface OrgRunAccepted {
+  batch_id: string;
+  state: string;
+  background: true;
+  job: 'apply' | 'rollback';
+  total: number | null;
+}
+
+export interface OrgRunOptions {
+  /** Число операций из предпросмотра: не совпало с пакетом на узле — 409. */
+  confirm_ops?: number;
+  background?: boolean;
+}
+
+export function isRunAccepted(res: unknown): res is OrgRunAccepted {
+  return !!res && typeof res === 'object' && (res as { background?: unknown }).background === true;
+}
+
+export interface OrgJournalBatch {
+  batch_id: string;
+  profile_id: string | null;
+  state: string;
+  mode: string;
+  ops_total: number;
+  ops_done: number;
+  ops_skipped: number;
+  ops_failed: number;
+  bytes_total: number;
+  bytes_done: number;
+  error: string;
+  created_at: number;
+  confirmed_at: number | null;
+  started_at: number | null;
+  finished_at: number | null;
+  rolled_back_at: number | null;
+}
+
+export interface OrgQuarantineItem {
+  quarantine_id: number;
+  batch_id: string;
+  op_id: number | null;
+  original_path: string;
+  quarantine_path: string;
+  size: number;
+  sha256: string;
+  state: 'held' | 'restored' | 'purged' | string;
+  created_at: number;
+  expires_at: number;
+  restored_at: number | null;
+  restored_path: string;
+  purged_at: number | null;
+  error: string;
+}
+
+export type OrgOpFilter = 'all' | 'conflicts' | 'warnings' | 'duplicates' | 'skipped';
+
+/** Поля профиля без служебных (profile_id, builtin, даты) — их принимают PUT и preview. */
+function profilePayload(p: OrgProfile): Record<string, unknown> {
+  const { profile_id: _id, builtin: _b, created_at: _c, updated_at: _u, ...rest } = p;
+  return rest;
+}
+
+export const organizerApi = {
+  profiles: (): Promise<{ profiles: OrgProfile[] }> => fetchJson('/api/organizer/profiles'),
+
+  updateProfile: async (p: OrgProfile): Promise<OrgProfile> => {
+    const id = encodeURIComponent(p.profile_id || '');
+    return fetchJson(`/api/organizer/profiles/${id}`, 'PUT', profilePayload(p));
+  },
+
+  preview: (profileId: string): Promise<{ batch_id: string; summary: OrgSummary }> =>
+    fetchJson('/api/organizer/preview', 'POST', { profile_id: profileId }),
+
+  batch: (id: string): Promise<OrgBatch> => fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}`),
+
+  ops: (id: string, page = 1, filter: OrgOpFilter = 'all'): Promise<OrgOpsPage> =>
+    fetchJson(
+      `/api/organizer/batches/${encodeURIComponent(id)}/ops?page=${page}&filter=${encodeURIComponent(filter)}`
+    ),
+
+  discard: (id: string): Promise<{ ok: boolean }> =>
+    fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}`, 'DELETE'),
+
+  apply: (id: string, opts: OrgRunOptions = {}): Promise<OrgApplyResult | OrgRunAccepted> =>
+    fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}/apply`, 'POST', opts),
+
+  /** Продолжить после паузы, сбоя или обрыва процесса (тот же обработчик, что и apply). */
+  resume: (id: string, opts: OrgRunOptions = {}): Promise<OrgApplyResult | OrgRunAccepted> =>
+    fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}/resume`, 'POST', opts),
+
+  /** Остановить применение после текущей операции (пакет перейдёт в paused). */
+  pause: (id: string): Promise<{ paused: boolean }> =>
+    fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}/pause`, 'POST', {}),
+
+  /** Отменить ещё не начатый план (состояние planned). */
+  cancel: (id: string): Promise<{ ok: boolean; state: string }> =>
+    fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}/cancel`, 'POST', {}),
+
+  /** Остановить построение плана. */
+  previewCancel: (): Promise<{ cancelled: boolean }> => fetchJson('/api/organizer/preview/cancel', 'POST', {}),
+
+  rollback: (id: string, opts: Pick<OrgRunOptions, 'background'> = {}): Promise<OrgRollbackResult | OrgRunAccepted> =>
+    fetchJson(`/api/organizer/batches/${encodeURIComponent(id)}/rollback`, 'POST', opts),
+
+  journal: (limit = 50): Promise<{ batches: OrgJournalBatch[] }> =>
+    fetchJson(`/api/organizer/journal?limit=${limit}`),
+
+  quarantine: (): Promise<{ items: OrgQuarantineItem[] }> => fetchJson('/api/organizer/quarantine'),
+
+  restore: (id: number): Promise<{ restored_path: string }> =>
+    fetchJson(`/api/organizer/quarantine/${id}/restore`, 'POST', {}),
+
+  purge: (): Promise<{ purged: number; bytes: number; failed: unknown[] }> =>
+    fetchJson('/api/organizer/quarantine/purge', 'POST', {}),
+};

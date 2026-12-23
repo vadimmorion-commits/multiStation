@@ -182,6 +182,17 @@ export function isPrivateAddress(url: string): boolean {
   return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
 }
 
+/** Адрес этого же компьютера (localhost, 127.x.x.x, ::1): для другого устройства он бесполезен, а подсказка про сеть была бы лишней. */
+export function isLoopbackAddress(url: string): boolean {
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return host === 'localhost' || host === '[::1]' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
 /** Устройства семьи в формате карты сети (только действующие). */
 export function toMapDevices(devices: FamilyDevice[], lang: Lang): NetworkDevice[] {
   return devices

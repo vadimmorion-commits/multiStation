@@ -123,7 +123,7 @@ pub async fn probe(node: Arc<Node>, device_id: &str, address: &str) -> Result<Va
         match tokio::time::timeout(Duration::from_secs(2), node.http.get(&url).send()).await {
             Ok(Ok(res)) if res.status().is_success() => break res,
             _ if Instant::now() >= deadline => return Err("узел не отвечает".to_string()),
-            _ => std::thread::sleep(Duration::from_millis(200)),
+            _ => tokio::time::sleep(Duration::from_millis(200)).await,
         }
     };
     let body: Value = response.json().await.map_err(|_| "неверный ответ узла".to_string())?;

@@ -224,7 +224,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   // Избранное хранится на узле (/api/media/favorites). Старый список из браузера переносится один раз при первой загрузке.
   const [favoriteIds, setFavoriteIds] = useState<string[]>(readLegacyFavorites);
-  const favoritesTouched = useRef(false);
+  // Отметки, сделанные пользователем до ответа узла: true — поставил, false — снял. Они важнее и серверного списка, и старого списка браузера.
+  const favoriteChoices = useRef<Map<string, boolean>>(new Map());
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
@@ -267,12 +268,21 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       try {
         const r = await nodeApi('/api/media/favorites');
         const server: string[] = Array.isArray(r?.ids) ? r.ids.map(String) : [];
-        let merged = server;
+        // Серверный список всегда подмешивается, даже если пользователь уже нажимал на звёздочки;
+        // его собственные отметки поверх него сохраняются, а снятые не воскресают из старого списка браузера.
+        const applyChoices = (list: string[]): string[] => {
+          const out = list.filter((id) => favoriteChoices.current.get(id) !== false);
+          favoriteChoices.current.forEach((on, id) => {
+            if (on && !out.includes(id)) out.push(id);
+          });
+          return out;
+        };
+        let merged = applyChoices(server);
         if (!favoritesMigrated()) {
           const legacy = readLegacyFavorites();
-          const extra = legacy.filter((id) => !server.includes(id));
+          const extra = legacy.filter((id) => !merged.includes(id) && favoriteChoices.current.get(id) !== false);
           if (extra.length > 0) {
-            merged = [...server, ...extra];
+            merged = [...merged, ...extra];
             await nodeApi('/api/media/favorites', 'PUT', { ids: merged });
           }
           try {
@@ -282,9 +292,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             // хранилище недоступно: перенос повторится при следующей загрузке (повторы сервер убирает сам)
           }
         }
-        if (!cancelled && !favoritesTouched.current) setFavoriteIds(merged);
-      } catch {
-        // Узел не ответил: остаётся то, что уже показано; при отметке пользователь увидит спокойное сообщение.
+        if (!cancelled) setFavoriteIds(applyChoices(merged));
+      } catch (err) {
+        // Узел не ответил: остаётся то, что уже показано; говорим об этом один раз спокойной фразой.
+        if (!cancelled) notifyError(err, 'load');
       }
     })();
     return () => {
@@ -377,12 +388,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   };
 
   const toggleFavorite = (id: string) => {
-    favoritesTouched.current = true;
     const adding = !favoriteIds.includes(id);
+    favoriteChoices.current.set(id, adding);
     setFavoriteIds((prev) => (adding ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
     const path = `/api/media/favorites/${encodeURIComponent(id)}`;
     nodeApi(path, adding ? 'POST' : 'DELETE', adding ? {} : undefined).catch((err) => {
       // Откатываем только эту отметку, чтобы не затронуть другие, сделанные за это время.
+      favoriteChoices.current.delete(id);
       setFavoriteIds((prev) => (adding ? prev.filter((x) => x !== id) : prev.includes(id) ? prev : [...prev, id]));
       notifyError(err, 'save');
     });
@@ -2109,6 +2121,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             </button>
             <button
               type="button"
+              data-testid="organizer-open"
               onClick={() => onOpenOrganizer('media')}
               className="ms-btn-secondary text-xs"
             >

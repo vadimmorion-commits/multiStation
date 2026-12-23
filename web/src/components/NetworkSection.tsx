@@ -1,13 +1,5 @@
 import React, { useState } from 'react';
-import {
-  AppSettings,
-  BlacklistEntry,
-  ConnectionKnock,
-  NetworkCondition,
-  NetworkDevice,
-  PayloadType,
-  TransportId,
-} from '../types';
+import { AppSettings, PayloadType, TransportId } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { planTransportRoute, TRANSPORT_SPECS } from '../data/transports';
@@ -25,30 +17,12 @@ interface NetworkSectionProps {
   onToggleTransport: (name: string, enabled: boolean) => void;
   /** Состав семьи изменился: App может заново прочитать устройства узла. */
   onFamilyChanged?: () => void;
-
-  // Устарели после перехода на настоящий API: экран их больше не использует.
-  // Оставлены необязательными, чтобы App.tsx продолжал собираться.
-  devices?: NetworkDevice[];
-  knocks?: ConnectionKnock[];
-  blacklist?: BlacklistEntry[];
-  networkCondition?: NetworkCondition;
-  onChangeCondition?: (cond: NetworkCondition) => void;
-  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
-  onRenameAlias?: (id: string, alias: string) => void;
-  onToggleScope?: (id: string, scope: 'messenger' | 'media' | 'disks' | 'remote_control') => void;
-  onApproveKnock?: (knockId: string) => void;
-  onRejectKnock?: (knockId: string) => void;
-  onBlacklistKnock?: (knockId: string) => void;
-  onManualBlacklist?: (peerId: string, displayName: string, reason: string) => void;
-  onUnblockPeer?: (entryId: string) => void;
-  onSimulateKnock?: () => void;
-  onJoinNetwork?: (inviteCode: string) => void;
 }
 
 type NetTab = 'family' | 'lan_help' | 'blacklist' | 'transports';
 
 /** Каналы, которые реально работают в узле сегодня. Остальные показываются как «в разработке». */
-const READY_TRANSPORTS: TransportId[] = ['lan_http', 'https_direct', 'proxy_tunnel', 'offline_bundle'];
+const READY_TRANSPORTS: TransportId[] = ['lan_http', 'https_direct', 'offline_bundle'];
 
 /** Переключатели «разрешённых сетей» и их соответствие реализации (/api/transport/settings). */
 const TRANSPORT_SWITCHES: { name: string; labelRu: string; labelEn: string; ready: boolean }[] = [

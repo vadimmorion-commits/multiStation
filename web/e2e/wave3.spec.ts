@@ -48,7 +48,7 @@ test('присоединение: после одобрения владельц
   expect(joinCalls).toBe(2);
 });
 
-test('приглашение: подсказка про Wi-Fi только для частного адреса', async ({ page }) => {
+test('приглашение: подсказка про сеть только для частного адреса', async ({ page }) => {
   const payload = (url: string) =>
     'dpp://invite/' + Buffer.from(JSON.stringify({ network_id: 'n', url })).toString('base64url');
   let code = payload('http://192.168.1.20:4000');
@@ -66,7 +66,7 @@ test('приглашение: подсказка про Wi-Fi только дл�
     route.fulfill({ json: { invite_code: code, expires_at: Math.floor(Date.now() / 1000) + 3600 } }),
   );
   await openNetwork(page);
-  await expect(page.getByTestId('invite-lan-only')).toContainText('пока устройства в одной Wi-Fi сети');
+  await expect(page.getByTestId('invite-lan-only')).toContainText('пока устройства в одной сети');
   await expect(page.getByTestId('qr-note')).toContainText('dppc2.');
   // публичный адрес: подсказки нет
   code = payload('https://family.example.org');
@@ -137,8 +137,8 @@ test('настройки «Общие»: автозапуск и работа в
     return route.fulfill({ json: { keep_running_on_close: keep } });
   });
   await openGeneral(page);
-  const auto = page.getByRole('switch', { name: 'Запускать вместе с Windows' });
-  const bg = page.getByRole('switch', { name: 'keep-background' });
+  const auto = page.getByRole('switch', { name: 'Запускать при входе в систему' });
+  const bg = page.getByRole('switch', { name: /Продолжать работу в фоне/ });
   await expect(auto).toHaveAttribute('aria-checked', 'false');
   await expect(bg).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('setting-keep-running')).toContainText('остановит связь с другими устройствами');
@@ -260,4 +260,122 @@ test('чат без названия: «Чат» меняется вместе �
   await page.getByRole('button', { name: 'English' }).click();
   await page.getByRole('button', { name: 'Chats & Calls' }).first().click();
   await expect(page.getByTestId('chat-list-item').first()).toContainText('Chat');
+});
+
+// Помощник сети: команда брандмауэра приходит с узла и показывается только на Windows,
+// текст объясняет, что правило действует для сети «Частная».
+const FIREWALL_CMD =
+  "New-NetFirewallRule -DisplayName 'MultiStation LAN TCP 4000' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 4000 -Profile Private,Domain; New-NetFirewallRule -DisplayName 'MultiStation Discovery UDP 43100' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 43100 -Profile Private,Domain";
+
+function lanInfo(extra: Record<string, unknown>) {
+  return {
+    lan_ip: '192.168.1.20',
+    advertise_url: 'http://192.168.1.20:4000',
+    advertised_on_lan: true,
+    peer_port: 4000,
+    discovery_port: 43100,
+    peers: [],
+    firewall_command: FIREWALL_CMD,
+    ...extra,
+  };
+}
+
+async function openLanHelp(page: Page) {
+  await openNetwork(page);
+  await page.getByRole('tab', { name: 'Помощь по локальной сети' }).click();
+  await expect(page.getByText('3. Брандмауэр ОС')).toBeVisible();
+}
+
+test('помощь по сети (420 px): на Windows видна команда и подсказка про сеть «Частная»', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: lanInfo({ is_windows: true }) }));
+  await openLanHelp(page);
+  await expect(page.getByTestId('lan-firewall-command')).toContainText('New-NetFirewallRule');
+  await expect(page.getByText('переключите её на «Частная»')).toBeVisible();
+  await expect(page.getByText('Не проверено')).toBeVisible();
+  await expect(page.getByText('Пока никого не нашли')).toBeVisible();
+  // страница не должна уезжать вбок
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('помощь по сети: если узел не на Windows, команды брандмауэра нет', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: lanInfo({ is_windows: false }) }));
+  await openLanHelp(page);
+  await expect(page.getByTestId('lan-firewall-command')).toHaveCount(0);
+  await expect(page.getByText('переключите её на «Частная»')).toHaveCount(0);
+});
+
+// «Доступ из интернета»: отдельная команда брандмауэра для внешнего правила (не только для своей подсети).
+const EXTERNAL_CMD =
+  "New-NetFirewallRule -DisplayName 'MultiStation External TCP 4000' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 4000 -Profile Any";
+const REMOVE_EXTERNAL_CMD = "Remove-NetFirewallRule -DisplayName 'MultiStation External TCP 4000'";
+
+test('помощь по сети (390 px): блок «Доступ из интернета» с командой и отменой, без переполнения', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.route('**/api/network/lan-info', (route) =>
+    route.fulfill({
+      json: lanInfo({
+        is_windows: true,
+        firewall_command_external: EXTERNAL_CMD,
+        firewall_command_remove_external: REMOVE_EXTERNAL_CMD,
+      }),
+    }),
+  );
+  await openLanHelp(page);
+  const block = page.getByTestId('lan-external-access');
+  await expect(block).toBeVisible();
+  await expect(block).toContainText('отдельная команда');
+  await expect(page.getByTestId('lan-external-command')).toContainText('-Profile Any');
+  const copy = page.getByTestId('lan-external-copy');
+  const remove = page.getByTestId('lan-external-remove-copy');
+  await expect(copy).toBeVisible();
+  await expect(remove).toBeVisible();
+  for (const b of [copy, remove]) {
+    const box = await b.boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  // команда своей подсети остаётся на месте
+  await expect(page.getByTestId('lan-firewall-command')).toContainText('Private,Domain');
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('помощь по сети: «Доступ снаружи» выключен — спокойная подсказка вместо команды', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.route('**/api/network/lan-info', (route) =>
+    route.fulfill({
+      json: lanInfo({
+        is_windows: true,
+        firewall_command_external: null,
+        firewall_command_remove_external: REMOVE_EXTERNAL_CMD,
+      }),
+    }),
+  );
+  await openLanHelp(page);
+  await expect(page.getByTestId('lan-external-off')).toContainText('выключен');
+  await expect(page.getByTestId('lan-external-command')).toHaveCount(0);
+  await expect(page.getByTestId('lan-external-copy')).toHaveCount(0);
+});
+
+test('помощь по сети: старый узел без полей и не-Windows — блока «Доступ из интернета» нет', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 900 });
+  await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: lanInfo({ is_windows: true }) }));
+  await openLanHelp(page);
+  await expect(page.getByTestId('lan-external-access')).toHaveCount(0);
+  await page.unroute('**/api/network/lan-info');
+  await page.route('**/api/network/lan-info', (route) =>
+    route.fulfill({
+      json: lanInfo({
+        is_windows: false,
+        firewall_command: null,
+        firewall_command_external: null,
+        firewall_command_remove_external: null,
+      }),
+    }),
+  );
+  await page.reload();
+  await openLanHelp(page);
+  await expect(page.getByTestId('lan-external-access')).toHaveCount(0);
 });

@@ -105,6 +105,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
         </div>
         <button
           type="button"
+          data-testid="organizer-open"
           onClick={() => onOpenOrganizer('documents')}
           className="ms-btn-secondary text-xs self-start"
         >

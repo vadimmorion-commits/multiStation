@@ -595,10 +595,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
               {lang === 'ru' ? 'Прокси для внешних подключений' : 'External Connection Proxy'}
             </h2>
-            <p className="text-xs text-[var(--text-muted)]">
+            <p className="text-xs text-[var(--text-muted)]" data-testid="proxy-unused-note">
               {lang === 'ru'
-                ? 'Поддерживаются socks5://, socks5h:// (Tor), http:// и https:// для обхода ограничений.'
-                : 'Supports socks5://, socks5h:// (Tor), http://, and https:// for restricted networks.'}
+                ? 'Подготовлено на будущее, пока не используется: адрес сохраняется, но узел через прокси пока не ходит.'
+                : 'Prepared for the future and not used yet: the address is saved, but the node does not use a proxy yet.'}
             </p>
             <div className="flex flex-col sm:flex-row gap-2.5">
               <input

@@ -137,6 +137,14 @@ pub fn local_router(node: Arc<Node>) -> Router {
         )
         .route("/api/organizer/batches/{id}/ops", get(crate::organizer::api::batch_ops))
         .route("/api/organizer/batches/{id}/apply", post(crate::organizer::api::batch_apply))
+        .route("/api/organizer/batches/{id}/resume", post(crate::organizer::api::batch_apply))
+        .route("/api/organizer/batches/{id}/pause", post(crate::organizer::api::batch_pause))
+        .route("/api/organizer/batches/{id}/cancel", post(crate::organizer::api::batch_cancel))
+        .route("/api/organizer/batches/{id}/rollback", post(crate::organizer::api::batch_rollback))
+        .route("/api/organizer/journal", get(crate::organizer::api::journal))
+        .route("/api/organizer/quarantine", get(crate::organizer::api::quarantine_list))
+        .route("/api/organizer/quarantine/purge", post(crate::organizer::api::quarantine_purge))
+        .route("/api/organizer/quarantine/{id}/restore", post(crate::organizer::api::quarantine_restore))
         .route("/api/organizer/templates/examples", get(crate::organizer::api::template_examples))
         .route("/api/playlists", get(crate::extras::playlists_list).post(crate::extras::playlist_create))
         .route("/api/playlists/{id}", get(crate::extras::playlist_get))
@@ -285,13 +293,31 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .with_state(node)
 }
 
-/// Ограничитель запросов и авто-блокировка IP; таймаут обработки 300 с.
+/// Ограничитель запросов и авто-блокировка IP; таймаут обработки 300 с (`DosGuard::request_timeout`).
 async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let ip = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip())
-        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        // Dual-stack сокет отдаёт IPv4-клиентов как `::ffff:a.b.c.d`: приводим к IPv4, чтобы совпадали записи
+        // чёрного списка, счётчики ограничителя и освобождение loopback.
+        .to_canonical();
+    // Peer-порт слушает `[::]`/`0.0.0.0`: при глобальном IPv6 (или публичном IPv4) он виден всему интернету.
+    // Пока владелец не включил «Доступ снаружи» (и узел не посредник и не объявлен по публичному адресу),
+    // запросы не из своей сети отклоняются до всего остального. Настройка читается на каждый такой запрос.
+    if peer && !crate::reach::is_local_source(&ip) && !crate::reach::external_allowed(node) {
+        let now = crate::crypto::now_unix();
+        if let Some(n) = node.dos.note_external_rejected(now) {
+            crate::applog::temp(
+                node,
+                "security",
+                "Отклонены запросы из интернета: «Доступ снаружи» выключен",
+                &format!("{n} с прошлой записи, последний источник {}", crate::knocks::source_key(ip)),
+            );
+        }
+        return AppError::forbidden("external access is disabled on this device").into_response();
+    }
     // Чёрный список «стуков» действует на входе peer API; локальные адреса не блокируются.
     let knock_source = (peer && !crate::knocks::is_exempt(&ip)).then(|| ip.to_string());
     if let Some(src) = &knock_source {
@@ -304,9 +330,15 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
         res.headers_mut().insert("retry-after", "5".parse().expect("header"));
         return res;
     }
-    let res = match tokio::time::timeout(std::time::Duration::from_secs(300), next.run(req)).await {
-        Ok(r) => r,
-        Err(_) => return AppError::new(axum::http::StatusCode::GATEWAY_TIMEOUT, "request timed out").into_response(),
+    // Применение и откат пакета упорядочивания могут идти дольше 300 с и продолжаются после обрыва запроса:
+    // таймаут им не ставится (504 при продолжающейся работе вводил бы в заблуждение).
+    let res = if !peer && is_long_local_route(req.uri().path()) {
+        next.run(req).await
+    } else {
+        match tokio::time::timeout(node.dos.request_timeout(), next.run(req)).await {
+            Ok(r) => r,
+            Err(_) => return AppError::new(axum::http::StatusCode::GATEWAY_TIMEOUT, "request timed out").into_response(),
+        }
     };
     if matches!(res.status(), axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN) {
         node.dos.record_auth_failure(ip, peer);
@@ -315,6 +347,14 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
         }
     }
     res
+}
+
+/// Локальные маршруты без таймаута обработки: применение, продолжение и откат пакета упорядочивания.
+pub fn is_long_local_route(path: &str) -> bool {
+    path.strip_prefix("/api/organizer/batches/")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(id, action)| !id.is_empty() && !id.contains('/') && matches!(action, "apply" | "resume" | "rollback"))
+        .unwrap_or(false)
 }
 
 async fn local_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -679,9 +719,18 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     let advertised_on_lan = is_private_host(adv_host);
     let port = node.peer_port;
     let dport = crate::discovery::DISCOVERY_PORT;
-    let firewall_command = format!(
-        "netsh advfirewall firewall add rule name=\"MultiStation LAN\" dir=in action=allow protocol=TCP localport={port} & netsh advfirewall firewall add rule name=\"MultiStation Discovery\" dir=in action=allow protocol=UDP localport={dport}"
-    );
+    let is_windows = cfg!(windows);
+    // Команды брандмауэра нужны только на Windows; на остальных системах все три — `null`.
+    // `firewall_command` — своя сеть (LocalSubnet), всегда; `firewall_command_external` — доступ из интернета к
+    // peer-порту, только когда узел сам принимает интернет (`reach::external_allowed`: «Доступ снаружи»,
+    // публичный advertise_url, посредник); `firewall_command_remove_external` — вернуть как было, всегда.
+    let exe = is_windows
+        .then(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()))
+        .flatten();
+    let firewall_command = is_windows.then(|| lan_firewall_command(port, dport, exe.as_deref()));
+    let firewall_command_external = (is_windows && crate::reach::external_allowed(&node))
+        .then(|| external_firewall_command(port, exe.as_deref()));
+    let firewall_command_remove_external = is_windows.then(|| remove_external_firewall_command(port));
     Ok(Json(json!({
         "lan_ip": lan_ip,
         "advertise_url": node.advertise_url,
@@ -689,8 +738,85 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         "peer_port": port,
         "discovery_port": dport,
         "peers": crate::discovery::list(&node),
+        "is_windows": is_windows,
+        "dual_stack": node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed),
         "firewall_command": firewall_command,
+        "firewall_command_external": firewall_command_external,
+        "firewall_command_remove_external": firewall_command_remove_external,
     })))
+}
+
+/// Символы, которые PowerShell считает одинарной кавычкой: `'` и типографские U+2018–U+201B.
+const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+
+/// Строка в одинарных кавычках PowerShell: каждая кавычка-символ удваивается (внутри `'…'` нет других
+/// спецсимволов: `$`, `` ` `` и двойные кавычки не раскрываются).
+pub(crate) fn ps_single_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if PS_SINGLE_QUOTES.contains(&c) {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// Команда PowerShell для правил брандмауэра Windows (только текст для копирования владельцем):
+/// прежние правила с теми же именами удаляются, новые разрешают вход только из локальной подсети
+/// (`-RemoteAddress LocalSubnet`) в частных и доменных сетях; при известном пути — только этой программе.
+pub(crate) fn lan_firewall_command(peer_port: u16, discovery_port: u16, exe: Option<&str>) -> String {
+    let rule = |name: String, proto: &str, port: u16| {
+        firewall_rule(&name, proto, port, " -RemoteAddress LocalSubnet", "Private,Domain", exe)
+    };
+    format!(
+        "{}; {}",
+        rule(format!("MultiStation LAN TCP {peer_port}"), "TCP", peer_port),
+        rule(format!("MultiStation Discovery UDP {discovery_port}"), "UDP", discovery_port)
+    )
+}
+
+/// Имя внешнего правила: своё на каждый peer-порт, чтобы два узла на одном ПК не удаляли правила друг друга.
+fn external_rule_name(peer_port: u16) -> String {
+    format!("MultiStation external TCP {peer_port}")
+}
+
+/// Команда PowerShell «Доступ снаружи»: одно правило только для TCP peer-порта, без `-RemoteAddress`
+/// (любой адрес, в том числе интернет) и с профилем Public — входящие из интернета часто приходят в сеть,
+/// которую Windows считает общедоступной. Обнаружение (UDP) наружу не открывается. Узел при этом сам
+/// отклоняет интернет, пока «Доступ снаружи» выключен (`dos_guard`), так что правило — второй слой, а не первый.
+pub(crate) fn external_firewall_command(peer_port: u16, exe: Option<&str>) -> String {
+    format!(
+        "<# MultiStation: доступ из интернета к peer-порту TCP {peer_port} (любые адреса, профили Private,Domain,Public). \
+         Вернуть как было: Remove-NetFirewallRule -DisplayName '{name}' #> {rule}",
+        name = external_rule_name(peer_port),
+        rule = firewall_rule(&external_rule_name(peer_port), "TCP", peer_port, "", "Private,Domain,Public", exe)
+    )
+}
+
+/// Команда PowerShell, удаляющая внешнее правило (возврат к доступу только из своей сети).
+pub(crate) fn remove_external_firewall_command(peer_port: u16) -> String {
+    format!(
+        "<# MultiStation: закрыть доступ из интернета к peer-порту TCP {peer_port}; правила своей сети остаются #> \
+         Remove-NetFirewallRule -DisplayName '{}' -ErrorAction SilentlyContinue",
+        external_rule_name(peer_port)
+    )
+}
+
+/// Одно входящее правило: прежнее с тем же именем удаляется, затем создаётся новое; путь программы — в
+/// одинарных кавычках PowerShell (`ps_single_quoted`).
+fn firewall_rule(name: &str, proto: &str, port: u16, remote: &str, profiles: &str, exe: Option<&str>) -> String {
+    let exe_part = exe
+        .filter(|e| !e.is_empty())
+        .map(|e| format!(" -Program {}", ps_single_quoted(e)))
+        .unwrap_or_default();
+    format!(
+        "Remove-NetFirewallRule -DisplayName '{name}' -ErrorAction SilentlyContinue; \
+         New-NetFirewallRule -DisplayName '{name}' -Direction Inbound -Action Allow -Protocol {proto} \
+         -LocalPort {port}{remote} -Profile {profiles}{exe_part}"
+    )
 }
 
 async fn network_invite(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -3509,5 +3635,240 @@ mod transport_tests {
         assert_eq!(device_capabilities("ygg", false), json!(["messaging", "file_transfer"]));
         assert_eq!(device_capabilities("onion", false), json!(["messaging", "file_transfer"]));
         assert_eq!(device_capabilities("lan", true).as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn firewall_command_is_powershell_and_escapes_path() {
+        let cmd = lan_firewall_command(4000, 43100, Some(r"C:\Program Files\MultiStation\it's.exe"));
+        assert!(cmd.contains("New-NetFirewallRule"), "{cmd}");
+        assert!(cmd.contains("-LocalPort 4000"), "{cmd}");
+        assert!(cmd.contains("-LocalPort 43100"), "{cmd}");
+        assert!(cmd.contains("-Profile Private,Domain"), "{cmd}");
+        assert!(cmd.contains("-Program 'C:\\Program Files\\MultiStation\\it''s.exe'"), "{cmd}");
+        assert!(!cmd.contains(" & "), "{cmd}");
+        assert!(!cmd.contains("netsh"), "{cmd}");
+        // Оба правила: только локальная подсеть, прежние правила с тем же именем удаляются перед созданием.
+        assert_eq!(cmd.matches("-RemoteAddress LocalSubnet").count(), 2, "{cmd}");
+        assert!(cmd.contains("Remove-NetFirewallRule -DisplayName 'MultiStation LAN TCP 4000' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'MultiStation LAN TCP 4000'"), "{cmd}");
+        assert!(cmd.contains("Remove-NetFirewallRule -DisplayName 'MultiStation Discovery UDP 43100' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'MultiStation Discovery UDP 43100'"), "{cmd}");
+        assert!(cmd.find("Remove-NetFirewallRule").unwrap() < cmd.find("New-NetFirewallRule").unwrap());
+    }
+
+    /// Разбор строки в одинарных кавычках так, как это делает токенизатор PowerShell: кавычкой считается любой
+    /// из `'`, U+2018–U+201B; две кавычки подряд дают вторую из них, одиночная закрывает строку.
+    fn ps_unquote(s: &str) -> Option<(String, &str)> {
+        let mut it = s.char_indices().peekable();
+        let (_, first) = it.next()?;
+        if !PS_SINGLE_QUOTES.contains(&first) {
+            return None;
+        }
+        let mut out = String::new();
+        while let Some((i, c)) = it.next() {
+            if PS_SINGLE_QUOTES.contains(&c) {
+                match it.peek() {
+                    Some(&(_, n)) if PS_SINGLE_QUOTES.contains(&n) => {
+                        it.next();
+                        out.push(n);
+                    }
+                    _ => return Some((out, &s[i + c.len_utf8()..])),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn firewall_program_path_survives_every_powershell_quote() {
+        for path in [
+            r"C:\Users\O’Brien\dpp.exe",
+            r"C:\Users\O'Brien\dpp.exe",
+            "C:\\Users\\a\u{2018}b\u{201A}c\u{201B}d\\dpp.exe",
+            r"C:\Users\'’x\$env:USERPROFILE`n\dpp.exe",
+            r#"C:\Users\“q”\dpp.exe"#,
+        ] {
+            let quoted = ps_single_quoted(path);
+            let (back, rest) = ps_unquote(&quoted).expect("строка закрыта");
+            assert_eq!(back, path, "{quoted}");
+            assert!(rest.is_empty(), "кавычка в пути не закрывает строку раньше: {quoted}");
+            let cmd = lan_firewall_command(4000, 43100, Some(path));
+            assert_eq!(cmd.matches(&format!("-Program {quoted}")).count(), 2, "{cmd}");
+        }
+        assert_eq!(ps_single_quoted(r"C:\Users\O’Brien\dpp.exe"), r"'C:\Users\O’’Brien\dpp.exe'");
+        assert_eq!(ps_single_quoted(r"C:\Users\O'Brien\dpp.exe"), r"'C:\Users\O''Brien\dpp.exe'");
+    }
+
+    /// Вырезает из команды комментарий `<# … #>` (PowerShell его не исполняет) и возвращает исполняемую часть.
+    fn ps_strip_block_comments(cmd: &str) -> String {
+        let mut out = String::new();
+        let mut rest = cmd;
+        while let Some(start) = rest.find("<#") {
+            out.push_str(&rest[..start]);
+            let end = rest[start..].find("#>").expect("комментарий закрыт") + start + 2;
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn external_firewall_command_opens_only_peer_tcp_to_any_address() {
+        let path = r"C:\Program Files\MultiStation\it’s.exe";
+        let cmd = external_firewall_command(4000, Some(path));
+        assert!(cmd.trim_start().starts_with("<#"), "команда начинается с пояснения: {cmd}");
+        let code = ps_strip_block_comments(&cmd);
+        assert!(!code.contains('#'), "в исполняемой части нет комментариев: {code}");
+        // Одно правило: прежнее удаляется перед созданием, только TCP peer-порт, без LocalSubnet, с Public.
+        assert_eq!(code.matches("New-NetFirewallRule").count(), 1, "{code}");
+        assert!(code.contains("Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"), "{code}");
+        assert!(code.find("Remove-NetFirewallRule").unwrap() < code.find("New-NetFirewallRule").unwrap());
+        assert!(code.contains("-Protocol TCP -LocalPort 4000 -Profile Private,Domain,Public"), "{code}");
+        assert!(!code.contains("RemoteAddress"), "{code}");
+        assert!(!code.contains("UDP") && !code.contains("43100"), "обнаружение наружу не открывается: {code}");
+        assert!(!code.contains("MultiStation LAN"), "правила своей сети не трогаются: {code}");
+        // Путь программы экранирован так же, как в правилах своей сети, и разбирается обратно целиком.
+        let quoted = ps_single_quoted(path);
+        let at = code.find("-Program ").expect("-Program") + "-Program ".len();
+        let (back, rest) = ps_unquote(&code[at..]).expect("строка закрыта");
+        assert_eq!(back, path);
+        assert!(rest.is_empty(), "{code}");
+        assert_eq!(code.matches(&format!("-Program {quoted}")).count(), 1, "{code}");
+        // Без известного пути правило не привязано к программе.
+        let bare = external_firewall_command(4100, None);
+        assert!(!bare.contains("-Program") && bare.contains("-LocalPort 4100"), "{bare}");
+    }
+
+    #[test]
+    fn remove_external_firewall_command_drops_only_external_rule() {
+        let cmd = remove_external_firewall_command(4000);
+        assert!(cmd.trim_start().starts_with("<#"), "{cmd}");
+        let code = ps_strip_block_comments(&cmd);
+        assert_eq!(code.trim(), "Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000' -ErrorAction SilentlyContinue");
+        // Имя совпадает с тем, что создаёт команда «Доступ снаружи» на этом же порту.
+        assert!(external_firewall_command(4000, None).contains("New-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"));
+    }
+
+    #[test]
+    fn firewall_command_without_program() {
+        let cmd = lan_firewall_command(4001, 43100, None);
+        assert!(!cmd.contains("-Program"), "{cmd}");
+        assert!(cmd.contains("-LocalPort 4001"), "{cmd}");
+        assert!(cmd.contains("-Profile Private,Domain"), "{cmd}");
+        assert_eq!(cmd.matches("-RemoteAddress LocalSubnet").count(), 2, "{cmd}");
+    }
+}
+
+#[cfg(test)]
+mod external_access_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    fn open_node(advertise: &str) -> (tempfile::TempDir, Arc<Node>) {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(crate::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "ext".into(),
+            local_port: 0,
+            peer_port: 4000,
+            advertise_url: Some(advertise.to_string()),
+        })
+        .unwrap();
+        (dir, node)
+    }
+
+    async fn health_from(node: &Arc<Node>, from: &str) -> u16 {
+        let mut req = axum::http::Request::builder()
+            .uri("/api/peer/health")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let addr: std::net::SocketAddr = from.parse().unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+        peer_router(Arc::clone(node)).oneshot(req).await.unwrap().status().as_u16()
+    }
+
+    fn security_log_entries(node: &Arc<Node>) -> usize {
+        let v = crate::applog::list(node, 500, false, None, Some("security")).unwrap();
+        v["entries"].as_array().map(|a| a.len()).unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn internet_sources_are_refused_until_external_access_is_enabled() {
+        let (_dir, node) = open_node("http://192.168.1.5:4000");
+        // Своя сеть отвечает всегда.
+        for from in ["127.0.0.1:5000", "[::1]:5000", "192.168.1.20:5000", "[::ffff:192.168.1.20]:5000", "[fe80::1]:5000", "[fd00::7]:5000", "10.0.0.3:5000"] {
+            assert_eq!(health_from(&node, from).await, 200, "{from}");
+        }
+        // Интернет — 403, пока «Доступ снаружи» выключен (по умолчанию).
+        for from in ["[2001:db8::1]:5000", "203.0.113.9:5000", "[::ffff:203.0.113.9]:5000"] {
+            assert_eq!(health_from(&node, from).await, 403, "{from}");
+        }
+        // Без лога-спама: одна запись на серию отказов.
+        assert_eq!(security_log_entries(&node), 1);
+        assert_eq!(node.dos.external_rejected_total(), 3);
+        // Чёрный список и ограничитель отказы извне не трогают.
+        assert!(crate::knocks::list_knocks(&node, 50).unwrap().is_empty());
+        // Переключение действует сразу, без перезапуска.
+        node.set_setting("reach_enabled", "1").unwrap();
+        assert_eq!(health_from(&node, "[2001:db8::1]:5000").await, 200);
+        node.set_setting("reach_enabled", "0").unwrap();
+        assert_eq!(health_from(&node, "[2001:db8::1]:5000").await, 403);
+        // Посредник семьи принимает запросы извне.
+        node.set_setting("tunnel_hub", "1").unwrap();
+        assert_eq!(health_from(&node, "203.0.113.9:5000").await, 200);
+    }
+
+    #[tokio::test]
+    async fn node_advertised_on_public_address_accepts_internet() {
+        let (_dir, node) = open_node("http://203.0.113.7:4100");
+        assert_eq!(health_from(&node, "[2001:db8::1]:5000").await, 200);
+        assert_eq!(health_from(&node, "198.51.100.3:5000").await, 200);
+        // Тот же узел получает и внешнюю команду брандмауэра (на Windows), без включения «Доступа снаружи».
+        let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
+        if cfg!(windows) {
+            let ext = v["firewall_command_external"].as_str().expect("публичный advertise_url");
+            assert!(ext.contains("'MultiStation external TCP 4000'"), "{ext}");
+        } else {
+            assert!(v["firewall_command_external"].is_null());
+        }
+    }
+
+    #[tokio::test]
+    async fn lan_info_reports_platform_dual_stack_and_firewall_command() {
+        let (_dir, node) = open_node("http://192.168.1.5:4000");
+        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
+        let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
+        assert_eq!(v["is_windows"], json!(cfg!(windows)));
+        assert_eq!(v["dual_stack"], json!(true));
+        if cfg!(windows) {
+            let cmd = v["firewall_command"].as_str().expect("команда на Windows");
+            assert!(cmd.contains("-RemoteAddress LocalSubnet") && cmd.contains("-LocalPort 4000"), "{cmd}");
+            // «Доступ снаружи» выключен, адрес частный: внешней команды нет, команда возврата есть всегда.
+            assert!(v["firewall_command_external"].is_null(), "{v}");
+            let remove = v["firewall_command_remove_external"].as_str().expect("команда возврата");
+            assert!(remove.contains("Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"), "{remove}");
+            node.set_setting("reach_enabled", "1").unwrap();
+            let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
+            let ext = v["firewall_command_external"].as_str().expect("внешняя команда при «Доступе снаружи»");
+            assert!(ext.contains("'MultiStation external TCP 4000'") && ext.contains("Private,Domain,Public"), "{ext}");
+            assert!(!ext.contains("LocalSubnet"), "{ext}");
+            node.set_setting("reach_enabled", "0").unwrap();
+            let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
+            assert!(v["firewall_command_external"].is_null(), "{v}");
+        } else {
+            assert!(v["firewall_command"].is_null());
+            assert!(v["firewall_command_external"].is_null());
+            assert!(v["firewall_command_remove_external"].is_null());
+            node.set_setting("reach_enabled", "1").unwrap();
+            let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
+            assert!(v["firewall_command_external"].is_null(), "на не-Windows null и при «Доступе снаружи»");
+        }
+        // reach::status: IPv6 и флаг dual-stack.
+        let st = crate::reach::status(&node);
+        assert_eq!(st["dual_stack"], json!(true));
+        node.peer_dual_stack.store(false, std::sync::atomic::Ordering::Relaxed);
+        let st = crate::reach::status(&node);
+        assert_eq!(st["dual_stack"], json!(false));
+        assert_eq!(st["ipv6"], json!([]));
     }
 }

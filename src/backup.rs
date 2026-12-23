@@ -218,6 +218,15 @@ pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str
         (file_name, encrypted, registry)
     };
     let source_path = backup_path(node, &file_name)?;
+    // Пока упорядочивание применяет или откатывает пакет (или идёт возврат и очистка карантина), базу менять
+    // нельзя: журнал пишется в неё же. Замок занимается атомарно и держится до конца восстановления, так что новые
+    // применение, откат и работа с карантином в это время получают 409.
+    let _organizer_lock = crate::organizer::api::try_begin(&node.data_dir, crate::organizer::api::Job::DbRestore)
+        .ok_or_else(|| {
+            AppError::conflict(
+                "Идёт упорядочивание файлов (предпросмотр, применение, откат или работа с карантином). Дождитесь завершения и повторите",
+            )
+        })?;
     let (open_path, temp_path) = if encrypted {
         let passphrase = passphrase
             .filter(|p| !p.is_empty())
@@ -243,8 +252,9 @@ pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str
             let backup = rusqlite::backup::Backup::new(&source, &mut dest)?;
             backup.run_to_completion(64, std::time::Duration::from_millis(10), None)?;
         }
-        let _ = dest.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
-        let _ = dest.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
+        // Копия могла быть сделана старой версией: те же миграции схемы, что при открытии узла, до любой работы
+        // с восстановленными данными (входящие сообщения, журнал, упорядочивание).
+        crate::db::migrate_schema(&dest)?;
         dest.execute_batch(
             "CREATE TABLE IF NOT EXISTS used_nonces (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS login_attempts (
@@ -299,6 +309,11 @@ pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str
                 ],
             )?;
         }
+        // Упорядочивание: журнал пакетов и карантина из копии мог отстать от диска. Прерванные пакеты
+        // переводятся в состояния, из которых можно продолжить или откатить, записи карантина сверяются с диском.
+        let now = crypto::now_unix();
+        crate::organizer::startup_recover(&dest, now);
+        crate::organizer::io::quarantine_sync_after_restore(&dest, now);
         Ok(())
     })();
     if let Some(tmp) = temp_path {

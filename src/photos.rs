@@ -86,7 +86,7 @@ fn looks_like_mpeg_ts(path: &Path) -> bool {
 }
 
 /// Тип медиафайла с учётом размера и содержимого; `None` — файл не индексируется.
-fn media_kind(path: &Path, size: u64) -> Option<&'static str> {
+pub(crate) fn media_kind(path: &Path, size: u64) -> Option<&'static str> {
     if is_video(path) {
         if size >= MIN_VIDEO_BYTES {
             return Some("video");

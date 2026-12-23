@@ -9,7 +9,7 @@ import { SoftNotice } from './SoftNotice';
 import { QrCode } from './QrCode';
 import { NetworkTopologyMap } from './NetworkTopologyMap';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
-import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isPrivateAddress, toMapDevices } from '../lib/family';
+import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress, toMapDevices } from '../lib/family';
 
 interface FamilyPanelProps {
   lang: Lang;
@@ -94,6 +94,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const [joinCode, setJoinCode] = useState('');
   const [joining, setJoining] = useState(false);
   const [joinPending, setJoinPending] = useState<string | null>(null);
+  // Несколько неудачных опросов подряд: показываем спокойную подсказку, опрос при этом продолжается.
+  const [joinLost, setJoinLost] = useState(false);
   const [retrying, setRetrying] = useState(false);
   // Код, с которым отправлен запрос: по нему вход завершается сам, когда владелец одобрит устройство.
   const pendingCodeRef = useRef('');
@@ -155,17 +157,23 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   // Владелец одобрил устройство, а вход завершается повторным запросом с тем же кодом (сервер на это отвечает идемпотентно).
   // Пока запрос «ждёт», раз в 5 секунд повторяем его сами; скрытая вкладка и уход с экрана опрос останавливают.
   const hasNetwork = !!network;
+  const hasNetworkRef = useRef(hasNetwork);
+  hasNetworkRef.current = hasNetwork;
   // Свежие значения для таймера: родитель передаёт новые функции на каждый рендер, а опрос не должен из-за этого перезапускаться.
   const latest = useRef({ onNotify, changed, ru });
   latest.current = { onNotify, changed, ru };
   useEffect(() => {
-    if (joinPending === null) return;
+    if (joinPending === null) {
+      setJoinLost(false);
+      return;
+    }
     if (hasNetwork) {
       setJoinPending(null);
       return;
     }
     let stopped = false;
     let inFlight = false;
+    let fails = 0;
     const tick = async () => {
       if (stopped || inFlight || document.visibilityState === 'hidden') return;
       const code = pendingCodeRef.current;
@@ -174,6 +182,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       try {
         const r = await nodeApi('/api/network/join', 'POST', { invite_code: code });
         if (stopped) return;
+        fails = 0;
+        setJoinLost(false);
         if (!r?.join?.pending) {
           stopped = true;
           pendingCodeRef.current = '';
@@ -186,7 +196,22 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
         if (stopped) return;
         const status = typeof err?.status === 'number' ? err.status : 0;
         // Нет связи с владельцем или сбой на его стороне: ждём дальше. Остальное (код истёк, устройство отклонено) окончательно.
-        if (status === 0 || status >= 500) return;
+        if (status === 0 || status >= 500) {
+          fails += 1;
+          if (fails >= 3) setJoinLost(true);
+          return;
+        }
+        // 409 здесь означает «у узла владельца ещё нет семьи» (повторный вход после одобрения отвечает 200).
+        // На всякий случай обновляем состояние: если семья уже появилась, это не ошибка.
+        if (status === 409) {
+          try {
+            await latest.current.changed();
+          } catch {
+            // состояние обновится при следующем обращении
+          }
+          await new Promise((res) => window.setTimeout(res, 60));
+          if (stopped || hasNetworkRef.current) return;
+        }
         stopped = true;
         pendingCodeRef.current = '';
         setJoinPending(null);
@@ -196,9 +221,15 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
       }
     };
     const timer = window.setInterval(() => void tick(), 5000);
+    // Вернулись на вкладку: проверяем сразу, не дожидаясь очередных 5 секунд.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       stopped = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [joinPending, hasNetwork]);
 
@@ -208,6 +239,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
     if (!code) return;
     setJoining(true);
     setJoinPending(null);
+    setJoinLost(false);
     pendingCodeRef.current = '';
     try {
       const r = await nodeApi('/api/network/join', 'POST', { invite_code: code });
@@ -376,10 +408,29 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                 data-testid="join-pending"
               >
                 <Icon name="sync" size={16} className="mt-0.5 animate-spin" />
-                <div>
+                <div className="min-w-0 space-y-2">
+                  <div>
                   {ru
                     ? `Запрос в семью${joinPending ? ` «${joinPending}»` : ''} отправлен. Ждём, пока владелец подтвердит устройство: вход завершится сам, оставьте это окно открытым (код действует 24 часа).`
                     : `Your request to join${joinPending ? ` "${joinPending}"` : ''} was sent. Waiting for the owner to confirm your device: joining finishes by itself, keep this window open (the code is valid for 24 hours).`}
+                  </div>
+                  {joinLost && (
+                    <div data-testid="join-lost" className="text-[var(--text-secondary)]">
+                      {ru ? 'Нет связи с владельцем, продолжаем пробовать.' : 'No contact with the owner yet, we keep trying.'}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="join-cancel"
+                    className="ms-btn-secondary text-xs min-h-11"
+                    onClick={() => {
+                      pendingCodeRef.current = '';
+                      setJoinPending(null);
+                      setJoinLost(false);
+                    }}
+                  >
+                    {ru ? 'Отменить ожидание' : 'Stop waiting'}
+                  </button>
                 </div>
               </div>
             )}
@@ -403,7 +454,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const mapDevices: NetworkDevice[] = toMapDevices(devices, lang);
   const qrFits = !!invite?.code && fitsInQr(invite.code);
   const inviteUrl = invite?.code ? inviteAddress(invite.code) : null;
-  const lanOnly = !!inviteUrl && isPrivateAddress(inviteUrl);
+  // Для localhost и 127.x подсказка про сеть не нужна: такой код всё равно не откроют с другого устройства.
+  const lanOnly = !!inviteUrl && isPrivateAddress(inviteUrl) && !isLoopbackAddress(inviteUrl);
 
   return (
     <div className="space-y-5">
@@ -489,8 +541,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                 <SoftNotice kind="warn" testId="invite-lan-only">
                   <span>
                     {ru
-                      ? 'Код работает, пока устройства в одной Wi-Fi сети. Для связи через интернет понадобится доступ снаружи (см. помощь по сети).'
-                      : 'The code works while the devices are on the same Wi-Fi network. Connecting over the internet needs outside access (see the network help).'}{' '}
+                      ? 'Код работает, пока устройства в одной сети. Для связи через интернет понадобится доступ снаружи (см. помощь по сети).'
+                      : 'The code works while the devices are on the same network. Connecting over the internet needs outside access (see the network help).'}{' '}
                     <button type="button" onClick={onOpenLanHelp} className="underline font-medium text-[var(--text-primary)]" data-testid="invite-lan-help">
                       {ru ? 'Помощь по сети' : 'Network help'}
                     </button>
