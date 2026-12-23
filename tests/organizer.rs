@@ -40,7 +40,7 @@ fn mtime_secs(p: &Path) -> i64 {
 }
 
 fn ctx<'a>(db: &'a Mutex<Connection>, batch: &'a str, now: i64) -> QuarantineCtx<'a> {
-    QuarantineCtx { db, batch_id: batch, op_id: None, now, retention_days: 30 }
+    QuarantineCtx { db, batch_id: batch, op_id: None, now, retention_days: 30, reason: "" }
 }
 
 fn past() -> SystemTime {
@@ -1561,7 +1561,7 @@ async fn template_examples_endpoint() {
 }
 
 #[tokio::test]
-async fn apply_is_not_implemented_and_child_is_forbidden() {
+async fn apply_copies_files_keeps_sources_and_child_is_forbidden() {
     use reqwest::Method;
     let api = Api::start().await;
     let t = Tree::new();
@@ -1569,11 +1569,22 @@ async fn apply_is_not_implemented_and_child_is_forbidden() {
     let (c, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{год}"))).await;
     assert_eq!(c, 200);
     let id = r["batch_id"].as_str().unwrap().to_string();
-    let before = snapshot(&t.root);
     let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), Some(json!({}))).await;
-    assert_eq!(c, 501);
-    assert_eq!(v["error"], "Применение будет добавлено позже");
-    assert_eq!(snapshot(&t.root), before);
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "applied");
+    assert_eq!((v["done"].as_u64(), v["skipped"].as_u64(), v["failed"].as_u64()), (Some(1), Some(0), Some(0)));
+    assert!(v["bytes_done"].as_u64().unwrap() > 0);
+    // Копия: источник на месте, в назначении тот же файл.
+    assert!(t.src.join("a.jpg").exists());
+    assert_eq!(fs::read(t.dest.join("2020").join("a.jpg")).unwrap(), fs::read(t.src.join("a.jpg")).unwrap());
+    // Повторно применить уже применённый пакет нельзя; отменить его тоже.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 409, "{v}");
+    let (c, _) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/cancel"), None).await;
+    assert_eq!(c, 409);
+    let (c, v) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "applied");
 
     // Без токена локального API: 401.
     let anon = reqwest::Client::new();
@@ -1596,12 +1607,186 @@ async fn apply_is_not_implemented_and_child_is_forbidden() {
         (Method::GET, format!("/api/organizer/batches/{id}/ops"), None),
         (Method::DELETE, format!("/api/organizer/batches/{id}"), None),
         (Method::POST, format!("/api/organizer/batches/{id}/apply"), Some(json!({}))),
+        (Method::POST, format!("/api/organizer/batches/{id}/resume"), None),
+        (Method::POST, format!("/api/organizer/batches/{id}/pause"), None),
+        (Method::POST, format!("/api/organizer/batches/{id}/cancel"), None),
+        (Method::POST, format!("/api/organizer/batches/{id}/rollback"), None),
+        (Method::GET, "/api/organizer/journal".into(), None),
+        (Method::GET, "/api/organizer/quarantine".into(), None),
+        (Method::POST, "/api/organizer/quarantine/purge".into(), None),
+        (Method::POST, "/api/organizer/quarantine/1/restore".into(), None),
         (Method::GET, "/api/organizer/templates/examples?template=%7B%D0%B3%D0%BE%D0%B4%7D".into(), None),
     ];
     for (m, path, body) in calls {
         let (c, v) = api.call(m.clone(), &path, body).await;
         assert_eq!(c, 403, "{m} {path}: {v}");
     }
+}
+
+#[tokio::test]
+async fn apply_cancel_and_pause_preconditions() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{год}"))).await;
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    // Пауза, когда ничего не выполняется: флага нет.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/pause"), None).await;
+    assert_eq!((c, v["paused"].clone()), (200, json!(false)));
+    // Отмена ещё не начатого плана: применяется нельзя, файлы не тронуты.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/cancel"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "cancelled");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 409, "{v}");
+    assert!(!t.dest.join("2020").exists());
+    let (c, _) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/cancel"), None).await;
+    assert_eq!(c, 409);
+    let (c, _) = api.call(Method::POST, "/api/organizer/batches/nope/apply", None).await;
+    assert_eq!(c, 404);
+}
+
+#[tokio::test]
+async fn apply_move_with_keep_newer_quarantines_replaced_file() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("source"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    p["conflict_policy"] = json!("keep_newer");
+    let (c, r) = api.call(Method::POST, "/api/organizer/preview", Some(p)).await;
+    assert_eq!(c, 200, "{r}");
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let ops = all_ops(&api, &id, "all").await;
+    assert_eq!((ops[0]["kind"].as_str(), ops[0]["conflict"].as_str()), (Some("move"), Some("replace")));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["done"].as_u64()), (Some("applied"), Some(1)));
+    // Источник перенесён, на месте назначения — новый файл.
+    assert!(!t.src.join("one").join("x.jpg").exists());
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("source"));
+    // Старый файл не удалён, а лежит в карантине.
+    let held: i64 = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM org_quarantine WHERE batch_id=?1 AND state='held' AND original_path=?2",
+            rusqlite::params![id, existing.to_string_lossy().to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 1);
+    let qfile = io::quarantine_dir(&t.dest).join(&id).join("Фото").join("x.jpg");
+    assert!(qfile.exists(), "старый файл должен быть в карантине: {}", qfile.display());
+    assert_eq!(fs::read(&qfile).unwrap(), plain_jpeg("old"));
+}
+
+#[tokio::test]
+async fn apply_fails_on_unexpected_existing_file_and_resume_finishes() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("one"), utc_noon(2021, 1, 1));
+    t.put("two/y.jpg", &plain_jpeg("two"), utc_noon(2022, 2, 2));
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{тип}"))).await;
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    assert_eq!(all_ops(&api, &id, "all").await.len(), 2);
+    // После предпросмотра на месте назначения появился чужой файл.
+    let blocker = t.dest.join("Фото").join("x.jpg");
+    write_file(&blocker, b"someone else's file");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["error"].as_str()), (Some("failed"), Some("exists")));
+    assert_eq!(v["failed"].as_u64(), Some(1));
+    assert_eq!(v["done"].as_u64().unwrap() + v["pending"].as_u64().unwrap(), 1, "{v}");
+    assert_eq!(fs::read(&blocker).unwrap(), b"someone else's file", "чужой файл не перезаписан");
+    assert!(t.src.join("one").join("x.jpg").exists());
+    // Убрали помеху — продолжаем пакет.
+    fs::remove_file(&blocker).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(
+        (v["state"].as_str(), v["done"].as_u64(), v["failed"].as_u64(), v["pending"].as_u64()),
+        (Some("applied"), Some(2), Some(0), Some(0))
+    );
+    assert_eq!(fs::read(t.dest.join("Фото").join("x.jpg")).unwrap(), plain_jpeg("one"));
+    assert_eq!(fs::read(t.dest.join("Фото").join("y.jpg")).unwrap(), plain_jpeg("two"));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn apply_defers_busy_source_and_resume_finishes() {
+    use reqwest::Method;
+    use std::os::windows::fs::OpenOptionsExt;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let a = t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    t.put("b.jpg", &plain_jpeg("b"), utc_noon(2021, 1, 1));
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{год}"))).await;
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let locked = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&a).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(
+        (v["state"].as_str(), v["busy"].as_u64(), v["done"].as_u64()),
+        (Some("paused"), Some(1), Some(1)),
+        "{v}"
+    );
+    assert_eq!(v["error"], "busy");
+    assert!(!t.dest.join("2020").join("a.jpg").exists());
+    assert!(t.dest.join("2021").join("b.jpg").exists());
+    drop(locked);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(
+        (v["state"].as_str(), v["busy"].as_u64(), v["done"].as_u64()),
+        (Some("applied"), Some(0), Some(2)),
+        "{v}"
+    );
+    assert_eq!(fs::read(t.dest.join("2020").join("a.jpg")).unwrap(), plain_jpeg("a"));
+}
+
+#[tokio::test]
+async fn apply_move_quarantines_duplicates_when_policy_says_so() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 1));
+    t.put("b/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 2));
+    let mut p = t.profile("{год}");
+    p["mode"] = json!("move");
+    p["duplicate_policy"] = json!("quarantine");
+    let (c, r) = api.call(Method::POST, "/api/organizer/preview", Some(p)).await;
+    assert_eq!(c, 200, "{r}");
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let ops = all_ops(&api, &id, "all").await;
+    let kinds: Vec<&str> = ops.iter().map(|o| o["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"move") && kinds.contains(&"quarantine"), "{kinds:?}");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["done"].as_u64()), (Some("applied"), Some(2)));
+    assert!(t.dest.join("2020").join("dup.jpg").exists());
+    let held: i64 = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM org_quarantine WHERE batch_id=?1 AND state='held'",
+            rusqlite::params![id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 1);
+    assert!(!t.src.join("a").join("dup.jpg").exists());
+    assert!(!t.src.join("b").join("dup.jpg").exists());
 }
 
 // ---------- UNC-обход, перепроверка источника, восстановление карантина, пропуск папок, EXIF ----------
@@ -1728,8 +1913,29 @@ fn quarantine_recover_resolves_moving_entries_after_crash() {
     let id3 = insert(&o3, &q3);
     // 4) нет нигде.
     let id4 = insert(&root.join("four.jpg"), &qdir.join("four.jpg"));
+    // 5) есть и там, и там, но на прежнем месте уже другой файл: копия в карантине — единственная, её не удаляем.
+    let o5 = root.join("five.jpg");
+    let q5 = qdir.join("five.jpg");
+    write_file(&o5, b"new file at the old place");
+    write_file(&q5, b"the moved original");
+    let id5 = insert(&o5, &q5);
+    // 6) корень на отключённом томе (флешка, NAS): «нет нигде» ничего не доказывает — запись не трогаем.
+    let gone_root = t.path().join("Unplugged");
+    db.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO org_quarantine(batch_id, root, original_path, quarantine_path, size, sha256, state, created_at, expires_at)
+             VALUES('b1', ?1, ?2, ?3, 1, '', 'moving', 1, 999999)",
+            rusqlite::params![
+                gone_root.to_string_lossy(),
+                gone_root.join("six.jpg").to_string_lossy(),
+                gone_root.join(".dpp-quarantine").join("b1").join("six.jpg").to_string_lossy()
+            ],
+        )
+        .unwrap();
+    let id6 = db.lock().unwrap().last_insert_rowid();
 
-    assert_eq!(io::quarantine_recover(&db.lock().unwrap(), 2), 4);
+    assert_eq!(io::quarantine_recover(&db.lock().unwrap(), 2), 5);
     let state = |id: i64| -> String {
         db.lock().unwrap().query_row("SELECT state FROM org_quarantine WHERE quarantine_id=?1", [id], |r| r.get(0)).unwrap()
     };
@@ -1738,8 +1944,109 @@ fn quarantine_recover_resolves_moving_entries_after_crash() {
     assert_eq!(state(id3), "cancelled");
     assert!(o3.exists() && !q3.exists(), "оригинал остался, недокопированное убрано");
     assert_eq!(state(id4), "cancelled");
+    assert_eq!(state(id5), "held", "копия отличается от файла на прежнем месте — остаётся в карантине");
+    assert_eq!(fs::read(&q5).unwrap(), b"the moved original");
+    assert_eq!(fs::read(&o5).unwrap(), b"new file at the old place");
+    assert_eq!(state(id6), "moving", "недоступный корень — запись ждёт возвращения тома");
     // Повторный вызов ничего не делает.
     assert_eq!(io::quarantine_recover(&db.lock().unwrap(), 3), 0);
+    // Том вернулся: запись разбирается.
+    ensure_dir(&gone_root).unwrap();
+    assert_eq!(io::quarantine_recover_db(&db, 4), 1);
+    assert_eq!(state(id6), "cancelled");
+}
+
+#[test]
+fn quarantine_recover_finishes_interrupted_restore_and_purge() {
+    let t = tempfile::tempdir().unwrap();
+    let root = io::strip_long_path(&fs::canonicalize(t.path()).unwrap()).join("R");
+    let db = db();
+    let put = |name: &str| {
+        let f = root.join(name);
+        write_file(&f, name.as_bytes());
+        quarantine_put(&ctx(&db, "b1", 1), &root, &f, None).unwrap()
+    };
+    let set = |id: i64, state: &str, restored_path: &str| {
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE org_quarantine SET state=?2, restored_path=?3 WHERE quarantine_id=?1",
+                rusqlite::params![id, state, restored_path],
+            )
+            .unwrap();
+    };
+    // Возврат оборвался до переноса: файл в карантине — снова `held`.
+    let a = put("a.jpg");
+    set(a.id, "restoring", &a.original_path.to_string_lossy());
+    // Возврат оборвался после переноса: файл на новом месте — `restored`.
+    let b = put("b.jpg");
+    fs::rename(&b.quarantine_path, &b.original_path).unwrap();
+    set(b.id, "restoring", &b.original_path.to_string_lossy());
+    // Очистка оборвалась до удаления — снова `held`; после удаления — `purged`.
+    let c = put("c.jpg");
+    set(c.id, "purging", "");
+    let d = put("d.jpg");
+    fs::remove_file(&d.quarantine_path).unwrap();
+    set(d.id, "purging", "");
+    assert_eq!(io::quarantine_recover_db(&db, 5), 4);
+    let row = |id: i64| -> (String, String, Option<i64>, Option<i64>) {
+        db.lock()
+            .unwrap()
+            .query_row(
+                "SELECT state, restored_path, restored_at, purged_at FROM org_quarantine WHERE quarantine_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(row(a.id), ("held".to_string(), String::new(), None, None));
+    assert_eq!(row(b.id).0, "restored");
+    assert_eq!(row(b.id).2, Some(5));
+    assert_eq!(row(c.id).0, "held");
+    assert!(c.quarantine_path.exists());
+    assert_eq!((row(d.id).0, row(d.id).3), ("purged".to_string(), Some(5)));
+}
+
+#[test]
+fn purge_and_restore_claim_the_entry_and_refuse_each_other_honestly() {
+    let t = tempfile::tempdir().unwrap();
+    let root = io::strip_long_path(&fs::canonicalize(t.path()).unwrap()).join("R");
+    let db = db();
+    let f = root.join("x.jpg");
+    write_file(&f, b"x");
+    let e = quarantine_put(&ctx(&db, "b1", 1), &root, &f, None).unwrap();
+    let set_state = |s: &str| {
+        db.lock().unwrap().execute("UPDATE org_quarantine SET state=?2 WHERE quarantine_id=?1", rusqlite::params![e.id, s]).unwrap();
+    };
+    // Очистка уже захватила запись (`purging`): возврат — честный отказ «очищается», файл не тронут.
+    set_state("purging");
+    let err = quarantine_restore(&db, e.id, 2).unwrap_err();
+    assert!(matches!(err, IoError::NotAllowed { reason: "quarantine entry is being purged", .. }), "{err}");
+    assert!(e.quarantine_path.exists() && !f.exists());
+    // Возврат захватил запись (`restoring`): очистка по сроку её пропускает и файл не удаляет.
+    set_state("restoring");
+    let rep = quarantine_purge_expired(&db, e.expires_at + 1).unwrap();
+    assert_eq!((rep.purged, rep.failed.len()), (0, 0));
+    assert!(e.quarantine_path.exists());
+    // Обычная очистка: `held → purging → purged`, файл удалён; возврат после этого — «очищена», а не «нет файла».
+    set_state("held");
+    let rep = quarantine_purge_expired(&db, e.expires_at + 1).unwrap();
+    assert_eq!(rep.purged, 1);
+    assert!(!e.quarantine_path.exists());
+    let err = quarantine_restore(&db, e.id, 3).unwrap_err();
+    assert!(matches!(err, IoError::NotAllowed { reason: "quarantine entry was purged", .. }), "{err}");
+    // Карантин на отключённом томе по сроку не помечается очищенным.
+    let g = root.join("y.jpg");
+    write_file(&g, b"y");
+    let e2 = quarantine_put(&ctx(&db, "b1", 1), &root, &g, None).unwrap();
+    db.lock()
+        .unwrap()
+        .execute("UPDATE org_quarantine SET root=?2 WHERE quarantine_id=?1", rusqlite::params![e2.id, t.path().join("gone").to_string_lossy()])
+        .unwrap();
+    let rep = quarantine_purge_expired(&db, e2.expires_at + 1).unwrap();
+    assert_eq!(rep.purged, 0);
+    let st: String = db.lock().unwrap().query_row("SELECT state FROM org_quarantine WHERE quarantine_id=?1", [e2.id], |r| r.get(0)).unwrap();
+    assert_eq!(st, "held");
 }
 
 #[test]
@@ -1814,4 +2121,1435 @@ fn exif_is_read_by_segments_and_stops_at_image_data() {
     let p5 = t.path().join("raw.dng");
     fs::write(&p5, &tiff_block).unwrap();
     assert!(exif::read_photo(&p5).and_then(|m| m.taken()).is_some());
+}
+
+// ---------- Блок 2 волны 4: откат пакета, журнал, карантин, перенос ссылок медиатеки ----------
+
+fn col1(api: &Api, sql: &str, param: &str) -> Vec<String> {
+    let conn = api._node.db.lock().unwrap();
+    let mut st = conn.prepare(sql).unwrap();
+    let rows = st.query_map([param], |r| r.get::<_, String>(0)).unwrap().map(|x| x.unwrap()).collect();
+    rows
+}
+
+fn col0(api: &Api, sql: &str) -> Vec<String> {
+    let conn = api._node.db.lock().unwrap();
+    let mut st = conn.prepare(sql).unwrap();
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|x| x.unwrap()).collect();
+    rows
+}
+
+#[tokio::test]
+async fn rollback_copy_restores_tree_exactly_and_journal_shows_it() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    let before = snapshot(&t.root);
+    let (c, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{тип}"))).await;
+    assert_eq!(c, 200, "{r}");
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let ops = all_ops(&api, &id, "all").await;
+    assert_eq!(ops.len(), 1);
+    let dst = ops[0]["dst"].as_str().unwrap().to_string();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    assert!(Path::new(&dst).is_file());
+    // Откат: копия убрана (в карантин, не удалена), дерево вне карантина совпадает с исходным побайтно
+    // (пути, размеры, mtime, SHA-256).
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "rolled_back");
+    assert_eq!((v["rolled_back"].as_u64(), v["rollback_skipped"].as_u64()), (Some(1), Some(0)));
+    assert!(!Path::new(&dst).exists());
+    assert_eq!(without_quarantine(snapshot(&t.root)), before, "после отката дерево совпадает с исходным");
+    assert_eq!(held_for(&api, &id, &dst), 1, "убранная откатом копия лежит в карантине");
+    // Повторный откат уже откаченного — конфликт.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 409, "{v}");
+    // Журнал показывает применённый и откаченный пакет.
+    let (c, v) = api.call(Method::GET, "/api/organizer/journal?limit=10", None).await;
+    assert_eq!(c, 200, "{v}");
+    let row = v["batches"].as_array().unwrap().iter().find(|b| b["batch_id"] == json!(id)).unwrap().clone();
+    assert_eq!(row["state"], "rolled_back");
+    assert!(!row["rolled_back_at"].is_null());
+    assert_eq!(row["ops_done"].as_u64(), Some(0));
+}
+
+#[tokio::test]
+async fn rollback_move_returns_file_and_remaps_media_links() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/holiday.jpg", &plain_jpeg("holiday"), utc_noon(2021, 5, 17));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    let (c, r) = api.call(Method::POST, "/api/organizer/preview", Some(p)).await;
+    assert_eq!(c, 200, "{r}");
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let ops = all_ops(&api, &id, "all").await;
+    let op = op_of(&ops, "holiday.jpg");
+    let src_str = op["src"].as_str().unwrap().to_string();
+    let dst_str = op["dst"].as_str().unwrap().to_string();
+    let old_id = dpp::organizer::remap::media_id_for_path(&src_str);
+    let new_id = dpp::organizer::remap::media_id_for_path(&dst_str);
+    assert_ne!(old_id, new_id);
+    // Ссылки медиатеки на старый путь: индекс, избранное, позиция, плейлист, фото-документ.
+    {
+        let conn = api._node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, 'holiday.jpg', ?2, 'image', 1, 0, '2026-01-01T00:00:00Z')",
+            rusqlite::params![old_id, src_str],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO media_favorites(media_id, created_at) VALUES(?1, '2026-01-01T00:00:00Z')", [&old_id]).unwrap();
+        conn.execute(
+            "INSERT INTO media_positions(media_id, position, updated_at) VALUES(?1, 0.42, '2026-01-01T00:00:00Z')",
+            [&old_id],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO playlist_items(playlist_id, media_id, position) VALUES('pl-1', ?1, 3.0)", [&old_id]).unwrap();
+        conn.execute(
+            "INSERT INTO photo_documents(path, file_id, created_at) VALUES(?1, 'doc-1', '2026-01-01T00:00:00Z')",
+            [&src_str],
+        )
+        .unwrap();
+    }
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    assert_eq!(v["media"]["moves"].as_u64(), Some(1));
+    assert!(!t.src.join("one").join("holiday.jpg").exists());
+    // После применения ссылки переехали на новый путь и новый id.
+    assert_eq!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &dst_str), vec![new_id.clone()]);
+    assert!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &src_str).is_empty());
+    assert_eq!(col0(&api, "SELECT media_id FROM media_favorites"), vec![new_id.clone()]);
+    assert_eq!(col1(&api, "SELECT media_id FROM media_positions WHERE position=0.42 AND media_id=?1", &new_id), vec![new_id.clone()]);
+    assert_eq!(col0(&api, "SELECT media_id FROM playlist_items WHERE playlist_id='pl-1'"), vec![new_id.clone()]);
+    assert_eq!(col0(&api, "SELECT path FROM photo_documents WHERE file_id='doc-1'"), vec![dst_str.clone()]);
+    // Откат: файл вернулся на место источника, ссылки — на старый путь и старый id.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("rolled_back")));
+    assert_eq!(v["media"]["moves"].as_u64(), Some(1));
+    assert!(t.src.join("one").join("holiday.jpg").exists());
+    assert!(!Path::new(&dst_str).exists());
+    assert_eq!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &src_str), vec![old_id.clone()]);
+    assert!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &dst_str).is_empty());
+    assert_eq!(col0(&api, "SELECT media_id FROM media_favorites"), vec![old_id.clone()]);
+    assert_eq!(col1(&api, "SELECT media_id FROM media_positions WHERE position=0.42 AND media_id=?1", &old_id), vec![old_id.clone()]);
+    assert_eq!(col0(&api, "SELECT media_id FROM playlist_items WHERE playlist_id='pl-1'"), vec![old_id.clone()]);
+    assert_eq!(col0(&api, "SELECT path FROM photo_documents WHERE file_id='doc-1'"), vec![src_str.clone()]);
+}
+
+#[tokio::test]
+async fn rollback_move_restores_replaced_file_from_quarantine() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    p["conflict_policy"] = json!("keep_newer");
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(p)).await;
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("new"));
+    // Откат: новый файл вернулся на источник, заменённый старый — из карантина на прежнее место.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("rolled_back")));
+    assert_eq!(fs::read(t.src.join("one").join("x.jpg")).unwrap(), plain_jpeg("new"));
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("old"));
+    let held: i64 = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM org_quarantine WHERE batch_id=?1 AND state='held'", [&id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0, "карантин заменённого файла возвращён");
+}
+
+#[tokio::test]
+async fn rollback_partial_skips_file_changed_after_batch() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    t.put("b.jpg", &plain_jpeg("b"), utc_noon(2020, 1, 2));
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{тип}"))).await;
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    // Файл изменён уже после пакета — откат его не трогает.
+    let dst_a = t.dest.join("Фото").join("a.jpg");
+    write_file(&dst_a, &plain_jpeg("changed"));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "rollback_partial");
+    assert_eq!((v["rolled_back"].as_u64(), v["rollback_skipped"].as_u64()), (Some(1), Some(1)));
+    let skipped = v["skipped"].as_array().unwrap();
+    assert_eq!(skipped[0]["error"], "changed_after_batch");
+    assert_eq!(fs::read(&dst_a).unwrap(), plain_jpeg("changed"), "изменённый файл не затёрт");
+    assert!(!t.dest.join("Фото").join("b.jpg").exists());
+    assert!(t.src.join("a.jpg").exists());
+    assert!(t.src.join("b.jpg").exists());
+    let (c, v) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("rollback_partial")));
+}
+
+#[tokio::test]
+async fn quarantine_list_restore_and_purge_api() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let old = t.dest.join("Фото").join("x.jpg");
+    write_file(&old, &plain_jpeg("old"));
+    set_mtime(&old, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let (c, r) = api.call(Method::POST, "/api/organizer/preview", Some(p)).await;
+    assert_eq!(c, 200, "{r}");
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    // Карантин: заменённый старый файл ждёт срока хранения.
+    let (c, v) = api.call(Method::GET, "/api/organizer/quarantine", None).await;
+    assert_eq!(c, 200, "{v}");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let qid = items[0]["quarantine_id"].as_i64().unwrap();
+    assert_eq!(items[0]["state"], "held");
+    assert!(items[0]["original_path"].as_str().unwrap().replace('\\', "/").ends_with("/Фото/x.jpg"));
+    // Очистка без истёкших записей ничего не удаляет.
+    let (c, v) = api.call(Method::POST, "/api/organizer/quarantine/purge", None).await;
+    assert_eq!((c, v["purged"].as_u64()), (200, Some(0)));
+    // Возврат файла из карантина на прежнее место (место освобождено: новый файл удалён).
+    fs::remove_file(&old).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/quarantine/{qid}/restore"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(Path::new(v["restored_path"].as_str().unwrap()), old.as_path());
+    assert_eq!(fs::read(&old).unwrap(), plain_jpeg("old"));
+    let (_, v) = api.call(Method::GET, "/api/organizer/quarantine", None).await;
+    let restored = v["items"].as_array().unwrap().iter().find(|i| i["quarantine_id"].as_i64() == Some(qid)).unwrap().clone();
+    assert_eq!(restored["state"], "restored");
+    // Повторно вернуть ту же запись нельзя; несуществующей записи — 404.
+    let (c, _) = api.call(Method::POST, &format!("/api/organizer/quarantine/{qid}/restore"), None).await;
+    assert_eq!(c, 409);
+    let (c, _) = api.call(Method::POST, "/api/organizer/quarantine/999999/restore", None).await;
+    assert_eq!(c, 404);
+    // Истёкшая запись чистится вместе с файлом.
+    t.put("two/y.jpg", &plain_jpeg("y"), utc_noon(2021, 1, 2));
+    let old_y = t.dest.join("Фото").join("y.jpg");
+    write_file(&old_y, &plain_jpeg("yold"));
+    set_mtime(&old_y, utc_noon(2000, 1, 1));
+    let mut p2 = t.profile("{тип}");
+    p2["conflict_policy"] = json!("keep_newer");
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(p2)).await;
+    let id2 = r["batch_id"].as_str().unwrap().to_string();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id2}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    {
+        let conn = api._node.db.lock().unwrap();
+        let n = conn.execute("UPDATE org_quarantine SET expires_at=1 WHERE state='held'", []).unwrap();
+        assert_eq!(n, 2, "x.jpg и y.jpg заменены и лежат в карантине");
+    }
+    let (c, v) = api.call(Method::POST, "/api/organizer/quarantine/purge", None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["purged"].as_u64(), Some(2));
+    assert!(v["bytes"].as_u64().unwrap() > 0);
+    assert!(!io::quarantine_dir(&t.dest).join(&id2).join("Фото").join("y.jpg").exists());
+    let (_, v) = api.call(Method::GET, "/api/organizer/quarantine", None).await;
+    assert!(v["items"].as_array().unwrap().iter().all(|i| i["state"] != "held"), "очищено всё истёкшее: {v}");
+}
+
+#[tokio::test]
+async fn local_media_scan_follows_apply_and_rollback() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    // В индекс медиатеки попадают видео и аудио от 1 МиБ (photos::media_kind), поэтому здесь mp3 на 1 МиБ.
+    t.put("one/song.mp3", &vec![0u8; 1024 * 1024 + 16], utc_noon(2021, 3, 3));
+    let (_, r) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{тип}"))).await;
+    let id = r["batch_id"].as_str().unwrap().to_string();
+    let ops = all_ops(&api, &id, "all").await;
+    let op = op_of(&ops, "song.mp3");
+    let src_str = op["src"].as_str().unwrap().to_string();
+    let dst_str = op["dst"].as_str().unwrap().to_string();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    // Обе копии (источник и назначение) попали в индекс медиатеки.
+    assert_eq!(col1(&api, "SELECT title FROM local_media WHERE path=?1", &dst_str), vec!["song.mp3".to_string()]);
+    assert_eq!(col1(&api, "SELECT title FROM local_media WHERE path=?1", &src_str), vec!["song.mp3".to_string()]);
+    assert_eq!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &dst_str), vec![dpp::organizer::remap::media_id_for_path(&dst_str)]);
+    assert_eq!(v["media"]["scan"]["added"].as_u64(), Some(2));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("rolled_back")));
+    // Назначение удалено — строка индекса ушла; источник остался.
+    assert!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &dst_str).is_empty());
+    assert_eq!(col1(&api, "SELECT title FROM local_media WHERE path=?1", &src_str), vec!["song.mp3".to_string()]);
+    assert!(v["media"]["scan"]["removed"].as_u64().unwrap() >= 1);
+}
+
+// ---------- Исправления по ревью волны 4: сбой посреди пакета, пауза, откат без потерь, замены, гонки ----------
+
+use dpp::organizer::apply::{apply_with, ApplyOptions};
+use std::sync::atomic::Ordering;
+
+/// Снимок без служебной папки карантина (откат убирает файлы в карантин, а не удаляет).
+fn without_quarantine(snap: Vec<String>) -> Vec<String> {
+    snap.into_iter().filter(|l| !l.contains(io::QUARANTINE_DIR)).collect()
+}
+
+/// Записей карантина `held` пакета с прежним местом `original`.
+fn held_for(api: &Api, batch: &str, original: &str) -> i64 {
+    let conn = api._node.db.lock().unwrap();
+    let mut st = conn.prepare("SELECT original_path FROM org_quarantine WHERE batch_id=?1 AND state='held'").unwrap();
+    let rows: Vec<String> = st.query_map([batch], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+    let key = |p: &str| p.replace('\\', "/").to_lowercase();
+    rows.iter().filter(|p| key(p) == key(original)).count() as i64
+}
+
+fn held_count(api: &Api, batch: &str) -> i64 {
+    api._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM org_quarantine WHERE batch_id=?1 AND state='held'", [batch], |r| r.get(0))
+        .unwrap()
+}
+
+/// Операции пакета по порядку: `(op_id, kind, src, dst)`.
+fn ops_db(api: &Api, batch: &str) -> Vec<(i64, String, String, String)> {
+    let conn = api._node.db.lock().unwrap();
+    let mut st = conn.prepare("SELECT op_id, kind, src_path, dst_path FROM org_ops WHERE batch_id=?1 ORDER BY seq").unwrap();
+    let rows = st.query_map([batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|x| x.unwrap()).collect();
+    rows
+}
+
+fn op_state(api: &Api, op_id: i64) -> (String, String) {
+    api._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT state, error FROM org_ops WHERE op_id=?1", [op_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+}
+
+fn exec(api: &Api, sql: &str, p: &[&dyn rusqlite::ToSql]) -> usize {
+    api._node.db.lock().unwrap().execute(sql, p).unwrap()
+}
+
+/// Ждёт, пока для пакета не перестанет выполняться задача; возвращает последний ответ `GET` и все `ops_done`.
+async fn wait_idle(api: &Api, batch: &str) -> (Value, Vec<i64>) {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (c, v) = api.call(reqwest::Method::GET, &format!("/api/organizer/batches/{batch}"), None).await;
+        assert_eq!(c, 200, "{v}");
+        seen.push(v["ops_done"].as_i64().unwrap());
+        let st = v["state"].as_str().unwrap().to_string();
+        if !v["running"].as_bool().unwrap() && st != "applying" && st != "rolling_back" {
+            return (v, seen);
+        }
+        assert!(std::time::Instant::now() < deadline, "пакет не завершился: {v}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn preview_id(api: &Api, profile: Value) -> String {
+    let (c, r) = api.call(reqwest::Method::POST, "/api/organizer/preview", Some(profile)).await;
+    assert_eq!(c, 200, "{r}");
+    r["batch_id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn crash_mid_batch_resume_finishes_and_rollback_works() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    t.put("b.jpg", &plain_jpeg("b"), utc_noon(2020, 1, 2));
+    t.put("c.jpg", &plain_jpeg("c"), utc_noon(2020, 1, 3));
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    let ops = ops_db(&api, &id);
+    assert_eq!(ops.len(), 3);
+    // Процесс «упал» посреди пакета: первая копия уже легла на место, но журнал не успел записать `done`;
+    // вторая оборвалась на временном файле; третья не начиналась.
+    let (op1, _, src1, dst1) = ops[0].clone();
+    let (op2, _, _, dst2) = ops[1].clone();
+    write_file(Path::new(&dst1), &fs::read(&src1).unwrap());
+    write_file(&part_path(Path::new(&dst2)), b"partial");
+    exec(&api, "UPDATE org_ops SET state='in_progress' WHERE op_id IN (?1, ?2)", &[&op1, &op2]);
+    exec(&api, "UPDATE org_batches SET state='applying', started_at=1 WHERE batch_id=?1", &[&id]);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!(c, 409, "до перезапуска пакет числится выполняющимся: {v}");
+    // Перезапуск узла: `applying` → `paused` с пометкой о прерывании.
+    assert_eq!(dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 1), 1);
+    let (_, v) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!((v["state"].as_str(), v["error"].as_str(), v["running"].as_bool()), (Some("paused"), Some("interrupted"), Some(false)));
+    assert_eq!(v["progress"]["in_progress"].as_i64(), Some(2), "{v}");
+    // Продолжение доканчивает пакет: готовая копия признана по факту, оборванная повторена.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["done"].as_u64(), v["failed"].as_u64()), (Some("applied"), Some(3), Some(0)), "{v}");
+    for (_, _, src, dst) in &ops {
+        assert_eq!(fs::read(dst).unwrap(), fs::read(src).unwrap());
+    }
+    assert!(!part_path(Path::new(&dst2)).exists(), "временный файл оборванной копии убран");
+    // Откат «упал» посреди работы: `rolling_back` → `rollback_interrupted`, повторный откат доводит до конца.
+    exec(&api, "UPDATE org_batches SET state='rolling_back' WHERE batch_id=?1", &[&id]);
+    assert_eq!(dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 2), 1);
+    let (_, v) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!(v["state"], "rollback_interrupted");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["rolled_back"].as_u64()), (Some("rolled_back"), Some(3)), "{v}");
+    for (_, _, src, dst) in &ops {
+        assert!(Path::new(src).exists() && !Path::new(dst).exists());
+    }
+}
+
+#[tokio::test]
+async fn reconcile_does_not_take_foreign_file_of_the_right_size_as_done() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let src = t.put("a.jpg", &plain_jpeg("aaaa"), utc_noon(2020, 1, 1));
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    let (op, _, _, dst) = ops_db(&api, &id)[0].clone();
+    // Хэш источника известен, на приёмнике — чужой файл того же размера.
+    let sha = hash_file(&src).unwrap().0;
+    let foreign = plain_jpeg("bbbb");
+    assert_eq!(foreign.len(), fs::read(&src).unwrap().len());
+    write_file(Path::new(&dst), &foreign);
+    exec(&api, "UPDATE org_ops SET state='in_progress', src_sha256=?2 WHERE op_id=?1", &[&op, &sha]);
+    exec(&api, "UPDATE org_batches SET state='applying' WHERE batch_id=?1", &[&id]);
+    dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 1);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["error"].as_str()), (Some("failed"), Some("exists")), "{v}");
+    assert_eq!(fs::read(&dst).unwrap(), foreign, "чужой файл не перезаписан и не признан копией");
+}
+
+#[tokio::test]
+async fn pause_between_operations_then_resume_finishes() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    for (i, n) in ["a", "b", "c"].iter().enumerate() {
+        t.put(&format!("{n}.jpg"), &plain_jpeg(n), utc_noon(2020, 1, 1 + i as u32));
+    }
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    // Пауза запрошена во время первой операции: она доканчивается, остальные ждут.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let hook = |_op: i64| cancel.store(true, Ordering::Relaxed);
+    let opts = ApplyOptions { after_op: Some(&hook), ..Default::default() };
+    let v = apply_with(&api._node, &id, 1, &cancel, Some(3), &opts).unwrap();
+    assert_eq!((v["state"].as_str(), v["done"].as_u64(), v["pending"].as_u64()), (Some("paused"), Some(1), Some(2)), "{v}");
+    assert_eq!(v["error"], "");
+    let (_, g) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!((g["state"].as_str(), g["ops_done"].as_i64(), g["ops_pending"].as_i64()), (Some("paused"), Some(1), Some(2)), "{g}");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), Some(json!({}))).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["done"].as_u64()), (Some("applied"), Some(3)), "{v}");
+}
+
+#[tokio::test]
+async fn background_apply_reports_live_progress_and_pause_is_per_batch() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let n = 12usize;
+    for i in 0..n {
+        let mut data = payload(1024 * 1024);
+        data[0] = i as u8;
+        data[1] = (i >> 8) as u8;
+        t.put(&format!("f{i:02}.jpg"), &data, utc_noon(2020, 1, 1));
+    }
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    // Подтверждение с другим числом операций — 409, пакет не тронут.
+    let (c, v) = api
+        .call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), Some(json!({"confirm_ops": 5, "background": true})))
+        .await;
+    assert_eq!(c, 409, "{v}");
+    let (_, g) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!(g["state"], "planned");
+    if !dpp::organizer::api::TEST_HOOKS {
+        eprintln!("SKIP background_apply_reports_live_progress: тестовый хук применения не действует в этой сборке (нужна отладочная или --features test-hooks)");
+        return;
+    }
+    // Детерминированная пауза строго посреди пакета: хук после третьей операции останавливает исполнителя,
+    // пока тест не проверит живой прогресс и не попросит паузу.
+    const STOP_AFTER: usize = 3;
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (reached_tx, go_rx) = (Mutex::new(reached_tx), Mutex::new(go_rx));
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let hook: dpp::organizer::api::ApplyHook = Arc::new(move |_op| {
+        if calls.fetch_add(1, Ordering::SeqCst) + 1 == STOP_AFTER {
+            reached_tx.lock().unwrap().send(()).unwrap();
+            go_rx.lock().unwrap().recv_timeout(Duration::from_secs(60)).unwrap();
+        }
+    });
+    dpp::organizer::api::set_apply_hook(&api._node.data_dir, Some(hook));
+    let (c, v) = api
+        .call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), Some(json!({"confirm_ops": n, "background": true})))
+        .await;
+    assert_eq!(c, 202, "{v}");
+    assert_eq!((v["state"].as_str(), v["background"].as_bool(), v["total"].as_i64()), (Some("applying"), Some(true), Some(n as i64)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while reached_rx.try_recv().is_err() {
+        assert!(std::time::Instant::now() < deadline, "исполнитель не дошёл до третьей операции");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Исполнитель стоит после третьей операции: живой прогресс виден в GET.
+    let (_, mid) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    for k in ["ops_done", "ops_pending", "ops_busy", "ops_failed", "bytes_done", "running", "pause_requested", "progress", "current_path"] {
+        assert!(mid.get(k).is_some(), "в ответе нет {k}: {mid}");
+    }
+    assert_eq!(
+        (mid["state"].as_str(), mid["running"].as_bool(), mid["job"].as_str(), mid["ops_done"].as_i64()),
+        (Some("applying"), Some(true), Some("apply"), Some(STOP_AFTER as i64)),
+        "{mid}"
+    );
+    assert_eq!(mid["bytes_done"].as_i64(), Some((STOP_AFTER * 1024 * 1024) as i64), "{mid}");
+    assert!(!mid["current_path"].as_str().unwrap().is_empty(), "{mid}");
+    // Пауза другого пакета и отмена построения плана применение не останавливают.
+    let (c, v) = api.call(Method::POST, "/api/organizer/batches/other-batch/pause", None).await;
+    assert_eq!((c, v["paused"].clone()), (200, json!(false)));
+    let (c, v) = api.call(Method::POST, "/api/organizer/preview/cancel", None).await;
+    assert_eq!((c, v["cancelled"].clone()), (200, json!(false)));
+    // Пауза этого пакета, пока он стоит посреди работы: остановится перед четвёртой операцией.
+    let (c, p) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/pause"), None).await;
+    assert_eq!((c, p["paused"].clone()), (200, json!(true)), "{p}");
+    let (_, g) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!(g["pause_requested"], json!(true), "{g}");
+    go_tx.send(()).unwrap();
+    let (v, seen) = wait_idle(&api, &id).await;
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "прогресс не убывает: {seen:?}");
+    assert_eq!((v["state"].as_str(), v["error"].as_str()), (Some("paused"), Some("")), "{v}");
+    let done = v["ops_done"].as_i64().unwrap();
+    assert_eq!(done, STOP_AFTER as i64, "пауза строго посреди пакета: {v}");
+    assert!(done > 0 && done < n as i64);
+    assert_eq!(v["ops_pending"].as_i64(), Some((n - STOP_AFTER) as i64), "{v}");
+    // Продолжение в фоне доканчивает пакет.
+    dpp::organizer::api::set_apply_hook(&api._node.data_dir, None);
+    let (c, r) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), Some(json!({"background": true}))).await;
+    assert_eq!(c, 202, "{r}");
+    let (v, _) = wait_idle(&api, &id).await;
+    assert_eq!(v["state"], "applied", "{v}");
+    let (_, v) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!((v["ops_done"].as_i64(), v["bytes_done"].as_i64()), (Some(n as i64), Some((n * 1024 * 1024) as i64)), "{v}");
+    for (_, _, src, dst) in ops_db(&api, &id) {
+        assert_eq!(hash_file(Path::new(&dst)).unwrap(), hash_file(Path::new(&src)).unwrap());
+    }
+    // Фоновый откат: 202, затем итог в GET.
+    let (c, r) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), Some(json!({"background": true}))).await;
+    assert_eq!((c, r["state"].clone()), (202, json!("rolling_back")), "{r}");
+    let (v, _) = wait_idle(&api, &id).await;
+    assert_eq!(v["state"], "rolled_back", "{v}");
+}
+
+#[tokio::test]
+async fn rollback_move_between_volumes_returns_original_first() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let src = t.put("one/x.jpg", &plain_jpeg("x"), utc_noon(2021, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    let id = preview_id(&api, p).await;
+    let dst = ops_db(&api, &id)[0].3.clone();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let v = apply_with(&api._node, &id, 1, &cancel, None, &ApplyOptions { force_copy: true, ..Default::default() }).unwrap();
+    assert_eq!(v["state"], "applied", "{v}");
+    assert!(!src.exists() && Path::new(&dst).exists());
+    assert_eq!(held_for(&api, &id, &src.to_string_lossy()), 1, "оригинал переноса между томами в карантине");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "rolled_back", "{v}");
+    assert_eq!(fs::read(&src).unwrap(), plain_jpeg("x"));
+    assert!(!Path::new(&dst).exists());
+    assert_eq!(held_for(&api, &id, &src.to_string_lossy()), 0);
+    assert_eq!(held_for(&api, &id, &dst), 1, "копия убрана в карантин, а не удалена");
+}
+
+#[tokio::test]
+async fn rollback_keeps_copy_when_original_and_quarantine_are_gone() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let src = t.put("one/x.jpg", &plain_jpeg("x"), utc_noon(2021, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    let id = preview_id(&api, p).await;
+    let dst = ops_db(&api, &id)[0].3.clone();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    apply_with(&api._node, &id, 1, &cancel, None, &ApplyOptions { force_copy: true, ..Default::default() }).unwrap();
+    // Файл в карантине пропал (очистили вручную, карту памяти отформатировали): копия — единственная.
+    let qpath: String = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT quarantine_path FROM org_quarantine WHERE batch_id=?1 AND state='held'", [&id], |r| r.get(0))
+        .unwrap();
+    fs::remove_file(&qpath).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "rollback_partial", "{v}");
+    assert_eq!(v["skipped"][0]["error"], "not_found", "{v}");
+    assert_eq!(fs::read(&dst).unwrap(), plain_jpeg("x"), "копия осталась на месте");
+    assert!(!src.exists());
+}
+
+#[tokio::test]
+async fn rollback_of_copy_checks_original_and_retries_skipped() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let a = t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    let b = t.put("b.jpg", &plain_jpeg("b"), utc_noon(2020, 1, 2));
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")));
+    let dst_a = t.dest.join("Фото").join("a.jpg");
+    let dst_b = t.dest.join("Фото").join("b.jpg");
+    // Оригинал `a` пропал, оригинал `b` изменился: копии единственные — откат их не трогает.
+    fs::remove_file(&a).unwrap();
+    write_file(&b, &plain_jpeg("b-changed"));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["rollback_skipped"].as_u64()), (Some("rollback_partial"), Some(2)), "{v}");
+    let errs: Vec<&str> = v["skipped"].as_array().unwrap().iter().map(|s| s["error"].as_str().unwrap()).collect();
+    assert_eq!(errs, vec!["source_missing", "source_changed"], "{v}");
+    assert!(dst_a.exists() && dst_b.exists());
+    // Оригинал вернули — повторный откат пробует пропущенные операции снова.
+    write_file(&a, &plain_jpeg("a"));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(
+        (v["state"].as_str(), v["rolled_back"].as_u64(), v["rollback_skipped"].as_u64()),
+        (Some("rollback_partial"), Some(1), Some(1)),
+        "{v}"
+    );
+    let (_, g) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!(g["error"], "source_changed", "пока остались пропуски, ошибка не стирается: {g}");
+    assert!(!dst_a.exists() && dst_b.exists());
+    write_file(&b, &plain_jpeg("b"));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!((c, v["state"].clone(), v["rollback_skipped"].clone()), (200, json!("rolled_back"), json!(0)), "{v}");
+    assert!(!dst_b.exists());
+}
+
+#[tokio::test]
+async fn rollback_without_recorded_hash_leaves_file() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    exec(&api, "UPDATE org_ops SET dst_sha256='', src_sha256='' WHERE batch_id=?1", &[&id]);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["skipped"][0]["error"].as_str()), (Some("rollback_partial"), Some("no_hash")), "{v}");
+    assert!(t.dest.join("Фото").join("a.jpg").exists());
+}
+
+#[tokio::test]
+async fn rollback_of_duplicates_moved_to_quarantine_via_api() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let a = t.put("a/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 1));
+    let b = t.put("b/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 2));
+    let mut p = t.profile("{год}");
+    p["mode"] = json!("move");
+    p["duplicate_policy"] = json!("quarantine");
+    let id = preview_id(&api, p).await;
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone(), v["done"].clone()), (200, json!("applied"), json!(2)), "{v}");
+    assert_eq!(held_count(&api, &id), 1);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["rolled_back"].as_u64()), (Some("rolled_back"), Some(2)), "{v}");
+    assert_eq!(fs::read(&a).unwrap(), plain_jpeg("same"));
+    assert_eq!(fs::read(&b).unwrap(), plain_jpeg("same"));
+    assert!(!t.dest.join("2020").join("dup.jpg").exists());
+    assert_eq!(held_count(&api, &id), 0);
+}
+
+#[tokio::test]
+async fn duplicate_is_not_quarantined_when_it_or_its_original_changed() {
+    use reqwest::Method;
+    for change_original in [true, false] {
+        let api = Api::start().await;
+        let t = Tree::new();
+        let a = t.put("a/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 1));
+        let b = t.put("b/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 2));
+        let mut p = t.profile("{год}");
+        p["mode"] = json!("move");
+        p["duplicate_policy"] = json!("quarantine");
+        let id = preview_id(&api, p).await;
+        let (dup_op, _, dup_src, _) = ops_db(&api, &id).into_iter().find(|o| o.1 == "quarantine").unwrap();
+        assert_eq!(Path::new(&dup_src), b.as_path());
+        let changed = plain_jpeg("other");
+        if change_original {
+            write_file(&a, &changed);
+        } else {
+            write_file(&b, &changed);
+        }
+        let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+        assert_eq!(c, 200, "{v}");
+        let expect = if change_original { "duplicate_original_changed" } else { "changed_since_preview" };
+        assert_eq!(op_state(&api, dup_op), ("skipped".to_string(), expect.to_string()));
+        assert!(b.exists(), "дубликат остался на месте");
+        assert_eq!(held_count(&api, &id), 0);
+    }
+}
+
+#[tokio::test]
+async fn replaced_file_comes_back_when_copy_fails() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let id = preview_id(&api, p).await;
+    // Помеха копированию после того, как старый файл ушёл бы в карантин: на месте временного файла — папка.
+    let blocker = part_path(&existing);
+    ensure_dir(&blocker).unwrap();
+    write_file(&blocker.join("inner"), b"x");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["state"], "failed", "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("old"), "заменяемый файл вернулся на место");
+    assert_eq!(held_count(&api, &id), 0);
+    fs::remove_dir_all(&blocker).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("new"));
+    assert_eq!(held_count(&api, &id), 1, "старый файл в карантине");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn replaced_file_comes_back_when_source_is_busy() {
+    use reqwest::Method;
+    use std::os::windows::fs::OpenOptionsExt;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let src = t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let id = preview_id(&api, p).await;
+    let (op, _, _, _) = ops_db(&api, &id)[0].clone();
+    let locked = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&src).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["busy"].as_u64()), (Some("paused"), Some(1)), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("old"), "заменяемый файл вернулся на место");
+    assert_eq!(held_count(&api, &id), 0);
+    // Файл действительно прошёл через карантин этой операции и вернулся оттуда: запись `restored` с `op_id`,
+    // причиной `replaced` и путём возврата ровно на прежнее место.
+    let (qstate, qop, reason, restored_path): (String, Option<i64>, String, String) = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT state, op_id, reason, restored_path FROM org_quarantine WHERE batch_id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!((qstate.as_str(), qop, reason.as_str()), ("restored", Some(op), io::Q_REPLACED));
+    assert_eq!(restored_path.to_lowercase(), existing.to_string_lossy().to_lowercase());
+    assert_eq!(op_state(&api, op), ("busy".to_string(), "busy".to_string()));
+    drop(locked);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("new"));
+    assert_eq!(held_count(&api, &id), 1);
+}
+
+#[tokio::test]
+async fn rollback_after_crash_returns_replaced_file_of_unfinished_operation() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let id = preview_id(&api, p).await;
+    let (op, _, _, _) = ops_db(&api, &id)[0].clone();
+    // Сбой ровно после переноса старого файла в карантин: `org_ops.quarantine_id` записать не успели.
+    let q = QuarantineCtx { db: &api._node.db, batch_id: &id, op_id: Some(op), now: 1, retention_days: 30, reason: io::Q_REPLACED };
+    quarantine_put(&q, &t.dest, &existing, None).unwrap();
+    assert!(!existing.exists());
+    exec(&api, "UPDATE org_ops SET state='in_progress' WHERE op_id=?1", &[&op]);
+    exec(&api, "UPDATE org_batches SET state='applying' WHERE batch_id=?1", &[&id]);
+    dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 1);
+    // Владелец решил не продолжать, а откатить: заменённый файл возвращается на место.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["replaced_restored"].as_u64()), (Some("rolled_back"), Some(1)), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("old"));
+    assert_eq!(held_count(&api, &id), 0);
+}
+
+#[tokio::test]
+async fn replace_is_skipped_when_target_changed_after_preview() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let id = preview_id(&api, p).await;
+    write_file(&existing, &plain_jpeg("edited by owner"));
+    set_mtime(&existing, utc_noon(2001, 1, 1));
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["skipped"].as_u64(), v["done"].as_u64()), (Some("applied"), Some(1), Some(0)), "{v}");
+    let (op, _, _, _) = ops_db(&api, &id)[0].clone();
+    assert_eq!(op_state(&api, op), ("skipped".to_string(), "changed_since_preview".to_string()));
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("edited by owner"));
+    assert_eq!(held_count(&api, &id), 0);
+}
+
+#[tokio::test]
+async fn discard_and_cancel_do_not_touch_started_batches() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    t.put("b.jpg", &plain_jpeg("b"), utc_noon(2020, 1, 2));
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    // Гонка «удалить план» и «начать применение»: пакет уже перешёл дальше `planned` — журнал не удаляется.
+    exec(&api, "UPDATE org_batches SET state='paused' WHERE batch_id=?1", &[&id]);
+    assert!(!dpp::organizer::plan::discard(&api._node.db, &id));
+    assert_eq!(ops_db(&api, &id).len(), 2, "операции пакета на месте");
+    let (c, _) = api.call(Method::DELETE, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!(c, 409);
+    let (c, _) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/cancel"), None).await;
+    assert_eq!(c, 409);
+    assert_eq!(ops_db(&api, &id).len(), 2);
+    // Неподтверждённый план удаляется вместе с операциями.
+    let id2 = preview_id(&api, t.profile("{год}")).await;
+    let (c, _) = api.call(Method::DELETE, &format!("/api/organizer/batches/{id2}"), None).await;
+    assert_eq!(c, 200);
+    assert!(ops_db(&api, &id2).is_empty());
+    let (c, _) = api.call(Method::DELETE, &format!("/api/organizer/batches/{id2}"), None).await;
+    assert_eq!(c, 404);
+}
+
+#[tokio::test]
+async fn ipv4_mapped_sources_match_blacklist_and_long_routes_have_no_timeout() {
+    let api = Api::start().await;
+    dpp::knocks::blacklist(&api._node, "::ffff:203.0.113.9", "test").unwrap();
+    assert!(dpp::knocks::is_blacklisted(&api._node, "203.0.113.9"));
+    assert!(dpp::knocks::is_blacklisted(&api._node, "::ffff:203.0.113.9"));
+    dpp::knocks::blacklist(&api._node, "198.51.100.7", "test").unwrap();
+    assert!(dpp::knocks::is_blacklisted(&api._node, "::ffff:198.51.100.7"), "запись IPv4 ловит адрес из dual-stack сокета");
+    assert!(dpp::knocks::is_exempt(&"::ffff:127.0.0.1".parse().unwrap()));
+    assert!(dpp::knocks::unblacklist(&api._node, "::ffff:198.51.100.7").unwrap());
+    assert!(!dpp::knocks::is_blacklisted(&api._node, "198.51.100.7"));
+    for (path, long) in [
+        ("/api/organizer/batches/abc/apply", true),
+        ("/api/organizer/batches/abc/resume", true),
+        ("/api/organizer/batches/abc/rollback", true),
+        ("/api/organizer/batches/abc/pause", false),
+        ("/api/organizer/batches/abc", false),
+        ("/api/organizer/batches//apply", false),
+        ("/api/organizer/preview", false),
+    ] {
+        assert_eq!(dpp::api::is_long_local_route(path), long, "{path}");
+    }
+    // Сам ограничитель (`dos_guard_impl`): таймаут обработки этого узла почти нулевой. Обычный маршрут, который
+    // ждёт фоновую работу (построение плана), получает 504; применение пакета — долгий маршрут — таймаута не
+    // получает и доходит до итога.
+    use reqwest::Method;
+    let t = Tree::new();
+    for i in 0..150 {
+        t.put(&format!("p{i:03}.jpg"), &plain_jpeg(&format!("p{i}")), utc_noon(2020, 1, 1));
+    }
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    api._node.dos.set_request_timeout(Duration::from_millis(1));
+    let (c, v) = api.call(Method::POST, "/api/organizer/preview", Some(t.profile("{год}"))).await;
+    assert_eq!(c, 504, "обычный маршрут ограничен таймаутом: {v}");
+    // Брошенное построение плана доделывается в фоне и держит задачу узла — ждём его конца.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while dpp::organizer::api::busy(&api._node.data_dir) {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!(c, 200, "применение без таймаута: {v}");
+    assert_eq!((v["state"].as_str(), v["done"].as_u64()), (Some("applied"), Some(150)), "{v}");
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("rolled_back")), "откат без таймаута: {v}");
+    api._node.dos.set_request_timeout(Duration::from_millis(dpp::dos::REQUEST_TIMEOUT_MS));
+}
+
+#[tokio::test]
+async fn ipv6_knocks_and_blacklist_work_per_64_and_ipv4_entries_still_match() {
+    let api = Api::start().await;
+    let node = &api._node;
+    // Автоблок: попытки с разных адресов одной /64 считаются вместе, запись видна как сеть.
+    let limit = dpp::knocks::max_attempts(node);
+    let mut last = json!(null);
+    for i in 0..limit {
+        last = dpp::knocks::record_knock(node, &format!("2001:db8:7:7::{:x}", i + 1), "auth_failure").unwrap();
+    }
+    assert_eq!(last["blocked"], json!(true), "{last}");
+    assert!(dpp::knocks::is_blacklisted(node, "2001:db8:7:7:ffff::1"), "другой адрес той же /64 заблокирован");
+    assert!(!dpp::knocks::is_blacklisted(node, "2001:db8:7:8::1"), "соседняя /64 свободна");
+    let list = dpp::knocks::list_blacklist(node).unwrap();
+    assert!(list.iter().any(|e| e["source"] == json!("2001:db8:7:7::/64")), "{list:?}");
+    let knocks = dpp::knocks::list_knocks(node, 50).unwrap();
+    assert!(knocks.iter().all(|k| k["source"] == json!("2001:db8:7:7::/64")), "{knocks:?}");
+    assert!(dpp::knocks::unblacklist(node, "2001:db8:7:7::/64").unwrap());
+    assert!(!dpp::knocks::is_blacklisted(node, "2001:db8:7:7::1"));
+    // Запись точного IPv6-адреса, сделанная до перехода на /64, по-прежнему ловит этот адрес и снимается.
+    exec(&api, "INSERT INTO peer_blacklist(source, reason, created_at) VALUES('2001:db8:9::5', 'old', 1)", &[]);
+    assert!(dpp::knocks::is_blacklisted(node, "2001:db8:9::5"));
+    assert!(dpp::knocks::unblacklist(node, "2001:db8:9::5").unwrap());
+    assert!(!dpp::knocks::is_blacklisted(node, "2001:db8:9::5"));
+    // IPv4 — как раньше: точный адрес, в том числе пришедший как `::ffff:`.
+    dpp::knocks::blacklist(node, "198.51.100.8", "manual").unwrap();
+    assert!(dpp::knocks::is_blacklisted(node, "::ffff:198.51.100.8"));
+    assert!(!dpp::knocks::is_blacklisted(node, "198.51.100.9"));
+    // Устройства своей сети IPv6 (ULA) не делят одну запись.
+    dpp::knocks::blacklist(node, "fd00::1", "manual").unwrap();
+    assert!(dpp::knocks::is_blacklisted(node, "fd00::1"));
+    assert!(!dpp::knocks::is_blacklisted(node, "fd00::2"));
+    // Чистка старых попыток.
+    exec(&api, "INSERT INTO knock_attempts(source, action, created_at) VALUES('203.0.113.1', 'x', 1)", &[]);
+    assert!(dpp::knocks::prune_attempts(node, dpp::knocks::KNOCK_RETENTION_SECS + 10).unwrap() >= 1);
+}
+
+#[test]
+fn quarantine_restore_is_checked_by_path_guard() {
+    let db = db();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = io::strip_long_path(&fs::canonicalize(tmp.path()).unwrap());
+    let root = base.join("root");
+    let qfile = io::quarantine_dir(&root).join("b1").join("x.jpg");
+    write_file(&qfile, b"held");
+    // Запись карантина указывает за пределы своего корня (подмена записи или папки): возврат отклоняется.
+    let outside = base.join("outside").join("x.jpg");
+    {
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO org_quarantine(batch_id, root, original_path, quarantine_path, state, created_at, expires_at) \
+             VALUES('b1', ?1, ?2, ?3, 'held', 1, 99999999999)",
+            rusqlite::params![root.to_string_lossy(), outside.to_string_lossy(), qfile.to_string_lossy()],
+        )
+        .unwrap();
+    }
+    let err = quarantine_restore(&db, 1, 2).unwrap_err();
+    assert!(matches!(err, IoError::NotAllowed { .. }), "{err}");
+    assert!(qfile.exists() && !outside.exists());
+    // Режим «точно на место»: занято — отказ без переименования.
+    let inside = root.join("x.jpg");
+    write_file(&inside, b"someone");
+    db.lock().unwrap().execute("UPDATE org_quarantine SET original_path=?1", [inside.to_string_lossy()]).unwrap();
+    let err = io::quarantine_restore_with(&db, 1, 3, io::RestoreOpts { data_dir: None, exact: true }).unwrap_err();
+    assert!(matches!(err, IoError::Exists(_)), "{err}");
+    assert_eq!(fs::read(&inside).unwrap(), b"someone");
+}
+
+#[test]
+fn backup_restore_runs_migrations_and_resyncs_organizer() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = dpp::db::Node::open(dpp::db::NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        node_name: "restore".into(),
+        local_port: 0,
+        peer_port: 0,
+        advertise_url: None,
+    })
+    .unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let root = io::strip_long_path(&fs::canonicalize(files.path()).unwrap());
+    let original = root.join("photo.jpg");
+    write_file(&original, b"back in place");
+    {
+        let conn = node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO org_quarantine(batch_id, root, original_path, quarantine_path, state, created_at, expires_at) \
+             VALUES('b1', ?1, ?2, ?3, 'held', 1, 99999999999)",
+            rusqlite::params![
+                root.to_string_lossy(),
+                original.to_string_lossy(),
+                io::quarantine_dir(&root).join("b1").join("photo.jpg").to_string_lossy()
+            ],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO org_batches(batch_id, state, created_at) VALUES('b-run', 'applying', 1)", []).unwrap();
+    }
+    let b = dpp::backup::create_backup(&node, "before", None).unwrap();
+    let backup_id = b["backup_id"].as_str().unwrap().to_string();
+    // Копия «старой версии»: в ней нет столбцов, добавленных позже.
+    {
+        let path = dir.path().join("backups").join(b["file_name"].as_str().unwrap());
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("ALTER TABLE org_batches DROP COLUMN current_path; ALTER TABLE org_ops DROP COLUMN meta;").unwrap();
+    }
+    // Во время упорядочивания (применение, откат, возврат или очистка карантина) восстановление отклоняется с 409,
+    // база не меняется.
+    use dpp::organizer::api::{try_begin, Job};
+    for job in [Job::Apply, Job::Rollback, Job::Quarantine, Job::Preview] {
+        let busy = try_begin(&node.data_dir, job).expect("узел свободен");
+        let err = dpp::backup::restore_backup(&node, &backup_id, None).unwrap_err();
+        assert_eq!(err.status.as_u16(), 409, "{job:?}: {}", err.message);
+        drop(busy);
+    }
+    let st: String = node.db.lock().unwrap().query_row("SELECT state FROM org_batches WHERE batch_id='b-run'", [], |r| r.get(0)).unwrap();
+    assert_eq!(st, "applying", "база не тронута: разбор после восстановления не выполнялся");
+    // И наоборот: пока идёт восстановление, задачи упорядочивания и карантина не начинаются (замок один).
+    {
+        let restoring = try_begin(&node.data_dir, Job::DbRestore).unwrap();
+        assert!(try_begin(&node.data_dir, Job::Quarantine).is_none());
+        assert!(try_begin(&node.data_dir, Job::Apply).is_none());
+        drop(restoring);
+    }
+    dpp::backup::restore_backup(&node, &backup_id, None).unwrap();
+    assert!(!dpp::organizer::api::busy(&node.data_dir), "замок восстановления снят");
+    let conn = node.db.lock().unwrap();
+    let has_col = |table: &str, col: &str| -> bool {
+        let mut st = conn.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+        let cols: Vec<String> = st.query_map([], |r| r.get(1)).unwrap().map(|x| x.unwrap()).collect();
+        cols.iter().any(|c| c == col)
+    };
+    assert!(has_col("org_batches", "current_path"), "миграции схемы выполнены после восстановления");
+    assert!(has_col("org_ops", "meta"));
+    let q: (String, String) = conn.query_row("SELECT state, error FROM org_quarantine", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(q.0, "restored", "карантин сверен с диском: {q:?}");
+    let st: (String, String) =
+        conn.query_row("SELECT state, error FROM org_batches WHERE batch_id='b-run'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(st, ("paused".to_string(), "interrupted".to_string()));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn remap_follows_path_spelled_with_other_case() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/holiday.jpg", &plain_jpeg("holiday"), utc_noon(2021, 5, 17));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    let id = preview_id(&api, p).await;
+    let (_, _, src, dst) = ops_db(&api, &id)[0].clone();
+    // Медиатека знает файл под тем же путём, но в другом регистре и с прямыми слэшами.
+    let spelled = src.replace("holiday.jpg", "HOLIDAY.JPG").replace('\\', "/");
+    let old_id = dpp::organizer::remap::media_id_for_path(&spelled);
+    exec(
+        &api,
+        "INSERT INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, 'h', ?2, 'image', 1, 0, '2026-01-01T00:00:00Z')",
+        &[&old_id, &spelled],
+    );
+    exec(&api, "INSERT INTO media_favorites(media_id, created_at) VALUES(?1, '2026-01-01T00:00:00Z')", &[&old_id]);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")), "{v}");
+    let new_id = dpp::organizer::remap::media_id_for_path(&dst);
+    assert_eq!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &dst), vec![new_id.clone()]);
+    assert!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &spelled).is_empty());
+    assert_eq!(col0(&api, "SELECT media_id FROM media_favorites"), vec![new_id]);
+}
+
+// ---------- Исправления по повторному ревью волны 4 ----------
+
+/// Запись карантина пакета по причине и прежнему месту: `(id, quarantine_path, state)`.
+fn q_entry(api: &Api, batch: &str, reason: &str, original: &str) -> (i64, String, String) {
+    let conn = api._node.db.lock().unwrap();
+    let mut st = conn
+        .prepare("SELECT quarantine_id, original_path, quarantine_path, state FROM org_quarantine WHERE batch_id=?1 AND reason=?2 ORDER BY quarantine_id DESC")
+        .unwrap();
+    let rows: Vec<(i64, String, String, String)> =
+        st.query_map([batch, reason], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|x| x.unwrap()).collect();
+    let key = |p: &str| p.replace('\\', "/").to_lowercase();
+    rows.into_iter()
+        .find(|r| key(&r.1) == key(original))
+        .map(|r| (r.0, r.2, r.3))
+        .unwrap_or_else(|| panic!("нет записи карантина {reason} для {original}"))
+}
+
+/// Пакет «упал» посреди отката: `rolling_back` → перезапуск узла → `rollback_interrupted`.
+fn crash_during_rollback(api: &Api, batch: &str) {
+    exec(api, "UPDATE org_batches SET state='rolling_back' WHERE batch_id=?1", &[&batch]);
+    assert_eq!(dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 2), 1);
+}
+
+#[tokio::test]
+async fn rollback_after_crash_between_disk_step_and_journal_finishes() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let x = t.put("one/x.jpg", &plain_jpeg("x"), utc_noon(2021, 1, 1));
+    let a = t.put("a/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 1));
+    let b = t.put("b/dup.jpg", &plain_jpeg("same"), utc_noon(2020, 1, 2));
+    let mut p = t.profile("{год}");
+    p["mode"] = json!("move");
+    p["duplicate_policy"] = json!("quarantine");
+    let id = preview_id(&api, p).await;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let v = apply_with(&api._node, &id, 1, &cancel, None, &ApplyOptions { force_copy: true, ..Default::default() }).unwrap();
+    assert_eq!((v["state"].as_str(), v["done"].as_u64()), (Some("applied"), Some(3)), "{v}");
+    let ops = ops_db(&api, &id);
+    let dst_x = ops.iter().find(|o| Path::new(&o.2) == x.as_path()).unwrap().3.clone();
+    let dst_a = ops.iter().find(|o| Path::new(&o.2) == a.as_path()).unwrap().3.clone();
+    assert!(!x.exists() && !a.exists() && !b.exists());
+    // Откат успел вернуть дубликат `b` и оригинал переноса `x` на место (файлы уже там), но процесс оборвался до
+    // записи в БД: записи карантина всё ещё `held`, операции — `done`. `a` откат не трогал.
+    let (_, qb, _) = q_entry(&api, &id, io::Q_DUPLICATE, &b.to_string_lossy());
+    fs::rename(&qb, &b).unwrap();
+    let (_, qx, _) = q_entry(&api, &id, io::Q_MOVE_SOURCE, &x.to_string_lossy());
+    fs::rename(&qx, &x).unwrap();
+    crash_during_rollback(&api, &id);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["rolled_back"].as_u64(), v["rollback_skipped"].as_u64()), (Some("rolled_back"), Some(3), Some(0)), "{v}");
+    assert_eq!(fs::read(&x).unwrap(), plain_jpeg("x"));
+    assert_eq!(fs::read(&a).unwrap(), plain_jpeg("same"));
+    assert_eq!(fs::read(&b).unwrap(), plain_jpeg("same"));
+    assert!(!Path::new(&dst_x).exists() && !Path::new(&dst_a).exists(), "копии пакета убраны с приёмника");
+    // Записи доведены до `restored`, копии пакета лежат в карантине (откат ничего не удаляет).
+    assert_eq!(q_entry(&api, &id, io::Q_DUPLICATE, &b.to_string_lossy()).2, "restored");
+    assert_eq!(q_entry(&api, &id, io::Q_MOVE_SOURCE, &x.to_string_lossy()).2, "restored");
+    assert_eq!(q_entry(&api, &id, io::Q_ROLLBACK, &dst_x).2, "held");
+    assert_eq!(q_entry(&api, &id, io::Q_ROLLBACK, &dst_a).2, "held");
+    // Повторный откат готового пакета — 409, ничего не меняется.
+    let (c, _) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 409);
+}
+
+#[tokio::test]
+async fn rollback_after_crash_does_not_take_its_own_quarantined_copy_for_the_replaced_file() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let id = preview_id(&api, p).await;
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("new"));
+    let (op, _, _, _) = ops_db(&api, &id)[0].clone();
+    // Откат убрал копию пакета в карантин и оборвался; ссылка `org_ops.quarantine_id` на заменённый файл потеряна,
+    // так что искать придётся по `op_id` — а там самая новая запись как раз копия, созданная откатом.
+    let sha = hash_file(&existing).unwrap().0;
+    let q = QuarantineCtx { db: &api._node.db, batch_id: &id, op_id: Some(op), now: 1, retention_days: 30, reason: io::Q_ROLLBACK };
+    quarantine_put(&q, &t.dest, &existing, Some(&sha)).unwrap();
+    exec(&api, "UPDATE org_ops SET quarantine_id=NULL WHERE op_id=?1", &[&op]);
+    crash_during_rollback(&api, &id);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["rolled_back"].as_u64()), (Some("rolled_back"), Some(1)), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("old"), "вернулся заменённый файл, а не копия пакета");
+    let (_, qpath, state) = q_entry(&api, &id, io::Q_ROLLBACK, &existing.to_string_lossy());
+    assert_eq!(state, "held");
+    assert_eq!(fs::read(&qpath).unwrap(), plain_jpeg("new"), "копия пакета осталась в карантине");
+    assert_eq!(q_entry(&api, &id, io::Q_REPLACED, &existing.to_string_lossy()).2, "restored");
+}
+
+#[tokio::test]
+async fn rollback_is_partial_when_replaced_file_of_unfinished_operation_cannot_return() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("one/x.jpg", &plain_jpeg("new"), utc_noon(2021, 1, 1));
+    let existing = t.dest.join("Фото").join("x.jpg");
+    write_file(&existing, &plain_jpeg("old"));
+    set_mtime(&existing, utc_noon(2000, 1, 1));
+    let mut p = t.profile("{тип}");
+    p["conflict_policy"] = json!("keep_newer");
+    let id = preview_id(&api, p).await;
+    let (op, _, _, _) = ops_db(&api, &id)[0].clone();
+    // Сбой после переноса старого файла в карантин; потом на его место кто-то положил другой файл.
+    let q = QuarantineCtx { db: &api._node.db, batch_id: &id, op_id: Some(op), now: 1, retention_days: 30, reason: io::Q_REPLACED };
+    quarantine_put(&q, &t.dest, &existing, None).unwrap();
+    write_file(&existing, b"someone else's file");
+    exec(&api, "UPDATE org_ops SET state='in_progress' WHERE op_id=?1", &[&op]);
+    exec(&api, "UPDATE org_batches SET state='applying' WHERE batch_id=?1", &[&id]);
+    dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 1);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(
+        (v["state"].as_str(), v["replaced_restored"].as_u64(), v["rollback_skipped"].as_u64()),
+        (Some("rollback_partial"), Some(0), Some(1)),
+        "заменённый файл не вернулся — откат не полный: {v}"
+    );
+    assert_eq!((v["skipped"][0]["op_id"].as_i64(), v["skipped"][0]["error"].as_str()), (Some(op), Some("replaced_target_busy")), "{v}");
+    let (_, g) = api.call(Method::GET, &format!("/api/organizer/batches/{id}"), None).await;
+    assert_eq!((g["state"].as_str(), g["error"].as_str()), (Some("rollback_partial"), Some("replaced_target_busy")), "{g}");
+    assert_eq!(fs::read(&existing).unwrap(), b"someone else's file", "чужой файл не тронут");
+    assert_eq!(held_count(&api, &id), 1);
+    // Место освободили — повторный откат возвращает заменённый файл и завершается.
+    fs::remove_file(&existing).unwrap();
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["replaced_restored"].as_u64()), (Some("rolled_back"), Some(1)), "{v}");
+    assert_eq!(fs::read(&existing).unwrap(), plain_jpeg("old"));
+}
+
+#[tokio::test]
+async fn reconcile_accepts_finished_rename_even_if_file_changed_and_rehashes_target() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    let x = t.put("one/x.jpg", &plain_jpeg("x"), utc_noon(2021, 1, 1));
+    let y = t.put("two/y.jpg", &plain_jpeg("y"), utc_noon(2021, 1, 2));
+    let mut p = t.profile("{тип}");
+    p["mode"] = json!("move");
+    let id = preview_id(&api, p).await;
+    let ops = ops_db(&api, &id);
+    let (op_x, _, _, dst_x) = ops.iter().find(|o| Path::new(&o.2) == x.as_path()).unwrap().clone();
+    let (op_y, _, _, dst_y) = ops.iter().find(|o| Path::new(&o.2) == y.as_path()).unwrap().clone();
+    // Хэши предпросмотра записаны; после предпросмотра оба файла изменились (другой размер и содержимое).
+    for (op, f) in [(op_x, &x), (op_y, &y)] {
+        let sha = hash_file(f).unwrap().0;
+        exec(&api, "UPDATE org_ops SET src_sha256=?2 WHERE op_id=?1", &[&op, &sha]);
+    }
+    write_file(&x, &plain_jpeg("x changed after preview"));
+    write_file(&y, &plain_jpeg("y changed after preview"));
+    // `x`: процесс оборвался сразу после переименования (на том же томе), до записи `done`.
+    ensure_dir(Path::new(&dst_x).parent().unwrap()).unwrap();
+    fs::rename(&x, &dst_x).unwrap();
+    exec(&api, "UPDATE org_ops SET state='in_progress' WHERE op_id=?1", &[&op_x]);
+    exec(&api, "UPDATE org_batches SET state='applying' WHERE batch_id=?1", &[&id]);
+    dpp::organizer::startup_recover(&api._node.db.lock().unwrap(), 1);
+    // `y` переносится обычным применением.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/resume"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["done"].as_u64(), v["failed"].as_u64()), (Some("applied"), Some(2), Some(0)), "{v}");
+    let row = |op: i64| -> (String, String, String) {
+        api._node
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT state, dst_sha256, warnings FROM org_ops WHERE op_id=?1", [op], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+    };
+    let (st, sha, warns) = row(op_x);
+    assert_eq!(st, "done");
+    assert_eq!(sha, hash_file(Path::new(&dst_x)).unwrap().0, "хэш приёмника пересчитан");
+    assert!(warns.contains("changed_since_preview"), "{warns}");
+    let (st, sha, _) = row(op_y);
+    assert_eq!(st, "done");
+    assert_eq!(sha, hash_file(Path::new(&dst_y)).unwrap().0, "после переименования хэш не взят из устаревшего предпросмотра");
+    // Откат возможен для обоих: файлы возвращаются на место с изменённым содержимым.
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/rollback"), None).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["state"].as_str(), v["rolled_back"].as_u64()), (Some("rolled_back"), Some(2)), "{v}");
+    assert_eq!(fs::read(&x).unwrap(), plain_jpeg("x changed after preview"));
+    assert_eq!(fs::read(&y).unwrap(), plain_jpeg("y changed after preview"));
+    assert!(!Path::new(&dst_x).exists() && !Path::new(&dst_y).exists());
+}
+
+#[tokio::test]
+async fn journal_times_are_taken_when_written_not_from_request_start() {
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("a.jpg", &plain_jpeg("a"), utc_noon(2020, 1, 1));
+    let id = preview_id(&api, t.profile("{тип}")).await;
+    let before = dpp::crypto::now_unix();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    // `now = 1`: так тесты управляют сроками карантина; время в журнале от него не зависит.
+    let v = apply_with(&api._node, &id, 1, &cancel, None, &ApplyOptions::default()).unwrap();
+    assert_eq!(v["state"], "applied", "{v}");
+    let (finished, progress): (Option<i64>, Option<i64>) = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT finished_at, progress_at FROM org_batches WHERE batch_id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert!(finished.unwrap() >= before && progress.unwrap() >= before, "{finished:?} {progress:?}");
+    let (op_started, op_finished): (Option<i64>, Option<i64>) = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT started_at, finished_at FROM org_ops WHERE batch_id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert!(op_started.unwrap() >= before && op_finished.unwrap() >= before);
+    let v = dpp::organizer::apply::rollback(&api._node, &id, 1).unwrap();
+    assert_eq!(v["state"], "rolled_back", "{v}");
+    let (batch_rb, op_rb, q_created): (Option<i64>, Option<i64>, i64) = api
+        ._node
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT b.rolled_back_at, o.rolled_back_at, q.created_at FROM org_batches b \
+             JOIN org_ops o ON o.batch_id=b.batch_id JOIN org_quarantine q ON q.batch_id=b.batch_id WHERE b.batch_id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!(batch_rb.unwrap() >= before && op_rb.unwrap() >= before);
+    assert_eq!(q_created, 1, "срок карантина считается от переданного `now`");
+}
+
+#[test]
+fn second_process_and_info_do_not_run_startup_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = || dpp::db::NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        node_name: "owner".into(),
+        local_port: 0,
+        peer_port: 0,
+        advertise_url: None,
+    };
+    let owner = dpp::db::Node::open(cfg()).unwrap();
+    assert!(owner.is_owner());
+    // У живого владельца идёт применение и перенос в карантин (файлов «нет нигде», корень доступен).
+    let root = dir.path().join("media");
+    ensure_dir(&root).unwrap();
+    {
+        let conn = owner.db.lock().unwrap();
+        conn.execute("INSERT INTO org_batches(batch_id, state, created_at) VALUES('live', 'applying', 1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO org_quarantine(batch_id, root, original_path, quarantine_path, state, created_at, expires_at) \
+             VALUES('live', ?1, ?2, ?3, 'moving', 1, 99999999999)",
+            rusqlite::params![
+                root.to_string_lossy(),
+                root.join("a.jpg").to_string_lossy(),
+                root.join(".dpp-quarantine").join("live").join("a.jpg").to_string_lossy()
+            ],
+        )
+        .unwrap();
+    }
+    let states = |node: &dpp::db::Node| -> (String, String) {
+        let conn = node.db.lock().unwrap();
+        (
+            conn.query_row("SELECT state FROM org_batches WHERE batch_id='live'", [], |r| r.get(0)).unwrap(),
+            conn.query_row("SELECT state FROM org_quarantine WHERE batch_id='live'", [], |r| r.get(0)).unwrap(),
+        )
+    };
+    // Второй процесс (тот же каталог, владелец жив) и подкоманда `info` разбор не запускают.
+    let second = dpp::db::Node::open(cfg()).unwrap();
+    assert!(!second.is_owner());
+    let info = dpp::db::Node::open_with(cfg(), false).unwrap();
+    assert!(!info.is_owner());
+    assert_eq!(states(&owner), ("applying".to_string(), "moving".to_string()), "чужое живое применение не принято за оборванное");
+    drop(second);
+    drop(info);
+    drop(owner);
+    // Владелец завершился (или упал): следующий запуск — владелец и разбирает.
+    let next = dpp::db::Node::open(cfg()).unwrap();
+    assert!(next.is_owner());
+    assert_eq!(states(&next), ("paused".to_string(), "cancelled".to_string()));
+}
+
+#[test]
+fn sync_after_restore_skips_unplugged_roots_and_fixes_available_ones() {
+    let db = db();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = io::strip_long_path(&fs::canonicalize(tmp.path()).unwrap());
+    let here = base.join("here");
+    ensure_dir(&here).unwrap();
+    write_file(&here.join("back.jpg"), b"back");
+    let gone = base.join("unplugged");
+    {
+        let conn = db.lock().unwrap();
+        // Много записей на отключённом корне (проверяется один раз) и две на доступном.
+        for i in 0..50 {
+            conn.execute(
+                "INSERT INTO org_quarantine(batch_id, root, original_path, quarantine_path, state, created_at, expires_at) \
+                 VALUES('b1', ?1, ?2, ?3, 'held', 1, 99999999999)",
+                rusqlite::params![
+                    gone.to_string_lossy(),
+                    gone.join(format!("{i}.jpg")).to_string_lossy(),
+                    gone.join(".dpp-quarantine").join(format!("{i}.jpg")).to_string_lossy()
+                ],
+            )
+            .unwrap();
+        }
+        for name in ["back.jpg", "lost.jpg"] {
+            conn.execute(
+                "INSERT INTO org_quarantine(batch_id, root, original_path, quarantine_path, state, created_at, expires_at) \
+                 VALUES('b1', ?1, ?2, ?3, 'held', 1, 99999999999)",
+                rusqlite::params![
+                    here.to_string_lossy(),
+                    here.join(name).to_string_lossy(),
+                    here.join(".dpp-quarantine").join(name).to_string_lossy()
+                ],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(io::quarantine_sync_after_restore(&db.lock().unwrap(), 7), 2);
+    let count = |state: &str| -> i64 {
+        db.lock().unwrap().query_row("SELECT COUNT(*) FROM org_quarantine WHERE state=?1", [state], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((count("held"), count("restored"), count("purged")), (50, 1, 1));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn remap_follows_cyrillic_folder_spelled_in_other_case() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let t = Tree::new();
+    t.put("Фото Лето/море.jpg", &plain_jpeg("sea"), utc_noon(2021, 7, 1));
+    let mut p = t.profile("{год}");
+    p["mode"] = json!("move");
+    let id = preview_id(&api, p).await;
+    let (_, _, src, dst) = ops_db(&api, &id)[0].clone();
+    // Медиатека знает файл под тем же путём, но кириллица в другом регистре (SQLite `LIKE` такое не сравнивает).
+    let spelled = src.replace("Фото Лето", "фото лето").replace("море.jpg", "МОРЕ.jpg");
+    assert_ne!(spelled, src);
+    let old_id = dpp::organizer::remap::media_id_for_path(&spelled);
+    exec(
+        &api,
+        "INSERT INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, 'm', ?2, 'image', 1, 0, '2026-01-01T00:00:00Z')",
+        &[&old_id, &spelled],
+    );
+    exec(&api, "INSERT INTO media_favorites(media_id, created_at) VALUES(?1, '2026-01-01T00:00:00Z')", &[&old_id]);
+    let (c, v) = api.call(Method::POST, &format!("/api/organizer/batches/{id}/apply"), None).await;
+    assert_eq!((c, v["state"].clone()), (200, json!("applied")), "{v}");
+    let new_id = dpp::organizer::remap::media_id_for_path(&dst);
+    assert_eq!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &dst), vec![new_id.clone()]);
+    assert!(col1(&api, "SELECT id FROM local_media WHERE path=?1", &spelled).is_empty());
+    assert_eq!(col0(&api, "SELECT media_id FROM media_favorites"), vec![new_id]);
+}
+
+#[tokio::test]
+async fn quarantine_routes_answer_409_while_database_is_being_restored() {
+    use reqwest::Method;
+    let api = Api::start().await;
+    let busy = dpp::organizer::api::try_begin(&api._node.data_dir, dpp::organizer::api::Job::DbRestore).unwrap();
+    let (c, v) = api.call(Method::POST, "/api/organizer/quarantine/purge", None).await;
+    assert_eq!(c, 409, "{v}");
+    let (c, v) = api.call(Method::POST, "/api/organizer/quarantine/1/restore", None).await;
+    assert_eq!(c, 409, "{v}");
+    drop(busy);
+    let (c, v) = api.call(Method::POST, "/api/organizer/quarantine/purge", None).await;
+    assert_eq!((c, v["purged"].clone()), (200, json!(0)), "{v}");
 }

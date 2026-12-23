@@ -1,17 +1,19 @@
 //! Упорядочивание медиатеки (каталогизатор): схема журнала, безопасный ввод-вывод, карантин, избранное.
 //!
-//! Шаги 1–5 плана `docs/plans/organizer-plan-2026-12-22.md`: фундамент ([`io`]), шаблоны путей ([`template`]),
-//! даты ([`dates`]), метаданные фото и видео ([`exif`]), построение плана предпросмотра ([`plan`]) и API
-//! ([`api`], [`profiles`]). Предпросмотр ничего не перемещает и не копирует; выполнение пакетов (apply) и откат
-//! добавятся следующей волной.
+//! Шаги 1–8 плана `docs/plans/organizer-plan-2026-12-22.md`: фундамент ([`io`]), шаблоны путей ([`template`]),
+//! даты ([`dates`]), метаданные фото и видео ([`exif`]), построение плана предпросмотра ([`plan`]), API
+//! ([`api`], [`profiles`]), применение пакета и откат ([`apply`]) и перенос ссылок медиатеки ([`remap`]).
+//! Предпросмотр ничего не перемещает и не копирует; применение не удаляет файлы (карантин вместо удаления).
 
 pub mod api;
+pub mod apply;
 pub mod dates;
 pub mod exif;
 pub mod favorites;
 pub mod io;
 pub mod plan;
 pub mod profiles;
+pub mod remap;
 pub mod template;
 
 use rusqlite::{Connection, OptionalExtension};
@@ -20,15 +22,16 @@ use rusqlite::{Connection, OptionalExtension};
 /// пересборки таблицы; допустимые значения перечислены здесь.
 pub const BATCH_STATES: &[&str] = &[
     "planned",       // план построен, на диске ничего не менялось
-    "confirmed",     // владелец подтвердил число операций
+    "confirmed",     // резерв: сервер это состояние не выставляет, подтверждение пишется в `confirmed_at` при старте
     "applying",      // выполняется
-    "paused",        // остановлен пользователем, можно продолжить
+    "paused",        // остановлен пользователем, занятыми файлами или сбоем процесса (`error='interrupted'`), можно продолжить
     "applied",       // все операции завершены (часть могла быть пропущена)
     "failed",        // остановлен ошибкой, можно продолжить или откатить
     "cancelled",     // отменён до начала
     "rolling_back",  // идёт откат
     "rolled_back",   // откат завершён полностью
     "rollback_partial", // откат завершён, но часть файлов изменилась после пакета и не тронута
+    "rollback_interrupted", // откат прерван сбоем процесса; повторный откат продолжает его
 ];
 
 /// Состояния операции (`org_ops.state`).
@@ -38,7 +41,9 @@ pub const OP_STATES: &[&str] = &[
 
 /// Состояния записи карантина (`org_quarantine.state`).
 /// `cancelled` — перенос в карантин прерван сбоем процесса и не состоялся ([`io::quarantine_recover`]).
-pub const QUARANTINE_STATES: &[&str] = &["moving", "held", "restored", "purged", "cancelled"];
+/// `restoring` и `purging` — запись захвачена возвратом или очисткой по сроку (условный переход из `held`,
+/// чтобы они не мешали друг другу); после обрыва процесса доводятся по факту на диске.
+pub const QUARANTINE_STATES: &[&str] = &["moving", "held", "restoring", "restored", "purging", "purged", "cancelled"];
 
 /// Таблицы организатора и серверного избранного. Время в таблицах `org_*` хранится в секундах Unix
 /// (как в `syshelp_journal`), чтобы сроки карантина считались без разбора строк.
@@ -135,7 +140,8 @@ CREATE TABLE IF NOT EXISTS org_quarantine (
     restored_at     INTEGER,
     restored_path   TEXT NOT NULL DEFAULT '',
     purged_at       INTEGER,
-    error           TEXT NOT NULL DEFAULT ''
+    error           TEXT NOT NULL DEFAULT '',
+    reason          TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_org_quarantine_expiry ON org_quarantine(state, expires_at);
 CREATE INDEX IF NOT EXISTS idx_org_quarantine_batch ON org_quarantine(batch_id);
@@ -152,10 +158,42 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE org_ops ADD COLUMN warnings TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE org_ops ADD COLUMN dup_of TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE org_ops ADD COLUMN meta TEXT NOT NULL DEFAULT ''",
+        // Живой прогресс применения: занятые файлы и текущая операция (для опроса из интерфейса).
+        "ALTER TABLE org_batches ADD COLUMN ops_busy INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE org_batches ADD COLUMN current_path TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE org_batches ADD COLUMN progress_at INTEGER",
+        // Причина записи карантина (`replaced`, `move_source`, `duplicate`, `rollback`): откат не путает
+        // заменённый файл с копией, которую убрал сам.
+        "ALTER TABLE org_quarantine ADD COLUMN reason TEXT NOT NULL DEFAULT ''",
     ] {
         let _ = conn.execute(stmt, []);
     }
     Ok(())
+}
+
+/// Причина в `org_batches.error`, когда пакет остановлен не пользователем, а обрывом процесса.
+pub const INTERRUPTED: &str = "interrupted";
+
+/// Разбор после запуска узла (или восстановления базы из копии): записи карантина `moving`, а также пакеты,
+/// которые выполнялись или откатывались в момент обрыва процесса. `applying` становится `paused`
+/// (`error='interrupted'`, продолжается тем же `apply`/`resume`, операции `in_progress` разбираются по факту
+/// на диске), `rolling_back` — `rollback_interrupted` (повторный откат продолжает с того же места).
+/// Возвращает число переведённых пакетов.
+pub fn startup_recover(conn: &Connection, now: i64) -> usize {
+    io::quarantine_recover(conn, now);
+    let a = conn
+        .execute(
+            "UPDATE org_batches SET state='paused', error=?1, current_path='' WHERE state='applying'",
+            [INTERRUPTED],
+        )
+        .unwrap_or(0);
+    let r = conn
+        .execute(
+            "UPDATE org_batches SET state='rollback_interrupted', error=?1, current_path='' WHERE state='rolling_back'",
+            [INTERRUPTED],
+        )
+        .unwrap_or(0);
+    a + r
 }
 
 /// Ключ настройки срока хранения карантина (в днях).
