@@ -163,8 +163,28 @@ function isOtherOpBusy(e: unknown): boolean {
   return (
     e instanceof ApiError &&
     e.status === 409 &&
-    /уже (идёт|идет|строится|выполняется)|Дождитесь|Откат уже/i.test(e.serverText || '')
+    (e.code === 'organizer_busy' ||
+      /уже (идёт|идет|строится|выполняется)|Идёт упорядочивание|Дождитесь|Откат уже/i.test(e.serverText || ''))
   );
+}
+
+/** 409 «этот пакет уже применён, выполняется или откатывается»: состояние подтянет опрос. */
+function isBatchInWork(e: unknown): boolean {
+  return (
+    e instanceof ApiError &&
+    e.status === 409 &&
+    (e.code === 'batch_in_work' ||
+      /Пакет (уже|ещё) (выполняется|применён|применяется|откатывается|откачен)|Откат уже идёт|Пакет уже откачен|уже подтверждён/i.test(
+        e.serverText || '',
+      ))
+  );
+}
+
+/** Спокойная фраза для 409 ядра (по `code`, если он есть, иначе по тексту) или null, если это не «занято». */
+function conflictSoftKey(e: unknown, quarantineOp = false): string | null {
+  if (isBatchInWork(e)) return 'orgBatchInWork';
+  if (isOtherOpBusy(e)) return quarantineOp ? 'orgQuarantineBusy' : 'orgOtherOpBusy';
+  return null;
 }
 
 function emptyView(id: string, state: string, bytesTotal: number): RunView {
@@ -338,9 +358,10 @@ const SmartOrganizerDialog: React.FC<DialogProps> = ({ initialDomain, lang, onCl
       dup !== (draft.duplicate_policy || 'skip') ||
       template !== (draft.template || ''));
 
-  const fail = (e: unknown) => {
-    if (isOtherOpBusy(e)) {
-      setSoft(tr(lang, 'orgOtherOpBusy'));
+  const fail = (e: unknown, quarantineOp = false) => {
+    const key = conflictSoftKey(e, quarantineOp);
+    if (key) {
+      setSoft(tr(lang, key));
       return;
     }
     setError(errorText(e));
@@ -388,7 +409,8 @@ const SmartOrganizerDialog: React.FC<DialogProps> = ({ initialDomain, lang, onCl
       setQuarantine(q.items || []);
     } catch (e) {
       if (!aliveRef.current || seq !== histSeq.current) return;
-      if (isOtherOpBusy(e)) setSoft(tr(lang, 'orgOtherOpBusy'));
+      const key = conflictSoftKey(e);
+      if (key) setSoft(tr(lang, key));
       else setError(errorText(e));
     } finally {
       if (aliveRef.current && seq === histSeq.current) setHistoryLoading(false);
@@ -576,7 +598,8 @@ const SmartOrganizerDialog: React.FC<DialogProps> = ({ initialDomain, lang, onCl
           void refreshPreview(id);
           return;
         }
-        if (isOtherOpBusy(e)) setSoft(tr(lang, 'orgOtherOpBusy'));
+        const busyKey = conflictSoftKey(e);
+        if (busyKey) setSoft(tr(lang, busyKey));
         else if (!(e instanceof ApiError && e.status === 409)) {
           setError(errorText(e));
           return;
@@ -775,7 +798,7 @@ const SmartOrganizerDialog: React.FC<DialogProps> = ({ initialDomain, lang, onCl
       setNotice(`${tr(lang, 'orgRestored')}: ${res.restored_path || ''}`);
       await loadHistory();
     } catch (e) {
-      if (aliveRef.current) fail(e);
+      if (aliveRef.current) fail(e, true);
     } finally {
       if (aliveRef.current) setQBusy(null);
     }
@@ -790,11 +813,19 @@ const SmartOrganizerDialog: React.FC<DialogProps> = ({ initialDomain, lang, onCl
       setNotice(`${tr(lang, 'orgPurged')}: ${res.purged} (${fmtBytes(res.bytes, lang)})`);
       await loadHistory();
     } catch (e) {
-      if (aliveRef.current) fail(e);
+      if (aliveRef.current) fail(e, true);
     } finally {
       if (aliveRef.current) setQBusy(null);
     }
   };
+
+  // Пока в карантине есть записи «возвращается»/«удаляется», на вкладке истории тихо обновляем список.
+  const quarantineTransient = quarantine.some((q) => q.state === 'restoring' || q.state === 'purging');
+  useEffect(() => {
+    if (tab !== 'history' || !quarantineTransient) return;
+    const t = window.setInterval(() => void loadHistory(), 3000);
+    return () => window.clearInterval(t);
+  }, [tab, quarantineTransient, loadHistory]);
 
   const switchTab = (t: Tab) => {
     if (t === tab) return;
@@ -1690,7 +1721,12 @@ const SmartOrganizerDialog: React.FC<DialogProps> = ({ initialDomain, lang, onCl
                 <div className="flex items-center gap-2 flex-wrap">
                   <span
                     className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                    style={{ color: 'var(--status-warn)', background: 'var(--status-warn-soft)' }}
+                    data-testid="org-quarantine-state"
+                    style={
+                      q.state === 'restoring' || q.state === 'purging'
+                        ? { color: 'var(--text-secondary)', background: 'var(--bg-elevated)' }
+                        : { color: 'var(--status-warn)', background: 'var(--status-warn-soft)' }
+                    }
                   >
                     {label(lang, 'orgQState_', q.state)}
                   </span>

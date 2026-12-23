@@ -30,7 +30,7 @@
   - [ ] Веб: карта по `/api/network/topology` вместо статических `TRANSPORT_SPECS`, Playwright 420 px (следующий заход).
   - [ ] **Отложено до блока 5:** правило брандмауэра через UAC-помощник (`dpp.exe syshelp-helper` ещё нет); пока —
         копируемые команды из «Помощь по локальной сети».
-- [ ] **Блок 4. «Мой ПК»: deny-list** (`PROTECTED_REG_PATHS`, `PROTECTED_SERVICES`, проверка в
+- [x] **Блок 4. «Мой ПК»: deny-list** (`PROTECTED_REG_PATHS`, `PROTECTED_SERVICES`, проверка в
   `preview_tweak`/`apply_step`, ошибка `protected_target`; S).
 - [ ] **Блок 5. «Мой ПК»: UAC-помощник и страховка реестра** (`dpp.exe syshelp-helper`, named pipe + nonce,
   фиксированные op, экспорт `.reg`; M).
@@ -65,6 +65,12 @@
   `torrc`-мастер, публикация `.onion`; M).
 - [ ] **Блок 21. Транспорты: зеркала хаба и Yggdrasil** (`relay_urls`, `diagnose`-коды; адрес `200::/7` после
   dual-stack; S–M).
+- [ ] **Блок 22. Android: рекомендации по месту** (приоритет: после семейной библиотеки, блоки 16–18; исполнитель MLAI,
+  задача А7 в `mlai-work-pool-2026-12-23.md`). Версия 1: отчёт о занятом месте, давно не открытые приложения
+  (`PACKAGE_USAGE_STATS`, удаление только пользователем через системный экран), дубликаты фото/видео/загрузок по хэшу
+  (удаление только через `MediaStore.createDeleteRequest`). Не делаем: чистку кэша чужих приложений, «ускорители»,
+  удаление без системного диалога. Позже: перенос медиа на домашний узел, упорядочивание добавленных папок движком узла.
+  Решение владельца 2026-12-23 (по рекомендации оркестратора).
 
 ## Отчёт
 
@@ -414,5 +420,216 @@ IPv4/IPv6 — интернет да; автоадрес — нет; посред
 `ip_nonlocal_bind=1` всегда истинна (адрес тогда не сменится, пока маршрут не вернётся — безопасная сторона); UPnP после
 смены адреса — подменным действием, не на роутере; Android — только по коду. Входящие признаки в памяти: после
 перезапуска узла карта до первого входящего запроса показывает только свои попытки.
+
+### Блок 4 — «Мой ПК»: deny-list (2026-12-23)
+Каталог твиков задан в коде, произвольных путей API не принимает, поэтому список — вторая линия обороны: для будущих
+твиков (блок 8 — автозагрузка и службы, блок 5 — помощник с правами), ошибки в каталоге и подменённой записи журнала.
+
+**Списки** (`src/syshelp.rs`, раздел «Защищённые цели», у каждой группы — причина в комментарии):
+- `PROTECTED_REG_PATHS` (95 разделов, с подразделами): кусты `HKLM\SAM`, `SECURITY`, `HARDWARE`, `BCD00000000` (и любое
+  `HKLM\BCD<цифры>`); `SYSTEM\Select`, `Setup`, `MountedDevices`, `DriverDatabase`, `CurrentControlSet\Enum`;
+  `Control\Session Manager`, `SafeBoot`, `Class`, `CriticalDeviceDatabase`, `ServiceGroupOrder`, `GroupOrderList`, `Nls`,
+  `Lsa`, `LsaExtensionConfig`, `SecurityProviders`, `CI`, `DeviceGuard`, `Cryptography`, `BitLocker`, `NetworkProvider`,
+  `SecurePipeServers`, `Terminal Server`, `Print\Monitors`, автологгеры `EventLog-Security/System/Application` и
+  `DefenderApiLogger`/`DefenderAuditLogger`, `Services\SharedAccess\Parameters\FirewallPolicy`; `Windows NT\CurrentVersion`:
+  `Winlogon`, `Image File Execution Options`, `SilentProcessExit`, `Windows` (AppInit_DLLs), `Svchost`, `ProfileList`,
+  `SystemRestore` (+ политика); `CurrentVersion\Policies\System` (UAC: EnableLUA и др.), `Authentication`,
+  `WindowsUpdate` (+ политика), `Component Based Servicing`, `WINEVT` (+ политика EventLog); Защитник (настройки, Security
+  Center, ATP и их политики), `Policies\Microsoft\WindowsFirewall`, `Safer`, `SrpV2` (AppLocker), `DeviceGuard`, `FVE`,
+  `Terminal Services`; `SOFTWARE\Microsoft\Cryptography`, `Ole`, `Rpc`; в `HKLM\SOFTWARE\Classes` и
+  `HKCU\Software\Classes` — `exefile`, `comfile`, `batfile`, `cmdfile`, `piffile`, `scrfile`, `lnkfile`, `mscfile`, `.exe`,
+  `.com`, `.bat`, `.cmd`, `.lnk`, `ms-settings`, `Folder\shell\open` (перехват запуска и обходы UAC); HKCU — `Winlogon` и
+  `Policies\System`.
+- `PROTECTED_REG_VALUES`: SmartScreen (`Policies\Microsoft\Windows\System` — `EnableSmartScreen`, `ShellSmartScreenLevel`;
+  `CurrentVersion\Explorer` — `SmartScreenEnabled`); соседние параметры этих разделов (например, `EnableActivityFeed`)
+  открыты.
+- `PROTECTED_SERVICES` (48 служб + 29 драйверов; их разделы `Services\<имя>` тоже закрыты): RPC/COM — `RpcSs`,
+  `RpcEptMapper`, `DcomLaunch`, `EventSystem`; сеансы и вход — `LSM`, `SamSs`, `ProfSvc`, `gpsvc`, `Schedule`,
+  `UserManager`, `CoreMessagingRegistrar`, `BrokerInfrastructure`, `SystemEventsBroker`, `StateRepository`, `Appinfo`
+  (UAC), `Netlogon`; `EventLog`, `Winmgmt`; защита — `WinDefend`, `WdNisSvc`, `Sense`, `SecurityHealthService`, `wscsvc`,
+  `mpssvc`, `BFE`, `KeyIso`, `VaultSvc`, `CryptSvc`, `BDESVC`; обновления и установка — `wuauserv`, `UsoSvc`,
+  `WaaSMedicSvc`, `BITS`, `TrustedInstaller`, `msiserver`; точки восстановления — `VSS`, `swprv`; `PlugPlay`, `Power`;
+  сеть — `Dhcp`, `Dnscache`, `NlaSvc`, `nsi`, `Wcmsvc`, `WlanSvc`, `LanmanWorkstation`; звук — `AudioSrv`,
+  `AudioEndpointBuilder`; драйверы — `ACPI`, `pci`, `disk`, `partmgr`, `volmgr`, `volmgrx`, `volsnap`, `mountmgr`, `Ntfs`,
+  `fvevol`, `storahci`, `stornvme`, `CLFS`, `CNG`, `KSecDD`, `KSecPkg`, `FltMgr`, `FileInfo`, `Wof`, `Tcpip`, `NDIS`, `AFD`,
+  `mpsdrv`, `WdFilter`, `WdBoot`, `WdNisDrv`, `kbdclass`, `mouclass`, `i8042prt`. У служб — английские и русские
+  отображаемые имена.
+- Сознательно **не** закрыто (там обычные настройки и будущие твики): `Control` целиком, `Control\FileSystem`
+  (LongPathsEnabled), `Control\Power` (гибернация), `WMI\Autologger\AutoLogger-Diagtrack-Listener`,
+  `Policies\Microsoft\Windows` целиком (DataCollection, DeliveryOptimization, Windows Search), `CurrentVersion\Run`,
+  `Classes\CLSID` (классическое контекстное меню), службы `DiagTrack`, `Spooler`, `SysMain`, `WSearch` и подобные.
+  (Исправлено по ревью: исключения внутри закрытых разделов появились — `Session Manager\Power` открыт, см. ниже.)
+
+**Сопоставление.** Путь приводится к каноническим компонентам (`reg_candidates`): регистр; `HKLM`/`HKEY_LOCAL_MACHINE`/
+`HKLM:`/`HKLM:SOFTWARE`; префиксы `Registry::`, `Microsoft.PowerShell.Core\Registry::`, `Computer\`, `Компьютер\`, `\\?\`,
+`\\.\`, `\??\`, `\Registry\Machine`, `\Registry\User\<SID>`; `/` = `\`, пустые части и пробелы вокруг частей отбрасываются,
+`.` пропускается; при `..` проверяются обе формы — разрешённая и «как написана» (без `..`), защищён, если защищена любая;
+`ControlSetNNN` = `CurrentControlSet`; `Wow6432Node`/`WowAA32Node` отбрасываются; `HKU\<SID>` и `HKU\.DEFAULT` = HKCU,
+`HKU\<SID>_Classes` = `HKCU\Software\Classes`, `HKCR` — оба `Software\Classes`, `HKCC` — `…\Hardware Profiles\Current`.
+Сравнение по целым компонентам (`Windows Defender` ≠ `Windows`, `LsaBackup` ≠ `Lsa`). Защищённым считается и то, что
+разобрать нельзя: неизвестный куст или его отсутствие, управляющие символы (`\0`, `\t`), `..` выше корня, `...`, `?`, `::`
+посреди пути, повтор куста (`HKLM\HKLM\…`, `HKCU\..\HKLM\…`), удалённый `\\ПК\HKLM`. Служба: нижний регистр, `ё`=`е`, только
+буквы и цифры (`" RPCSS "`, `"Rpc Ss"`, `"Удалённый вызов процедур (RPC)"` → `RpcSs`); имя с `\`/`/`, управляющими символами
+или пустое — защищено.
+
+**Где проверяется.** `preview_tweak`, `apply_tweak`, `rollback_tweak` — сразу после проверки роли (ребёнку по-прежнему
+403), до проверки ОС, питания, прав и чтения «до»; `preview_package`/`apply_package` (через `preview_package_ids`/
+`apply_package_ids`) — весь список до первого шага; `rollback_session` — все записи сессии до первого отката; внутри
+`apply_step` и `rollback_step` — первым делом (`StepFail::Protected`, в пакетном `failed` — `reason: protected_target`).
+Последняя линия — настоящий `WindowsOps`: `write_registry` и `output` отказывают по `command_protected`. _(Исправлено по
+ревью: в первой версии здесь было «через `output` запускаются все программы модуля» — неверно, PowerShell для батареи и
+устройств запускался напрямую, а фильтр был deny-list с `_ => false`. Теперь это allow-list, и PowerShell тоже идёт через
+`output`; правила — в разделе исправлений ниже.)_
+
+**Ответ API** (для веб-агента): HTTP **422**, тело `{"error": "Это системная настройка Windows, менять её здесь
+небезопасно.", "code": "protected_target"}` (`PROTECTED_TARGET_CODE`, `PROTECTED_TARGET_RU`; английский текст —
+`PROTECTED_TARGET_EN`: «This is a core Windows setting, it is not safe to change it here.» — в теле не отдаётся). Маршруты:
+`POST /api/syshelp/tweaks/apply` (и с `dry_run: true`), `/tweaks/rollback`, `/tweaks/package/apply` (и `dry_run`),
+`/tweaks/session/rollback`. В вебе уже есть ветка по `code === 'protected_target'` (`web/src/lib/humanError.ts`:
+`msg_protected_target`, тон `warn`, без повтора) — _(исправлено по ревью: в первой версии отчёта было «покажет как
+„Проверьте данные“, лучше добавить ветку»)_. 422 выбран, а не 403: веб показывает 403 как «только владелец». `AppError` получил необязательное `code`
+(`AppError::with_code`); у остальных ошибок тело прежнее (`{"error"}`).
+
+**Каталог:** ни один из 10 твиков и пакет «слабый ПК» в deny-list не попадают (`DataCollection`,
+`DeliveryOptimization`, `Windows Search` — соседи закрытых `WindowsUpdate`/`Safer`/…, `DiagTrack` открыт), проверено тестом.
+
+**Тесты** `syshelp::protected_tests::*` (11, системные вызовы подменены `MockOps`, реестр и службы машины не меняются):
+`registry_paths_match_whatever_the_spelling` (каждая категория обхода: регистр, написание куста, `Registry::`/PowerShell/
+regedit/ядро, `\\?\`/`\\.\`/`\??\`, `.`/`..` в обе стороны и выше корня, косые и пробелы, `ControlSet001–003`, подразделы,
+`Wow6432Node`, HKU/SID/_Classes/HKCR/`\Registry\User`, разделы служб, подозрительные пути, значения SmartScreen, 15 путей
+без лишнего отказа); `services_match_by_name_and_display_name`; `commands_touching_protected_targets_are_refused`
+(25 запрещённых и 14 разрешённых команд); `existing_catalog_has_no_protected_targets` (и команды их применения);
+`real_ops_refuse_protected_registry_before_reg_exe` (настоящий `WindowsOps` отказывает раньше `reg.exe`; раздел
+`HKLM\SAM\SAM` закрыт и для администратора, так что тест безопасен даже при сбое защиты);
+`protected_tweak_is_refused_on_preview_apply_and_rollback_without_touching_system` (реестр, служба по имени и по
+отображаемому имени; без прав — тоже `protected_target`, а не `needs_admin`; 0 чтений/записей/команд, журнал пуст);
+`package_with_one_protected_target_is_rejected_whole` (защищённый шаг последним — первые два не выполнены);
+`rollback_with_protected_entry_is_refused_and_session_stays_whole` (сессия с обычным и защищённым шагом не откатывается
+частично; обычный твик потом откатывается сам); `child_and_admin_rules_are_unchanged` (ребёнку 403 без `code`, взрослому
+без прав — `needs_admin`); `existing_tweaks_still_preview_apply_and_roll_back` (пакет, DiagTrack, гибернация);
+`protected_target_over_http_is_422_with_code` (`local_router`: dry_run, apply, rollback — 422 и `code`; неизвестный id —
+404 без `code`; ребёнку 403 без `code`).
+Прогоны: `cargo test --offline --lib protected_tests` — 11 passed; `cargo check --offline --all-targets` — без новых
+предупреждений; полный `cargo test --offline --no-fail-fast` (параллельно, без повторов): lib 176, chat 18, mvp1 73,
+organizer 80, syshelp_status 1 — все прошли (в том числе прежние `mvp1` по syshelp и
+`windows_ops_registry_roundtrip_missing_and_unreadable`, где настоящий `reg.exe` пишет во временный раздел HKCU).
+
+Не проверено: настоящие `reg.exe`/`sc.exe` на защищённых целях (по требованию — не запускались; проверен отказ до
+запуска); русские отображаемые имена служб сверены по памяти, не на русской Windows (основная защита — по имени службы, а
+`sc.exe config` и так принимает только его; отображаемые имена важны для `net stop`); `reg.exe` с путём через
+символическую ссылку реестра (`REG_LINK`) и раздел, подключённый под другим именем через `reg load`, — не
+распознаются (см. исправления по ревью, п. 9); веб-интерфейс (отдельная задача).
+
+#### Блок 4 — исправления по независимому ревью (2026-12-23)
+1. **Значения любой службы.** Для каждого `Services\<имя>` (не только из `PROTECTED_SERVICES`) закрыты `ImagePath`,
+   `ServiceDll` (и `Parameters\ServiceDll`), `Type`, `ObjectName`, `FailureCommand`, `FailureActions` и подраздел
+   `Security`; удаление раздела любой службы, его `Parameters` и всех значений (`/va`) — отказ. `Start` в реестре — тем же
+   правилом, что `TweakKind::Service` (`ServiceStart::restorable`: не boot/system): писать можно только DWORD 2–4 и только
+   поверх 2–4 (`start_value_changeable`), удалять нельзя. Текущее значение проверяют `capture_before` (ничего не меняется)
+   и `WindowsOps::write_registry` (читает `Start` через `reg query` перед записью); откат с «до» = 0/1 или «не было» —
+   `protected_target`. `sc config` разрешён только как `config <служба> start= auto|delayed-auto|demand|disabled`
+   (`binPath=`, `obj=`, `type=`, `start= boot|system` — отказ).
+2. **Allow-list программ** (`command_protected`, последняя ветка — `_ => true`): `reg` (`query`; `add`/`delete` по
+   правилам; `export` — см. п. 5), `sc` (п. 6), `net start`/`net stop` (не защищённых, `/y` допускается), `powercfg`
+   (`/h on|off` и чтение `/a`, `/q`, `/l`, `/getactivescheme`), `whoami`, `fsutil dirty query`, PowerShell — только
+   `-NoProfile -NonInteractive -Command` с одним из двух зашитых скриптов чтения (`BATTERY_PS`, `PROBLEM_DEVICES_PS`)
+   слово в слово. Всё остальное — отказ (`cmd /c`, другие скрипты и `-EncodedCommand`, `pwsh`, `wmic`, `schtasks`,
+   `netsh`, `vssadmin`, `wevtutil`, `rundll32`, `mshta`, `net user`/`localgroup`, `bcdedit`, `regedit`, `reg import`…).
+   `battery_uncached` и `problem_devices_impl` теперь идут через `output`, комментарий «все внешние программы только
+   отсюда» стал правдой; пустая команда — отказ (раньше `output(&[])` упал бы на `argv[0]`). `SystemOps::run_command`
+   приватным сделать нельзя: это метод публичного трейта, его подменяют интеграционные тесты (`tests/mvp1.rs`,
+   `tests/syshelp_status.rs`); настоящий `WindowsOps::run_command` идёт через тот же allow-list, внутренние `run`/`output`
+   и так приватные. Тест, разрешавший `powershell … Get-NetConnectionProfile`, теперь проверяет, что такая команда
+   отвергается, а зашитые скрипты, `whoami`, `fsutil`, `reg query/export` и команды твиков каталога проходят; настоящие
+   `problem_devices_impl`, `detect_elevated`, `battery_uncached` и чтение раздела питания проверены на этой машине.
+3. **`reg delete КЛЮЧ /va`** — отказ, если раздел закрыт или в нём есть защищённое значение (SmartScreen, программа
+   службы, `windir`, `AutoRun`, фильтры классов…): `registry_values_protected`.
+4. **Ключи `reg`** разбираются по порядку, как их читает reg.exe (`parse_reg_switches`): после `/v`, `/t`, `/s`, `/d`
+   следующий аргумент — значение, данные после `/d` ключами не считаются. Повтор ключа, `/v` вместе с `/ve`, неизвестный
+   ключ, лишний аргумент, имя значения или тип в виде ключа, неизвестный тип, неразборчивое число — отказ. Закрыт обход
+   `reg add … /d /v /v EnableSmartScreen` (раньше проверялось имя «/v»).
+5. **`reg save`** — отказ всегда. **`reg export`** модулю нужен (ревью считало иначе): `read_text_value` читает им
+   текстовые значения (REG_SZ/EXPAND/MULTI) в UTF-16 без кодовой страницы консоли. Разрешён только файл `export.reg` в
+   своей папке `dpp-regexport-…` прямо в `%TEMP%` (`private_temp_dir`), с ключами `/y` и `/reg:NN`, и только для разделов,
+   которые не защищены и не содержат защищённых (`HKLM\SAM`, `SECURITY`, `HKLM\SYSTEM`, весь куст — отказ). `compare`,
+   `copy`, `restore`, `load`, `unload`, `flags` — тоже отказ (модулю не нужны).
+6. **Ложные отказы.** `net stop <служба> /y` (`/Y`, `/yes`) — `/y` не считается именем службы. `sc` для любой службы, в том
+   числе защищённой, — только чтение `query`, `queryex`, `qc`, `qdescription`, `qfailure`, `sdshow`, `GetDisplayName`,
+   `GetKeyName` и `start`; для незащищённых дополнительно `stop`, `config … start=` (п. 1), `interrogate`, `continue`,
+   `showsid`, `enumdepend` и прочие `q*`. `sc control … paramchange`, `interrogate` у защищённых, `sc \\ПК …`, `delete`,
+   `create`, `failure`, `sdset` — отказ.
+7. **«Двойники» ASCII.** Путь реестра, имя значения или службы с не-ASCII символом, который в верхнем или нижнем регистре
+   даёт ASCII (`ſ` U+017F → `S`, знак Кельвина U+212A → `k`, `ı` → `I`, лигатуры), или с полноширинной формой ASCII —
+   защищён (отказ), даже в открытом разделе. Кириллица и прочие буквы не затронуты. Тесты на `ſ`, `K`, `ı`, `ﬀ`, `Ｓ`.
+8. **Имя программы** нормализуется до распознавания (`program_name`): последняя часть пути, концевые точки и пробелы
+   отбрасываются (`sc.`, `sc.exe.`, `SC.EXE . ` — это `sc`); что после этого не распознано (`reg .exe`, `sc.exe.exe`,
+   `sc.exe::$DATA`, ведущий пробел, кириллические буквы) — отказ.
+9. **REG_LINK — не покрыто (теоретический риск).** reg.exe открывает раздел-ссылку с переходом по ссылке, признак
+   ссылки (`SymbolicLinkValue`) виден только при открытии с `REG_OPTION_OPEN_LINK`, поэтому через `reg query` его не
+   распознать — не пытаемся. Создать ссылку reg.exe не умеет, `reg load` запрещён. Записано в комментарии к deny-list.
+10. **`rollback_session`**: порядок как у остальных — роль, защита, затем ОС. Какие твики в сессии, известно только из
+    журнала, поэтому он читается до проверки ОС (своя база, система не трогается); на не-Windows сессия с защищённой
+    целью — 422, а не 400; пустая сессия — по-прежнему 400 на не-Windows и 404 на Windows. Пункт 10 первого ревью
+    («откат защищённой цели запрещён всегда, даже если запись в журнале легитимная») оставлен сознательно: «до» из журнала
+    мог записать кто угодно. Теперь то же правило проверяет и данные: откат, который записал бы ослабление
+    (`fDenyTSConnections=0`), создал автозапуск или поставил службе boot/system, — `protected_target`, твик остаётся
+    применённым (тест `hardening_tweak_applies_but_never_rolls_back_into_a_weaker_state`).
+11. Отчёт выше поправлен (строки про «все программы через `output`» и про `humanizeError`).
+12. **Списки.** Добавлены разделы `Services\WinSock2\Parameters`, `Services\Tcpip6\Parameters`, `Services\*\Security`,
+    `Schedule\TaskCache`, `AeDebug`, `Control\Print\Environments`, `SOFTWARE\Microsoft\NetSh`,
+    `Active Setup\Installed Components`, `PolicyManager\{current\device,default,default\device}\{Update,Defender}`,
+    `WindowsUpdate\UX\Settings`, `Classes\Launcher.SystemSettings` и `Classes\AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2`
+    (HKCU и HKLM), `Policies\Explorer\DisallowRun` (раздел); значения `HKCU\Environment` `windir`/`SystemRoot` (остальные
+    переменные открыты), `Command Processor\AutoRun` (HKCU и HKLM), `Policies\Explorer` `DisallowRun`/`NoRun` (оба куста).
+    Службы: `netprofm`, `sppsvc`, `W32Time` (с ним закрыт и `Services\W32Time\TimeProviders`), `nsiproxy`, `TokenBroker`.
+    Автозапуск `Run`/`RunOnce`/`RunOnceEx`/`RunServices*`/`Policies\Explorer\Run` (оба куста, с `Wow6432Node`) целиком не
+    закрыт (`NO_NEW_VALUE_KEYS`): значения можно удалять, `StartupApproved` открыт, но создавать и менять значения нельзя
+    (твик с записью туда — `protected_target`, `reg add` — отказ). Для блока 8: откат удаления (вернуть значение) этим
+    правилом тоже закрыт — ему понадобится отдельное решение.
+    **Сужено** (механизмы `PROTECTED_REG_EXCEPTIONS` — открытые разделы внутри закрытых, «самое длинное совпадение
+    решает»; `PROTECTED_REG_VALUE_EXCEPTIONS` — открытые значения; `PROTECTED_REG_DATA_EXCEPTIONS` — значения, открытые
+    только для данных, усиливающих защиту; `*` в путях — любой один раздел):
+    - `Session Manager` — открыты `Power` (HiberbootEnabled) и `Memory Management\PrefetchParameters`; закрыты значения
+      `BootExecute`, `SetupExecute`, `PendingFileRenameOperations`, `ProtectionMode`, `SafeDllSearchMode`,
+      `ExcludeFromKnownDlls` и подразделы `Environment`, `Subsystems`, `KnownDLLs`, `AppCertDlls`. **Отличие от ревью:**
+      остальное в `Session Manager` тоже осталось закрытым (закрыто по умолчанию, открыты только исключения), потому что
+      там же `DOS Devices`, `GlobalFlag` и `Memory Management\FeatureSettingsOverride` (защита от Spectre); если будущему
+      твику понадобится ещё что-то — добавить исключение.
+    - `Control\Class` целиком открыт; закрыты `UpperFilters`/`LowerFilters` у любого класса и его устройств
+      (`Class\*`, `Class\*\*`), классы дисков `{4d36e967-…}`, томов `{71a27cdd-…}` и (сверх ревью) контроллеров хранения
+      `{4d36e97b-…}` (SCSIAdapter) и `{4d36e96a-…}` (HDC). `PnPCapabilities` и прочие настройки сетевой карты открыты;
+      удалить раздел класса или устройства нельзя (там могут быть фильтры).
+    - `Tcpip`: служба и раздел закрыты, кроме значений `TcpAckFrequency`/`TcpNoDelay` в `Parameters` и
+      `Parameters\Interfaces\*` (только запись и удаление самого значения; `/va` и удаление раздела — отказ).
+    - `Terminal Server` (и политика `Terminal Services`): закрыт, кроме записи `fDenyTSConnections=1` и
+      `WinStations\RDP-Tcp\UserAuthentication=1`; `=0`, удаление, `SecurityLayer`, `PortNumber` и прочее — отказ.
+    - `HKLM\HARDWARE` оставлен как есть (закрыт): по указанию «если сомневаешься».
+    Все функции записи (`tweak_protected`, `execute_restore`, `WindowsOps::write_registry`, `reg add/delete`) идут через
+    одну `registry_write_protected(hive, path, name, value)` — с учётом данных.
+
+**Тесты** (новые, `syshelp::protected_tests`): `any_service_keeps_program_account_and_boot_start_closed` (п. 1),
+`registry_start_tweak_follows_the_service_start_rule` (п. 1: текущий 0/1/нет — ничего не пишется; поверх 2 —
+применяется и откатывается; подменённое «до» не пишется; служба с system через sc — отказ),
+`only_allow_listed_programs_run_and_program_names_are_normalized` (п. 2, 8), `reg_delete_all_values_checks_protected_values_in_the_key`
+(п. 3), `reg_switches_are_read_in_order_and_data_is_not_a_switch` (п. 4), `reg_save_and_export_are_closed_except_private_reads`
+(п. 5, в том числе настоящая папка `private_temp_dir`), `harmless_service_commands_are_not_refused` (п. 6),
+`ascii_lookalikes_in_names_are_protected` (п. 7), `rollback_session_checks_protection_before_the_os` (п. 10),
+`new_protected_targets_and_autorun_rule` и `narrowed_lists_open_safe_settings_and_keep_dangerous_ones` (п. 12, обе
+стороны), `hardening_tweak_applies_but_never_rolls_back_into_a_weaker_state` (п. 10/12),
+`real_ops_check_current_start_type_and_read_paths_pass_the_filter` (только Windows, только чтение: `Start`
+несуществующей службы — отказ до записи; PowerShell устройств, `whoami`, `reg query` питания и батарея проходят фильтр).
+Обновлены `commands_touching_protected_targets_are_refused` (пустая команда, экспорт `Lsa`, PowerShell не с зашитым
+скриптом — отказ) и `existing_catalog_has_no_protected_targets` (команды применения, отката и чтения каталога, в том
+числе `reg export` в свою папку, `sc start`, `powercfg /h on`, `whoami`, `fsutil`, оба скрипта PowerShell).
+Прогоны: `cargo check --offline --all-targets` — без новых предупреждений; `cargo test --offline --lib syshelp` — 36
+passed (в том числе `windows_ops_registry_roundtrip_missing_and_unreadable`: настоящий `reg export` текстовых значений
+проходит через новый фильтр); полный `cargo test --offline --no-fail-fast` (параллельно, без повторов): lib 189, chat 18,
+mvp1 73, organizer 80, syshelp_status 1 — все прошли.
+Не проверено: настоящие `reg.exe`/`sc.exe` на защищённых целях (по требованию не запускались; на этой машине запускались
+только чтение — `reg query` несуществующей службы и раздела питания, PowerShell устройств и батареи, `whoami`); что reg.exe
+действительно берёт аргумент после `/d` как данные, даже если он начинается с `/` (разбор сделан так, а неоднозначные
+формы — повтор ключа, лишний аргумент — отвергаются, поэтому обе трактовки проверяют одно и то же имя значения);
+`net stop … /y` останавливает и зависимые службы — их защищённость не проверяется (модуль `net` не использует);
+русские отображаемые имена новых служб сверены по памяти; REG_LINK (п. 9).
 
 _(заполняется по мере выполнения блоков)_

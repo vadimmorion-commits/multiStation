@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { nodeApi, ApiError } from '../api';
 import { techDetailsOn } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
+import { tr } from '../i18n';
 import type { Lang } from '../types';
 import { SoftNotice } from './SoftNotice';
 
@@ -16,6 +17,8 @@ const BATTERY_RE = /батаре|battery/i;
 /** 409 с упоминанием батареи: сервер просит подтвердить работу от батареи. */
 export const isBatteryConflict = (e: unknown): boolean =>
   e instanceof ApiError && e.status === 409 && BATTERY_RE.test(e.serverText);
+
+const isProtectedTarget = (e: unknown): boolean => e instanceof ApiError && e.code === 'protected_target';
 
 const pick = (lang: Lang, ru: string, en: string) => (lang === 'en' ? en : ru);
 
@@ -240,6 +243,14 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [battery, setBattery] = useState<((confirm: boolean) => Promise<void>) | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Где сервер отказал как «системная настройка Windows»: id твика, 'package' или 'session'. */
+  const [protectedAt, setProtectedAt] = useState<Record<string, boolean>>({});
+  const protectedNote = (key: string) =>
+    protectedAt[key] ? (
+      <SoftNotice kind="warn" testId={`pc-protected-${key}`}>
+        {tr(lang, 'msg_protected_target')}
+      </SoftNotice>
+    ) : null;
 
   const elevated: boolean = catalog?.elevated ?? status?.elevated ?? false;
   const onBattery = status?.power?.source === 'battery';
@@ -257,15 +268,19 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
   );
 
   /** Выполнить действие; на просьбу подтвердить батарею спрашиваем внутри приложения, а не через window.confirm. */
-  const guard = async (fn: (confirmBattery: boolean) => Promise<void>, confirmBattery = false) => {
+  const guard = async (fn: (confirmBattery: boolean) => Promise<void>, confirmBattery = false, key = 'session') => {
     setBusy(true);
     setNotice(null);
+    setProtectedAt({});
     try {
       await fn(confirmBattery);
       setBattery(null);
     } catch (e) {
-      if (!confirmBattery && isBatteryConflict(e)) {
-        setBattery(() => (confirm: boolean) => guard(fn, confirm));
+      if (isProtectedTarget(e)) {
+        setProtectedAt({ [key]: true });
+        setBattery(null);
+      } else if (!confirmBattery && isBatteryConflict(e)) {
+        setBattery(() => (confirm: boolean) => guard(fn, confirm, key));
       } else if (e instanceof ApiError && e.status === 409) {
         setNotice({
           kind: 'info',
@@ -291,11 +306,13 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
   const previewOne = async (id: string) => {
     setBusy(true);
     setNotice(null);
+    setProtectedAt({});
     try {
       const r = await nodeApi('/api/syshelp/tweaks/apply', 'POST', { id, dry_run: true });
       setPreviews((p) => ({ ...p, [id]: { ...r, tweak_id: r.tweak_id || id } }));
     } catch (e) {
-      notifyError(e, 'load');
+      if (isProtectedTarget(e)) setProtectedAt({ [id]: true });
+      else notifyError(e, 'load');
     } finally {
       setBusy(false);
     }
@@ -322,7 +339,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
           : pick(lang, 'Применено. Откатить можно в любой момент', 'Applied. You can roll it back at any time'),
       );
       reload();
-    });
+    }, false, id);
 
   // ---- откат одного твика
   const rollbackOne = (id: string) =>
@@ -334,18 +351,20 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
       }
       onNotify(pick(lang, 'Откат выполнен', 'Rolled back'));
       reload();
-    });
+    }, false, id);
 
   // ---- пакет
   const previewPackage = async () => {
     setBusy(true);
     setNotice(null);
+    setProtectedAt({});
     try {
       setPkgResult(null);
       setRbResult(null);
       setPkgPreview(await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', { dry_run: true }));
     } catch (e) {
-      notifyError(e, 'load');
+      if (isProtectedTarget(e)) setProtectedAt({ package: true });
+      else notifyError(e, 'load');
     } finally {
       setBusy(false);
     }
@@ -358,7 +377,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
       setPkgPreview(null);
       if ((r.applied || []).length > 0) onNotify(pick(lang, 'Пакет применён', 'Package applied'));
       reload();
-    });
+    }, false, 'package');
 
   // ---- откат сессии
   const rollbackSession = (sessionId: string) =>
@@ -455,6 +474,8 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
           )}
         </p>
 
+        {protectedNote('package')}
+        {protectedNote('session')}
         {notice && (
           <SoftNotice kind={notice.kind} testId="pc-notice">
             {notice.text}
@@ -690,6 +711,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                     {pick(lang, 'Нужны права администратора', 'Needs administrator rights')}
                   </div>
                 )}
+                {protectedNote(t.id)}
                 {pv && !isApplied && (
                   <PreviewDetails p={pv} tweak={t} lang={lang} onBattery={onBattery} onClose={() => closePreview(t.id)} />
                 )}

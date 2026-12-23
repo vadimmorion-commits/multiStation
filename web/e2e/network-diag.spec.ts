@@ -777,10 +777,10 @@ test('карта связи: статус карточки — худший по
   await expect(cardOf(page, 'Без связей').getByTestId('topology-status')).toContainText('На связи');
   await expect(map.getByTestId('topology-summary')).toHaveText('Семья, недавно на связи: 2 из 4');
 
-  // неизвестная роль скрыта, известная показана; неизвестный статус/вид связи — спокойное «связи ещё не было»
+  // неизвестная роль скрыта, известная показана; неизвестный статус/вид связи — спокойное «не определено» (не «связи ещё не было»)
   const strange = cardOf(page, 'Странный');
   await expect(strange).toContainText('Посредник семьи');
-  await expect(strange.getByTestId('topology-status')).toContainText('Связи ещё не было');
+  await expect(strange.getByTestId('topology-status')).toContainText('Не определено');
   expect(await map.innerText()).not.toMatch(/mystery|weird_status/);
 });
 
@@ -942,3 +942,46 @@ for (const theme of ['dark-obsidian', 'light-meadow'] as const) {
     expect(await contrastOf(page, '[data-testid="netdiag-condition"]')).toBeGreaterThanOrEqual(4.5);
   });
 }
+
+test('карта связи: «само обращалось» только когда свежее исходящей связи; неизвестные вид узла и статус не выдаются за другое', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const topo = {
+    ...TOPOLOGY,
+    nodes: [
+      node('this', 'this', 'Мой ПК', { short_id: 'dev-e2' }),
+      node('family-1', 'family', 'Ноутбук', { short_id: 'abc123' }),
+      node('family-2', 'family', 'Телефон', { short_id: 'def456' }),
+      node('family-3', 'family', 'Дача'),
+      node('family-4', 'family', 'Гараж'),
+      node('thing-1', 'robot_vacuum', 'Пылесос'),
+    ],
+    edges: [
+      // свежее входящее, исходящее старше: строка есть
+      edge('family-1', 'lan', 'ok', { last_sync_ago: 3600, last_inbound_ago: 300 }),
+      // исходящее свежее входящего: строки нет
+      edge('family-2', 'lan', 'ok', { last_sync_ago: 60, last_inbound_ago: 900 }),
+      // исходящей нет, входящее есть: строка есть; статус незнакомый
+      edge('family-3', 'lan', 'strange_status', { last_sync_ago: null, last_inbound_ago: 120 }),
+      // поля нет вовсе (старый узел): строки нет
+      edge('family-4', 'lan', 'ok', { last_sync_ago: 60 }),
+    ],
+  };
+  await mockFamily(page, { json: topo });
+  await openNetwork(page);
+  const map = page.getByTestId('topology-map');
+  const nodes = map.getByTestId('topology-node');
+  const card = (name: string) => nodes.filter({ has: page.getByTestId('topology-node-name').filter({ hasText: name }) });
+
+  await expect(card('Ноутбук').getByTestId('topology-inbound')).toContainText('Устройство само обращалось 5 мин назад');
+  await expect(card('Телефон').getByTestId('topology-inbound')).toHaveCount(0);
+  await expect(card('Дача').getByTestId('topology-inbound')).toContainText('Устройство само обращалось 2 мин назад');
+  await expect(card('Гараж').getByTestId('topology-inbound')).toHaveCount(0);
+  await expect(card('Дача').getByTestId('topology-status')).toContainText('Не определено');
+
+  // неизвестный вид узла: нейтральное «Устройство», а не «Рядом»
+  await map.getByRole('button', { name: /Семья и контакты \(\+1\)/ }).click();
+  const robot = card('Пылесос');
+  await expect(robot).toHaveAttribute('data-kind', 'other');
+  await expect(robot).toContainText('Устройство');
+  await expect(robot).not.toContainText('Рядом');
+});

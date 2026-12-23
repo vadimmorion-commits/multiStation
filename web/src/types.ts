@@ -515,9 +515,10 @@ export interface NetDiagnosis {
 }
 
 export type TopoVia = 'same_computer' | 'lan' | 'ipv6' | 'internet' | 'ygg' | 'onion' | 'relay' | 'none';
-export type TopoEdgeStatus = 'ok' | 'stale' | 'failing' | 'never';
+export type TopoEdgeStatus = 'ok' | 'stale' | 'failing' | 'never' | 'unknown';
 export type TopoEdgeKind = 'family' | 'contact' | 'hub_link' | 'nearby';
-export type TopoNodeKind = 'this' | 'family' | 'contact' | 'nearby';
+/** `other` — вид узла, который эта версия не знает. */
+export type TopoNodeKind = 'this' | 'family' | 'contact' | 'nearby' | 'other';
 
 export interface TopoNode {
   id: string;
@@ -540,6 +541,8 @@ export interface TopoEdge {
   /** Секунды с любого признака связи; null — связи не было. */
   last_contact_ago: number | null;
   last_sync_ago: number | null;
+  /** Секунды с последнего обращения самого устройства к нам (только семья; может отсутствовать). */
+  last_inbound_ago?: number | null;
   seen_nearby: boolean;
   routes: TopoVia[];
   queued: number;

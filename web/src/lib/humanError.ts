@@ -163,6 +163,9 @@ export function humanizeError(err: unknown, context?: ErrorContext, langOverride
     out = { title: tr(lang, 'msg_timeout'), hint: tr(lang, 'msg_timeout_hint'), kind: 'warn', retryable: true };
   } else if (status === 0 || (status === null && isNetworkFailure(err))) {
     out = { title: tr(lang, 'msg_net_down'), hint: tr(lang, 'msg_net_down_hint'), kind: 'warn', retryable: true };
+  } else if (codeOf(err) === 'protected_target') {
+    // Защищённая системная цель: спокойный отказ без повтора, ничего не менялось.
+    out = { title: tr(lang, 'msg_protected_target'), kind: 'warn', retryable: false };
   } else if (CHAT_ERROR_CODES[codeOf(err)]) {
     const code = codeOf(err);
     out = {

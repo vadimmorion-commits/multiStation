@@ -8,11 +8,18 @@ use std::fmt;
 pub struct AppError {
     pub status: StatusCode,
     pub message: String,
+    /// Машинный код для интерфейса (`"code"` в теле ответа), например `protected_target`.
+    pub code: Option<&'static str>,
 }
 
 impl AppError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into() }
+        Self { status, message: message.into(), code: None }
+    }
+    /// Добавляет машинный код: тело ответа станет `{"error": текст, "code": код}`.
+    pub fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
     }
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
@@ -74,7 +81,11 @@ impl From<base64::DecodeError> for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let body = match self.code {
+            Some(code) => json!({ "error": self.message, "code": code }),
+            None => json!({ "error": self.message }),
+        };
+        (self.status, Json(body)).into_response()
     }
 }
 

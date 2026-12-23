@@ -94,6 +94,30 @@
   `POST /api/organizer/batches/{id}/apply` отвечает 501 «Применение будет добавлено позже».
 
 ### Безопасность
+- «Мой ПК»: deny-list системных целей (`src/syshelp.rs`: `PROTECTED_REG_PATHS`, `PROTECTED_REG_VALUES`,
+  `PROTECTED_SERVICES`). Разделы реестра загрузки и безопасности Windows (SAM, SECURITY, BCD, Session Manager, LSA,
+  SafeBoot, Winlogon, IFEO, UAC, Защитник, брандмауэр, обновления, BitLocker, перехваты запуска `exefile`/`ms-settings`
+  и др.) вместе с подразделами, 48 критичных служб и 29 драйверов (RpcSs, DcomLaunch, LSM, SamSs, EventLog,
+  WinDefend, mpssvc, BFE, Dhcp, Dnscache, CryptSvc, TrustedInstaller, msiserver, Winmgmt, PlugPlay, Power, ProfSvc,
+  LanmanWorkstation, драйверы дисков и файловых систем и т. д.) не меняются ни при предпросмотре, ни при применении,
+  откате, в пакете и при откате сессии: ответ `422` с телом `{"error": "Это системная настройка Windows, менять её
+  здесь небезопасно.", "code": "protected_target"}`, без чтения состояния, записи в журнал и частичных изменений
+  (пакет или сессия с одной защищённой целью отвергается целиком). Сопоставление не обходится записью пути (регистр,
+  `HKEY_LOCAL_MACHINE`/`HKLM:`/`Registry::`/`\Registry\Machine`, `\\?\`, `..`, лишние косые, `ControlSet001`,
+  `Wow6432Node`, `HKU\<SID>`, `HKCR`) и именем службы (регистр, пробелы, отображаемое имя по-английски и по-русски);
+  непонятный путь и не-ASCII «двойники» букв (`ſ`, знак Кельвина, полноширинные) считаются защищёнными. У любой службы
+  закрыты `ImagePath`, `ServiceDll`, `Type`, `ObjectName`, действия при сбое и права доступа; тип запуска `Start` меняется
+  только в пределах 2–4 (как у твиков служб, не boot/system). Автозапуск `Run`/`RunOnce`/`RunOnceEx`: значения можно
+  удалять, но не создавать. Внутри закрытых разделов открыты быстрый запуск и предвыборка (`Session Manager\Power`,
+  `PrefetchParameters`), настройки сетевых карт (`Control\Class`, кроме фильтров и классов дисков), `TcpAckFrequency`/
+  `TcpNoDelay`, а у удалённого рабочего стола — только усиление (`fDenyTSConnections=1`). Откат, который записал бы
+  ослабление, тоже отвергается. Последняя линия — allow-list программ в `WindowsOps`: `reg` (`query`, `add`/`delete` по
+  правилам, `export` только в свою временную папку), `sc` (чтение, запуск, тип запуска), `net start/stop`, `powercfg /h`,
+  `whoami`, `fsutil dirty query` и два зашитых скрипта PowerShell для чтения батареи и устройств; всё остальное (`cmd`,
+  другие скрипты PowerShell, `wmic`, `schtasks`, `netsh`, `bcdedit`, `reg save/import/restore/load`…) запрещено. Ключи
+  `reg` читаются по порядку (данные после `/d` — не ключи), `reg delete /va` проверяет защищённые значения раздела, имя
+  программы нормализуется (`sc.exe.` = `sc.exe`). Твики каталога под запрет не попадают. `AppError` получил
+  необязательное поле `code` (`{"error", "code"}` в ответе); остальные ошибки не изменились.
 - Публичный адрес, который узел определил сам (без `--advertise-url`), больше не открывает приём из интернета
   (`reach::external_allowed`, `dos_guard`, диагностика «Доступ из интернета»): интернет открывают только «Доступ
   снаружи», роль посредника и публичный адрес, заданный владельцем.

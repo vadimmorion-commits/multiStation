@@ -749,7 +749,7 @@ export async function fetchLanInfo(): Promise<LanInfo> {
 const DIAG_STATUSES: DiagStatus[] = ['ok', 'warn', 'fail', 'unknown'];
 const CONDITIONS: NetworkCondition[] = ['normal', 'restricted', 'lan_only', 'offline'];
 const TOPO_VIA: TopoVia[] = ['same_computer', 'lan', 'ipv6', 'internet', 'ygg', 'onion', 'relay', 'none'];
-const TOPO_EDGE_STATUS: TopoEdgeStatus[] = ['ok', 'stale', 'failing', 'never'];
+const TOPO_EDGE_STATUS: TopoEdgeStatus[] = ['ok', 'stale', 'failing', 'never', 'unknown'];
 const TOPO_EDGE_KIND: TopoEdgeKind[] = ['family', 'contact', 'hub_link', 'nearby'];
 const TOPO_NODE_KIND: TopoNodeKind[] = ['this', 'family', 'contact', 'nearby'];
 
@@ -780,7 +780,7 @@ export function parseNetDiagnosis(d: any): NetDiagnosis {
 export function parseNetTopology(d: any): NetTopology {
   const nodes: TopoNode[] = (Array.isArray(d?.nodes) ? d.nodes : []).map((n: any) => ({
     id: str(n?.id),
-    kind: oneOf(n?.kind, TOPO_NODE_KIND, 'nearby'),
+    kind: oneOf(n?.kind, TOPO_NODE_KIND, 'other'),
     name: str(n?.name),
     short_id: str(n?.short_id) || null,
     roles: Array.isArray(n?.roles) ? n.roles.filter((r: unknown) => typeof r === 'string') : [],
@@ -793,9 +793,10 @@ export function parseNetTopology(d: any): NetTopology {
     to: str(e?.to),
     kind: oneOf(e?.kind, TOPO_EDGE_KIND, 'family'),
     via: oneOf(e?.via, TOPO_VIA, 'none'),
-    status: oneOf(e?.status, TOPO_EDGE_STATUS, 'never'),
+    status: oneOf(e?.status, TOPO_EDGE_STATUS, 'unknown'),
     last_contact_ago: num(e?.last_contact_ago),
     last_sync_ago: num(e?.last_sync_ago),
+    last_inbound_ago: num(e?.last_inbound_ago),
     seen_nearby: !!e?.seen_nearby,
     routes: (Array.isArray(e?.routes) ? e.routes : []).filter((r: unknown) => TOPO_VIA.includes(r as TopoVia)),
     queued: num(e?.queued) ?? 0,
