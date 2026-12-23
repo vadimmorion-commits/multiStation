@@ -104,8 +104,6 @@ export interface AppSettings {
   // User Activity / Presence Mode
   presenceMode: PresenceMode;
   autoAwayMinutes: number; // 0 = off, 1 | 5 | 15
-  // Security: Knock Rate Limit before auto-blacklist (1..10)
-  maxKnockAttempts: number;
 }
 
 export type PresenceMode =

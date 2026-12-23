@@ -260,7 +260,7 @@ test('выход из приложения требует подтвержден
   // узел жив
   expect((await api(page, '/api/release/status')).status).toBe(200);
   // работа в фоне: по умолчанию включена, переключатель сохраняется
-  const bg = box.getByRole('switch', { name: 'keep-background' });
+  const bg = box.getByRole('switch', { name: /Продолжать работу в фоне/ });
   await expect(bg).toHaveAttribute('aria-checked', 'true');
   await bg.click();
   await expect(bg).toHaveAttribute('aria-checked', 'false');

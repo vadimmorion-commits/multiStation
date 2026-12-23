@@ -232,6 +232,8 @@ CREATE TABLE IF NOT EXISTS knock_attempts (
     action     TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_knock_attempts_source ON knock_attempts(source, created_at);
+CREATE INDEX IF NOT EXISTS idx_knock_attempts_created ON knock_attempts(created_at);
 
 CREATE TABLE IF NOT EXISTS peer_blacklist (
     source     TEXT PRIMARY KEY,
@@ -641,6 +643,61 @@ pub struct NodeConfig {
     pub advertise_url: Option<String>,
 }
 
+/// Схема и миграции базы узла: та же последовательность при открытии узла и после восстановления из резервной
+/// копии (старая копия могла быть сделана до появления новых таблиц и столбцов). Повторный вызов безопасен.
+pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(SCHEMA)?;
+    // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
+    crate::events::migrate(conn)?;
+    // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).
+    crate::organizer::migrate(conn)?;
+    // Чаты: удаление и правка сообщений, закрепление, избранное, прочитано, локальные скрытия.
+    crate::chat::migrate(conn)?;
+    let _ = conn.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
+    // Журнал твиков: статус записи (`failed_restore` — применение сорвалось и вернуть сразу не удалось).
+    let _ = conn.execute("ALTER TABLE syshelp_journal ADD COLUMN status TEXT", []);
+    let _ = conn.execute("ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'", []);
+    let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
+    let _ = conn.execute("ALTER TABLE files ADD COLUMN tags TEXT", []);
+    let _ = conn.execute("ALTER TABLE files ADD COLUMN subtitles_url TEXT", []);
+    let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);
+    let _ = conn.execute("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'", []);
+    let _ = conn.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
+    // Теги аудио и длительность; `tags_done=0` — файл ещё не разобран.
+    for col in [
+        "tag_title TEXT NOT NULL DEFAULT ''",
+        "artist TEXT NOT NULL DEFAULT ''",
+        "album TEXT NOT NULL DEFAULT ''",
+        "year INTEGER",
+        "track INTEGER",
+        "duration REAL NOT NULL DEFAULT 0",
+        "has_cover INTEGER NOT NULL DEFAULT 0",
+        "tags_done INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = conn.execute(&format!("ALTER TABLE local_media ADD COLUMN {col}"), []);
+    }
+    // Исходящая очередь сообщений контактам: статус, повторы, причина последней ошибки.
+    // Сообщения, которые не дошли в прежних версиях, помечаются «не удалось» (повторов у них не было).
+    if conn
+        .execute("ALTER TABLE family_contact_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'delivered'", [])
+        .is_ok()
+    {
+        let _ = conn.execute("UPDATE family_contact_messages SET status='failed' WHERE direction='out' AND delivered=0", []);
+    }
+    for col in [
+        "attempts INTEGER NOT NULL DEFAULT 0",
+        "next_retry_at INTEGER NOT NULL DEFAULT 0",
+        "last_error TEXT NOT NULL DEFAULT ''",
+        "deadline_at INTEGER NOT NULL DEFAULT 0",
+        "origin_device TEXT NOT NULL DEFAULT ''",
+        "status_at INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = conn.execute(&format!("ALTER TABLE family_contact_messages ADD COLUMN {col}"), []);
+    }
+    Ok(())
+}
+
 pub struct Node {
     pub db: Mutex<Connection>,
     pub identity: RwLock<Identity>,
@@ -658,78 +715,67 @@ pub struct Node {
     pub demo_mode: bool,
     pub parent: crate::vault::ParentSession,
     pub reach: crate::reach::ReachState,
+    /// Peer-порт слушает dual-stack `[::]` (IPv6 и IPv4 на одном сокете).
+    pub peer_dual_stack: std::sync::atomic::AtomicBool,
     pub tunnel: crate::tunnel::TunnelState,
     /// Состояние фоновой синхронизации семьи (защита от параллельного запуска, серии неудач).
     pub bg_sync: crate::sync::BgSyncState,
+    /// Замок владельца каталога данных (`.node-owner.lock`): узел, который его держит, отвечает за разбор
+    /// упорядочивания после сбоя. `None` — каталог открыт без восстановления (подкоманда `info`, второй процесс).
+    owner_lock: Option<std::fs::File>,
+}
+
+/// Имя файла-замка владельца каталога данных.
+pub const OWNER_LOCK_FILE: &str = ".node-owner.lock";
+
+/// Пытается стать владельцем каталога данных: исключительный замок на файл, который держится, пока жив процесс
+/// (ОС снимает его и при аварийном завершении). `None` — каталог уже открыт другим живым узлом.
+fn take_owner_lock(data_dir: &std::path::Path) -> Option<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join(OWNER_LOCK_FILE))
+        .ok()?;
+    f.try_lock().ok()?;
+    Some(f)
 }
 
 impl Node {
+    /// Открывает узел как владелец каталога данных: с разбором упорядочивания после сбоя (см. [`Node::open_with`]).
     pub fn open(config: NodeConfig) -> AppResult<Arc<Node>> {
+        Node::open_with(config, true)
+    }
+
+    /// Открывает узел. `recover = true` — живой сервер: если удалось занять замок владельца каталога данных,
+    /// выполняется [`crate::organizer::startup_recover`] (записи карантина `moving`, пакеты `applying` и
+    /// `rolling_back`, оставшиеся после сбоя). Если каталог уже открыт другим живым узлом, разбор не выполняется:
+    /// его пакеты и карантин принадлежат тому процессу. `recover = false` — служебное открытие (подкоманда `info`):
+    /// ни замка, ни разбора.
+    pub fn open_with(config: NodeConfig, recover: bool) -> AppResult<Arc<Node>> {
         std::fs::create_dir_all(&config.data_dir)?;
         std::fs::create_dir_all(config.data_dir.join("blobs"))?;
         std::fs::create_dir_all(config.data_dir.join("backups"))?;
         let conn = Connection::open(config.data_dir.join("platform.db"))?;
-        conn.execute_batch(SCHEMA)?;
         // Удалённое у всех (тела сообщений, вычищенные события) затирается нулями в файле БД, а не остаётся
         // в свободных страницах.
         conn.execute_batch("PRAGMA secure_delete = ON;")?;
-        // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
-        crate::events::migrate(&conn)?;
-        // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).
-        crate::organizer::migrate(&conn)?;
-        // Чаты: удаление и правка сообщений, закрепление, избранное, прочитано, локальные скрытия.
-        crate::chat::migrate(&conn)?;
-        let _ = conn.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
-        // Журнал твиков: статус записи (`failed_restore` — применение сорвалось и вернуть сразу не удалось).
-        let _ = conn.execute("ALTER TABLE syshelp_journal ADD COLUMN status TEXT", []);
-        let _ = conn.execute("ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'", []);
-        let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
-        let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
-        let _ = conn.execute("ALTER TABLE files ADD COLUMN tags TEXT", []);
-        let _ = conn.execute("ALTER TABLE files ADD COLUMN subtitles_url TEXT", []);
-        let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);
-        let _ = conn.execute("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'", []);
-        let _ = conn.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
-        // Теги аудио и длительность; `tags_done=0` — файл ещё не разобран.
-        for col in [
-            "tag_title TEXT NOT NULL DEFAULT ''",
-            "artist TEXT NOT NULL DEFAULT ''",
-            "album TEXT NOT NULL DEFAULT ''",
-            "year INTEGER",
-            "track INTEGER",
-            "duration REAL NOT NULL DEFAULT 0",
-            "has_cover INTEGER NOT NULL DEFAULT 0",
-            "tags_done INTEGER NOT NULL DEFAULT 0",
-        ] {
-            let _ = conn.execute(&format!("ALTER TABLE local_media ADD COLUMN {col}"), []);
-        }
-        // Исходящая очередь сообщений контактам: статус, повторы, причина последней ошибки.
-        // Сообщения, которые не дошли в прежних версиях, помечаются «не удалось» (повторов у них не было).
-        if conn
-            .execute("ALTER TABLE family_contact_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'delivered'", [])
-            .is_ok()
-        {
-            let _ = conn.execute("UPDATE family_contact_messages SET status='failed' WHERE direction='out' AND delivered=0", []);
-        }
-        for col in [
-            "attempts INTEGER NOT NULL DEFAULT 0",
-            "next_retry_at INTEGER NOT NULL DEFAULT 0",
-            "last_error TEXT NOT NULL DEFAULT ''",
-            "deadline_at INTEGER NOT NULL DEFAULT 0",
-            "origin_device TEXT NOT NULL DEFAULT ''",
-            "status_at INTEGER NOT NULL DEFAULT 0",
-        ] {
-            let _ = conn.execute(&format!("ALTER TABLE family_contact_messages ADD COLUMN {col}"), []);
-        }
+        migrate_schema(&conn)?;
         let identity = load_or_create_identity(&conn, &config.node_name)?;
         // Один раз после обновления: заново применить события чатов, которые прежняя версия пропустила,
         // и вычистить из журнала тела уже удалённых сообщений.
         if let Err(e) = crate::chat::startup(&conn) {
             eprintln!("chat startup migration failed: {}", e.message);
         }
-        // Карантин упорядочивания: записи «moving», оставшиеся после сбоя процесса.
-        crate::organizer::io::quarantine_recover(&conn, crypto::now_unix());
+        // Упорядочивание: записи карантина «moving» и пакеты «applying»/«rolling_back», оставшиеся после сбоя.
+        // Только у владельца каталога: второй процесс принял бы чужое живое применение за оборванное.
+        let owner_lock = if recover { take_owner_lock(&config.data_dir) } else { None };
+        if owner_lock.is_some() {
+            crate::organizer::startup_recover(&conn, crypto::now_unix());
+        }
         Ok(Arc::new(Node {
+            owner_lock,
             db: Mutex::new(conn),
             identity: RwLock::new(identity),
             data_dir: config.data_dir,
@@ -749,6 +795,7 @@ impl Node {
             media_scan: crate::photos::MediaScanState::new(),
             parent: crate::vault::ParentSession::default(),
             reach: crate::reach::ReachState::default(),
+            peer_dual_stack: std::sync::atomic::AtomicBool::new(false),
             tunnel: crate::tunnel::TunnelState::default(),
             bg_sync: crate::sync::BgSyncState::default(),
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
@@ -757,6 +804,11 @@ impl Node {
 
     pub fn identity(&self) -> Identity {
         self.identity.read().expect("identity lock").clone()
+    }
+
+    /// Владеет ли этот узел каталогом данных (и, значит, разбором упорядочивания после сбоя).
+    pub fn is_owner(&self) -> bool {
+        self.owner_lock.is_some()
     }
 
     pub fn reload_identity(&self) -> AppResult<()> {

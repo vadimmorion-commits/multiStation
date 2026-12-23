@@ -36,6 +36,7 @@ const SwitchRow: React.FC<{
       <div className="text-sm font-medium text-[var(--text-primary)] break-words">{label}</div>
       <p className="text-xs text-[var(--text-secondary)]">{hint}</p>
     </div>
+    {/* Нажимаемая область 44x44 px, сам переключатель остаётся компактным. */}
     <button
       type="button"
       role="switch"
@@ -43,14 +44,27 @@ const SwitchRow: React.FC<{
       aria-label={ariaLabel || label}
       disabled={busy}
       onClick={() => onChange(!checked)}
-      className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
-        checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
-      }`}
+      className="shrink-0 min-h-11 min-w-11 inline-flex items-center justify-center cursor-pointer disabled:opacity-60 disabled:cursor-wait"
     >
-      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
+      <span
+        className={`relative block w-11 h-6 rounded-full transition-colors ${
+          checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+        }`}
+      >
+        <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
+      </span>
     </button>
   </div>
 );
+
+/** Подпись переключателя автозапуска: по платформе узла, если сервер её сообщил; иначе без названия системы. */
+function autostartLabel(platform: string | undefined, ru: boolean): string {
+  const p = (platform || '').toLowerCase();
+  if (p.startsWith('win')) return ru ? 'Запускать вместе с Windows' : 'Start with Windows';
+  if (p === 'macos' || p === 'darwin') return ru ? 'Запускать вместе с macOS' : 'Start with macOS';
+  if (p === 'linux') return ru ? 'Запускать вместе с Linux' : 'Start with Linux';
+  return ru ? 'Запускать при входе в систему' : 'Start when you sign in';
+}
 
 export function AppControls({ lang }: { lang: string }) {
   const ru = lang === 'ru';
@@ -60,7 +74,7 @@ export function AppControls({ lang }: { lang: string }) {
   const [backgroundKnown, setBackgroundKnown] = useState(false);
   const [backgroundBusy, setBackgroundBusy] = useState(false);
   // Автозапуск: показываем, только если система его поддерживает (на Windows) и вошёл взрослый.
-  const [autostart, setAutostart] = useState<{ supported: boolean; enabled: boolean } | null>(null);
+  const [autostart, setAutostart] = useState<{ supported: boolean; enabled: boolean; platform?: string } | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
 
   useEffect(() => {
@@ -117,6 +131,8 @@ export function AppControls({ lang }: { lang: string }) {
   return (
     <div className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-3" data-testid="app-controls">
       <div className="text-sm font-medium text-[var(--text-primary)]">{ru ? 'Работа приложения' : 'Application'}</div>
+      {/* Пояснение про фон — только после успешной загрузки настройки (у ребёнка узел отвечает 403, и его нет). */}
+      {backgroundKnown && (
       <p className="text-xs text-[var(--text-secondary)]" data-testid="app-controls-note">
         {background
           ? ru
@@ -126,10 +142,11 @@ export function AppControls({ lang }: { lang: string }) {
             ? 'Закрытие окна остановит приложение: синхронизация и ответы контактам прекратятся, пока вы не откроете его снова.'
             : 'Closing the window will stop the app: sync and contact replies pause until you open it again.'}
       </p>
+      )}
       {autostart?.supported && (
         <SwitchRow
           testId="setting-autostart"
-          label={ru ? 'Запускать вместе с Windows' : 'Start with Windows'}
+          label={autostartLabel(autostart.platform, ru)}
           hint={
             ru
               ? 'Приложение само запустится в фоне после входа в систему, и связь с другими устройствами будет работать без ваших действий.'
@@ -143,7 +160,6 @@ export function AppControls({ lang }: { lang: string }) {
       {backgroundKnown && (
         <SwitchRow
           testId="setting-keep-running"
-          ariaLabel="keep-background"
           label={ru ? 'Продолжать работу в фоне при закрытии окна' : 'Keep running in the background when the window is closed'}
           hint={
             ru

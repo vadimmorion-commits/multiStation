@@ -3,11 +3,9 @@ import {
   AppSettings,
   AudioDeviceOption,
   BackupSnapshot,
-  BlacklistEntry,
   CalendarEvent,
   ChatThread,
   CodecPlugin,
-  ConnectionKnock,
   DuplicateGroup,
   ExternalStream,
   LibraryEntry,
@@ -60,7 +58,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   thumbnailCacheEnabled: true,
   presenceMode: 'notify_only',
   autoAwayMinutes: 5,
-  maxKnockAttempts: 3,
 };
 
 export const DEFAULT_AUDIO_DEVICES: AudioDeviceOption[] = [
@@ -818,42 +815,6 @@ export const INITIAL_DEVICES: NetworkDevice[] = [
     address: 'https://igor-node.ddns.net:4443',
     lastSync: 'Вчера, 22:10',
     scopes: ['messenger', 'disks'],
-  },
-];
-
-export const INITIAL_KNOCKS: ConnectionKnock[] = [
-  {
-    id: 'kn-1',
-    peerId: 'ed25519:94a1...c7f2',
-    displayName: 'Сергей (Сосед по даче)',
-    relationHint: 'Внешний запрос · гостевой доступ',
-    requestedAccess: 'Подключение к чату и папке «Ремонт дачи»',
-    transportHint: 'LAN · 192.168.0.144',
-    knockCount: 1,
-    lastKnockAt: 'Только что',
-    status: 'pending',
-  },
-  {
-    id: 'kn-2',
-    peerId: 'ed25519:3c80...11d9',
-    displayName: 'Неизвестный узел (relay-42)',
-    relationHint: 'Повторный запрос без приглашения',
-    requestedAccess: 'Запрос списка общих медиафайлов',
-    transportHint: 'Yggdrasil · [203:11fa::9]',
-    knockCount: 2,
-    lastKnockAt: '12 мин назад',
-    status: 'pending',
-  },
-];
-
-export const INITIAL_BLACKLIST: BlacklistEntry[] = [
-  {
-    id: 'bl-1',
-    peerId: 'ed25519:f07a...8e12',
-    displayName: 'spam-crawler-node',
-    reason: 'Превышен лимит стуков (отклонён владельцем)',
-    blockedAt: '15.12.2026 · 18:40',
-    knocksBeforeBlock: 3,
   },
 ];
 

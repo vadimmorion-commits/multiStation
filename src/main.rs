@@ -110,13 +110,18 @@ enum Commands {
 
 fn run_info(data_dir: &std::path::Path) -> AppResult<()> {
     let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "device".to_string());
-    let node = Node::open(NodeConfig {
-        data_dir: data_dir.to_path_buf(),
-        node_name: format!("{host}-info"),
-        local_port: 0,
-        peer_port: 0,
-        advertise_url: Some("http://127.0.0.1:0".to_string()),
-    })?;
+    // Служебное открытие без разбора упорядочивания: живой сервер на том же каталоге — владелец восстановления,
+    // и его идущее применение нельзя принимать за оборванное.
+    let node = Node::open_with(
+        NodeConfig {
+            data_dir: data_dir.to_path_buf(),
+            node_name: format!("{host}-info"),
+            local_port: 0,
+            peer_port: 0,
+            advertise_url: Some("http://127.0.0.1:0".to_string()),
+        },
+        false,
+    )?;
     let identity = node.identity();
     let conn = node.db.lock().expect("db lock");
     let events: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;

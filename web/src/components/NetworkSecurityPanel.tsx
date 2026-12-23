@@ -81,6 +81,13 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
               : 'The node opens its own port on the router (UPnP) when allowed, so relatives can connect directly. Off by default.'}
           </p>
           {reach.enabled && (
+            <p data-testid="reach-firewall-hint" className="text-xs text-[var(--text-secondary)]">
+              {ru
+                ? 'На Windows порт нужно открыть отдельной командой брандмауэра для доступа из интернета: она на вкладке «Сеть» → «Помощь по локальной сети», блок «Доступ из интернета».'
+                : 'On Windows the port also needs a separate firewall command for internet access: see the Network tab → "Local network help", the "Access from the internet" block.'}
+            </p>
+          )}
+          {reach.enabled && (
             <div className="text-xs text-[var(--text-secondary)] space-y-0.5">
               <div>
                 {ru ? 'Проброс порта: ' : 'Port mapping: '}
@@ -94,10 +101,13 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
                         : ru ? 'не получилось, роутер не разрешил' : 'not available, the router did not allow it'}
                 </span>
               </div>
-              <div>
-                {ru ? 'Глобальный IPv6: ' : 'Global IPv6: '}
-                <span className="font-mono text-[var(--text-primary)]">{reach.ipv6.length ? reach.ipv6.join(', ') : ru ? 'нет' : 'none'}</span>
-              </div>
+              {/* Если узел явно сообщает, что IPv6 не слушается, строку не показываем: адрес был бы недостижим. */}
+              {reach.dual_stack !== false && reach.peer_dual_stack !== false && (
+                <div>
+                  {ru ? 'Глобальный IPv6: ' : 'Global IPv6: '}
+                  <span className="font-mono text-[var(--text-primary)]">{reach.ipv6.length ? reach.ipv6.join(', ') : ru ? 'нет' : 'none'}</span>
+                </div>
+              )}
             </div>
           )}
         </div>

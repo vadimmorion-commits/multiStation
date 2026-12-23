@@ -259,10 +259,19 @@ pub fn is_enabled(node: &Arc<Node>) -> bool {
         .unwrap_or(false)
 }
 
-/// Принимает TCP-соединения и выполняет TLS-рукопожатие со стороны узла.
+/// Предел времени TLS-рукопожатия одного входящего соединения.
+pub const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Сколько рукопожатий может идти одновременно; сверх этого новые соединения ждут в очереди ОС.
+pub const MAX_PENDING_HANDSHAKES: usize = 256;
+
+type Handshake = Option<(tokio_rustls::server::TlsStream<tokio::net::TcpStream>, std::net::SocketAddr)>;
+
+/// Принимает TCP-соединения и выполняет TLS-рукопожатие со стороны узла. Рукопожатия идут параллельно и
+/// с пределом времени: молчащий клиент не останавливает приём остальных соединений.
 pub struct TlsListener {
     inner: tokio::net::TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
+    pending: tokio::task::JoinSet<Handshake>,
 }
 
 impl TlsListener {
@@ -270,6 +279,7 @@ impl TlsListener {
         Self {
             inner,
             acceptor: tokio_rustls::TlsAcceptor::from(config),
+            pending: tokio::task::JoinSet::new(),
         }
     }
 }
@@ -280,13 +290,22 @@ impl axum::serve::Listener for TlsListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            match self.inner.accept().await {
-                Ok((stream, addr)) => match self.acceptor.accept(stream).await {
-                    Ok(tls) => return (tls, addr),
-                    Err(_) => continue,
+            // Обе ветви отменяемы без потерь: `TcpListener::accept` и `JoinSet::join_next` cancel-safe.
+            tokio::select! {
+                res = self.inner.accept(), if self.pending.len() < MAX_PENDING_HANDSHAKES => match res {
+                    Ok((stream, addr)) => {
+                        let acceptor = self.acceptor.clone();
+                        self.pending.spawn(async move {
+                            let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await.ok()?.ok()?;
+                            Some((tls, addr))
+                        });
+                    }
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
                 },
-                Err(_) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                Some(done) = self.pending.join_next(), if !self.pending.is_empty() => {
+                    if let Ok(Some((tls, addr))) = done {
+                        return (tls, addr);
+                    }
                 }
             }
         }

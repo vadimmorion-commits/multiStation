@@ -56,8 +56,10 @@ pub fn extra_addresses(node: &Node) -> Vec<String> {
     if let UpnpState::Mapped { external_ip, external_port } = &st.upnp {
         out.push(format!("http://{external_ip}:{external_port}"));
     }
-    for ip in &st.ipv6 {
-        out.push(format!("http://[{ip}]:{}", node.peer_port));
+    if node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed) {
+        for ip in &st.ipv6 {
+            out.push(format!("http://[{ip}]:{}", node.peer_port));
+        }
     }
     out
 }
@@ -75,10 +77,14 @@ pub fn status(node: &Node) -> Value {
         ),
         UpnpState::Mapped { .. } => ("mapped", String::new()),
     };
+    // IPv6-адреса показываются только когда peer-порт действительно слушает IPv6 (dual-stack `[::]`).
+    let dual_stack = node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed);
+    let ipv6: Vec<String> = if dual_stack { st.ipv6.clone() } else { Vec::new() };
     json!({
         "enabled": on,
+        "dual_stack": dual_stack,
         "checked_at": st.checked_at,
-        "ipv6": st.ipv6,
+        "ipv6": ipv6,
         "upnp": {
             "state": state,
             "detail": detail,
@@ -155,6 +161,48 @@ pub fn is_global_v6(ip: &Ipv6Addr) -> bool {
 pub fn is_public_v4(ip: &std::net::Ipv4Addr) -> bool {
     let o = ip.octets();
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || (o[0] == 100 && (o[1] & 0xc0) == 64))
+}
+
+/// Источник из своей сети, которому peer-порт отвечает всегда: loopback, частные IPv4 (RFC 1918), link-local,
+/// CGNAT 100.64.0.0/10, IPv6 loopback, link-local `fe80::/10`, ULA `fc00::/7`; IPv4 из dual-stack сокета
+/// (`::ffff:a.b.c.d`) оценивается как IPv4. Остальное (глобальные IPv4/IPv6) — «снаружи».
+pub fn is_local_source(ip: &IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => !is_public_v4(&v4),
+        IpAddr::V6(v6) => {
+            let s0 = v6.segments()[0];
+            v6.is_loopback() || v6.is_unspecified() || (s0 & 0xffc0) == 0xfe80 || (s0 & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+/// Принимает ли узел запросы peer API из интернета: владелец включил «Доступ снаружи» (`reach_enabled`),
+/// узел — посредник семьи или контактов (`tunnel_hub`, `tunnel_hub_contacts`) либо объявлен по публичному адресу
+/// (`advertise_url` с публичным IP или доменом: VPS, ручной проброс, Yggdrasil). Читается при каждом запросе
+/// извне, поэтому переключение действует сразу.
+pub fn external_allowed(node: &Node) -> bool {
+    enabled(node)
+        || advertised_publicly(&node.advertise_url)
+        || crate::tunnel::hub_enabled(node)
+        || crate::tunnel::hub_contacts_enabled(node)
+}
+
+/// Объявленный адрес узла публичный: не loopback/частный/link-local/ULA и не `.local`.
+pub fn advertised_publicly(advertise_url: &str) -> bool {
+    let rest = advertise_url.split("://").nth(1).unwrap_or(advertise_url);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority),
+    };
+    let host = host.trim().trim_end_matches('.');
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+        return false;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(ip) => !is_local_source(&ip),
+        Err(_) => true,
+    }
 }
 
 // ---------- UPnP IGD ----------
@@ -365,6 +413,53 @@ mod tests {
         assert!(!is_global_v6(&"fe80::1".parse().unwrap()));
         assert!(!is_global_v6(&"fd00::1".parse().unwrap()));
         assert!(!is_global_v6(&"200::1".parse().unwrap()), "Yggdrasil — отдельная ступень");
+    }
+
+    #[test]
+    fn local_sources_are_lan_link_local_ula_and_mapped_lan() {
+        for s in ["127.0.0.1", "::1", "10.1.2.3", "172.16.0.9", "192.168.1.5", "169.254.3.4", "100.64.1.1", "fe80::1", "fd12:3456::7", "fc00::1", "::ffff:192.168.1.5", "::ffff:127.0.0.1"] {
+            assert!(is_local_source(&s.parse().unwrap()), "{s} — своя сеть");
+        }
+        for s in ["8.8.8.8", "2001:db8::1", "2a00:1450::1", "::ffff:8.8.8.8", "200::1", "64:ff9b::808:808"] {
+            assert!(!is_local_source(&s.parse().unwrap()), "{s} — снаружи");
+        }
+    }
+
+    #[test]
+    fn ipv6_is_reported_only_with_dual_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(crate::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "reach".into(),
+            local_port: 0,
+            peer_port: 4000,
+            advertise_url: Some("http://192.168.1.5:4000".into()),
+        })
+        .unwrap();
+        node.set_setting(ENABLED_SETTING, "1").unwrap();
+        node.reach.inner.lock().unwrap().ipv6 = vec!["2001:db8::5".into()];
+        let st = status(&node);
+        assert_eq!(st["dual_stack"], json!(false));
+        assert_eq!(st["ipv6"], json!([]), "без dual-stack IPv6 не обещается");
+        assert!(extra_addresses(&node).is_empty());
+        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
+        let st = status(&node);
+        assert_eq!(st["dual_stack"], json!(true));
+        assert_eq!(st["ipv6"], json!(["2001:db8::5"]));
+        assert_eq!(extra_addresses(&node), vec!["http://[2001:db8::5]:4000".to_string()]);
+    }
+
+    #[test]
+    fn advertised_public_address_detection() {
+        assert!(!advertised_publicly("http://192.168.1.5:4000"));
+        assert!(!advertised_publicly("http://127.0.0.1:4000"));
+        assert!(!advertised_publicly("http://[fd00::5]:4000"));
+        assert!(!advertised_publicly("http://my-pc.local:4000"));
+        assert!(!advertised_publicly(""));
+        assert!(advertised_publicly("http://203.0.113.7:4100"));
+        assert!(advertised_publicly("https://node.example.org"));
+        assert!(advertised_publicly("http://[2001:db8::5]:4000"));
+        assert!(advertised_publicly("http://[200:dead::1]:4000"), "Yggdrasil объявлен владельцем");
     }
 
     #[test]
