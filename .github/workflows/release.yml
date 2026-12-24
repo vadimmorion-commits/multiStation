@@ -30,6 +30,12 @@ jobs:
       - name: Build release exe
         run: cargo build --release
 
+      # Установщик собирает Inno Setup (блок 28); на образе windows-latest его может не быть.
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+
       - name: Build installer package
         shell: pwsh
         run: ./scripts/build_installer.ps1 -SkipTests
@@ -45,4 +51,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "MultiStation v$ver" --notes-file CHANGELOG.md
           }
-          gh release upload $tag "dist/MultiStation-$ver-windows-x64.zip" "dist/dpp-windows-x64.exe" "dist/MultiStation-$ver-setup-x64.exe" --clobber
+          gh release upload $tag "dist/MultiStation-Setup-$ver.exe" "dist/dpp-windows-x64.exe" --clobber

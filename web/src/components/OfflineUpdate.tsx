@@ -21,7 +21,11 @@ const stage = (kind: Kind, file: File): Promise<void> => stageUpdateFile(kind, f
 export function updateError(e: unknown, ru: boolean, ctx: 'update' | 'install' = 'update'): string {
   const raw = e instanceof ApiError ? e.serverText : '';
   let text: string | null = null;
-  if (/not newer/i.test(raw)) {
+  if (e instanceof ApiError && e.code === 'installer_required') {
+    text = ru
+      ? 'Программа установлена в Program Files: для обновления принесите установщик MultiStation-Setup-<версия>.exe (вместо файла программы), манифест и подпись.'
+      : 'The program is installed in Program Files: bring the installer MultiStation-Setup-<version>.exe (instead of the program file), the manifest and the signature.';
+  } else if (/not newer/i.test(raw)) {
     text = ru ? 'Эта версия не новее установленной: обновление не нужно.' : 'This version is not newer than the installed one: no update needed.';
   } else if (/not match|mismatch|hash|sha-?256|signature|signed|подпис/i.test(raw)) {
     text = ru
@@ -156,7 +160,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
     }
     setNames(list.map((f) => f.name));
     if (byKind.size < 3) {
-      setError(ru ? 'Нужны три файла: программа (dpp-windows-x64.exe или MultiStation-…-android.apk), release-manifest.json и release-manifest.sig.json.' : 'Three files are required: the program (.exe or .apk), release-manifest.json and release-manifest.sig.json.');
+      setError(ru ? 'Нужны три файла: программа (dpp-windows-x64.exe, MultiStation-Setup-….exe или MultiStation-…-android.apk), release-manifest.json и release-manifest.sig.json.' : 'Three files are required: the program (dpp-windows-x64.exe, MultiStation-Setup-….exe or the .apk), release-manifest.json and release-manifest.sig.json.');
       return;
     }
     setBusy(true);
@@ -175,7 +179,16 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const install = async () => {
     setBusy(true);
     try {
-      await nodeApi('/api/update/install-staged', 'POST', {});
+      const r = await nodeApi('/api/update/install-staged', 'POST', {});
+      if (r && r.installer) {
+        onNotify(
+          ru
+            ? 'Запущен установщик: подтвердите запрос Windows. Когда начнётся установка, приложение закроется'
+            : 'The installer started: confirm the Windows prompt. The app closes when the installation starts'
+        );
+        setBusy(false);
+        return;
+      }
       onNotify(ru ? 'Обновление устанавливается, приложение перезапустится' : 'Installing, the app will restart');
     } catch (e: any) {
       setError(updateError(e, ru));
@@ -188,8 +201,8 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
       <h3 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Обновление из файла (без интернета)' : 'Update from files (offline)'}</h3>
       <p className="text-xs text-[var(--text-secondary)]">
         {ru
-          ? 'Выберите сразу три файла релиза: программу, манифест и подпись. Их можно принести на флешке или получить в мессенджере. Установится только релиз с подписью владельца и более новой версии.'
-          : 'Select the three release files together: the program, the manifest and the signature. Only a release signed by the owner and newer than the installed one is accepted.'}
+          ? 'Выберите сразу три файла релиза: программу, манифест и подпись. Если программа установлена в Program Files, вместо файла программы нужен установщик MultiStation-Setup-<версия>.exe. Их можно принести на флешке или получить в мессенджере. Установится только релиз с подписью владельца и более новой версии.'
+          : 'Select the three release files together: the program, the manifest and the signature. If the program is installed in Program Files, bring the installer MultiStation-Setup-<version>.exe instead of the program file. Only a release signed by the owner and newer than the installed one is accepted.'}
       </p>
       <div className="space-y-1">
         <button type="button" className="ms-btn-primary text-xs" onClick={findPeers} disabled={busy}>

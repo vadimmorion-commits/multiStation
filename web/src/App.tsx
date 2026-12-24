@@ -50,6 +50,7 @@ import { BackupsSection } from './components/BackupsSection';
 import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
+import { InstallNotice } from './components/InstallNotice';
 import { BuildWarning } from './components/AppLogPanel';
 import { CloseGuard } from './components/AppControls';
 import { DesktopHeaderActions } from './components/DesktopHeaderActions';
@@ -1696,6 +1697,7 @@ export default function App() {
           <BuildWarning lang={settings.lang} />
           <CloseGuard lang={settings.lang} />
           <AnalyticsNotice lang={settings.lang} />
+          <InstallNotice lang={settings.lang} />
           {section === 'overview' && (
             <OverviewSection
               settings={settings}

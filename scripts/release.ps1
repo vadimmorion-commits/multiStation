@@ -287,8 +287,7 @@ function Test-ApkCertificate([string]$Apk) {
 
 function Get-ReleaseFileNames {
   $names = @(
-    "MultiStation-$Version-windows-x64.zip",
-    "MultiStation-$Version-setup-x64.exe",
+    "MultiStation-Setup-$Version.exe",
     'dpp-windows-x64.exe',
     'release-manifest.json',
     'release-manifest.sig.json',
@@ -463,6 +462,10 @@ try {
     }
 
     # build_installer.ps1 сохранён в UTF-8 без BOM: Windows PowerShell 5.1 читает его как ANSI и не может разобрать.
+    # Установщик собирается Inno Setup (блок 28): build_installer.ps1 ищет ISCC так же.
+    $isccFound = ($env:ISCC -and (Test-Path -LiteralPath $env:ISCC)) -or (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or
+      (@(${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs')) | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'Inno Setup 6\ISCC.exe')) }).Count -gt 0
+    if ($isccFound) { Write-Good 'Inno Setup (ISCC) найден.' } else { Fail-Check 'Не найден Inno Setup (ISCC.exe): winget install JRSoftware.InnoSetup или переменная ISCC.' }
     if (Get-Command pwsh -ErrorAction SilentlyContinue) { Write-Good 'pwsh найден: дочерние скрипты запускаются в PowerShell 7.' }
     else { Fail-Check 'Не найден pwsh (PowerShell 7): build_installer.ps1 без BOM не разбирается в Windows PowerShell 5.1.' }
 
@@ -548,7 +551,7 @@ try {
       if ($h -ne ([string]$a.Value).ToLowerInvariant()) { Fail-Check "SHA-256 не совпадает с манифестом: $($a.Name) (файл $h, манифест $($a.Value))" }
       else { Write-Good "SHA-256 совпадает: $($a.Name)" }
     }
-    $mustBeSigned = @('dpp-windows-x64.exe')
+    $mustBeSigned = @('dpp-windows-x64.exe', "MultiStation-Setup-$Version.exe")
     if ($script:State.apk) { $mustBeSigned += "MultiStation-$Version-android.apk" }
     foreach ($n in $mustBeSigned) {
       if (-not ($assets | Where-Object { $_.Name -eq $n })) { Fail-Check "Файла $n нет в подписанном манифесте." }

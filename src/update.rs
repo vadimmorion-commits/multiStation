@@ -41,6 +41,29 @@ fn asset_matches_for(name: &str, android: bool, windows: bool) -> bool {
     }
 }
 
+/// Нужный файл релиза для этого режима: установленной в Program Files программе — установщик
+/// (`MultiStation-Setup-<версия>.exe`), остальным — как раньше.
+fn asset_matches_mode(name: &str, installed: bool) -> bool {
+    if installed {
+        crate::install_mode::is_setup_asset(name)
+    } else {
+        asset_matches_for(name, cfg!(target_os = "android"), cfg!(windows))
+    }
+}
+
+fn installed_mode() -> bool {
+    crate::install_mode::current() == crate::install_mode::InstallMode::Installed
+}
+
+/// Установщик Windows в подписанном манифесте (`MultiStation-Setup-<версия>.exe`).
+pub fn setup_asset_in(manifest: &Value) -> Option<String> {
+    let assets = manifest.get("assets")?.as_object()?;
+    assets
+        .keys()
+        .find(|k| crate::install_mode::is_setup_asset(k))
+        .cloned()
+}
+
 /// Имя файла программы этой платформы в подписанном манифесте.
 /// На Android APK носит версию в имени (`MultiStation-<версия>-android.apk`).
 pub fn platform_asset_in(manifest: &Value, android: bool) -> Option<String> {
@@ -54,17 +77,20 @@ pub fn platform_asset_in(manifest: &Value, android: bool) -> Option<String> {
     }
 }
 
+/// Файл, который этот узел скачивает и ставит: установленной программе — установщик, остальным — программа платформы.
 pub fn platform_asset_name(manifest: &Value) -> Option<String> {
-    platform_asset_in(manifest, cfg!(target_os = "android"))
+    if installed_mode() {
+        setup_asset_in(manifest)
+    } else {
+        platform_asset_in(manifest, cfg!(target_os = "android"))
+    }
 }
 
-fn pick_asset(assets: &[Value]) -> Option<(String, String, Option<String>)> {
-    let android = cfg!(target_os = "android");
-    let windows = cfg!(windows);
+fn pick_asset_for(assets: &[Value], installed: bool) -> Option<(String, String, Option<String>)> {
     let asset = assets.iter().find(|a| {
         a.get("name")
             .and_then(|n| n.as_str())
-            .map(|n| asset_matches_for(n, android, windows))
+            .map(|n| asset_matches_mode(n, installed))
             .unwrap_or(false)
     })?;
     let name = asset.get("name")?.as_str()?.to_string();
@@ -78,6 +104,11 @@ fn pick_asset(assets: &[Value]) -> Option<(String, String, Option<String>)> {
 
 /// GET /api/update/check — сравнить текущую версию с последним релизом на GitHub.
 pub async fn check_update(State(_node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    Ok(Json(check_latest(installed_mode()).await?))
+}
+
+/// Последний релиз на GitHub: версия, заметки и адреса нужного файла (`installed` — установщик), манифеста и подписи.
+async fn check_latest(installed: bool) -> AppResult<Value> {
     let client = reqwest::Client::builder()
         .user_agent(format!("multistation-dpp/{CURRENT_VERSION}"))
         .timeout(std::time::Duration::from_secs(10))
@@ -114,7 +145,7 @@ pub async fn check_update(State(_node): State<Arc<Node>>) -> AppResult<Json<Valu
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let asset = pick_asset(&assets);
+    let asset = pick_asset_for(&assets, installed);
     let find_url = |name: &str| {
         assets
             .iter()
@@ -125,7 +156,7 @@ pub async fn check_update(State(_node): State<Arc<Node>>) -> AppResult<Json<Valu
     let manifest_url = find_url(crate::release::MANIFEST_FILE);
     let signature_url = find_url(crate::release::SIGNATURE_FILE);
     let available = !latest.is_empty() && is_newer(&latest, CURRENT_VERSION) && asset.is_some();
-    Ok(Json(json!({
+    Ok(json!({
         "current": CURRENT_VERSION,
         "latest": latest,
         "available": available,
@@ -136,7 +167,8 @@ pub async fn check_update(State(_node): State<Arc<Node>>) -> AppResult<Json<Valu
         "signed": manifest_url.is_some() && signature_url.is_some(),
         "manifest_url": manifest_url,
         "signature_url": signature_url,
-    })))
+        "via_installer": installed,
+    }))
 }
 
 fn update_dir(node: &Node) -> PathBuf {
@@ -161,17 +193,7 @@ fn install_verified(
         asset_name,
     );
     // Проверенный манифест хранится для самопроверки после обновления.
-    let trusted = dir.join("trusted");
-    std::fs::create_dir_all(&trusted)
-        .map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
-    std::fs::write(trusted.join(crate::release::MANIFEST_FILE), manifest)
-        .and_then(|_| {
-            std::fs::write(
-                trusted.join(crate::release::SIGNATURE_FILE),
-                signatures.to_string(),
-            )
-        })
-        .map_err(|e| AppError::internal(format!("save manifest: {e}")))?;
+    save_trusted(dir, manifest, signatures)?;
     #[cfg(target_os = "android")]
     {
         let _ = new_path;
@@ -244,16 +266,38 @@ fn install_verified(
     }
 }
 
-/// POST /api/update/apply — скачать новый бинарник, подменить текущий и перезапустить приложение.
-pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let check = check_update(State(node.clone())).await?.0;
-    if check.get("available").and_then(|v| v.as_bool()) != Some(true) {
+/// Проверенный скачанный релиз: файл, манифест и подпись.
+pub struct Downloaded {
+    pub version: String,
+    pub asset_name: String,
+    pub bytes: Vec<u8>,
+    pub manifest: Vec<u8>,
+    pub signatures: Value,
+}
+
+/// Скачать с GitHub файл релиза (`installed` — установщик), манифест и подпись и проверить подпись владельца, хеш и
+/// версию (`allow_same` — та же версия допускается: установка из portable; более старая — никогда).
+async fn download_verified(installed: bool, allow_same: bool) -> AppResult<Downloaded> {
+    let check = check_latest(installed).await?;
+    let latest = check["latest"].as_str().unwrap_or_default();
+    let wanted = !latest.is_empty()
+        && (is_newer(latest, CURRENT_VERSION) || (allow_same && latest == CURRENT_VERSION));
+    if !wanted {
         return Err(AppError::bad_request("no newer version available"));
     }
     let url = check
         .get("asset_url")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| AppError::internal("release has no suitable asset"))?;
+        .ok_or_else(|| {
+            if installed {
+                AppError::bad_request(
+                    "the latest release has no installer (MultiStation-Setup-*.exe)",
+                )
+                .with_code("no_installer")
+            } else {
+                AppError::internal("release has no suitable asset")
+            }
+        })?;
     // Обновление принимается только с подписанным манифестом владельца.
     let (Some(manifest_url), Some(signature_url)) = (
         check
@@ -274,10 +318,6 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-
-    let dir = update_dir(&node);
-    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal(format!("update dir: {e}")))?;
-    let new_path = dir.join("dpp-new.exe");
     let client = reqwest::Client::builder()
         .user_agent(format!("multistation-dpp/{CURRENT_VERSION}"))
         .timeout(std::time::Duration::from_secs(120))
@@ -307,7 +347,7 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .json()
         .await
         .map_err(|e| AppError::forbidden(format!("signature file is malformed: {e}")))?;
-    let parsed = crate::release::verify_update(
+    let parsed = crate::release::verify_release_asset(
         &manifest,
         &signatures,
         &asset_name,
@@ -315,23 +355,72 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         CURRENT_VERSION,
         crate::release::OFFICIAL_PUBLIC_KEYS,
         crate::release::REQUIRED_SIGNATURES,
+        allow_same,
     )?;
-    crate::status::check_not_revoked(&node, parsed["version"].as_str().unwrap_or(""))?;
+    Ok(Downloaded {
+        version: parsed["version"].as_str().unwrap_or_default().to_string(),
+        asset_name,
+        bytes: bytes.to_vec(),
+        manifest: manifest.to_vec(),
+        signatures,
+    })
+}
+
+/// Последний подписанный установщик Windows (кнопка «Установить программу» в portable и прежней установке).
+pub async fn download_setup(allow_same: bool) -> AppResult<Downloaded> {
+    download_verified(true, allow_same).await
+}
+
+/// Сохраняет проверенный манифест (самопроверка после обновления) в `update/trusted`.
+fn save_trusted(dir: &std::path::Path, manifest: &[u8], signatures: &Value) -> AppResult<()> {
+    let trusted = dir.join("trusted");
+    std::fs::create_dir_all(&trusted)
+        .map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
+    std::fs::write(trusted.join(crate::release::MANIFEST_FILE), manifest)
+        .and_then(|_| {
+            std::fs::write(
+                trusted.join(crate::release::SIGNATURE_FILE),
+                signatures.to_string(),
+            )
+        })
+        .map_err(|e| AppError::internal(format!("save manifest: {e}")))
+}
+
+/// POST /api/update/apply — скачать новую версию и установить: установленной в Program Files программе — через
+/// подписанный установщик (окно UAC, потом перезапуск), остальным — подменой файла и перезапуском.
+pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let installed = installed_mode();
+    let rel = download_verified(installed, false).await?;
+    crate::status::check_not_revoked(&node, &rel.version)?;
+    let dir = update_dir(&node);
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal(format!("update dir: {e}")))?;
+    if installed {
+        save_trusted(&dir, &rel.manifest, &rel.signatures)?;
+        crate::install_mode::run_installer(&node, &rel.bytes, &rel.asset_name, &rel.version, true)?;
+        return Ok(Json(json!({
+            "ok": true,
+            "restarting": false,
+            "installing": false,
+            "installer": true,
+            "version": rel.version,
+        })));
+    }
+    let new_path = dir.join("dpp-new.exe");
     install_verified(
         &node,
         &dir,
         &new_path,
-        &bytes,
-        &manifest,
-        &signatures,
-        &asset_name,
+        &rel.bytes,
+        &rel.manifest,
+        &rel.signatures,
+        &rel.asset_name,
     )?;
 
     Ok(Json(json!({
         "ok": true,
         "restarting": !cfg!(target_os = "android"),
         "installing": cfg!(target_os = "android"),
-        "version": check.get("latest").cloned().unwrap_or(Value::Null),
+        "version": rel.version,
     })))
 }
 
@@ -381,8 +470,21 @@ fn verify_staged_for(
         .map_err(|_| AppError::forbidden("signature file is malformed"))?;
     let manifest_value: Value = serde_json::from_slice(&manifest)
         .map_err(|_| AppError::forbidden("release manifest is malformed"))?;
-    let asset_name =
+    // На ПК принесённым файлом может быть и программа, и установщик: какой это, решает хеш из манифеста.
+    let default_name =
         platform_asset_in(&manifest_value, android).unwrap_or_else(|| OFFLINE_ASSET.to_string());
+    let asset_name = if android {
+        default_name
+    } else {
+        let hash = crate::crypto::sha256_hex(&bytes);
+        setup_asset_in(&manifest_value)
+            .filter(|n| {
+                manifest_value["assets"][n.as_str()]
+                    .as_str()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&hash))
+            })
+            .unwrap_or(default_name)
+    };
     let parsed = crate::release::verify_update(
         &manifest,
         &signatures,
@@ -499,6 +601,38 @@ pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Val
         }
     };
     crate::status::check_not_revoked(&node, &rel.version)?;
+    let setup = crate::install_mode::is_setup_asset(&rel.asset_name);
+    if installed_mode() && !setup {
+        return Err(AppError::bad_request(
+            "the program is installed in Program Files: bring the installer MultiStation-Setup-<version>.exe instead of the program file",
+        )
+        .with_code("installer_required"));
+    }
+    if setup {
+        // Установленная — тихое обновление установщиком; portable и прежняя — обычный мастер установки.
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::internal(format!("update dir: {e}")))?;
+        // Только установленной: у portable и прежней манифест новой версии вытеснил бы манифест работающего exe, и
+        // после отмены установки самопроверка сочла бы программу изменённой.
+        if installed_mode() {
+            save_trusted(&dir, &rel.manifest, &rel.signatures)?;
+        }
+        crate::install_mode::run_installer(
+            &node,
+            &rel.bytes,
+            &rel.asset_name,
+            &rel.version,
+            installed_mode(),
+        )?;
+        let _ = std::fs::remove_dir_all(staged_dir(&node));
+        return Ok(Json(json!({
+            "ok": true,
+            "restarting": false,
+            "installing": false,
+            "installer": true,
+            "version": rel.version,
+        })));
+    }
     let new_path = dir.join("dpp-new.exe");
     install_verified(
         &node,
@@ -625,6 +759,58 @@ mod tests {
         ));
         assert!(!asset_matches_for("dpp-windows-x64.exe", true, false));
         assert!(asset_matches_for("dpp-linux-x64", false, false));
+    }
+
+    #[test]
+    fn staged_installer_is_recognised_by_its_hash_in_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, setup) = (b"program bytes".as_slice(), b"installer bytes".as_slice());
+        let sk = crate::crypto::generate_signing_key();
+        let seed = crate::crypto::b64_encode(&sk.to_bytes());
+        let pk = crate::crypto::public_key_b64(&sk);
+        let manifest = serde_json::to_vec(&json!({
+            "version": "9.9.9",
+            "assets": {
+                OFFLINE_ASSET: crate::crypto::sha256_hex(exe),
+                "MultiStation-Setup-9.9.9.exe": crate::crypto::sha256_hex(setup),
+            },
+        }))
+        .unwrap();
+        let sigs =
+            json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
+        stage(dir.path(), setup, &manifest, &sigs);
+        let rel = verify_staged_for(dir.path(), "0.2.9", &[pk.as_str()], 1, false).unwrap();
+        assert_eq!(rel.asset_name, "MultiStation-Setup-9.9.9.exe");
+        stage(dir.path(), exe, &manifest, &sigs);
+        let rel = verify_staged_for(dir.path(), "0.2.9", &[pk.as_str()], 1, false).unwrap();
+        assert_eq!(rel.asset_name, OFFLINE_ASSET);
+        // Чужой файл не подходит ни под один хеш.
+        stage(dir.path(), b"other", &manifest, &sigs);
+        assert!(verify_staged_for(dir.path(), "0.2.9", &[pk.as_str()], 1, false).is_err());
+        assert_eq!(
+            setup_asset_in(&serde_json::from_slice(&manifest).unwrap()).as_deref(),
+            Some("MultiStation-Setup-9.9.9.exe")
+        );
+    }
+
+    #[test]
+    fn installed_program_downloads_the_installer_and_old_versions_still_find_the_exe() {
+        let assets = vec![
+            json!({ "name": "MultiStation-Setup-0.3.0.exe", "browser_download_url": "https://x/s.exe" }),
+            json!({ "name": OFFLINE_ASSET, "browser_download_url": "https://x/p.exe" }),
+            json!({ "name": "MultiStation-0.3.0-android.apk", "browser_download_url": "https://x/a.apk" }),
+        ];
+        let setup = pick_asset_for(&assets, true).unwrap();
+        assert_eq!(setup.0, "MultiStation-Setup-0.3.0.exe");
+        // Версии 0.2.x ищут именно dpp-windows-x64.exe: он остаётся в релизе.
+        assert!(asset_matches_for(OFFLINE_ASSET, false, true));
+        assert!(!asset_matches_for(
+            "MultiStation-Setup-0.3.0.exe",
+            false,
+            true
+        ));
+        // Без установщика в релизе установленная программа обновление не предлагает.
+        assert!(pick_asset_for(&assets[1..], true).is_none());
     }
 
     #[test]

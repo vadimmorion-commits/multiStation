@@ -210,6 +210,31 @@ pub fn verify_update(
     trusted: &[&str],
     required: usize,
 ) -> AppResult<Value> {
+    verify_release_asset(
+        manifest,
+        signatures,
+        asset_name,
+        downloaded,
+        current_version,
+        trusted,
+        required,
+        false,
+    )
+}
+
+/// Как [`verify_update`]; `allow_same` допускает ту же версию (установка программы из portable той же версии).
+/// Более старая версия не принимается никогда (защита от отката).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_release_asset(
+    manifest: &[u8],
+    signatures: &Value,
+    asset_name: &str,
+    downloaded: &[u8],
+    current_version: &str,
+    trusted: &[&str],
+    required: usize,
+    allow_same: bool,
+) -> AppResult<Value> {
     if !verify_manifest(manifest, signatures, trusted, required) {
         return Err(AppError::forbidden(
             "release manifest signature is not valid",
@@ -218,7 +243,11 @@ pub fn verify_update(
     let parsed: Value = serde_json::from_slice(manifest)
         .map_err(|_| AppError::forbidden("release manifest is malformed"))?;
     let version = parsed["version"].as_str().unwrap_or_default().to_string();
-    if !crate::update::is_newer(&version, current_version) {
+    let same = allow_same
+        && !version.is_empty()
+        && !crate::update::is_newer(&version, current_version)
+        && !crate::update::is_newer(current_version, &version);
+    if !same && !crate::update::is_newer(&version, current_version) {
         return Err(AppError::forbidden(
             "signed release is not newer than the installed version",
         ));
@@ -468,6 +497,30 @@ mod tests {
             "no downgrade/replay"
         );
         assert!(verify_update(&manifest, &sigs, "other.exe", file, "0.2.3", &t, 1).is_err());
+    }
+
+    #[test]
+    fn installing_the_same_version_is_allowed_only_explicitly_and_never_older() {
+        let (seed, pk) = key();
+        let file = b"setup-bytes";
+        let manifest = serde_json::to_vec(&json!({
+            "version": "0.3.0",
+            "assets": { "MultiStation-Setup-0.3.0.exe": crate::crypto::sha256_hex(file) }
+        }))
+        .unwrap();
+        let sigs = json!({ "signatures": [sign_manifest(&manifest, &seed).unwrap()] });
+        let t = [pk.as_str()];
+        let name = "MultiStation-Setup-0.3.0.exe";
+        let check = |current: &str, allow_same: bool, bytes: &[u8]| {
+            verify_release_asset(&manifest, &sigs, name, bytes, current, &t, 1, allow_same).is_ok()
+        };
+        // Установка из portable той же версии: только с allow_same.
+        assert!(check("0.3.0", true, file));
+        assert!(!check("0.3.0", false, file));
+        // Более старая версия не ставится никогда (защита от отката), подменённый файл — тоже.
+        assert!(!check("0.3.1", true, file));
+        assert!(!check("0.3.0", true, b"tampered"));
+        assert!(check("0.2.9", false, file));
     }
 
     #[test]

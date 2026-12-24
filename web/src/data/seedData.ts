@@ -943,12 +943,14 @@ export const HELP_CHAPTERS = [
     titleRu: 'Установка, версии и обновления',
     titleEn: 'Install, Versions & Updates',
     bodyRu: [
-      'Установка: скачайте архив релиза с GitHub Releases, распакуйте и запустите install.cmd — приложение установится в папку пользователя и создаст ярлыки. Удаление — uninstall.cmd.',
-      'Текущая версия показана в разделе «Настройки → О программе». Кнопка «Проверить обновления» сверяет версию с последним релизом GitHub, «Обновить» скачивает новый файл, проверяет SHA-256, подменяет программу и перезапускает её.',
+      'Установка на Windows: скачайте MultiStation-Setup-<версия>.exe и запустите. Программа ставится для всех пользователей в Program Files (Windows попросит права администратора). Удаление — «Параметры → Приложения → MultiStation»; ваши данные по умолчанию остаются.',
+      'Без установки (portable) можно запустить dpp-windows-x64.exe: данные лежат в папке data рядом с ним, помощник «Мой ПК» с правами администратора недоступен.',
+      'Текущая версия показана в разделе «Настройки → О программе». Кнопка «Проверить обновления» сверяет версию с последним релизом GitHub, «Обновить» скачивает новый файл, проверяет SHA-256, подменяет программу и перезапускает её. Установленная в Program Files программа обновляется подписанным установщиком, Windows попросит подтверждение.',
     ],
     bodyEn: [
-      'Install: download the release archive from GitHub Releases, unpack it, and run install.cmd — the app installs into your user folder and creates shortcuts. Uninstall with uninstall.cmd.',
-      'The current version is shown in Settings → About. "Check for updates" compares it with the latest GitHub release; "Update" downloads the new binary, verifies SHA-256, replaces the app, and restarts it.',
+      'Install on Windows: download MultiStation-Setup-<version>.exe and run it. The program is installed for all users into Program Files (Windows asks for administrator rights). Uninstall via Settings → Apps → MultiStation; your data is kept by default.',
+      'You can also run dpp-windows-x64.exe without installing (portable): data is kept in the data folder next to it, and the "My PC" helper with administrator rights is not available.',
+      'The current version is shown in Settings → About. "Check for updates" compares it with the latest GitHub release; "Update" downloads the new binary, verifies SHA-256, replaces the app, and restarts it. A copy installed in Program Files is updated by the signed installer, and Windows asks for confirmation.',
     ],
   },
   {

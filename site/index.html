@@ -4,161 +4,302 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MultiStation — скачать</title>
-<meta name="description" content="MultiStation: порядок на компьютерах, в фото и файлах, и запасной канал связи с близкими. Бесплатно, с открытым кодом.">
+<meta name="description" content="Программа для дома: порядок на компьютерах, в фото и файлах, и запасной канал связи с близкими. Бесплатно, с открытым кодом.">
+<meta property="og:title" content="MultiStation — скачать">
+<meta property="og:description" content="Программа для дома: порядок на компьютерах, в фото и файлах, и запасной канал связи с близкими. Бесплатно, с открытым кодом.">
+<meta property="og:type" content="website">
 <style>
-  :root { --bg:#0c1017; --surface:#151c28; --line:#243048; --text:#e6edf6; --muted:#93a1b5; --accent:#38bdf8; --accent-ink:#04202e; }
-  @media (prefers-color-scheme: light) {
-    :root { --bg:#f5f7fa; --surface:#ffffff; --line:#dbe2ec; --text:#142033; --muted:#566478; --accent:#0a7bb5; --accent-ink:#ffffff; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
-  h1 { font-size: clamp(30px, 6vw, 44px); line-height: 1.15; margin: 0 0 12px; }
-  h2 { font-size: 20px; margin: 40px 0 12px; }
-  p { margin: 0 0 12px; }
-  .lead { font-size: 19px; color: var(--muted); }
-  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom: 36px; font-weight:600; }
-  .top button { background:none; border:1px solid var(--line); color:var(--muted); border-radius:8px; padding:4px 10px; cursor:pointer; font:inherit; font-size:14px; }
-  .card { background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:22px; margin-top:24px; }
-  .btn { display:inline-block; background:var(--accent); color:var(--accent-ink); font-weight:700; font-size:18px; padding:14px 26px; border-radius:12px; text-decoration:none; }
-  .btn:hover { filter:brightness(1.08); }
-  .meta { color:var(--muted); font-size:14px; margin-top:10px; }
-  .meta, .card code { overflow-wrap:anywhere; word-break:break-word; }
-  ol, ul { padding-left: 22px; margin: 0 0 12px; }
-  li { margin-bottom: 6px; }
-  code { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:1px 6px; font-size:14px; word-break:break-all; }
-  a { color: var(--accent); }
-  .grid { display:grid; gap:14px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-top: 12px; }
-  .grid div { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:16px; }
-  .grid b { display:block; margin-bottom:4px; }
-  .qr { display:flex; gap:20px; align-items:center; flex-wrap:wrap; }
-  .qr > div:last-child { flex:1; min-width:200px; }
-  footer { margin-top:48px; color:var(--muted); font-size:14px; }
-  html[lang="ru"] [data-l="en"], html[lang="en"] [data-l="ru"] { display:none !important; }
-  .grid span { display:block; }
+:root{--canvas:#ebf1ec;--hero1:#e3eee8;--hero2:#f3efe8;--alt:#f6f7f3;--sky:#e4eff1;--surface:#fbfcfa;--subtle:#dce8e2;--sand:#f0e8dd;--line:#c7d6ce;--ink:#182420;--muted:#465a53;--accent:#1f605b;--accent-hover:#174b47;--accent-ink:#f7faf8;--soft:#d2e6e0;--bad:#b3261e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--canvas:#0f1615;--hero1:#14201f;--hero2:#161c1d;--alt:#141c1b;--sky:#121d20;--surface:#1b2624;--subtle:#243330;--sand:#2a2723;--line:#30423f;--ink:#ecf2f0;--muted:#a1b6b0;--accent:#7ec9bf;--accent-hover:#96d7ce;--accent-ink:#0c1f1d;--soft:#1f3835;--bad:#ff8a80;color-scheme:dark}}
+:root[data-theme=dark]{--canvas:#0f1615;--hero1:#14201f;--hero2:#161c1d;--alt:#141c1b;--sky:#121d20;--surface:#1b2624;--subtle:#243330;--sand:#2a2723;--line:#30423f;--ink:#ecf2f0;--muted:#a1b6b0;--accent:#7ec9bf;--accent-hover:#96d7ce;--accent-ink:#0c1f1d;--soft:#1f3835;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif}
+html[lang=ru] [data-l=en],html[lang=en] [data-l=ru]{display:none!important}
+[hidden]{display:none!important}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+h1,h2,h3{line-height:1.15;letter-spacing:-.015em;margin:0;text-wrap:balance}
+h1{font-size:clamp(2rem,3.8vw,3.3rem)}
+h2{font-size:clamp(1.65rem,2.8vw,2.3rem)}
+h3{font-size:1.2rem}
+p{margin:12px 0 0}
+.muted{color:var(--muted)}
+.small{font-size:.875rem}
+header{position:sticky;top:0;z-index:5;background:var(--canvas);border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;gap:20px;min-height:64px}
+header .brand{font-weight:700;margin-right:auto;color:var(--ink);text-decoration:none}
+header nav{display:flex;gap:20px;margin-right:auto}
+header nav a{color:var(--muted);text-decoration:none;font-size:.9rem}
+button{font:inherit;cursor:pointer;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 12px;min-height:36px;font-size:.875rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:10px 22px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:600;text-decoration:none;text-align:center}
+.btn:hover{background:var(--accent-hover)}
+.btn.sm{min-height:36px;padding:6px 14px;font-size:.875rem}
+section{border-bottom:1px solid var(--line);padding:72px 0}
+.hero{background:linear-gradient(145deg,var(--hero1),var(--hero2));padding:56px 0}
+.hero-grid{display:grid;gap:40px;align-items:center}
+.hero img{display:block;width:100%;height:auto;border-radius:16px;border:1px solid var(--line)}
+.actions{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-top:28px}
+.facts{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));border-top:1px solid var(--line);margin-top:48px;padding-top:28px}
+.facts h2{font-size:.95rem;letter-spacing:0}
+.facts p{font-size:.9rem;margin-top:4px}
+.alt{background:var(--alt)}.sky{background:var(--sky)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px}
+.grid{display:grid;gap:24px;margin-top:36px}
+.photo{padding:0;overflow:hidden}
+.photo img{display:block;width:100%;height:auto}
+.photo div{padding:24px 28px}
+.folders{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.folder{border-radius:12px;padding:16px;background:var(--sand);font-size:.9rem;font-weight:600}
+.folder.docs{background:var(--soft)}
+.file{margin-top:12px;min-height:66px;border:1px dashed var(--line);border-radius:8px;padding:10px 12px;font-weight:400;overflow-wrap:anywhere}
+.file.full{border-style:solid;background:var(--surface)}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px;background:var(--subtle);border-radius:12px;padding:4px;margin-top:20px}
+.seg button{border:0;background:transparent;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--surface);color:var(--ink)}
+.qr{background:#fff;border-radius:12px;padding:10px;width:164px;height:164px;border:1px solid var(--line)}
+.mono{font:.875rem/1.6 ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;overflow-wrap:anywhere}
+.steps{list-style:none;padding:0;counter-reset:s}
+.steps li{border-top:1px solid var(--line);padding-top:20px;counter-increment:s}
+.steps li::before{content:"0" counter(s) ".";color:var(--muted);font:.875rem ui-monospace,Consolas,monospace}
+.row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center}
+input{font:inherit;width:100%;min-height:42px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px 12px;margin-top:8px}
+footer{background:var(--alt);padding:48px 0}
+@media (min-width:900px){
+  .hero-grid{grid-template-columns:1fr 1.15fr}
+  .two{grid-template-columns:1fr 1fr}
+  .side{grid-template-columns:7fr 5fr}
+  .doc{grid-template-columns:5fr 7fr;align-items:center}
+  .three{grid-template-columns:repeat(3,1fr)}
+  .verify{display:grid;grid-template-columns:4fr 8fr;gap:48px}
+  .verify .grid{margin-top:0}
+}
+@media (max-width:760px){header nav{display:none}header .wrap{gap:10px}}
 </style>
+<noscript><style>
+[data-for][hidden]{display:block!important}
+ol[data-for][hidden]{display:grid!important}
+span[data-for][hidden]{display:none!important}
+.seg,#lang,#theme,#move,[data-copy],[data-copy-from],#cmpcard{display:none!important}
+</style></noscript>
 </head>
-<body>
+<body id="top">
+<header><div class="wrap">
+  <a class="brand" href="#top">MultiStation</a>
+  <nav>
+    <a href="#inside"><span data-l="ru">Что внутри</span><span data-l="en">What’s inside</span></a>
+    <a href="#install"><span data-l="ru">Установка</span><span data-l="en">Install</span></a>
+    <a href="#verify"><span data-l="ru">Проверка файла</span><span data-l="en">Verify file</span></a>
+  </nav>
+  <button type="button" id="lang"><span data-l="ru">EN</span><span data-l="en">RU</span></button>
+  <button type="button" id="theme" aria-label="Тема / Theme">◐</button>
+  <a class="btn sm" href="#download"><span data-l="ru">Скачать</span><span data-l="en">Download</span></a>
+</div></header>
 <main>
-  <div class="top">
-    <span>MultiStation</span>
-    <button id="lang" type="button">EN / RU</button>
-  </div>
 
-  <h1 data-l="ru">Порядок в компьютерах и запасной канал связи с близкими</h1>
-  <h1 data-l="en">Order on your computers and a backup channel to your family</h1>
-  <p class="lead" data-l="ru">Программа для дома: наводит порядок в файлах, фото и музыке на всех ваших компьютерах и позволяет родным переписываться и обмениваться файлами напрямую, даже когда привычные мессенджеры недоступны. Бесплатно, исходный код открыт.</p>
-  <p class="lead" data-l="en">A home program that tidies files, photos and music across your computers and lets relatives chat and share files directly, even when the usual messengers are blocked. Free and open source.</p>
-
-  <div class="card">
-    <a class="btn" id="dl" href="https://codeberg.org/multistation/multistation/releases/download/latest/dpp-windows-x64.exe">
-      <span data-l="ru">Скачать для Windows</span><span data-l="en">Download for Windows</span>
-    </a>
-    <div class="meta" id="ver"></div>
-    <div class="meta">
-      <span data-l="ru">Windows 10 или 11, 64 бита. Файл около 12 МБ, ставится без администратора.</span>
-      <span data-l="en">Windows 10 or 11, 64-bit. About 12 MB, no administrator rights needed.</span>
-    </div>
-  </div>
-
-  <div class="card qr" id="qrcard">
-    <div><svg role="img" aria-label="QR" style="width:168px;height:168px;background:#fff;border-radius:10px" width="37mm" height="37mm" version="1.1" viewBox="0 0 37 37" xmlns="http://www.w3.org/2000/svg"><path d="M2,2H3V3H2zM3,2H4V3H3zM4,2H5V3H4zM5,2H6V3H5zM6,2H7V3H6zM7,2H8V3H7zM8,2H9V3H8zM12,2H13V3H12zM13,2H14V3H13zM15,2H16V3H15zM19,2H20V3H19zM20,2H21V3H20zM21,2H22V3H21zM22,2H23V3H22zM24,2H25V3H24zM25,2H26V3H25zM28,2H29V3H28zM29,2H30V3H29zM30,2H31V3H30zM31,2H32V3H31zM32,2H33V3H32zM33,2H34V3H33zM34,2H35V3H34zM2,3H3V4H2zM8,3H9V4H8zM13,3H14V4H13zM15,3H16V4H15zM16,3H17V4H16zM17,3H18V4H17zM18,3H19V4H18zM19,3H20V4H19zM23,3H24V4H23zM28,3H29V4H28zM34,3H35V4H34zM2,4H3V5H2zM4,4H5V5H4zM5,4H6V5H5zM6,4H7V5H6zM8,4H9V5H8zM10,4H11V5H10zM11,4H12V5H11zM12,4H13V5H12zM13,4H14V5H13zM14,4H15V5H14zM15,4H16V5H15zM18,4H19V5H18zM19,4H20V5H19zM20,4H21V5H20zM21,4H22V5H21zM22,4H23V5H22zM23,4H24V5H23zM24,4H25V5H24zM26,4H27V5H26zM28,4H29V5H28zM30,4H31V5H30zM31,4H32V5H31zM32,4H33V5H32zM34,4H35V5H34zM2,5H3V6H2zM4,5H5V6H4zM5,5H6V6H5zM6,5H7V6H6zM8,5H9V6H8zM10,5H11V6H10zM11,5H12V6H11zM14,5H15V6H14zM16,5H17V6H16zM17,5H18V6H17zM18,5H19V6H18zM21,5H22V6H21zM22,5H23V6H22zM24,5H25V6H24zM25,5H26V6H25zM26,5H27V6H26zM28,5H29V6H28zM30,5H31V6H30zM31,5H32V6H31zM32,5H33V6H32zM34,5H35V6H34zM2,6H3V7H2zM4,6H5V7H4zM5,6H6V7H5zM6,6H7V7H6zM8,6H9V7H8zM10,6H11V7H10zM11,6H12V7H11zM14,6H15V7H14zM15,6H16V7H15zM17,6H18V7H17zM20,6H21V7H20zM23,6H24V7H23zM25,6H26V7H25zM28,6H29V7H28zM30,6H31V7H30zM31,6H32V7H31zM32,6H33V7H32zM34,6H35V7H34zM2,7H3V8H2zM8,7H9V8H8zM10,7H11V8H10zM12,7H13V8H12zM13,7H14V8H13zM14,7H15V8H14zM15,7H16V8H15zM16,7H17V8H16zM17,7H18V8H17zM18,7H19V8H18zM19,7H20V8H19zM20,7H21V8H20zM22,7H23V8H22zM26,7H27V8H26zM28,7H29V8H28zM34,7H35V8H34zM2,8H3V9H2zM3,8H4V9H3zM4,8H5V9H4zM5,8H6V9H5zM6,8H7V9H6zM7,8H8V9H7zM8,8H9V9H8zM10,8H11V9H10zM12,8H13V9H12zM14,8H15V9H14zM16,8H17V9H16zM18,8H19V9H18zM20,8H21V9H20zM22,8H23V9H22zM24,8H25V9H24zM26,8H27V9H26zM28,8H29V9H28zM29,8H30V9H29zM30,8H31V9H30zM31,8H32V9H31zM32,8H33V9H32zM33,8H34V9H33zM34,8H35V9H34zM10,9H11V10H10zM13,9H14V10H13zM17,9H18V10H17zM23,9H24V10H23zM24,9H25V10H24zM2,10H3V11H2zM4,10H5V11H4zM5,10H6V11H5zM6,10H7V11H6zM7,10H8V11H7zM8,10H9V11H8zM11,10H12V11H11zM13,10H14V11H13zM15,10H16V11H15zM16,10H17V11H16zM17,10H18V11H17zM19,10H20V11H19zM24,10H25V11H24zM26,10H27V11H26zM28,10H29V11H28zM29,10H30V11H29zM30,10H31V11H30zM31,10H32V11H31zM32,10H33V11H32zM2,11H3V12H2zM5,11H6V12H5zM7,11H8V12H7zM9,11H10V12H9zM10,11H11V12H10zM12,11H13V12H12zM16,11H17V12H16zM18,11H19V12H18zM20,11H21V12H20zM21,11H22V12H21zM24,11H25V12H24zM25,11H26V12H25zM28,11H29V12H28zM29,11H30V12H29zM31,11H32V12H31zM32,11H33V12H32zM34,11H35V12H34zM4,12H5V13H4zM7,12H8V13H7zM8,12H9V13H8zM9,12H10V13H9zM11,12H12V13H11zM13,12H14V13H13zM14,12H15V13H14zM17,12H18V13H17zM20,12H21V13H20zM24,12H25V13H24zM26,12H27V13H26zM27,12H28V13H27zM30,12H31V13H30zM32,12H33V13H32zM33,12H34V13H33zM2,13H3V14H2zM4,13H5V14H4zM5,13H6V14H5zM6,13H7V14H6zM7,13H8V14H7zM10,13H11V14H10zM16,13H17V14H16zM21,13H22V14H21zM22,13H23V14H22zM23,13H24V14H23zM24,13H25V14H24zM30,13H31V14H30zM31,13H32V14H31zM32,13H33V14H32zM33,13H34V14H33zM34,13H35V14H34zM2,14H3V15H2zM8,14H9V15H8zM9,14H10V15H9zM12,14H13V15H12zM13,14H14V15H13zM17,14H18V15H17zM20,14H21V15H20zM21,14H22V15H21zM24,14H25V15H24zM27,14H28V15H27zM30,14H31V15H30zM31,14H32V15H31zM33,14H34V15H33zM3,15H4V16H3zM7,15H8V16H7zM10,15H11V16H10zM12,15H13V16H12zM13,15H14V16H13zM16,15H17V16H16zM17,15H18V16H17zM18,15H19V16H18zM19,15H20V16H19zM22,15H23V16H22zM23,15H24V16H23zM25,15H26V16H25zM28,15H29V16H28zM31,15H32V16H31zM32,15H33V16H32zM33,15H34V16H33zM34,15H35V16H34zM3,16H4V17H3zM4,16H5V17H4zM5,16H6V17H5zM8,16H9V17H8zM9,16H10V17H9zM12,16H13V17H12zM16,16H17V17H16zM19,16H20V17H19zM21,16H22V17H21zM23,16H24V17H23zM24,16H25V17H24zM27,16H28V17H27zM28,16H29V17H28zM29,16H30V17H29zM31,16H32V17H31zM32,16H33V17H32zM33,16H34V17H33zM3,17H4V18H3zM4,17H5V18H4zM6,17H7V18H6zM10,17H11V18H10zM14,17H15V18H14zM16,17H17V18H16zM18,17H19V18H18zM21,17H22V18H21zM22,17H23V18H22zM23,17H24V18H23zM26,17H27V18H26zM27,17H28V18H27zM28,17H29V18H28zM30,17H31V18H30zM32,17H33V18H32zM2,18H3V19H2zM3,18H4V19H3zM6,18H7V19H6zM8,18H9V19H8zM11,18H12V19H11zM12,18H13V19H12zM14,18H15V19H14zM15,18H16V19H15zM16,18H17V19H16zM18,18H19V19H18zM19,18H20V19H19zM21,18H22V19H21zM24,18H25V19H24zM27,18H28V19H27zM29,18H30V19H29zM30,18H31V19H30zM34,18H35V19H34zM2,19H3V20H2zM6,19H7V20H6zM7,19H8V20H7zM13,19H14V20H13zM15,19H16V20H15zM18,19H19V20H18zM19,19H20V20H19zM20,19H21V20H20zM21,19H22V20H21zM22,19H23V20H22zM25,19H26V20H25zM28,19H29V20H28zM29,19H30V20H29zM31,19H32V20H31zM32,19H33V20H32zM34,19H35V20H34zM2,20H3V21H2zM3,20H4V21H3zM4,20H5V21H4zM5,20H6V21H5zM6,20H7V21H6zM7,20H8V21H7zM8,20H9V21H8zM9,20H10V21H9zM10,20H11V21H10zM12,20H13V21H12zM13,20H14V21H13zM15,20H16V21H15zM16,20H17V21H16zM17,20H18V21H17zM18,20H19V21H18zM19,20H20V21H19zM22,20H23V21H22zM24,20H25V21H24zM26,20H27V21H26zM28,20H29V21H28zM29,20H30V21H29zM30,20H31V21H30zM32,20H33V21H32zM33,20H34V21H33zM4,21H5V22H4zM11,21H12V22H11zM13,21H14V22H13zM15,21H16V22H15zM17,21H18V22H17zM18,21H19V22H18zM19,21H20V22H19zM20,21H21V22H20zM21,21H22V22H21zM22,21H23V22H22zM23,21H24V22H23zM27,21H28V22H27zM29,21H30V22H29zM30,21H31V22H30zM31,21H32V22H31zM32,21H33V22H32zM33,21H34V22H33zM2,22H3V23H2zM3,22H4V23H3zM4,22H5V23H4zM6,22H7V23H6zM8,22H9V23H8zM12,22H13V23H12zM13,22H14V23H13zM14,22H15V23H14zM15,22H16V23H15zM16,22H17V23H16zM17,22H18V23H17zM18,22H19V23H18zM21,22H22V23H21zM22,22H23V23H22zM25,22H26V23H25zM26,22H27V23H26zM27,22H28V23H27zM29,22H30V23H29zM30,22H31V23H30zM31,22H32V23H31zM2,23H3V24H2zM5,23H6V24H5zM6,23H7V24H6zM9,23H10V24H9zM10,23H11V24H10zM11,23H12V24H11zM14,23H15V24H14zM17,23H18V24H17zM20,23H21V24H20zM23,23H24V24H23zM25,23H26V24H25zM27,23H28V24H27zM28,23H29V24H28zM31,23H32V24H31zM34,23H35V24H34zM2,24H3V25H2zM4,24H5V25H4zM7,24H8V25H7zM8,24H9V25H8zM9,24H10V25H9zM11,24H12V25H11zM13,24H14V25H13zM14,24H15V25H14zM15,24H16V25H15zM16,24H17V25H16zM17,24H18V25H17zM18,24H19V25H18zM22,24H23V25H22zM23,24H24V25H23zM26,24H27V25H26zM27,24H28V25H27zM28,24H29V25H28zM31,24H32V25H31zM33,24H34V25H33zM2,25H3V26H2zM4,25H5V26H4zM5,25H6V26H5zM7,25H8V26H7zM13,25H14V26H13zM14,25H15V26H14zM17,25H18V26H17zM20,25H21V26H20zM23,25H24V26H23zM24,25H25V26H24zM27,25H28V26H27zM31,25H32V26H31zM32,25H33V26H32zM2,26H3V27H2zM4,26H5V27H4zM5,26H6V27H5zM8,26H9V27H8zM16,26H17V27H16zM17,26H18V27H17zM19,26H20V27H19zM24,26H25V27H24zM26,26H27V27H26zM27,26H28V27H27zM28,26H29V27H28zM29,26H30V27H29zM30,26H31V27H30zM10,27H11V28H10zM12,27H13V28H12zM14,27H15V28H14zM15,27H16V28H15zM16,27H17V28H16zM18,27H19V28H18zM20,27H21V28H20zM21,27H22V28H21zM22,27H23V28H22zM24,27H25V28H24zM26,27H27V28H26zM30,27H31V28H30zM32,27H33V28H32zM34,27H35V28H34zM2,28H3V29H2zM3,28H4V29H3zM4,28H5V29H4zM5,28H6V29H5zM6,28H7V29H6zM7,28H8V29H7zM8,28H9V29H8zM11,28H12V29H11zM13,28H14V29H13zM14,28H15V29H14zM15,28H16V29H15zM17,28H18V29H17zM20,28H21V29H20zM22,28H23V29H22zM24,28H25V29H24zM25,28H26V29H25zM26,28H27V29H26zM28,28H29V29H28zM30,28H31V29H30zM32,28H33V29H32zM33,28H34V29H33zM2,29H3V30H2zM8,29H9V30H8zM10,29H11V30H10zM11,29H12V30H11zM13,29H14V30H13zM15,29H16V30H15zM23,29H24V30H23zM24,29H25V30H24zM25,29H26V30H25zM26,29H27V30H26zM30,29H31V30H30zM31,29H32V30H31zM32,29H33V30H32zM2,30H3V31H2zM4,30H5V31H4zM5,30H6V31H5zM6,30H7V31H6zM8,30H9V31H8zM10,30H11V31H10zM12,30H13V31H12zM13,30H14V31H13zM14,30H15V31H14zM15,30H16V31H15zM16,30H17V31H16zM17,30H18V31H17zM20,30H21V31H20zM21,30H22V31H21zM23,30H24V31H23zM26,30H27V31H26zM27,30H28V31H27zM28,30H29V31H28zM29,30H30V31H29zM30,30H31V31H30zM31,30H32V31H31zM2,31H3V32H2zM4,31H5V32H4zM5,31H6V32H5zM6,31H7V32H6zM8,31H9V32H8zM10,31H11V32H10zM11,31H12V32H11zM12,31H13V32H12zM13,31H14V32H13zM14,31H15V32H14zM15,31H16V32H15zM16,31H17V32H16zM17,31H18V32H17zM18,31H19V32H18zM22,31H23V32H22zM23,31H24V32H23zM25,31H26V32H25zM26,31H27V32H26zM27,31H28V32H27zM30,31H31V32H30zM31,31H32V32H31zM33,31H34V32H33zM34,31H35V32H34zM2,32H3V33H2zM4,32H5V33H4zM5,32H6V33H5zM6,32H7V33H6zM8,32H9V33H8zM10,32H11V33H10zM11,32H12V33H11zM15,32H16V33H15zM16,32H17V33H16zM21,32H22V33H21zM23,32H24V33H23zM24,32H25V33H24zM25,32H26V33H25zM26,32H27V33H26zM27,32H28V33H27zM28,32H29V33H28zM29,32H30V33H29zM31,32H32V33H31zM32,32H33V33H32zM2,33H3V34H2zM8,33H9V34H8zM13,33H14V34H13zM18,33H19V34H18zM21,33H22V34H21zM22,33H23V34H22zM23,33H24V34H23zM25,33H26V34H25zM30,33H31V34H30zM31,33H32V34H31zM32,33H33V34H32zM2,34H3V35H2zM3,34H4V35H3zM4,34H5V35H4zM5,34H6V35H5zM6,34H7V35H6zM7,34H8V35H7zM8,34H9V35H8zM10,34H11V35H10zM12,34H13V35H12zM14,34H15V35H14zM15,34H16V35H15zM19,34H20V35H19zM21,34H22V35H21zM24,34H25V35H24zM25,34H26V35H25zM26,34H27V35H26zM27,34H28V35H27zM28,34H29V35H28zM29,34H30V35H29zM31,34H32V35H31zM33,34H34V35H33z" id="qr-path" fill="#000000" fill-opacity="1" fill-rule="nonzero" stroke="none" /></svg></div>
+<section class="hero"><div class="wrap">
+  <div class="hero-grid">
     <div>
-      <b data-l="ru">Передать ссылку на телефон</b><b data-l="en">Send the link to a phone</b>
-      <p class="meta" data-l="ru">Наведите камеру телефона на код: откроется эта страница. Версия для Windows на телефоне не запустится; для Android скачайте приложение на странице (если оно уже есть).</p>
-      <p class="meta" data-l="en">Point a phone camera at the code to open this page. The Windows version will not run on a phone; for Android download the app on this page (if available).</p>
+      <p class="muted small"><span data-l="ru">Программа для дома · Бесплатно и с открытым кодом</span><span data-l="en">Home software · Free and open source</span></p>
+      <h1><span data-l="ru">Порядок в компьютерах и запасной канал связи с близкими</span><span data-l="en">Order on your computers and a backup channel to your family</span></h1>
+      <p class="muted"><span data-l="ru">Наводит порядок в файлах, фото и музыке на всех ваших компьютерах и позволяет родным переписываться и обмениваться файлами, даже когда привычные мессенджеры недоступны.</span><span data-l="en">Tidies files, photos and music across your computers and lets relatives chat and share files, even when the usual messengers are unavailable.</span></p>
+      <div class="actions">
+        <a class="btn" id="herobtn" href="#download"><span data-l="ru">Скачать</span><span data-l="en">Download</span></a>
+        <a href="#install"><span data-l="ru">Как установить →</span><span data-l="en">How to install →</span></a>
+      </div>
+      <p class="muted small"><span class="ver"></span><span data-l="ru">Windows 10 или 11, 64 бита · приложение для Android</span><span data-l="en">Windows 10 or 11, 64-bit · Android app</span></p>
+    </div>
+    <img src="img/hero.webp" width="1376" height="768" data-alt-ru="Рабочий стол у окна с ноутбуком, телефоном и фотоальбомами" data-alt-en="A desk by a window with a laptop, a phone and photo albums" alt="Рабочий стол у окна с ноутбуком, телефоном и фотоальбомами">
+  </div>
+  <div class="facts">
+    <div><h2><span data-l="ru">Бесплатно</span><span data-l="en">Free</span></h2><p class="muted"><span data-l="ru">Без подписок, рекламы и скрытых тарифов</span><span data-l="en">No subscriptions, ads or hidden tiers</span></p></div>
+    <div><h2><span data-l="ru">Без регистрации</span><span data-l="en">No sign-up</span></h2><p class="muted"><span data-l="ru">Не нужны аккаунт, почта или номер телефона</span><span data-l="en">No account, e-mail or phone number needed</span></p></div>
+    <div><h2><span data-l="ru">Ваши устройства</span><span data-l="en">Your devices</span></h2><p class="muted"><span data-l="ru">Файлы и переписка хранятся у вас, а не в чужом облаке</span><span data-l="en">Files and chats are stored with you, not in someone’s cloud</span></p></div>
+    <div><h2><span data-l="ru">Открытый код</span><span data-l="en">Open source</span></h2><p class="muted"><span data-l="ru">Исходный код доступен на Codeberg и GitHub</span><span data-l="en">Source code is on Codeberg and GitHub</span></p></div>
+  </div>
+</div></section>
+
+<section class="alt" id="inside"><div class="wrap">
+  <h2><span data-l="ru">Что внутри программы</span><span data-l="en">What is inside</span></h2>
+  <p class="muted"><span data-l="ru">Три повседневные задачи в одном спокойном окне.</span><span data-l="en">Three everyday tasks in one quiet window.</span></p>
+  <div class="grid doc card">
+    <div>
+      <h3>01. <span data-l="ru">Файлы и документы</span><span data-l="en">Files and documents</span></h3>
+      <p class="muted"><span data-l="ru">Общее хранилище между вашими устройствами. Скан паспорта или квитанцию можно одним нажатием отправить из фото в «Документы».</span><span data-l="en">Shared storage across your devices. Send a passport scan or a receipt from Photos to Documents in one click.</span></p>
+    </div>
+    <div>
+      <div class="folders">
+        <div class="folder"><span data-l="ru">Фото</span><span data-l="en">Photos</span><div class="file full" id="from"><span data-l="ru">Скан_паспорта.jpg</span><span data-l="en">Passport_scan.jpg</span><br><span class="muted small">2,4 MB</span></div></div>
+        <div class="folder docs"><span data-l="ru">Документы</span><span data-l="en">Documents</span><div class="file" id="to"></div></div>
+      </div>
+      <p><button type="button" id="move"><span data-l="ru">Перенести туда или обратно</span><span data-l="en">Move there or back</span></button></p>
     </div>
   </div>
-
-  <div class="card" id="apkcard" style="display:none">
-    <a class="btn" id="apkdl" href="#">
-      <span data-l="ru">Скачать для Android</span><span data-l="en">Download for Android</span>
-    </a>
-    <div class="meta" id="apkmeta"></div>
-    <div class="meta">
-      <span data-l="ru">Установка вне магазина приложений: после скачивания откройте файл и разрешите установку из этого источника в настройках телефона. Подпись приложения должна иметь отпечаток, указанный ниже.</span>
-      <span data-l="en">Installed outside an app store: after downloading, open the file and allow installing from this source in your phone settings. The app signature must match the fingerprint below.</span>
-    </div>
-    <p><code>0CE4FD24 6EE0B857 D8DAE5CF 26C4A348 E7686FAD CC15D443 4A5DDF5C C8924250</code></p>
+  <div class="grid two">
+    <article class="card photo">
+      <img src="img/media.webp" width="900" height="672" loading="lazy" data-alt-ru="Семейные фотографии и наушники на деревянном столе" data-alt-en="Family photos and headphones on a wooden table" alt="Семейные фотографии и наушники на деревянном столе">
+      <div><h3>02. <span data-l="ru">Фото, видео, музыка</span><span data-l="en">Photos, video, music</span></h3>
+      <p class="muted"><span data-l="ru">Домашняя медиатека с плеером и общим доступом для семьи. Снимки и записи остаются на ваших дисках.</span><span data-l="en">A home media library with a player and family sharing. Your photos and recordings stay on your drives.</span></p></div>
+    </article>
+    <article class="card photo">
+      <img src="img/family.webp" width="900" height="672" loading="lazy" data-alt-ru="Ноутбук, телефон и две чашки чая на столе у окна" data-alt-en="A laptop, a phone and two cups of tea by a window" alt="Ноутбук, телефон и две чашки чая на столе у окна">
+      <div><h3>03. <span data-l="ru">Связь с родными</span><span data-l="en">Family link</span></h3>
+      <p class="muted"><span data-l="ru">Сообщения и файлы передаются с шифрованием, напрямую, когда это возможно. Чужие аккаунты и облачные сервисы не нужны.</span><span data-l="en">Messages and files are sent encrypted, directly whenever possible. No third-party accounts or cloud services needed.</span></p></div>
+    </article>
   </div>
+</div></section>
 
-  <h2 data-l="ru">Как установить</h2>
-  <h2 data-l="en">How to install</h2>
-  <ol data-l="ru">
-    <li>Скачайте файл кнопкой выше и запустите его двойным щелчком.</li>
-    <li>Windows может показать синее окно «Windows защитила ваш компьютер»: программа пока не имеет платной подписи издателя. Нажмите «Подробнее», затем «Выполнить в любом случае».</li>
-    <li>Откроется окно программы. Дальше она подскажет шаги сама.</li>
-  </ol>
-  <ol data-l="en">
-    <li>Download the file with the button above and double-click it.</li>
-    <li>Windows may show a blue “Windows protected your PC” window because the program has no paid publisher signature yet. Click “More info”, then “Run anyway”.</li>
-    <li>The program window opens and guides you from there.</li>
-  </ol>
+<section class="sky" id="download"><div class="wrap">
+  <h2><span data-l="ru">Скачать MultiStation</span><span data-l="en">Download MultiStation</span></h2>
+  <div class="seg" role="group" aria-label="Система / System"><button type="button" data-os="win" aria-pressed="true">Windows 10 / 11</button><button type="button" data-os="apk" aria-pressed="false">Android</button></div>
+  <div class="grid side">
+    <div class="card">
+      <div data-for="win">
+        <h3>Windows 10 / 11 (64-bit)</h3>
+        <p class="muted small"><span data-l="ru">Версия</span><span data-l="en">Version</span> <span class="v">—</span></p>
+        <p class="muted" id="setupnote"><span data-l="ru">Установщик ставит программу для всех пользователей. При установке и обновлении Windows спрашивает права администратора.</span><span data-l="en">The installer sets the program up for all users. Windows asks for administrator rights when you install or update it.</span></p>
+        <p id="winmobile" class="muted" hidden><span data-l="ru">На телефоне версия для Windows не запустится: откройте страницу на компьютере.</span><span data-l="en">The Windows version will not run on a phone: open this page on a computer.</span></p>
+        <p><a class="btn" id="windl" href="https://codeberg.org/multistation/multistation/releases/tag/latest"><span data-l="ru">Скачать для Windows</span><span data-l="en">Download for Windows</span></a></p>
+        <p class="small muted" id="winpick"><span data-l="ru">Откроется страница релиза: выберите файл MultiStation-Setup-….exe.</span><span data-l="en">The release page opens: choose the MultiStation-Setup-….exe file.</span></p>
+        <p class="small" id="portable"><a href="https://codeberg.org/multistation/multistation/releases/download/latest/dpp-windows-x64.exe"><span data-l="ru">Без установки (переносная версия)</span><span data-l="en">Without installing (portable)</span></a> <span class="muted"><span data-l="ru">— работает из любой папки, но без прав администратора для «Мой ПК».</span><span data-l="en">— runs from any folder, but without administrator rights for “My PC”.</span></span></p>
+      </div>
+      <div data-for="apk" hidden>
+        <h3>Android (APK)</h3>
+        <p class="muted small" id="apkmeta"></p>
+        <p class="muted"><span data-l="ru">Установка вне магазина приложений: откройте скачанный файл и разрешите установку из этого источника.</span><span data-l="en">Installed outside an app store: open the downloaded file and allow installing from this source.</span></p>
+        <p><a class="btn" id="apkdl" href="https://codeberg.org/multistation/multistation/releases/tag/latest"><span data-l="ru">Скачать для Android</span><span data-l="en">Download for Android</span></a></p>
+      </div>
+      <p class="small muted" style="border-top:1px solid var(--line);padding-top:16px;margin-top:24px"><span data-l="ru">Все файлы релиза:</span><span data-l="en">All release files:</span> <a href="https://codeberg.org/multistation/multistation/releases/tag/latest">Codeberg</a> · <a href="https://github.com/vadimmorion-commits/multiStation/releases/latest">GitHub</a></p>
+    </div>
+    <div class="card">
+      <svg class="qr" role="img" aria-label="QR-код со ссылкой на эту страницу / QR code with a link to this page" viewBox="0 0 37 37"><path fill="#17191c" d="M2,2H3V3H2zM3,2H4V3H3zM4,2H5V3H4zM5,2H6V3H5zM6,2H7V3H6zM7,2H8V3H7zM8,2H9V3H8zM12,2H13V3H12zM13,2H14V3H13zM15,2H16V3H15zM19,2H20V3H19zM20,2H21V3H20zM21,2H22V3H21zM22,2H23V3H22zM24,2H25V3H24zM25,2H26V3H25zM28,2H29V3H28zM29,2H30V3H29zM30,2H31V3H30zM31,2H32V3H31zM32,2H33V3H32zM33,2H34V3H33zM34,2H35V3H34zM2,3H3V4H2zM8,3H9V4H8zM13,3H14V4H13zM15,3H16V4H15zM16,3H17V4H16zM17,3H18V4H17zM18,3H19V4H18zM19,3H20V4H19zM23,3H24V4H23zM28,3H29V4H28zM34,3H35V4H34zM2,4H3V5H2zM4,4H5V5H4zM5,4H6V5H5zM6,4H7V5H6zM8,4H9V5H8zM10,4H11V5H10zM11,4H12V5H11zM12,4H13V5H12zM13,4H14V5H13zM14,4H15V5H14zM15,4H16V5H15zM18,4H19V5H18zM19,4H20V5H19zM20,4H21V5H20zM21,4H22V5H21zM22,4H23V5H22zM23,4H24V5H23zM24,4H25V5H24zM26,4H27V5H26zM28,4H29V5H28zM30,4H31V5H30zM31,4H32V5H31zM32,4H33V5H32zM34,4H35V5H34zM2,5H3V6H2zM4,5H5V6H4zM5,5H6V6H5zM6,5H7V6H6zM8,5H9V6H8zM10,5H11V6H10zM11,5H12V6H11zM14,5H15V6H14zM16,5H17V6H16zM17,5H18V6H17zM18,5H19V6H18zM21,5H22V6H21zM22,5H23V6H22zM24,5H25V6H24zM25,5H26V6H25zM26,5H27V6H26zM28,5H29V6H28zM30,5H31V6H30zM31,5H32V6H31zM32,5H33V6H32zM34,5H35V6H34zM2,6H3V7H2zM4,6H5V7H4zM5,6H6V7H5zM6,6H7V7H6zM8,6H9V7H8zM10,6H11V7H10zM11,6H12V7H11zM14,6H15V7H14zM15,6H16V7H15zM17,6H18V7H17zM20,6H21V7H20zM23,6H24V7H23zM25,6H26V7H25zM28,6H29V7H28zM30,6H31V7H30zM31,6H32V7H31zM32,6H33V7H32zM34,6H35V7H34zM2,7H3V8H2zM8,7H9V8H8zM10,7H11V8H10zM12,7H13V8H12zM13,7H14V8H13zM14,7H15V8H14zM15,7H16V8H15zM16,7H17V8H16zM17,7H18V8H17zM18,7H19V8H18zM19,7H20V8H19zM20,7H21V8H20zM22,7H23V8H22zM26,7H27V8H26zM28,7H29V8H28zM34,7H35V8H34zM2,8H3V9H2zM3,8H4V9H3zM4,8H5V9H4zM5,8H6V9H5zM6,8H7V9H6zM7,8H8V9H7zM8,8H9V9H8zM10,8H11V9H10zM12,8H13V9H12zM14,8H15V9H14zM16,8H17V9H16zM18,8H19V9H18zM20,8H21V9H20zM22,8H23V9H22zM24,8H25V9H24zM26,8H27V9H26zM28,8H29V9H28zM29,8H30V9H29zM30,8H31V9H30zM31,8H32V9H31zM32,8H33V9H32zM33,8H34V9H33zM34,8H35V9H34zM10,9H11V10H10zM13,9H14V10H13zM17,9H18V10H17zM23,9H24V10H23zM24,9H25V10H24zM2,10H3V11H2zM4,10H5V11H4zM5,10H6V11H5zM6,10H7V11H6zM7,10H8V11H7zM8,10H9V11H8zM11,10H12V11H11zM13,10H14V11H13zM15,10H16V11H15zM16,10H17V11H16zM17,10H18V11H17zM19,10H20V11H19zM24,10H25V11H24zM26,10H27V11H26zM28,10H29V11H28zM29,10H30V11H29zM30,10H31V11H30zM31,10H32V11H31zM32,10H33V11H32zM2,11H3V12H2zM5,11H6V12H5zM7,11H8V12H7zM9,11H10V12H9zM10,11H11V12H10zM12,11H13V12H12zM16,11H17V12H16zM18,11H19V12H18zM20,11H21V12H20zM21,11H22V12H21zM24,11H25V12H24zM25,11H26V12H25zM28,11H29V12H28zM29,11H30V12H29zM31,11H32V12H31zM32,11H33V12H32zM34,11H35V12H34zM4,12H5V13H4zM7,12H8V13H7zM8,12H9V13H8zM9,12H10V13H9zM11,12H12V13H11zM13,12H14V13H13zM14,12H15V13H14zM17,12H18V13H17zM20,12H21V13H20zM24,12H25V13H24zM26,12H27V13H26zM27,12H28V13H27zM30,12H31V13H30zM32,12H33V13H32zM33,12H34V13H33zM2,13H3V14H2zM4,13H5V14H4zM5,13H6V14H5zM6,13H7V14H6zM7,13H8V14H7zM10,13H11V14H10zM16,13H17V14H16zM21,13H22V14H21zM22,13H23V14H22zM23,13H24V14H23zM24,13H25V14H24zM30,13H31V14H30zM31,13H32V14H31zM32,13H33V14H32zM33,13H34V14H33zM34,13H35V14H34zM2,14H3V15H2zM8,14H9V15H8zM9,14H10V15H9zM12,14H13V15H12zM13,14H14V15H13zM17,14H18V15H17zM20,14H21V15H20zM21,14H22V15H21zM24,14H25V15H24zM27,14H28V15H27zM30,14H31V15H30zM31,14H32V15H31zM33,14H34V15H33zM3,15H4V16H3zM7,15H8V16H7zM10,15H11V16H10zM12,15H13V16H12zM13,15H14V16H13zM16,15H17V16H16zM17,15H18V16H17zM18,15H19V16H18zM19,15H20V16H19zM22,15H23V16H22zM23,15H24V16H23zM25,15H26V16H25zM28,15H29V16H28zM31,15H32V16H31zM32,15H33V16H32zM33,15H34V16H33zM34,15H35V16H34zM3,16H4V17H3zM4,16H5V17H4zM5,16H6V17H5zM8,16H9V17H8zM9,16H10V17H9zM12,16H13V17H12zM16,16H17V17H16zM19,16H20V17H19zM21,16H22V17H21zM23,16H24V17H23zM24,16H25V17H24zM27,16H28V17H27zM28,16H29V17H28zM29,16H30V17H29zM31,16H32V17H31zM32,16H33V17H32zM33,16H34V17H33zM3,17H4V18H3zM4,17H5V18H4zM6,17H7V18H6zM10,17H11V18H10zM14,17H15V18H14zM16,17H17V18H16zM18,17H19V18H18zM21,17H22V18H21zM22,17H23V18H22zM23,17H24V18H23zM26,17H27V18H26zM27,17H28V18H27zM28,17H29V18H28zM30,17H31V18H30zM32,17H33V18H32zM2,18H3V19H2zM3,18H4V19H3zM6,18H7V19H6zM8,18H9V19H8zM11,18H12V19H11zM12,18H13V19H12zM14,18H15V19H14zM15,18H16V19H15zM16,18H17V19H16zM18,18H19V19H18zM19,18H20V19H19zM21,18H22V19H21zM24,18H25V19H24zM27,18H28V19H27zM29,18H30V19H29zM30,18H31V19H30zM34,18H35V19H34zM2,19H3V20H2zM6,19H7V20H6zM7,19H8V20H7zM13,19H14V20H13zM15,19H16V20H15zM18,19H19V20H18zM19,19H20V20H19zM20,19H21V20H20zM21,19H22V20H21zM22,19H23V20H22zM25,19H26V20H25zM28,19H29V20H28zM29,19H30V20H29zM31,19H32V20H31zM32,19H33V20H32zM34,19H35V20H34zM2,20H3V21H2zM3,20H4V21H3zM4,20H5V21H4zM5,20H6V21H5zM6,20H7V21H6zM7,20H8V21H7zM8,20H9V21H8zM9,20H10V21H9zM10,20H11V21H10zM12,20H13V21H12zM13,20H14V21H13zM15,20H16V21H15zM16,20H17V21H16zM17,20H18V21H17zM18,20H19V21H18zM19,20H20V21H19zM22,20H23V21H22zM24,20H25V21H24zM26,20H27V21H26zM28,20H29V21H28zM29,20H30V21H29zM30,20H31V21H30zM32,20H33V21H32zM33,20H34V21H33zM4,21H5V22H4zM11,21H12V22H11zM13,21H14V22H13zM15,21H16V22H15zM17,21H18V22H17zM18,21H19V22H18zM19,21H20V22H19zM20,21H21V22H20zM21,21H22V22H21zM22,21H23V22H22zM23,21H24V22H23zM27,21H28V22H27zM29,21H30V22H29zM30,21H31V22H30zM31,21H32V22H31zM32,21H33V22H32zM33,21H34V22H33zM2,22H3V23H2zM3,22H4V23H3zM4,22H5V23H4zM6,22H7V23H6zM8,22H9V23H8zM12,22H13V23H12zM13,22H14V23H13zM14,22H15V23H14zM15,22H16V23H15zM16,22H17V23H16zM17,22H18V23H17zM18,22H19V23H18zM21,22H22V23H21zM22,22H23V23H22zM25,22H26V23H25zM26,22H27V23H26zM27,22H28V23H27zM29,22H30V23H29zM30,22H31V23H30zM31,22H32V23H31zM2,23H3V24H2zM5,23H6V24H5zM6,23H7V24H6zM9,23H10V24H9zM10,23H11V24H10zM11,23H12V24H11zM14,23H15V24H14zM17,23H18V24H17zM20,23H21V24H20zM23,23H24V24H23zM25,23H26V24H25zM27,23H28V24H27zM28,23H29V24H28zM31,23H32V24H31zM34,23H35V24H34zM2,24H3V25H2zM4,24H5V25H4zM7,24H8V25H7zM8,24H9V25H8zM9,24H10V25H9zM11,24H12V25H11zM13,24H14V25H13zM14,24H15V25H14zM15,24H16V25H15zM16,24H17V25H16zM17,24H18V25H17zM18,24H19V25H18zM22,24H23V25H22zM23,24H24V25H23zM26,24H27V25H26zM27,24H28V25H27zM28,24H29V25H28zM31,24H32V25H31zM33,24H34V25H33zM2,25H3V26H2zM4,25H5V26H4zM5,25H6V26H5zM7,25H8V26H7zM13,25H14V26H13zM14,25H15V26H14zM17,25H18V26H17zM20,25H21V26H20zM23,25H24V26H23zM24,25H25V26H24zM27,25H28V26H27zM31,25H32V26H31zM32,25H33V26H32zM2,26H3V27H2zM4,26H5V27H4zM5,26H6V27H5zM8,26H9V27H8zM16,26H17V27H16zM17,26H18V27H17zM19,26H20V27H19zM24,26H25V27H24zM26,26H27V27H26zM27,26H28V27H27zM28,26H29V27H28zM29,26H30V27H29zM30,26H31V27H30zM10,27H11V28H10zM12,27H13V28H12zM14,27H15V28H14zM15,27H16V28H15zM16,27H17V28H16zM18,27H19V28H18zM20,27H21V28H20zM21,27H22V28H21zM22,27H23V28H22zM24,27H25V28H24zM26,27H27V28H26zM30,27H31V28H30zM32,27H33V28H32zM34,27H35V28H34zM2,28H3V29H2zM3,28H4V29H3zM4,28H5V29H4zM5,28H6V29H5zM6,28H7V29H6zM7,28H8V29H7zM8,28H9V29H8zM11,28H12V29H11zM13,28H14V29H13zM14,28H15V29H14zM15,28H16V29H15zM17,28H18V29H17zM20,28H21V29H20zM22,28H23V29H22zM24,28H25V29H24zM25,28H26V29H25zM26,28H27V29H26zM28,28H29V29H28zM30,28H31V29H30zM32,28H33V29H32zM33,28H34V29H33zM2,29H3V30H2zM8,29H9V30H8zM10,29H11V30H10zM11,29H12V30H11zM13,29H14V30H13zM15,29H16V30H15zM23,29H24V30H23zM24,29H25V30H24zM25,29H26V30H25zM26,29H27V30H26zM30,29H31V30H30zM31,29H32V30H31zM32,29H33V30H32zM2,30H3V31H2zM4,30H5V31H4zM5,30H6V31H5zM6,30H7V31H6zM8,30H9V31H8zM10,30H11V31H10zM12,30H13V31H12zM13,30H14V31H13zM14,30H15V31H14zM15,30H16V31H15zM16,30H17V31H16zM17,30H18V31H17zM20,30H21V31H20zM21,30H22V31H21zM23,30H24V31H23zM26,30H27V31H26zM27,30H28V31H27zM28,30H29V31H28zM29,30H30V31H29zM30,30H31V31H30zM31,30H32V31H31zM2,31H3V32H2zM4,31H5V32H4zM5,31H6V32H5zM6,31H7V32H6zM8,31H9V32H8zM10,31H11V32H10zM11,31H12V32H11zM12,31H13V32H12zM13,31H14V32H13zM14,31H15V32H14zM15,31H16V32H15zM16,31H17V32H16zM17,31H18V32H17zM18,31H19V32H18zM22,31H23V32H22zM23,31H24V32H23zM25,31H26V32H25zM26,31H27V32H26zM27,31H28V32H27zM30,31H31V32H30zM31,31H32V32H31zM33,31H34V32H33zM34,31H35V32H34zM2,32H3V33H2zM4,32H5V33H4zM5,32H6V33H5zM6,32H7V33H6zM8,32H9V33H8zM10,32H11V33H10zM11,32H12V33H11zM15,32H16V33H15zM16,32H17V33H16zM21,32H22V33H21zM23,32H24V33H23zM24,32H25V33H24zM25,32H26V33H25zM26,32H27V33H26zM27,32H28V33H27zM28,32H29V33H28zM29,32H30V33H29zM31,32H32V33H31zM32,32H33V33H32zM2,33H3V34H2zM8,33H9V34H8zM13,33H14V34H13zM18,33H19V34H18zM21,33H22V34H21zM22,33H23V34H22zM23,33H24V34H23zM25,33H26V34H25zM30,33H31V34H30zM31,33H32V34H31zM32,33H33V34H32zM2,34H3V35H2zM3,34H4V35H3zM4,34H5V35H4zM5,34H6V35H5zM6,34H7V35H6zM7,34H8V35H7zM8,34H9V35H8zM10,34H11V35H10zM12,34H13V35H12zM14,34H15V35H14zM15,34H16V35H15zM19,34H20V35H19zM21,34H22V35H21zM24,34H25V35H24zM25,34H26V35H25zM26,34H27V35H26zM27,34H28V35H27zM28,34H29V35H28zM29,34H30V35H29zM31,34H32V35H31zM33,34H34V35H33z"/></svg>
+      <h3 style="margin-top:16px"><span data-l="ru">Передать ссылку на телефон</span><span data-l="en">Send the link to a phone</span></h3>
+      <p class="muted small"><span data-l="ru">Наведите камеру телефона на код, чтобы открыть эту страницу и скачать версию для Android.</span><span data-l="en">Point a phone camera at the code to open this page and get the Android version.</span></p>
+      <p><button type="button" data-copy="https://multistation.codeberg.page/multistation/"><span data-l="ru">Скопировать ссылку</span><span data-l="en">Copy link</span></button></p>
+    </div>
+  </div>
+</div></section>
 
-  <h2 data-l="ru">Что внутри</h2>
-  <h2 data-l="en">What is inside</h2>
+<section class="alt" id="install"><div class="wrap">
+  <h2><span data-l="ru">Как установить</span><span data-l="en">How to install</span></h2>
+  <div class="seg" role="group" aria-label="Система / System"><button type="button" data-os="win" aria-pressed="true">Windows</button><button type="button" data-os="apk" aria-pressed="false">Android</button></div>
+  <ol class="grid three steps" data-for="win">
+    <li><h3><span data-l="ru">Запустите скачанный файл</span><span data-l="en">Open the downloaded file</span></h3><p class="muted"><span data-l="ru">Откройте установщик двойным щелчком.</span><span data-l="en">Double-click the installer.</span></p></li>
+    <li><h3><span data-l="ru">Подтвердите запуск</span><span data-l="en">Allow it to run</span></h3><p class="muted"><span data-l="ru">Windows может показать синее окно «Windows защитила ваш компьютер»: у программы пока нет платной подписи издателя. Нажмите «Подробнее», затем «Выполнить в любом случае» и разрешите установку.</span><span data-l="en">Windows may show a blue “Windows protected your PC” window because the program has no paid publisher signature yet. Click “More info”, then “Run anyway”, and allow the installation.</span></p></li>
+    <li><h3><span data-l="ru">Следуйте подсказкам</span><span data-l="en">Follow the guide</span></h3><p class="muted"><span data-l="ru">Откроется окно MultiStation и поможет связать компьютеры и настроить папки. Прежнюю установку из папки пользователя установщик перенесёт сам, данные останутся на месте.</span><span data-l="en">MultiStation opens and helps you pair computers and set up folders. The installer moves an older per-user installation itself; your data stays where it is.</span></p></li>
+  </ol>
+  <ol class="grid three steps" data-for="apk" hidden>
+    <li><h3><span data-l="ru">Скачайте APK-файл</span><span data-l="en">Download the APK</span></h3><p class="muted"><span data-l="ru">Нажмите «Скачать для Android» прямо на телефоне.</span><span data-l="en">Tap “Download for Android” on your phone.</span></p></li>
+    <li><h3><span data-l="ru">Разрешите установку</span><span data-l="en">Allow installation</span></h3><p class="muted"><span data-l="ru">Откройте файл. Телефон попросит разрешить установку из этого источника.</span><span data-l="en">Open the file. The phone asks you to allow installing from this source.</span></p></li>
+    <li><h3><span data-l="ru">Откройте приложение</span><span data-l="en">Open the app</span></h3><p class="muted"><span data-l="ru">При первом запуске приложение может спросить разрешение на уведомления, остальные разрешения — только когда они понадобятся.</span><span data-l="en">On first start the app may ask to show notifications; other permissions are asked only when they are needed.</span></p></li>
+  </ol>
+</div></section>
+
+<section id="verify"><div class="wrap verify">
+  <div>
+    <h2><span data-l="ru">Проверка файла</span><span data-l="en">Verify the file</span></h2>
+    <p class="muted small"><span data-l="ru">по желанию</span><span data-l="en">optional</span></p>
+    <p class="muted"><span data-l="ru">Убедитесь, что файл скачался без изменений: его контрольная сумма SHA-256 должна совпасть с указанной здесь.</span><span data-l="en">Make sure the file arrived unchanged: its SHA-256 checksum must match the one shown here.</span></p>
+  </div>
   <div class="grid">
-    <div><b data-l="ru">Файлы и документы</b><span data-l="ru">Общее хранилище между вашими устройствами. Скан паспорта можно одним нажатием отправить из фото в «Документы».</span><b data-l="en">Files and documents</b><span data-l="en">Shared storage across your devices. Send a scan from Photos to Documents in one click.</span></div>
-    <div><b data-l="ru">Фото, видео, музыка</b><span data-l="ru">Единая медиатека с плеером и семейным доступом.</span><b data-l="en">Photos, video, music</b><span data-l="en">One media library with a player and family sharing.</span></div>
-    <div><b data-l="ru">Связь с родными</b><span data-l="ru">Сообщения и файлы напрямую между семьями, с шифрованием. Работает без посторонних серверов.</span><b data-l="en">Family link</b><span data-l="en">Encrypted messages and files directly between families, with no third-party servers.</span></div>
+    <div class="card" data-for="win"><div class="row"><span class="muted small">PowerShell</span><button type="button" data-copy-from="cmd"><span data-l="ru">Копировать</span><span data-l="en">Copy</span></button></div><p class="mono" id="cmd">Get-FileHash .\MultiStation-Setup-*.exe</p></div>
+    <div class="card"><div class="row"><span class="muted small">SHA-256 · <span data-for="win">Windows</span><span data-for="apk" hidden>Android</span> <span class="v"></span></span><button type="button" data-copy-from="sha"><span data-l="ru">Копировать</span><span data-l="en">Copy</span></button></div><p class="mono" id="sha">—</p><p class="small muted" id="shahint"><span data-l="ru">Контрольные суммы перечислены в файле release-manifest.json на <a href="https://codeberg.org/multistation/multistation/releases/tag/latest">странице релиза</a>.</span><span data-l="en">Checksums are listed in release-manifest.json on the <a href="https://codeberg.org/multistation/multistation/releases/tag/latest">release page</a>.</span></p></div>
+    <div class="card" data-for="apk" hidden><div class="row"><span class="muted small"><span data-l="ru">Отпечаток подписи Android</span><span data-l="en">Android signature fingerprint</span></span><button type="button" data-copy-from="fp"><span data-l="ru">Копировать</span><span data-l="en">Copy</span></button></div><p class="mono" id="fp">0CE4FD24 6EE0B857 D8DAE5CF 26C4A348 E7686FAD CC15D443 4A5DDF5C C8924250</p></div>
+    <div class="card" id="cmpcard">
+      <label for="cmp"><span data-l="ru">Быстрая сверка: вставьте строку SHA-256</span><span data-l="en">Quick check: paste the SHA-256 string</span></label>
+      <input id="cmp" type="text" spellcheck="false" autocomplete="off">
+      <div aria-live="polite">
+      <p id="ok" hidden style="color:var(--accent)"><span data-l="ru">Совпадает: файл тот самый и не повреждён.</span><span data-l="en">Matches: this is the right, undamaged file.</span></p>
+      <p id="bad" hidden style="color:var(--bad)"><span data-l="ru">Не совпадает: проверьте, что строка скопирована целиком и скачана нужная версия.</span><span data-l="en">Does not match: check that you pasted the whole string and downloaded this version.</span></p>
+      </div>
+    </div>
   </div>
-
-  <h2 data-l="ru">Другие способы скачать</h2>
-  <h2 data-l="en">Other ways to get it</h2>
-  <ul>
-    <li><a href="https://github.com/vadimmorion-commits/multiStation/releases/latest">GitHub</a></li>
-    <li><a href="https://codeberg.org/multistation/multistation/releases/tag/latest">Codeberg</a></li>
-    <li id="noapk"><span data-l="ru">Android: приложение в разработке, готовой версии для скачивания пока нет.</span><span data-l="en">Android: the app is in development, there is no ready download yet.</span></li>
-  </ul>
-
-  <h2 data-l="ru">Проверка файла (по желанию)</h2>
-  <h2 data-l="en">Verify the file (optional)</h2>
-  <p data-l="ru">Контрольная сумма SHA-256 текущей версии показана ниже. В PowerShell: <code>Get-FileHash .\dpp-windows-x64.exe</code>. Значения должны совпасть.</p>
-  <p data-l="en">The SHA-256 of the current version is shown below. In PowerShell: <code>Get-FileHash .\dpp-windows-x64.exe</code>. The values must match.</p>
-  <p><code id="sha">…</code></p>
-
-  <footer>
-    <span data-l="ru">Бесплатно. Личные данные не собираются, обезличенную статистику можно отключить в настройках. Исходный код: <a href="https://codeberg.org/multistation/multistation">Codeberg</a>, <a href="https://github.com/vadimmorion-commits/multiStation">GitHub</a>.</span>
-    <span data-l="en">Free. No personal data is collected; anonymous statistics can be switched off in settings. Source code: <a href="https://codeberg.org/multistation/multistation">Codeberg</a>, <a href="https://github.com/vadimmorion-commits/multiStation">GitHub</a>.</span>
-  </footer>
+</div></section>
 </main>
+
+<footer><div class="wrap">
+  <strong>MultiStation</strong>
+  <p class="muted small"><span data-l="ru">Бесплатно. Личные данные не собираются, обезличенную статистику можно отключить в настройках.</span><span data-l="en">Free. No personal data is collected; anonymous statistics can be switched off in settings.</span></p>
+  <p class="muted small"><span data-l="ru">Исходный код:</span><span data-l="en">Source code:</span> <a href="https://codeberg.org/multistation/multistation">Codeberg</a> · <a href="https://github.com/vadimmorion-commits/multiStation">GitHub</a></p>
+</div></footer>
+
 <script>
-  var root = document.documentElement;
-  var saved = null;
-  try { saved = localStorage.getItem('ms_lang'); } catch (e) {}
-  var lang = saved || ((navigator.language || 'ru').toLowerCase().indexOf('ru') === 0 || (navigator.language || '').toLowerCase().indexOf('uk') === 0 ? 'ru' : 'en');
-  function setLang(l) { root.lang = l; document.title = l === 'ru' ? 'MultiStation — скачать' : 'MultiStation — download'; try { localStorage.setItem('ms_lang', l); } catch (e) {} }
-  setLang(lang);
-  var version = '';
-  function showVersion() { document.getElementById('ver').textContent = version ? (root.lang === 'ru' ? 'Версия ' : 'Version ') + version : ''; }
-  document.getElementById('lang').onclick = function () { setLang(root.lang === 'ru' ? 'en' : 'ru'); showVersion(); };
+(function () {
+  var root = document.documentElement, base = 'https://codeberg.org/multistation/multistation/releases/download/latest/';
+  var page = 'https://codeberg.org/multistation/multistation/releases/tag/latest';
+  function $(id) { return document.getElementById(id); }
+  function all(q) { return Array.prototype.slice.call(document.querySelectorAll(q)); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  var nav = (navigator.language || 'ru').toLowerCase();
+  var isAndroid = /Android/i.test(navigator.userAgent), isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  var os = isAndroid ? 'apk' : 'win', m = null;
 
-  // Версия и контрольная сумма берутся из подписанного манифеста последнего релиза (краткая копия version.json лежит рядом со страницей).
-  // Если зеркало не отвечает, кнопка всё равно работает: ссылка всегда ведёт на последний релиз.
-  fetch('version.json', { cache: 'no-store' })
-    .then(function (r) { return r.json(); })
-    .then(function (m) {
-      version = m.version; showVersion();
-      if (m.apk && m.apk.name) {
-        document.getElementById('apkdl').href = 'https://codeberg.org/multistation/multistation/releases/download/latest/' + m.apk.name;
-        document.getElementById('apkmeta').textContent = (m.apk.size ? Math.round(m.apk.size / 1048576) + ' MB · ' : '') + 'SHA-256 ' + m.apk.sha256;
-        document.getElementById('apkcard').style.display = '';
-        document.getElementById('noapk').style.display = 'none';
-        if (/Android/i.test(navigator.userAgent)) {
-          var card = document.getElementById('apkcard');
-          card.parentNode.insertBefore(card, document.querySelector('.card'));
-          document.getElementById('dl').parentNode.style.display = 'none';
-        }
-      }
-      document.getElementById('sha').textContent = m.sha256;
-    })
-    .catch(function () { document.getElementById('sha').textContent = '—'; });
-
-  // На телефоне кнопка Windows не нужна: показываем пояснение вместо QR-кода.
-  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
-    document.getElementById('qrcard').style.display = 'none';
-    document.getElementById('dl').insertAdjacentHTML('afterend', '<p class="meta" data-l="ru" style="display:block">Откройте эту страницу на компьютере с Windows. Для телефона приложение готовится.</p><p class="meta" data-l="en" style="display:block">Open this page on a Windows computer. A phone app is in preparation.</p>');
+  function setLang(l) {
+    root.lang = l;
+    document.title = l === 'ru' ? 'MultiStation — скачать' : 'MultiStation — download';
+    all('img[data-alt-ru]').forEach(function (i) { i.alt = i.getAttribute('data-alt-' + l); });
+    render();
   }
+  // Версия и контрольные суммы берутся из version.json рядом со страницей (копия подписанного манифеста релиза).
+  // Если он не отвечает, имя установщика неизвестно: кнопка Windows ведёт на страницу последнего релиза.
+  function render() {
+    var v = m && m.version ? m.version : '';
+    all('.ver').forEach(function (e) { e.textContent = v ? (root.lang === 'ru' ? 'Версия ' : 'Version ') + v + ' · ' : ''; });
+    all('.v').forEach(function (e) { e.textContent = v || '—'; });
+    var setup = m && m.setup && m.setup.name ? m.setup : null, apk = m && m.apk && m.apk.name ? m.apk : null;
+    var winName = setup ? setup.name : (m ? 'dpp-windows-x64.exe' : 'MultiStation-Setup-*.exe');
+    $('windl').href = m ? base + winName : page;
+    $('winpick').hidden = !!m;
+    $('portable').hidden = !!m && !setup;
+    $('setupnote').hidden = !!m && !setup;
+    $('cmd').textContent = 'Get-FileHash .\\' + winName;
+    if (apk) {
+      $('apkdl').href = base + apk.name;
+      $('apkmeta').textContent = apk.name + (apk.size ? ' · ' + Math.round(apk.size / 1048576) + ' MB' : '');
+    }
+    var sha = os === 'apk' ? (apk && apk.sha256) : ((setup && setup.sha256) || (m && m.sha256));
+    $('sha').textContent = sha || '—';
+    $('shahint').hidden = !!sha;
+    compare();
+  }
+  function compare() {
+    var a = $('cmp').value.replace(/[^a-f0-9]/gi, '').toLowerCase(), b = $('sha').textContent.toLowerCase();
+    var known = b.length === 64;
+    $('ok').hidden = !known || !a || a !== b;
+    $('bad').hidden = !known || !a || a === b;
+  }
+  function setOs(o) {
+    os = o;
+    all('[data-for]').forEach(function (e) { e.hidden = e.getAttribute('data-for') !== o; });
+    all('[data-os]').forEach(function (e) { e.setAttribute('aria-pressed', e.getAttribute('data-os') === o); });
+    render();
+  }
+  function copy(text) { if (navigator.clipboard) navigator.clipboard.writeText(text); }
+
+  all('[data-os]').forEach(function (b) { b.onclick = function () { setOs(b.getAttribute('data-os')); }; });
+  all('[data-copy]').forEach(function (b) { b.onclick = function () { copy(b.getAttribute('data-copy')); }; });
+  all('[data-copy-from]').forEach(function (b) { b.onclick = function () { copy($(b.getAttribute('data-copy-from')).textContent); }; });
+  $('lang').onclick = function () { var l = root.lang === 'ru' ? 'en' : 'ru'; store('ms_lang', l); setLang(l); };
+  $('theme').onclick = function () {
+    var dark = root.dataset.theme ? root.dataset.theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+    store('ms_theme', root.dataset.theme);
+  };
+  $('move').onclick = function () {
+    var from = $('from'), to = $('to'), a = from.className.indexOf('full') >= 0 ? from : to, b = a === from ? to : from;
+    b.innerHTML = a.innerHTML; a.innerHTML = ''; b.className = 'file full'; a.className = 'file';
+  };
+  $('cmp').oninput = compare;
+
+  var t = store('ms_theme'); if (t) root.dataset.theme = t;
+  $('winmobile').hidden = !isMobile;
+  setOs(os);
+  setLang(store('ms_lang') || (nav.indexOf('ru') === 0 || nav.indexOf('uk') === 0 ? 'ru' : 'en'));
+  fetch('version.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (j) { m = j; render(); }).catch(function () {});
+})();
 </script>
 </body>
 </html>

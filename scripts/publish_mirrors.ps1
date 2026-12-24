@@ -13,7 +13,10 @@ $manifest = Get-Content (Join-Path $dist 'release-manifest.json') -Raw | Convert
 $ver = $manifest.version
 # APK для Android публикуется вместе с остальными файлами, если он есть в подписанном манифесте.
 $apkNames = @($manifest.assets.PSObject.Properties.Name | Where-Object { $_ -like '*.apk' })
-$names = @('release-manifest.json', 'release-manifest.sig.json', 'dpp-windows-x64.exe', 'release-status.json', 'release-status.sig.json') + $apkNames
+# Установщик Windows (блок 28): MultiStation-Setup-<версия>.exe из подписанного манифеста.
+$setupNames = @($manifest.assets.PSObject.Properties.Name | Where-Object { $_ -like 'MultiStation-Setup-*.exe' })
+if ($setupNames.Count -eq 0) { throw 'В подписанном манифесте нет установщика MultiStation-Setup-*.exe: соберите релиз scripts/build_installer.ps1' }
+$names = @('release-manifest.json', 'release-manifest.sig.json', 'dpp-windows-x64.exe', 'release-status.json', 'release-status.sig.json') + $setupNames + $apkNames
 foreach ($n in $names) { if (-not (Test-Path (Join-Path $dist $n))) { throw "В dist нет файла ${n}: сначала запустите scripts/build_installer.ps1" } }
 Write-Host "Публикуем версию $ver"
 $verify = @()   # адреса, которые проверим после загрузки
@@ -85,7 +88,10 @@ if ($cfg.codeberg) {
       git -c $auth clone -q -b pages --single-branch $remote $pagesDir
       if ($LASTEXITCODE -ne 0) { throw 'Codeberg: не склонировалась ветка pages (создайте её и webhook git-pages)' }
       Copy-Item (Join-Path $siteDir 'index.html') $pagesDir -Force
+      Copy-Item (Join-Path $siteDir 'img') $pagesDir -Recurse -Force
       $ver_info = [ordered]@{ version = $ver; sha256 = $manifest.assets.'dpp-windows-x64.exe' }
+      $setupFile = Join-Path $dist $setupNames[0]
+      $ver_info['setup'] = [ordered]@{ name = $setupNames[0]; sha256 = $manifest.assets.($setupNames[0]); size = (Get-Item $setupFile).Length }
       if ($apkNames.Count -gt 0) {
         $apkFile = Join-Path $dist $apkNames[0]
         $ver_info['apk'] = [ordered]@{ name = $apkNames[0]; sha256 = $manifest.assets.($apkNames[0]); size = (Get-Item $apkFile).Length }
