@@ -33,7 +33,7 @@ jobs:
         run: cargo clippy --offline --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --offline -- --test-threads=1
+        run: cargo test --offline --no-fail-fast -- --test-threads=1
 
       # Playwright e2e сюда не включены: они запускают Windows-программу dpp.exe,
       # собранную с фичей dev-unofficial, а этот job идёт на Linux.
