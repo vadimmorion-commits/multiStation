@@ -189,7 +189,10 @@ pub struct RemoteScope {
 }
 
 /// Правило без ограничения удалённых адресов.
-pub const ANY_REMOTE: RemoteScope = RemoteScope { lan: true, internet: true };
+pub const ANY_REMOTE: RemoteScope = RemoteScope {
+    lan: true,
+    internet: true,
+};
 
 /// Входящее правило брандмауэра, которое может касаться этого узла (своя программа или любая программа).
 #[derive(Clone, Debug, PartialEq)]
@@ -318,9 +321,16 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
     // Всё синхронное — до первого await: замки базы и состояния отпускаются здесь.
     let listening = node.peer_listening.load(Ordering::Relaxed);
     let dual_stack = node.peer_dual_stack.load(Ordering::Relaxed);
-    let fallback_reason = node.peer_bind_fallback.lock().map(|g| g.clone()).unwrap_or(None);
+    let fallback_reason = node
+        .peer_bind_fallback
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(None);
     let local_ip = crate::discovery::local_ip().and_then(|s| s.parse::<IpAddr>().ok());
-    let lan_ip = crate::server::detect_lan_ip().parse::<IpAddr>().ok().filter(|ip| !ip.is_loopback());
+    let lan_ip = crate::server::detect_lan_ip()
+        .parse::<IpAddr>()
+        .ok()
+        .filter(|ip| !ip.is_loopback());
     let ipv6_global = !crate::reach::global_ipv6().is_empty();
     let peers = crate::discovery::list(node);
     let reach = crate::reach::status(node);
@@ -328,14 +338,17 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
     let count = |v: &Value| v.as_array().map(Vec::len).unwrap_or(0);
     let network_id = node.network_id();
     let neighbors_family = family_neighbors(&peers, network_id.as_deref());
-    let (family_rows, family_unavailable) = match network_id.as_deref().map(|net| family_rows(node, net, now)) {
-        None => (Vec::new(), false),
-        Some(Ok(rows)) => (rows, false),
-        Some(Err(())) => (Vec::new(), true),
-    };
+    let (family_rows, family_unavailable) =
+        match network_id.as_deref().map(|net| family_rows(node, net, now)) {
+            None => (Vec::new(), false),
+            Some(Ok(rows)) => (rows, false),
+            Some(Err(())) => (Vec::new(), true),
+        };
     let contact = contact_facts(node, now);
     let tls = crate::tls::is_enabled(node);
-    let exe = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string());
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
 
     let peer_port = node.peer_port;
     let discovery_port = crate::discovery::DISCOVERY_PORT;
@@ -349,9 +362,14 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
     };
     let family_probe = probe_family(&family_rows);
     let profile = read_profile();
-    let own: Vec<IpAddr> = [lan_ip, local_ip].into_iter().flatten().filter(usable).collect();
+    let own: Vec<IpAddr> = [lan_ip, local_ip]
+        .into_iter()
+        .flatten()
+        .filter(usable)
+        .collect();
     let firewall = read_firewall(exe, own);
-    let (port_probe, reachable, profile, firewall) = tokio::join!(port_probe, family_probe, profile, firewall);
+    let (port_probe, reachable, profile, firewall) =
+        tokio::join!(port_probe, family_probe, profile, firewall);
     let (contacts, contacts_last_exchange_ago, contacts_queued) = contact.unwrap_or_default();
 
     Facts {
@@ -372,7 +390,10 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
         neighbors: peers.len(),
         neighbors_family,
         reach_enabled: reach["enabled"] == Value::Bool(true),
-        upnp_state: reach["upnp"]["state"].as_str().unwrap_or("unknown").to_string(),
+        upnp_state: reach["upnp"]["state"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string(),
         ipv6_reachable: count(&reach["ipv6"]) > 0,
         hub_enabled: tunnel["hub_enabled"] == Value::Bool(true),
         hub_contacts_enabled: tunnel["hub_contacts_enabled"] == Value::Bool(true),
@@ -385,7 +406,10 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
         family: family_rows
             .iter()
             .zip(reachable)
-            .map(|(row, reachable_now)| FamilyDevice { reachable_now, last_success_ago: row.last_success_ago })
+            .map(|(row, reachable_now)| FamilyDevice {
+                reachable_now,
+                last_success_ago: row.last_success_ago,
+            })
             .collect(),
         contacts_unavailable: contact.is_none(),
         contacts,
@@ -397,8 +421,13 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
 /// Соседи из своей семьи: совпадает непустой `network_id`. Без своей семьи — ни одного (соседи без семьи тоже
 /// присылают пустой `network_id`, и это не «ваша семья»).
 fn family_neighbors(peers: &[Value], network_id: Option<&str>) -> usize {
-    let Some(net) = network_id.filter(|n| !n.is_empty()) else { return 0 };
-    peers.iter().filter(|p| p["network_id"].as_str() == Some(net)).count()
+    let Some(net) = network_id.filter(|n| !n.is_empty()) else {
+        return 0;
+    };
+    peers
+        .iter()
+        .filter(|p| p["network_id"].as_str() == Some(net))
+        .count()
 }
 
 /// Активные устройства семьи, кроме себя. Ошибка базы — `Err` (проверка станет `unknown`, а не «никого нет»).
@@ -415,7 +444,11 @@ fn family_rows(node: &Node, network_id: &str, now: i64) -> Result<Vec<FamilyRow>
         .map_err(|_| ())?;
     let rows = stmt
         .query_map(rusqlite::params![network_id, me], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
         })
         .map_err(|_| ())?
         .collect::<Result<Vec<_>, _>>()
@@ -461,13 +494,19 @@ fn contact_facts(node: &Node, now: i64) -> Option<(usize, Option<i64>, usize)> {
             |r| r.get(0),
         )
         .ok()?;
-    Some((contacts.max(0) as usize, last.map(|t| (now - t).max(0)), queued.max(0) as usize))
+    Some((
+        contacts.max(0) as usize,
+        last.map(|t| (now - t).max(0)),
+        queued.max(0) as usize,
+    ))
 }
 
 /// HTTP-клиент проб: без переходов по редиректам (ответ 3xx — «не тот узел»); `direct` — без прокси (для 127.0.0.1:
 /// системный прокси Windows или `HTTP_PROXY` иначе увели бы самопроверку на чужой компьютер).
 fn probe_client(direct: bool) -> Option<reqwest::Client> {
-    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(PROBE_TIMEOUT);
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROBE_TIMEOUT);
     let builder = if direct { builder.no_proxy() } else { builder };
     builder.build().ok()
 }
@@ -487,10 +526,15 @@ pub fn health_url(address: &str) -> Option<String> {
 async fn probe_own_port(port: u16, my_id: &str, tls: bool) -> PortProbe {
     if let (false, Some(client)) = (tls, probe_client(true)) {
         let url = format!("http://127.0.0.1:{port}/api/peer/health");
-        let sent = tokio::time::timeout(Duration::from_secs(2), client.get(&url).timeout(Duration::from_secs(2)).send()).await;
+        let sent = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.get(&url).timeout(Duration::from_secs(2)).send(),
+        )
+        .await;
         if let Ok(Ok(resp)) = sent {
             if resp.status().is_success() {
-                let body = tokio::time::timeout(Duration::from_millis(500), resp.json::<Value>()).await;
+                let body =
+                    tokio::time::timeout(Duration::from_millis(500), resp.json::<Value>()).await;
                 return match body {
                     Ok(Ok(v)) if v["device_id"].as_str() == Some(my_id) => PortProbe::OwnNode,
                     _ => PortProbe::OtherProgram,
@@ -498,7 +542,11 @@ async fn probe_own_port(port: u16, my_id: &str, tls: bool) -> PortProbe {
             }
         }
     }
-    let connect = tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(("127.0.0.1", port))).await;
+    let connect = tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await;
     match connect {
         Ok(Ok(_)) => PortProbe::Accepts,
         _ => PortProbe::NoAnswer,
@@ -526,7 +574,10 @@ async fn probe_family(rows: &[FamilyRow]) -> Vec<Option<bool>> {
                 let v: Value = resp.json().await.ok()?;
                 Some(v["device_id"].as_str() == Some(row.device_id.as_str()))
             };
-            Some(matches!(tokio::time::timeout(limit, fut).await, Ok(Some(true))))
+            Some(matches!(
+                tokio::time::timeout(limit, fut).await,
+                Ok(Some(true))
+            ))
         }
     });
     futures_util::future::join_all(probes).await
@@ -544,7 +595,9 @@ fn as_list(v: Option<&Value>) -> Vec<&Value> {
 }
 
 fn index_of(v: &Value) -> Option<u32> {
-    v.get("i").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok())
+    v.get("i")
+        .and_then(Value::as_u64)
+        .and_then(|i| u32::try_from(i).ok())
 }
 
 /// Разбор `{p: [{i: InterfaceIndex, c: NetworkCategory}], a: [{i: индекс интерфейса, ips: [адреса]}]}`.
@@ -626,7 +679,11 @@ mod win_profile {
         pending: Option<watch::Receiver<bool>>,
     }
 
-    static SLOT: Mutex<Slot> = Mutex::new(Slot { at: None, value: None, pending: None });
+    static SLOT: Mutex<Slot> = Mutex::new(Slot {
+        at: None,
+        value: None,
+        pending: None,
+    });
 
     fn facts(v: &Option<NetInfo>) -> ProfileFacts {
         match v {
@@ -642,7 +699,10 @@ mod win_profile {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .creation_flags(0x0800_0000);
-        let out = tokio::time::timeout(HARD_LIMIT, cmd.output()).await.ok()?.ok()?;
+        let out = tokio::time::timeout(HARD_LIMIT, cmd.output())
+            .await
+            .ok()?
+            .ok()?;
         parse_net_info(&String::from_utf8_lossy(&out.stdout))
     }
 
@@ -655,7 +715,10 @@ mod win_profile {
                 }
             }
             // Чтение, начатое в уже закрытом рантайме (тесты), брошено: начинаем заново.
-            if s.pending.as_ref().is_some_and(|rx| rx.has_changed().is_err()) {
+            if s.pending
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().is_err())
+            {
                 s.pending = None;
             }
             if s.pending.is_none() {
@@ -717,13 +780,21 @@ fn address_range(item: &str) -> Option<(IpAddr, IpAddr)> {
                 Ok(m) => u32::from(m).count_ones(),
                 Err(_) => mask.parse::<u32>().ok().filter(|b| *b <= 32)?,
             };
-            let host = if bits == 0 { u32::MAX } else { (1u32 << (32 - bits)).wrapping_sub(1) };
+            let host = if bits == 0 {
+                u32::MAX
+            } else {
+                (1u32 << (32 - bits)).wrapping_sub(1)
+            };
             let start = u32::from(v4) & !host;
             Some((IpAddr::V4(start.into()), IpAddr::V4((start | host).into())))
         }
         IpAddr::V6(v6) => {
             let bits = mask.parse::<u32>().ok().filter(|b| *b <= 128)?;
-            let host = if bits == 0 { u128::MAX } else { (1u128 << (128 - bits)).wrapping_sub(1) };
+            let host = if bits == 0 {
+                u128::MAX
+            } else {
+                (1u128 << (128 - bits)).wrapping_sub(1)
+            };
             let start = u128::from(v6) & !host;
             Some((IpAddr::V6(start.into()), IpAddr::V6((start | host).into())))
         }
@@ -732,8 +803,12 @@ fn address_range(item: &str) -> Option<(IpAddr, IpAddr)> {
 
 fn in_range(ip: &IpAddr, start: &IpAddr, end: &IpAddr) -> bool {
     match (ip.to_canonical(), start.to_canonical(), end.to_canonical()) {
-        (IpAddr::V4(ip), IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a)..=u32::from(b)).contains(&u32::from(ip)),
-        (IpAddr::V6(ip), IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a)..=u128::from(b)).contains(&u128::from(ip)),
+        (IpAddr::V4(ip), IpAddr::V4(a), IpAddr::V4(b)) => {
+            (u32::from(a)..=u32::from(b)).contains(&u32::from(ip))
+        }
+        (IpAddr::V6(ip), IpAddr::V6(a), IpAddr::V6(b)) => {
+            (u128::from(a)..=u128::from(b)).contains(&u128::from(ip))
+        }
         _ => false,
     }
 }
@@ -749,10 +824,16 @@ fn remote_entry(item: &str, own: &[IpAddr]) -> RemoteScope {
     }
     // LocalSubnet — своя подсеть; IntrAnet — адреса, отмеченные как внутренняя сеть.
     if kw("LocalSubnet") || kw("IntrAnet") {
-        return RemoteScope { lan: true, internet: false };
+        return RemoteScope {
+            lan: true,
+            internet: false,
+        };
     }
     if kw("Internet") {
-        return RemoteScope { lan: false, internet: true };
+        return RemoteScope {
+            lan: false,
+            internet: true,
+        };
     }
     let Some((start, end)) = address_range(item) else {
         // DNS, DHCP, WINS, DefaultGateway, RmtIntrAnet, Ply2Renders и прочее — отдельные адреса.
@@ -772,7 +853,10 @@ fn remote_entry(item: &str, own: &[IpAddr]) -> RemoteScope {
         && crate::reach::is_local_source(&start)
         && crate::reach::is_local_source(&end)
         && own.iter().any(|ip| in_range(ip, &start, &end));
-    RemoteScope { lan: local, internet: false }
+    RemoteScope {
+        lan: local,
+        internet: false,
+    }
 }
 
 /// Разбор правила из `FirewallRules` (`v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|…|`).
@@ -790,7 +874,9 @@ pub fn parse_fw_rule(raw: &str, exe: Option<&str>, policy: bool, own: &[IpAddr])
     let mut app = None;
     let mut restricted = false;
     for part in raw.trim_end_matches('\0').split('|') {
-        let Some((k, v)) = part.split_once('=') else { continue };
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
         match k {
             "Action" => action = Some(v.eq_ignore_ascii_case("Allow")),
             "Active" => active = v.eq_ignore_ascii_case("TRUE"),
@@ -840,7 +926,15 @@ pub fn parse_fw_rule(raw: &str, exe: Option<&str>, policy: bool, own: &[IpAddr])
         }
     }
     let targeted = app.is_some() || ports.is_some();
-    Some(FwRule { allow: action?, protocol, ports, profiles, remote: remote.unwrap_or(ANY_REMOTE), policy, targeted })
+    Some(FwRule {
+        allow: action?,
+        protocol,
+        ports,
+        profiles,
+        remote: remote.unwrap_or(ANY_REMOTE),
+        policy,
+        targeted,
+    })
 }
 
 /// `%SystemRoot%\…` и подобные переменные в путях программ правил.
@@ -848,7 +942,9 @@ fn expand_env(path: &str) -> String {
     let mut out = String::new();
     let mut rest = path;
     while let Some(start) = rest.find('%') {
-        let Some(len) = rest[start + 1..].find('%') else { break };
+        let Some(len) = rest[start + 1..].find('%') else {
+            break;
+        };
         let name = &rest[start + 1..start + 1 + len];
         out.push_str(&rest[..start]);
         match std::env::var(name) {
@@ -882,11 +978,20 @@ pub enum FwVerdict {
 
 /// `local_rules: false` — локальные правила отключены политикой (`AllowLocalPolicyMerge=0`), действуют только правила
 /// политики. Запрет для отдельных адресов полным запретом не считается.
-pub fn fw_verdict(rules: &[FwRule], protocol: u16, port: u16, category: Category, from: Source, local_rules: bool) -> FwVerdict {
+pub fn fw_verdict(
+    rules: &[FwRule],
+    protocol: u16,
+    port: u16,
+    category: Category,
+    from: Source,
+    local_rules: bool,
+) -> FwVerdict {
     let matches = |r: &&FwRule| {
         (local_rules || r.policy)
             && r.protocol.is_none_or(|p| p == protocol)
-            && r.ports.as_ref().is_none_or(|list| list.iter().any(|(a, b)| *a <= port && port <= *b))
+            && r.ports
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|(a, b)| *a <= port && port <= *b))
     };
     let covers = |r: &FwRule| match from {
         Source::Lan => r.remote.lan,
@@ -894,11 +999,20 @@ pub fn fw_verdict(rules: &[FwRule], protocol: u16, port: u16, category: Category
     };
     let in_profile = |r: &FwRule| r.profiles.as_ref().is_none_or(|p| p.contains(&category));
     let relevant: Vec<&FwRule> = rules.iter().filter(matches).collect();
-    if relevant.iter().any(|r| in_profile(r) && !r.allow && covers(r)) {
+    if relevant
+        .iter()
+        .any(|r| in_profile(r) && !r.allow && covers(r))
+    {
         FwVerdict::Blocked
-    } else if relevant.iter().any(|r| in_profile(r) && r.allow && covers(r)) {
+    } else if relevant
+        .iter()
+        .any(|r| in_profile(r) && r.allow && covers(r))
+    {
         FwVerdict::Allowed
-    } else if relevant.iter().any(|r| in_profile(r) && r.allow && r.targeted) {
+    } else if relevant
+        .iter()
+        .any(|r| in_profile(r) && r.allow && r.targeted)
+    {
         // Только правила для нашей программы или порта: общие правила «всё с адресов администраторов» — не про нас.
         FwVerdict::Limited
     } else if relevant.iter().any(|r| r.allow && covers(r)) {
@@ -919,18 +1033,35 @@ pub enum FwPass {
 
 impl FwPass {
     pub fn passes(self) -> bool {
-        matches!(self, FwPass::Off | FwPass::DefaultAllow | FwPass::Rules(FwVerdict::Allowed))
+        matches!(
+            self,
+            FwPass::Off | FwPass::DefaultAllow | FwPass::Rules(FwVerdict::Allowed)
+        )
     }
 }
 
-pub fn fw_pass(profile: &FwProfile, rules: &[FwRule], protocol: u16, port: u16, category: Category, from: Source) -> FwPass {
+pub fn fw_pass(
+    profile: &FwProfile,
+    rules: &[FwRule],
+    protocol: u16,
+    port: u16,
+    category: Category,
+    from: Source,
+) -> FwPass {
     if profile.enabled == Some(false) {
         return FwPass::Off;
     }
     if profile.block_all {
         return FwPass::BlockAll;
     }
-    match fw_verdict(rules, protocol, port, category, from, !profile.local_rules_ignored) {
+    match fw_verdict(
+        rules,
+        protocol,
+        port,
+        category,
+        from,
+        !profile.local_rules_ignored,
+    ) {
         v @ (FwVerdict::Blocked | FwVerdict::Allowed) => FwPass::Rules(v),
         _ if profile.default_allow => FwPass::DefaultAllow,
         v => FwPass::Rules(v),
@@ -949,10 +1080,12 @@ fn profile_index(c: Category) -> usize {
 mod win_registry {
     //! Чтение реестра HKLM без записи (WinAPI, без запуска программ). «Нет ключа или значения» — `Ok(None)`,
     //! любая другая неудача — `Err` (проверка станет `unknown`).
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    };
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-        REG_SZ, RRF_RT_REG_DWORD,
+        RegCloseKey, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, HKEY,
+        HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_DWORD,
     };
 
     #[derive(Debug)]
@@ -1043,7 +1176,9 @@ mod win_registry {
                     grown += 1;
                     let (max_name, max_data) = max_sizes(key)?;
                     let name_size = (max_name as usize + 1).max(name.len() * 2);
-                    let data_size = (max_data as usize + 2).max(data.len() * 2).max(data_len as usize + 2);
+                    let data_size = (max_data as usize + 2)
+                        .max(data.len() * 2)
+                        .max(data_len as usize + 2);
                     name.resize(name_size, 0);
                     data.resize(data_size, 0);
                     continue;
@@ -1057,8 +1192,15 @@ mod win_registry {
                 continue;
             }
             let len = (data_len as usize).min(data.len());
-            let units: Vec<u16> = data[..len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            out.push(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string());
+            let units: Vec<u16> = data[..len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            out.push(
+                String::from_utf16_lossy(&units)
+                    .trim_end_matches('\0')
+                    .to_string(),
+            );
         }
     }
 
@@ -1082,43 +1224,51 @@ mod win_registry {
 async fn read_firewall(exe: Option<String>, own: Vec<IpAddr>) -> FirewallFacts {
     #[cfg(windows)]
     {
-        const BASE: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
+        const BASE: &str =
+            r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
         const POLICY: &str = r"SOFTWARE\Policies\Microsoft\WindowsFirewall";
         let exe = exe.map(|e| e.to_lowercase());
-        let task = tokio::task::spawn_blocking(move || -> Result<FirewallFacts, win_registry::Failed> {
-            use win_registry::{dword, string_values};
-            let mut profiles = [FwProfile::default(); 3];
-            // Локальные ключи и ключи групповой политики: домен, частная, общедоступная.
-            let keys = [("DomainProfile", "DomainProfile"), ("StandardProfile", "PrivateProfile"), ("PublicProfile", "PublicProfile")];
-            for (slot, (local, policy)) in profiles.iter_mut().zip(keys) {
-                let (local, policy) = (format!(r"{BASE}\{local}"), format!(r"{POLICY}\{policy}"));
-                let both = |name: &str| -> Result<(Option<u32>, Option<u32>), win_registry::Failed> {
-                    Ok((dword(&policy, name)?, dword(&local, name)?))
-                };
-                let (pe, le) = both("EnableFirewall")?;
-                let (pd, ld) = both("DoNotAllowExceptions")?;
-                let (pa, la) = both("DefaultInboundAction")?;
-                *slot = FwProfile {
-                    enabled: pe.or(le).map(|v| v != 0),
-                    block_all: pd.or(ld) == Some(1),
-                    block_all_by_policy: pd == Some(1),
-                    default_allow: pa.or(la) == Some(0),
-                    local_rules_ignored: dword(&policy, "AllowLocalPolicyMerge")? == Some(0),
-                };
-            }
-            let mut rules = Vec::new();
-            // Локальные правила, правила групповой политики и MDM (Intune) — один формат строк.
-            for (path, policy) in [
-                (format!(r"{BASE}\FirewallRules"), false),
-                (format!(r"{POLICY}\FirewallRules"), true),
-                (format!(r"{BASE}\Mdm\FirewallRules"), true),
-            ] {
-                for raw in string_values(&path)?.unwrap_or_default() {
-                    rules.extend(parse_fw_rule(&raw, exe.as_deref(), policy, &own));
+        let task =
+            tokio::task::spawn_blocking(move || -> Result<FirewallFacts, win_registry::Failed> {
+                use win_registry::{dword, string_values};
+                let mut profiles = [FwProfile::default(); 3];
+                // Локальные ключи и ключи групповой политики: домен, частная, общедоступная.
+                let keys = [
+                    ("DomainProfile", "DomainProfile"),
+                    ("StandardProfile", "PrivateProfile"),
+                    ("PublicProfile", "PublicProfile"),
+                ];
+                for (slot, (local, policy)) in profiles.iter_mut().zip(keys) {
+                    let (local, policy) =
+                        (format!(r"{BASE}\{local}"), format!(r"{POLICY}\{policy}"));
+                    let both =
+                        |name: &str| -> Result<(Option<u32>, Option<u32>), win_registry::Failed> {
+                            Ok((dword(&policy, name)?, dword(&local, name)?))
+                        };
+                    let (pe, le) = both("EnableFirewall")?;
+                    let (pd, ld) = both("DoNotAllowExceptions")?;
+                    let (pa, la) = both("DefaultInboundAction")?;
+                    *slot = FwProfile {
+                        enabled: pe.or(le).map(|v| v != 0),
+                        block_all: pd.or(ld) == Some(1),
+                        block_all_by_policy: pd == Some(1),
+                        default_allow: pa.or(la) == Some(0),
+                        local_rules_ignored: dword(&policy, "AllowLocalPolicyMerge")? == Some(0),
+                    };
                 }
-            }
-            Ok(FirewallFacts::Read { profiles, rules })
-        });
+                let mut rules = Vec::new();
+                // Локальные правила, правила групповой политики и MDM (Intune) — один формат строк.
+                for (path, policy) in [
+                    (format!(r"{BASE}\FirewallRules"), false),
+                    (format!(r"{POLICY}\FirewallRules"), true),
+                    (format!(r"{BASE}\Mdm\FirewallRules"), true),
+                ] {
+                    for raw in string_values(&path)?.unwrap_or_default() {
+                        rules.extend(parse_fw_rule(&raw, exe.as_deref(), policy, &own));
+                    }
+                }
+                Ok(FirewallFacts::Read { profiles, rules })
+            });
         match tokio::time::timeout(PROBE_TIMEOUT, task).await {
             Ok(Ok(Ok(f))) => f,
             _ => FirewallFacts::Unavailable,
@@ -1133,8 +1283,21 @@ async fn read_firewall(exe: Option<String>, own: Vec<IpAddr>) -> FirewallFacts {
 
 // ---------- Оценка ----------
 
-fn check(code: &'static str, status: Status, reason: &'static str, title: &'static str, detail: String) -> Check {
-    Check { code, status, reason, title, detail, fix_hint: None }
+fn check(
+    code: &'static str,
+    status: Status,
+    reason: &'static str,
+    title: &'static str,
+    detail: String,
+) -> Check {
+    Check {
+        code,
+        status,
+        reason,
+        title,
+        detail,
+        fix_hint: None,
+    }
 }
 
 impl Check {
@@ -1160,13 +1323,20 @@ fn advertise_host(url: &str) -> String {
     let authority = rest.split('/').next().unwrap_or_default();
     let host = match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority),
+        None => authority
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(authority),
     };
     host.trim().trim_end_matches('.').to_string()
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().map(|ip| ip.is_loopback() || ip.is_unspecified()).unwrap_or(false)
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback() || ip.is_unspecified())
+            .unwrap_or(false)
 }
 
 fn is_link_local(ip: &IpAddr) -> bool {
@@ -1182,7 +1352,10 @@ fn usable(ip: &IpAddr) -> bool {
 
 fn fallback_port_taken(reason: &str) -> bool {
     let r = reason.to_ascii_lowercase();
-    r.contains("10048") || r.contains("in use") || r.contains("os error 98)") || r.contains("os error 48)")
+    r.contains("10048")
+        || r.contains("in use")
+        || r.contains("os error 98)")
+        || r.contains("os error 48)")
 }
 
 /// Должен ли узел принимать подключения из интернета: «Доступ снаружи», посредник или публичный адрес.
@@ -1194,7 +1367,11 @@ fn external_wanted(f: &Facts) -> bool {
 }
 
 pub fn evaluate(f: &Facts) -> Report {
-    let candidates: Vec<IpAddr> = [f.lan_ip, f.local_ip].into_iter().flatten().filter(usable).collect();
+    let candidates: Vec<IpAddr> = [f.lan_ip, f.local_ip]
+        .into_iter()
+        .flatten()
+        .filter(usable)
+        .collect();
     let category = match &f.profile {
         ProfileFacts::Read(info) => current_category(info, &candidates),
         _ => Err("not_read"),
@@ -1215,7 +1392,12 @@ pub fn evaluate(f: &Facts) -> Report {
     ];
     let condition = condition_of(&checks);
     let network_condition = network_condition(&checks);
-    Report { condition, network_condition, checked_at: 0, checks }
+    Report {
+        condition,
+        network_condition,
+        checked_at: 0,
+        checks,
+    }
 }
 
 /// `offline` — нет сети; `restricted` — приёму подключений что-то мешает; `normal` — до узла можно достучаться из
@@ -1226,15 +1408,27 @@ fn network_condition(checks: &[Check]) -> &'static str {
     if by(CHECK_LOCAL_ADDRESS).is_some_and(|c| c.status == Status::Fail) {
         return "offline";
     }
-    let blocking = [CHECK_PEER_LISTENER, CHECK_PORT_LOCAL, CHECK_NETWORK_PROFILE, CHECK_FIREWALL_RULE];
-    if checks.iter().any(|c| blocking.contains(&c.code) && matches!(c.status, Status::Warn | Status::Fail)) {
+    let blocking = [
+        CHECK_PEER_LISTENER,
+        CHECK_PORT_LOCAL,
+        CHECK_NETWORK_PROFILE,
+        CHECK_FIREWALL_RULE,
+    ];
+    if checks
+        .iter()
+        .any(|c| blocking.contains(&c.code) && matches!(c.status, Status::Warn | Status::Fail))
+    {
         return "restricted";
     }
     if by(CHECK_LOCAL_ADDRESS).is_some_and(|c| c.reason == "no_internet") {
         return "lan_only";
     }
-    let external = by(CHECK_EXTERNAL_ACCESS)
-        .is_some_and(|c| matches!(c.reason, "public_address" | "router_port" | "ipv6" | "router_port_ipv6" | "hub"));
+    let external = by(CHECK_EXTERNAL_ACCESS).is_some_and(|c| {
+        matches!(
+            c.reason,
+            "public_address" | "router_port" | "ipv6" | "router_port_ipv6" | "hub"
+        )
+    });
     let via_hub = by(CHECK_HUB).is_some_and(|c| c.reason == "connected");
     if external || via_hub {
         "normal"
@@ -1251,7 +1445,13 @@ fn peer_listener(f: &Facts) -> Check {
             .fix(format!("Перезапустите приложение. Если не поможет, проверьте, не занят ли порт {port} другой программой."));
     }
     if f.dual_stack {
-        return check(CHECK_PEER_LISTENER, Status::Ok, "dual_stack", T, format!("Порт {port} принимает подключения по IPv4 и IPv6."));
+        return check(
+            CHECK_PEER_LISTENER,
+            Status::Ok,
+            "dual_stack",
+            T,
+            format!("Порт {port} принимает подключения по IPv4 и IPv6."),
+        );
     }
     match f.fallback_reason.as_deref() {
         Some(r) if fallback_port_taken(r) => check(
@@ -1277,13 +1477,43 @@ fn port_local(f: &Facts) -> Check {
     const T: &str = "Самопроверка порта";
     let port = f.peer_port;
     match f.port_probe {
-        PortProbe::NotRun => check(CHECK_PORT_LOCAL, Status::Unknown, "not_checked", T, "Не проверялось: приём подключений не запущен.".into()),
-        PortProbe::OwnNode => check(CHECK_PORT_LOCAL, Status::Ok, "answers", T, format!("Порт {port} отвечает с этого компьютера.")),
-        PortProbe::Accepts => check(CHECK_PORT_LOCAL, Status::Ok, "accepts", T, format!("Порт {port} принимает подключения с этого компьютера.")),
-        PortProbe::OtherProgram => check(CHECK_PORT_LOCAL, Status::Warn, "other_program", T, format!("На порту {port} отвечает другая программа."))
-            .fix("Закройте её или выберите другой порт и перезапустите приложение."),
-        PortProbe::NoAnswer => check(CHECK_PORT_LOCAL, Status::Fail, "no_answer", T, format!("Порт {port} не ответил даже с этого компьютера."))
-            .fix("Перезапустите приложение."),
+        PortProbe::NotRun => check(
+            CHECK_PORT_LOCAL,
+            Status::Unknown,
+            "not_checked",
+            T,
+            "Не проверялось: приём подключений не запущен.".into(),
+        ),
+        PortProbe::OwnNode => check(
+            CHECK_PORT_LOCAL,
+            Status::Ok,
+            "answers",
+            T,
+            format!("Порт {port} отвечает с этого компьютера."),
+        ),
+        PortProbe::Accepts => check(
+            CHECK_PORT_LOCAL,
+            Status::Ok,
+            "accepts",
+            T,
+            format!("Порт {port} принимает подключения с этого компьютера."),
+        ),
+        PortProbe::OtherProgram => check(
+            CHECK_PORT_LOCAL,
+            Status::Warn,
+            "other_program",
+            T,
+            format!("На порту {port} отвечает другая программа."),
+        )
+        .fix("Закройте её или выберите другой порт и перезапустите приложение."),
+        PortProbe::NoAnswer => check(
+            CHECK_PORT_LOCAL,
+            Status::Fail,
+            "no_answer",
+            T,
+            format!("Порт {port} не ответил даже с этого компьютера."),
+        )
+        .fix("Перезапустите приложение."),
     }
 }
 
@@ -1291,9 +1521,17 @@ fn local_address(f: &Facts) -> Check {
     const T: &str = "Подключение к сети";
     let Some(ip) = f.local_ip.filter(usable) else {
         // Маршрута в интернет по IPv4 нет, но своя сеть (адрес к роутеру) или IPv6 есть — это не «нет сети».
-        if f.lan_ip.is_some_and(|ip| usable(&ip) && !is_link_local(&ip)) {
+        if f.lan_ip
+            .is_some_and(|ip| usable(&ip) && !is_link_local(&ip))
+        {
             if f.ipv6_global {
-                return check(CHECK_LOCAL_ADDRESS, Status::Ok, "ipv6_only", T, "Устройство в своей сети, в интернет выходит только по IPv6.".into());
+                return check(
+                    CHECK_LOCAL_ADDRESS,
+                    Status::Ok,
+                    "ipv6_only",
+                    T,
+                    "Устройство в своей сети, в интернет выходит только по IPv6.".into(),
+                );
             }
             return check(
                 CHECK_LOCAL_ADDRESS,
@@ -1305,42 +1543,102 @@ fn local_address(f: &Facts) -> Check {
             .fix("Проверьте, что роутер подключён к интернету.");
         }
         if f.ipv6_global {
-            return check(CHECK_LOCAL_ADDRESS, Status::Ok, "ipv6_only", T, "Устройство подключено к интернету только по IPv6.".into());
+            return check(
+                CHECK_LOCAL_ADDRESS,
+                Status::Ok,
+                "ipv6_only",
+                T,
+                "Устройство подключено к интернету только по IPv6.".into(),
+            );
         }
-        return check(CHECK_LOCAL_ADDRESS, Status::Fail, "no_network", T, "Устройство сейчас не подключено к сети.".into())
-            .fix("Проверьте Wi-Fi или кабель.");
+        return check(
+            CHECK_LOCAL_ADDRESS,
+            Status::Fail,
+            "no_network",
+            T,
+            "Устройство сейчас не подключено к сети.".into(),
+        )
+        .fix("Проверьте Wi-Fi или кабель.");
     };
     if is_link_local(&ip) {
-        return check(CHECK_LOCAL_ADDRESS, Status::Warn, "no_router_address", T, "Роутер не выдал устройству адрес: другие устройства его не увидят.".into())
-            .fix("Переподключитесь к Wi-Fi или перезагрузите роутер.");
+        return check(
+            CHECK_LOCAL_ADDRESS,
+            Status::Warn,
+            "no_router_address",
+            T,
+            "Роутер не выдал устройству адрес: другие устройства его не увидят.".into(),
+        )
+        .fix("Переподключитесь к Wi-Fi или перезагрузите роутер.");
     }
-    let carrier = matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64);
+    let carrier =
+        matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64);
     if carrier {
-        check(CHECK_LOCAL_ADDRESS, Status::Ok, "carrier", T, "Устройство подключено через мобильную сеть, VPN или сеть оператора.".into())
+        check(
+            CHECK_LOCAL_ADDRESS,
+            Status::Ok,
+            "carrier",
+            T,
+            "Устройство подключено через мобильную сеть, VPN или сеть оператора.".into(),
+        )
     } else if crate::reach::is_local_source(&ip) {
-        check(CHECK_LOCAL_ADDRESS, Status::Ok, "lan", T, "Устройство в локальной сети (через роутер).".into())
+        check(
+            CHECK_LOCAL_ADDRESS,
+            Status::Ok,
+            "lan",
+            T,
+            "Устройство в локальной сети (через роутер).".into(),
+        )
     } else {
-        check(CHECK_LOCAL_ADDRESS, Status::Ok, "public", T, "Устройство подключено к интернету напрямую, без роутера.".into())
+        check(
+            CHECK_LOCAL_ADDRESS,
+            Status::Ok,
+            "public",
+            T,
+            "Устройство подключено к интернету напрямую, без роутера.".into(),
+        )
     }
 }
 
 fn network_profile(f: &Facts, category: Result<Category, &'static str>) -> Check {
     if matches!(f.profile, ProfileFacts::NotWindows) {
-        return check(CHECK_NETWORK_PROFILE, Status::Unknown, "not_supported", "Профиль сети", "Профиль сети на этой системе не проверяется.".into());
+        return check(
+            CHECK_NETWORK_PROFILE,
+            Status::Unknown,
+            "not_supported",
+            "Профиль сети",
+            "Профиль сети на этой системе не проверяется.".into(),
+        );
     }
     const T: &str = "Профиль сети Windows";
     match (&f.profile, category) {
-        (ProfileFacts::Pending, _) => check(CHECK_NETWORK_PROFILE, Status::Unknown, "pending", T, "Профиль сети ещё определяется — повторите проверку через несколько секунд.".into()),
-        (ProfileFacts::Unavailable, _) | (ProfileFacts::NotWindows, _) => {
-            check(CHECK_NETWORK_PROFILE, Status::Unknown, "unavailable", T, "Windows не сообщила профиль сети.".into())
-        }
-        (ProfileFacts::Read(_), Err("no_profile")) => check(CHECK_NETWORK_PROFILE, Status::Unknown, "no_profile", T, "Активных подключений Windows не показывает.".into()),
+        (ProfileFacts::Pending, _) => check(
+            CHECK_NETWORK_PROFILE,
+            Status::Unknown,
+            "pending",
+            T,
+            "Профиль сети ещё определяется — повторите проверку через несколько секунд.".into(),
+        ),
+        (ProfileFacts::Unavailable, _) | (ProfileFacts::NotWindows, _) => check(
+            CHECK_NETWORK_PROFILE,
+            Status::Unknown,
+            "unavailable",
+            T,
+            "Windows не сообщила профиль сети.".into(),
+        ),
+        (ProfileFacts::Read(_), Err("no_profile")) => check(
+            CHECK_NETWORK_PROFILE,
+            Status::Unknown,
+            "no_profile",
+            T,
+            "Активных подключений Windows не показывает.".into(),
+        ),
         (ProfileFacts::Read(_), Err(_)) => check(
             CHECK_NETWORK_PROFILE,
             Status::Unknown,
             "not_matched",
             T,
-            "Не удалось понять, какое подключение ведёт в вашу сеть, поэтому профиль не проверен.".into(),
+            "Не удалось понять, какое подключение ведёт в вашу сеть, поэтому профиль не проверен."
+                .into(),
         ),
         (_, Ok(Category::Public)) => {
             let fw_off = matches!(&f.firewall, FirewallFacts::Read { profiles, .. } if profiles[profile_index(Category::Public)].enabled == Some(false));
@@ -1362,8 +1660,20 @@ fn network_profile(f: &Facts, category: Result<Category, &'static str>) -> Check
             )
             .fix("Если это ваша домашняя сеть: «Параметры → Сеть и Интернет → свойства подключения» и выберите «Частная сеть».")
         }
-        (_, Ok(Category::Private)) => check(CHECK_NETWORK_PROFILE, Status::Ok, "private", T, "Windows считает эту сеть частной.".into()),
-        (_, Ok(Category::Domain)) => check(CHECK_NETWORK_PROFILE, Status::Ok, "domain", T, "Сеть рабочего домена.".into()),
+        (_, Ok(Category::Private)) => check(
+            CHECK_NETWORK_PROFILE,
+            Status::Ok,
+            "private",
+            T,
+            "Windows считает эту сеть частной.".into(),
+        ),
+        (_, Ok(Category::Domain)) => check(
+            CHECK_NETWORK_PROFILE,
+            Status::Ok,
+            "domain",
+            T,
+            "Сеть рабочего домена.".into(),
+        ),
     }
 }
 
@@ -1372,10 +1682,22 @@ const HINT_LAN: &str = "Скопируйте команду в разделе «
 fn firewall_rule(f: &Facts, category: Result<Category, &'static str>) -> Check {
     let (profiles, rules) = match &f.firewall {
         FirewallFacts::NotWindows => {
-            return check(CHECK_FIREWALL_RULE, Status::Unknown, "not_supported", "Брандмауэр", "Брандмауэр на этой системе не проверяется.".into())
+            return check(
+                CHECK_FIREWALL_RULE,
+                Status::Unknown,
+                "not_supported",
+                "Брандмауэр",
+                "Брандмауэр на этой системе не проверяется.".into(),
+            )
         }
         FirewallFacts::Unavailable => {
-            return check(CHECK_FIREWALL_RULE, Status::Unknown, "unavailable", "Брандмауэр Windows", "Правила брандмауэра прочитать не удалось.".into())
+            return check(
+                CHECK_FIREWALL_RULE,
+                Status::Unknown,
+                "unavailable",
+                "Брандмауэр Windows",
+                "Правила брандмауэра прочитать не удалось.".into(),
+            )
         }
         FirewallFacts::Read { profiles, rules } => (profiles, rules),
     };
@@ -1387,7 +1709,13 @@ fn firewall_rule(f: &Facts, category: Result<Category, &'static str>) -> Check {
             .into_iter()
             .all(|c| fw_pass(&profiles[profile_index(c)], rules, 6, port, c, Source::Lan).passes());
         if everywhere {
-            return check(CHECK_FIREWALL_RULE, Status::Ok, "allowed_any_profile", T, format!("Брандмауэр пропускает подключения к порту {port} в сетях любого типа."));
+            return check(
+                CHECK_FIREWALL_RULE,
+                Status::Ok,
+                "allowed_any_profile",
+                T,
+                format!("Брандмауэр пропускает подключения к порту {port} в сетях любого типа."),
+            );
         }
         return check(
             CHECK_FIREWALL_RULE,
@@ -1491,7 +1819,13 @@ fn firewall_rule(f: &Facts, category: Result<Category, &'static str>) -> Check {
             format!("Брандмауэр для этой сети пропускает входящие подключения без отдельного правила, в том числе к порту {port}.{udp_note}"),
         );
     }
-    check(CHECK_FIREWALL_RULE, Status::Ok, "allowed", T, format!("Брандмауэр пропускает подключения к порту {port}.{udp_note}"))
+    check(
+        CHECK_FIREWALL_RULE,
+        Status::Ok,
+        "allowed",
+        T,
+        format!("Брандмауэр пропускает подключения к порту {port}.{udp_note}"),
+    )
 }
 
 /// Разрешение есть только для сетей другого типа: текст и подсказка зависят от того, что за сеть сейчас.
@@ -1508,7 +1842,14 @@ fn other_profile(cat: Category, port: u16) -> Check {
             "Выполните команду из раздела «Сеть → Помощь по локальной сети» в PowerShell от имени администратора (она добавляет правило и для доменной сети) или обратитесь к администратору.",
         ),
     };
-    check(CHECK_FIREWALL_RULE, Status::Warn, "other_profile", T, detail).fix(hint)
+    check(
+        CHECK_FIREWALL_RULE,
+        Status::Warn,
+        "other_profile",
+        T,
+        detail,
+    )
+    .fix(hint)
 }
 
 fn discovery(f: &Facts) -> Check {
@@ -1544,8 +1885,14 @@ fn advertise_url(f: &Facts) -> Check {
     const T: &str = "Адрес для других устройств";
     let host = advertise_host(&f.advertise_url);
     if host.is_empty() {
-        return check(CHECK_ADVERTISE_URL, Status::Fail, "missing", T, "Адрес для других устройств не задан.".into())
-            .fix("Перезапустите приложение — адрес определится заново.");
+        return check(
+            CHECK_ADVERTISE_URL,
+            Status::Fail,
+            "missing",
+            T,
+            "Адрес для других устройств не задан.".into(),
+        )
+        .fix("Перезапустите приложение — адрес определится заново.");
     }
     if is_loopback_host(&host) {
         return check(
@@ -1558,8 +1905,14 @@ fn advertise_url(f: &Facts) -> Check {
         .fix("Подключитесь к сети и перезапустите приложение.");
     }
     if host.parse::<IpAddr>().is_ok_and(|ip| is_link_local(&ip)) {
-        return check(CHECK_ADVERTISE_URL, Status::Warn, "link_local", T, "Сообщаемый адрес выдан без роутера: другие устройства могут его не найти.".into())
-            .fix("Переподключитесь к Wi-Fi и перезапустите приложение.");
+        return check(
+            CHECK_ADVERTISE_URL,
+            Status::Warn,
+            "link_local",
+            T,
+            "Сообщаемый адрес выдан без роутера: другие устройства могут его не найти.".into(),
+        )
+        .fix("Переподключитесь к Wi-Fi и перезапустите приложение.");
     }
     if crate::reach::advertised_publicly(&f.advertise_url) && f.advertise_auto {
         check(
@@ -1570,9 +1923,22 @@ fn advertise_url(f: &Facts) -> Check {
             "Другим устройствам сообщается публичный адрес, определённый автоматически: из интернета узел подключения не принимает, пока вы не включите «Доступ снаружи» или не зададите адрес сами.".into(),
         )
     } else if crate::reach::advertised_publicly(&f.advertise_url) {
-        check(CHECK_ADVERTISE_URL, Status::Ok, "public", T, "Другим устройствам сообщается публичный адрес: подключиться можно из интернета.".into())
+        check(
+            CHECK_ADVERTISE_URL,
+            Status::Ok,
+            "public",
+            T,
+            "Другим устройствам сообщается публичный адрес: подключиться можно из интернета."
+                .into(),
+        )
     } else {
-        check(CHECK_ADVERTISE_URL, Status::Ok, "lan", T, "Другим устройствам сообщается адрес в вашей локальной сети.".into())
+        check(
+            CHECK_ADVERTISE_URL,
+            Status::Ok,
+            "lan",
+            T,
+            "Другим устройствам сообщается адрес в вашей локальной сети.".into(),
+        )
     }
 }
 
@@ -1580,18 +1946,47 @@ fn advertise_actual(f: &Facts) -> Check {
     const T: &str = "Актуальность адреса";
     let host = advertise_host(&f.advertise_url);
     let Ok(advertised) = host.parse::<IpAddr>() else {
-        return check(CHECK_ADVERTISE_ACTUAL, Status::Unknown, "not_compared", T, "Адрес задан именем, с текущим адресом в сети он не сравнивается.".into());
+        return check(
+            CHECK_ADVERTISE_ACTUAL,
+            Status::Unknown,
+            "not_compared",
+            T,
+            "Адрес задан именем, с текущим адресом в сети он не сравнивается.".into(),
+        );
     };
     if crate::reach::advertised_publicly(&f.advertise_url) {
-        return check(CHECK_ADVERTISE_ACTUAL, Status::Unknown, "not_compared", T, "Публичный адрес с адресом в локальной сети не сравнивается.".into());
+        return check(
+            CHECK_ADVERTISE_ACTUAL,
+            Status::Unknown,
+            "not_compared",
+            T,
+            "Публичный адрес с адресом в локальной сети не сравнивается.".into(),
+        );
     }
     // Адрес по маршруту в интернет и по маршруту к роутеру: с VPN они разные, совпадение с любым — адрес актуален.
-    let current: Vec<IpAddr> = [f.local_ip, f.lan_ip].into_iter().flatten().filter(usable).map(|ip| ip.to_canonical()).collect();
+    let current: Vec<IpAddr> = [f.local_ip, f.lan_ip]
+        .into_iter()
+        .flatten()
+        .filter(usable)
+        .map(|ip| ip.to_canonical())
+        .collect();
     if current.is_empty() {
-        return check(CHECK_ADVERTISE_ACTUAL, Status::Unknown, "no_network", T, "Сейчас нет сети, сравнивать не с чем.".into());
+        return check(
+            CHECK_ADVERTISE_ACTUAL,
+            Status::Unknown,
+            "no_network",
+            T,
+            "Сейчас нет сети, сравнивать не с чем.".into(),
+        );
     }
     if current.contains(&advertised.to_canonical()) {
-        check(CHECK_ADVERTISE_ACTUAL, Status::Ok, "current", T, "Сообщаемый адрес совпадает с текущим адресом в сети.".into())
+        check(
+            CHECK_ADVERTISE_ACTUAL,
+            Status::Ok,
+            "current",
+            T,
+            "Сообщаемый адрес совпадает с текущим адресом в сети.".into(),
+        )
     } else {
         check(
             CHECK_ADVERTISE_ACTUAL,
@@ -1607,7 +2002,14 @@ fn advertise_actual(f: &Facts) -> Check {
 fn external_access(f: &Facts) -> Check {
     const T: &str = "Доступ из интернета";
     if crate::reach::owner_advertised_publicly(&f.advertise_url, f.advertise_auto) {
-        return check(CHECK_EXTERNAL_ACCESS, Status::Ok, "public_address", T, "Устройство объявлено по публичному адресу и принимает подключения из интернета.".into());
+        return check(
+            CHECK_EXTERNAL_ACCESS,
+            Status::Ok,
+            "public_address",
+            T,
+            "Устройство объявлено по публичному адресу и принимает подключения из интернета."
+                .into(),
+        );
     }
     if f.reach_enabled {
         let mapped = f.upnp_state == "mapped";
@@ -1638,45 +2040,118 @@ fn external_access(f: &Facts) -> Check {
         };
     }
     if f.hub_enabled || f.hub_contacts_enabled {
-        return check(CHECK_EXTERNAL_ACCESS, Status::Ok, "hub", T, "Устройство работает посредником и принимает подключения из интернета.".into());
+        return check(
+            CHECK_EXTERNAL_ACCESS,
+            Status::Ok,
+            "hub",
+            T,
+            "Устройство работает посредником и принимает подключения из интернета.".into(),
+        );
     }
-    check(CHECK_EXTERNAL_ACCESS, Status::Ok, "off", T, "«Доступ снаружи» выключен: устройство принимает подключения только из своей сети.".into())
+    check(
+        CHECK_EXTERNAL_ACCESS,
+        Status::Ok,
+        "off",
+        T,
+        "«Доступ снаружи» выключен: устройство принимает подключения только из своей сети.".into(),
+    )
 }
 
 fn hub(f: &Facts) -> Check {
     const T: &str = "Посредник";
     if f.hub_enabled || f.hub_contacts_enabled {
-        return check(CHECK_HUB, Status::Ok, "serving", T, format!("Устройство — посредник. Подключено устройств: {}.", f.hub_devices));
+        return check(
+            CHECK_HUB,
+            Status::Ok,
+            "serving",
+            T,
+            format!(
+                "Устройство — посредник. Подключено устройств: {}.",
+                f.hub_devices
+            ),
+        );
     }
     if f.connected_hubs > 0 {
-        return check(CHECK_HUB, Status::Ok, "connected", T, "Подключено к посреднику семьи.".into());
+        return check(
+            CHECK_HUB,
+            Status::Ok,
+            "connected",
+            T,
+            "Подключено к посреднику семьи.".into(),
+        );
     }
     if f.client_enabled {
-        return check(CHECK_HUB, Status::Warn, "not_connected", T, "Посредник семьи сейчас не отвечает: подключения через него не проходят.".into())
-            .fix("Проверьте, что устройство-посредник включено и доступно.");
+        return check(
+            CHECK_HUB,
+            Status::Warn,
+            "not_connected",
+            T,
+            "Посредник семьи сейчас не отвечает: подключения через него не проходят.".into(),
+        )
+        .fix("Проверьте, что устройство-посредник включено и доступно.");
     }
     if f.connected_contact_hubs > 0 {
-        return check(CHECK_HUB, Status::Ok, "contact_hub", T, "Подключено к посреднику из друзей или соседей.".into());
+        return check(
+            CHECK_HUB,
+            Status::Ok,
+            "contact_hub",
+            T,
+            "Подключено к посреднику из друзей или соседей.".into(),
+        );
     }
-    check(CHECK_HUB, Status::Ok, "not_used", T, "Посредник не используется.".into())
+    check(
+        CHECK_HUB,
+        Status::Ok,
+        "not_used",
+        T,
+        "Посредник не используется.".into(),
+    )
 }
 
 fn family_devices(f: &Facts) -> Check {
     const T: &str = "Устройства семьи";
     if !f.in_family {
-        return check(CHECK_FAMILY_DEVICES, Status::Unknown, "no_family", T, "Семья на этом устройстве ещё не создана.".into());
+        return check(
+            CHECK_FAMILY_DEVICES,
+            Status::Unknown,
+            "no_family",
+            T,
+            "Семья на этом устройстве ещё не создана.".into(),
+        );
     }
     if f.family_unavailable {
-        return check(CHECK_FAMILY_DEVICES, Status::Unknown, "unavailable", T, "Список устройств семьи сейчас прочитать не удалось — повторите проверку.".into());
+        return check(
+            CHECK_FAMILY_DEVICES,
+            Status::Unknown,
+            "unavailable",
+            T,
+            "Список устройств семьи сейчас прочитать не удалось — повторите проверку.".into(),
+        );
     }
     let total = f.family.len();
     if total == 0 {
-        return check(CHECK_FAMILY_DEVICES, Status::Ok, "alone", T, "Других устройств в семье пока нет.".into());
+        return check(
+            CHECK_FAMILY_DEVICES,
+            Status::Ok,
+            "alone",
+            T,
+            "Других устройств в семье пока нет.".into(),
+        );
     }
-    let now = f.family.iter().filter(|d| d.reachable_now == Some(true)).count();
+    let now = f
+        .family
+        .iter()
+        .filter(|d| d.reachable_now == Some(true))
+        .count();
     let last = f.family.iter().filter_map(|d| d.last_success_ago).min();
     if now == total {
-        return check(CHECK_FAMILY_DEVICES, Status::Ok, "all_reachable", T, format!("На связи все устройства семьи: {total}."));
+        return check(
+            CHECK_FAMILY_DEVICES,
+            Status::Ok,
+            "all_reachable",
+            T,
+            format!("На связи все устройства семьи: {total}."),
+        );
     }
     if now > 0 {
         return check(
@@ -1711,10 +2186,22 @@ fn family_devices(f: &Facts) -> Check {
 fn contacts(f: &Facts) -> Check {
     const T: &str = "Контакты других семей";
     if f.contacts_unavailable {
-        return check(CHECK_CONTACTS, Status::Unknown, "unavailable", T, "Контакты сейчас прочитать не удалось — повторите проверку.".into());
+        return check(
+            CHECK_CONTACTS,
+            Status::Unknown,
+            "unavailable",
+            T,
+            "Контакты сейчас прочитать не удалось — повторите проверку.".into(),
+        );
     }
     if f.contacts == 0 {
-        return check(CHECK_CONTACTS, Status::Ok, "none", T, "Контактов других семей пока нет.".into());
+        return check(
+            CHECK_CONTACTS,
+            Status::Ok,
+            "none",
+            T,
+            "Контактов других семей пока нет.".into(),
+        );
     }
     let last = match f.contacts_last_exchange_ago {
         Some(s) => format!("последний обмен — {}", ago(s)),
@@ -1730,7 +2217,13 @@ fn contacts(f: &Facts) -> Check {
             format!("Контактов: {}; {last}. Ждут доставки сообщений: {} — они уйдут, когда контакт будет на связи.", f.contacts, f.contacts_queued),
         );
     }
-    check(CHECK_CONTACTS, Status::Ok, "ok", T, format!("Контактов: {}; {last}.", f.contacts))
+    check(
+        CHECK_CONTACTS,
+        Status::Ok,
+        "ok",
+        T,
+        format!("Контактов: {}; {last}.", f.contacts),
+    )
 }
 
 #[cfg(test)]
@@ -1742,18 +2235,32 @@ mod tests {
     const OWN: &[IpAddr] = &[IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 5))];
 
     fn rule(allow: bool, profiles: Option<Vec<Category>>) -> FwRule {
-        FwRule { allow, protocol: None, ports: None, profiles, remote: ANY_REMOTE, policy: false, targeted: false }
+        FwRule {
+            allow,
+            protocol: None,
+            ports: None,
+            profiles,
+            remote: ANY_REMOTE,
+            policy: false,
+            targeted: false,
+        }
     }
 
     fn fw(rules: Vec<FwRule>) -> FirewallFacts {
-        FirewallFacts::Read { profiles: [FwProfile::default(); 3], rules }
+        FirewallFacts::Read {
+            profiles: [FwProfile::default(); 3],
+            rules,
+        }
     }
 
     /// Один интерфейс своей сети с профилем `category`.
     fn net(category: Category) -> ProfileFacts {
         ProfileFacts::Read(NetInfo {
             profiles: vec![NetProfile { index: 7, category }],
-            adapters: vec![Adapter { index: 7, ips: vec![LAN_IP.parse().unwrap()] }],
+            adapters: vec![Adapter {
+                index: 7,
+                ips: vec![LAN_IP.parse().unwrap()],
+            }],
         })
     }
 
@@ -1776,7 +2283,10 @@ mod tests {
     }
 
     fn get<'a>(r: &'a Report, code: &str) -> &'a Check {
-        r.checks.iter().find(|c| c.code == code).unwrap_or_else(|| panic!("нет проверки {code}"))
+        r.checks
+            .iter()
+            .find(|c| c.code == code)
+            .unwrap_or_else(|| panic!("нет проверки {code}"))
     }
 
     fn fw_check(f: &Facts) -> Check {
@@ -1788,13 +2298,27 @@ mod tests {
         assert_eq!(
             ALL_CHECKS,
             [
-                "peer_listener", "port_local", "local_address", "network_profile", "firewall_rule", "discovery",
-                "advertise_url", "advertise_actual", "external_access", "hub", "family_devices", "contacts"
+                "peer_listener",
+                "port_local",
+                "local_address",
+                "network_profile",
+                "firewall_rule",
+                "discovery",
+                "advertise_url",
+                "advertise_actual",
+                "external_access",
+                "hub",
+                "family_devices",
+                "contacts"
             ]
         );
         let r = evaluate(&base());
         let codes: Vec<&str> = r.checks.iter().map(|c| c.code).collect();
-        assert_eq!(codes, ALL_CHECKS.to_vec(), "каждая проверка ровно один раз, в стабильном порядке");
+        assert_eq!(
+            codes,
+            ALL_CHECKS.to_vec(),
+            "каждая проверка ровно один раз, в стабильном порядке"
+        );
     }
 
     #[test]
@@ -1805,7 +2329,10 @@ mod tests {
             assert_ne!(c.status, Status::Warn, "{c:?}");
         }
         assert_eq!(r.condition, Status::Ok);
-        assert_eq!(r.network_condition, "lan_only", "«Доступ снаружи» выключен — только своя сеть");
+        assert_eq!(
+            r.network_condition, "lan_only",
+            "«Доступ снаружи» выключен — только своя сеть"
+        );
     }
 
     #[test]
@@ -1818,7 +2345,11 @@ mod tests {
         let c = get(&r, CHECK_PEER_LISTENER);
         assert_eq!((c.status, c.reason), (Status::Warn, "not_listening"));
         assert!(c.fix_hint.is_some());
-        assert_eq!(get(&r, CHECK_PORT_LOCAL).status, Status::Unknown, "без слушателя самопроверка не выдумывается");
+        assert_eq!(
+            get(&r, CHECK_PORT_LOCAL).status,
+            Status::Unknown,
+            "без слушателя самопроверка не выдумывается"
+        );
         assert_eq!(r.condition, Status::Warn);
         assert_eq!(r.network_condition, "restricted");
 
@@ -1832,8 +2363,16 @@ mod tests {
             f.fallback_reason = Some(reason.into());
             let r = evaluate(&f);
             let c = get(&r, CHECK_PEER_LISTENER);
-            assert_eq!((c.status, c.reason), (Status::Warn, "ipv4_only_port_taken"), "{reason}");
-            assert!(!c.detail.contains("os error"), "текст ОС в ответ не попадает: {}", c.detail);
+            assert_eq!(
+                (c.status, c.reason),
+                (Status::Warn, "ipv4_only_port_taken"),
+                "{reason}"
+            );
+            assert!(
+                !c.detail.contains("os error"),
+                "текст ОС в ответ не попадает: {}",
+                c.detail
+            );
         }
         // IPv6 нет вовсе — свойство сети, а не неполадка: ok и не restricted.
         f.fallback_reason = Some("Address family not supported by protocol (os error 97)".into());
@@ -1841,11 +2380,18 @@ mod tests {
         let c = get(&r, CHECK_PEER_LISTENER);
         assert_eq!((c.status, c.reason), (Status::Ok, "ipv4_only"));
         assert_eq!(r.condition, Status::Ok);
-        assert_eq!(r.network_condition, "lan_only", "один IPv4 не делает сеть «ограниченной»");
+        assert_eq!(
+            r.network_condition, "lan_only",
+            "один IPv4 не делает сеть «ограниченной»"
+        );
         f.reach_enabled = true;
         f.upnp_state = "mapped".into();
         f.firewall = fw(vec![rule(true, None)]);
-        assert_eq!(evaluate(&f).network_condition, "normal", "IPv4-порт на роутере без IPv6 — обычная работа");
+        assert_eq!(
+            evaluate(&f).network_condition,
+            "normal",
+            "IPv4-порт на роутере без IPv6 — обычная работа"
+        );
     }
 
     #[test]
@@ -1878,7 +2424,11 @@ mod tests {
         let r = evaluate(&f);
         let c = get(&r, CHECK_ADVERTISE_URL);
         assert_eq!((c.status, c.reason), (Status::Ok, "public"));
-        assert_eq!(get(&r, CHECK_ADVERTISE_ACTUAL).status, Status::Unknown, "публичный адрес с LAN не сравнивается");
+        assert_eq!(
+            get(&r, CHECK_ADVERTISE_ACTUAL).status,
+            Status::Unknown,
+            "публичный адрес с LAN не сравнивается"
+        );
         assert_eq!(get(&r, CHECK_EXTERNAL_ACCESS).reason, "public_address");
         assert_eq!(r.network_condition, "normal");
 
@@ -1892,7 +2442,10 @@ mod tests {
         assert_eq!(get(&r, CHECK_EXTERNAL_ACCESS).reason, "off");
         auto.reach_enabled = true;
         auto.upnp_state = "mapped".into();
-        assert_eq!(get(&evaluate(&auto), CHECK_EXTERNAL_ACCESS).reason, "router_port");
+        assert_eq!(
+            get(&evaluate(&auto), CHECK_EXTERNAL_ACCESS).reason,
+            "router_port"
+        );
 
         f.advertise_url = "https://node.example.org".into();
         let r = evaluate(&f);
@@ -1900,7 +2453,13 @@ mod tests {
         assert_eq!(get(&r, CHECK_ADVERTISE_ACTUAL).reason, "not_compared");
 
         // Имена своей сети — не публичный адрес: интернет не обещается.
-        for name in ["http://mypc.lan:4061", "http://my-pc.local:4061", "http://nas.home.arpa:4061", "http://mypc:4061", "http://MYPC.LAN.:4061"] {
+        for name in [
+            "http://mypc.lan:4061",
+            "http://my-pc.local:4061",
+            "http://nas.home.arpa:4061",
+            "http://mypc:4061",
+            "http://MYPC.LAN.:4061",
+        ] {
             f.advertise_url = name.into();
             let r = evaluate(&f);
             assert_eq!(get(&r, CHECK_ADVERTISE_URL).reason, "lan", "{name}");
@@ -1915,7 +2474,11 @@ mod tests {
         let r = evaluate(&f);
         let c = get(&r, CHECK_ADVERTISE_URL);
         assert_eq!((c.status, c.reason), (Status::Warn, "loopback"));
-        assert_eq!(get(&r, CHECK_ADVERTISE_ACTUAL).reason, "changed", "запущено без сети, теперь сеть есть");
+        assert_eq!(
+            get(&r, CHECK_ADVERTISE_ACTUAL).reason,
+            "changed",
+            "запущено без сети, теперь сеть есть"
+        );
 
         f.advertise_url = "http://192.168.1.77:4061".into();
         let c = get(&evaluate(&f), CHECK_ADVERTISE_ACTUAL).clone();
@@ -1989,7 +2552,11 @@ mod tests {
     fn no_family_and_no_contacts_are_ok_or_unknown() {
         let mut f = base();
         let r = evaluate(&f);
-        assert_eq!(get(&r, CHECK_FAMILY_DEVICES).status, Status::Unknown, "семьи нет");
+        assert_eq!(
+            get(&r, CHECK_FAMILY_DEVICES).status,
+            Status::Unknown,
+            "семьи нет"
+        );
         let c = get(&r, CHECK_CONTACTS);
         assert_eq!((c.status, c.reason), (Status::Ok, "none"));
 
@@ -1998,19 +2565,43 @@ mod tests {
         assert_eq!((c.status, c.reason), (Status::Ok, "alone"));
 
         f.family = vec![
-            FamilyDevice { reachable_now: Some(true), last_success_ago: Some(60) },
-            FamilyDevice { reachable_now: Some(false), last_success_ago: None },
+            FamilyDevice {
+                reachable_now: Some(true),
+                last_success_ago: Some(60),
+            },
+            FamilyDevice {
+                reachable_now: Some(false),
+                last_success_ago: None,
+            },
         ];
-        assert_eq!(get(&evaluate(&f), CHECK_FAMILY_DEVICES).reason, "some_reachable");
+        assert_eq!(
+            get(&evaluate(&f), CHECK_FAMILY_DEVICES).reason,
+            "some_reachable"
+        );
         f.family[1].reachable_now = Some(true);
-        assert_eq!(get(&evaluate(&f), CHECK_FAMILY_DEVICES).reason, "all_reachable");
-        f.family = vec![FamilyDevice { reachable_now: Some(false), last_success_ago: Some(3 * 3600) }];
+        assert_eq!(
+            get(&evaluate(&f), CHECK_FAMILY_DEVICES).reason,
+            "all_reachable"
+        );
+        f.family = vec![FamilyDevice {
+            reachable_now: Some(false),
+            last_success_ago: Some(3 * 3600),
+        }];
         let c = get(&evaluate(&f), CHECK_FAMILY_DEVICES).clone();
         assert_eq!((c.status, c.reason), (Status::Ok, "recently_synced"));
         assert!(c.detail.contains("3 ч назад"), "{}", c.detail);
-        f.family = vec![FamilyDevice { reachable_now: None, last_success_ago: Some(5 * 86400) }];
-        assert_eq!(get(&evaluate(&f), CHECK_FAMILY_DEVICES).status, Status::Warn);
-        f.family = vec![FamilyDevice { reachable_now: Some(false), last_success_ago: None }];
+        f.family = vec![FamilyDevice {
+            reachable_now: None,
+            last_success_ago: Some(5 * 86400),
+        }];
+        assert_eq!(
+            get(&evaluate(&f), CHECK_FAMILY_DEVICES).status,
+            Status::Warn
+        );
+        f.family = vec![FamilyDevice {
+            reachable_now: Some(false),
+            last_success_ago: None,
+        }];
         assert_eq!(get(&evaluate(&f), CHECK_FAMILY_DEVICES).reason, "never");
 
         f.contacts = 2;
@@ -2043,7 +2634,11 @@ mod tests {
         let now = crate::crypto::now_unix();
         assert!(family_rows(&node, "net", now).unwrap().is_empty());
         assert_eq!(contact_facts(&node, now), Some((0, None, 0)));
-        node.db.lock().unwrap().execute_batch("DROP TABLE peer_sync; DROP TABLE family_contact_messages;").unwrap();
+        node.db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE peer_sync; DROP TABLE family_contact_messages;")
+            .unwrap();
         assert!(family_rows(&node, "net", now).is_err());
         assert!(contact_facts(&node, now).is_none());
     }
@@ -2074,7 +2669,10 @@ mod tests {
             }
         }
         let (count, last, queued) = contact_facts(&node, now).unwrap();
-        assert_eq!(count, 3, "друзья, соседи и неистёкший пробный период; не запросы, гости, истёкшие");
+        assert_eq!(
+            count, 3,
+            "друзья, соседи и неистёкший пробный период; не запросы, гости, истёкшие"
+        );
         assert_eq!((last, queued), (None, 0));
     }
 
@@ -2085,7 +2683,11 @@ mod tests {
             serde_json::json!({"network_id": "net-a"}),
             serde_json::json!({"network_id": "net-b"}),
         ];
-        assert_eq!(family_neighbors(&peers, None), 0, "без семьи соседи без семьи — не «ваша семья»");
+        assert_eq!(
+            family_neighbors(&peers, None),
+            0,
+            "без семьи соседи без семьи — не «ваша семья»"
+        );
         assert_eq!(family_neighbors(&peers, Some("")), 0);
         assert_eq!(family_neighbors(&peers, Some("net-a")), 1);
 
@@ -2093,17 +2695,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let node = open_node(dir.path(), 4000);
         let now = crate::crypto::now_unix();
-        node.discovered.lock().unwrap().insert("dev-x".into(), ("X".into(), "http://192.168.1.9:4000".into(), String::new(), now));
+        node.discovered.lock().unwrap().insert(
+            "dev-x".into(),
+            (
+                "X".into(),
+                "http://192.168.1.9:4000".into(),
+                String::new(),
+                now,
+            ),
+        );
         let list = crate::discovery::list(&node);
         assert_eq!(list[0]["same_network"], Value::Bool(false));
 
         let mut f = base();
         f.neighbors = 1;
         let c = get(&evaluate(&f), CHECK_DISCOVERY).clone();
-        assert!(!c.detail.contains("семьи"), "без семьи счётчик семьи не показывается: {}", c.detail);
+        assert!(
+            !c.detail.contains("семьи"),
+            "без семьи счётчик семьи не показывается: {}",
+            c.detail
+        );
         f.in_family = true;
         f.neighbors_family = 1;
-        assert!(get(&evaluate(&f), CHECK_DISCOVERY).detail.contains("из вашей семьи: 1"));
+        assert!(get(&evaluate(&f), CHECK_DISCOVERY)
+            .detail
+            .contains("из вашей семьи: 1"));
     }
 
     fn with_status(code: &'static str, status: Status) -> Check {
@@ -2113,7 +2729,14 @@ mod tests {
     #[test]
     fn condition_is_the_worst_check() {
         use Status::*;
-        let c = |list: &[Status]| condition_of(&list.iter().map(|s| with_status("c", *s)).collect::<Vec<_>>());
+        let c = |list: &[Status]| {
+            condition_of(
+                &list
+                    .iter()
+                    .map(|s| with_status("c", *s))
+                    .collect::<Vec<_>>(),
+            )
+        };
         assert_eq!(c(&[]), Unknown);
         assert_eq!(c(&[Unknown, Unknown]), Unknown);
         assert_eq!(c(&[Ok, Unknown]), Ok, "«не проверено» не портит общий итог");
@@ -2137,12 +2760,27 @@ mod tests {
         let r = evaluate(&f);
         for code in [CHECK_NETWORK_PROFILE, CHECK_FIREWALL_RULE] {
             let c = get(&r, code);
-            assert_eq!((c.status, c.reason), (Status::Unknown, "not_supported"), "{code}");
+            assert_eq!(
+                (c.status, c.reason),
+                (Status::Unknown, "not_supported"),
+                "{code}"
+            );
             let text = serde_json::to_string(c).unwrap();
-            assert!(!text.contains("Windows") && !text.contains("windows"), "{text}");
-            assert!(c.detail.contains("на этой системе не проверяется"), "{}", c.detail);
+            assert!(
+                !text.contains("Windows") && !text.contains("windows"),
+                "{text}"
+            );
+            assert!(
+                c.detail.contains("на этой системе не проверяется"),
+                "{}",
+                c.detail
+            );
         }
-        assert_eq!(r.condition, Status::Ok, "unknown этих проверок не портит итог");
+        assert_eq!(
+            r.condition,
+            Status::Ok,
+            "unknown этих проверок не портит итог"
+        );
     }
 
     #[test]
@@ -2152,17 +2790,37 @@ mod tests {
         assert_eq!(info.profiles.len(), 3);
         assert_eq!(info.adapters.len(), 3, "интерфейс без индекса пропускается");
         assert_eq!(info.adapters[0].ips.len(), 2, "IPv6 с зоной разбирается");
-        assert_eq!(info.adapters[1].ips, vec!["172.20.0.1".parse::<IpAddr>().unwrap()], "одиночный адрес без массива");
+        assert_eq!(
+            info.adapters[1].ips,
+            vec!["172.20.0.1".parse::<IpAddr>().unwrap()],
+            "одиночный адрес без массива"
+        );
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         // Hyper-V/WSL (172.20…) и VPN (10.8…) общедоступные, но своя сеть — частная.
-        assert_eq!(current_category(&info, &[ip("192.168.1.5"), ip("10.8.0.2")]), Ok(Category::Private));
+        assert_eq!(
+            current_category(&info, &[ip("192.168.1.5"), ip("10.8.0.2")]),
+            Ok(Category::Private)
+        );
         // Адрес к роутеру не нашёлся — следующий кандидат (адрес по маршруту в интернет, здесь VPN).
-        assert_eq!(current_category(&info, &[ip("192.168.9.9"), ip("10.8.0.2")]), Ok(Category::Public));
-        assert_eq!(current_category(&info, &[ip("::ffff:192.168.1.5")]), Ok(Category::Private));
-        assert_eq!(current_category(&info, &[ip("192.168.9.9")]), Err("not_matched"));
+        assert_eq!(
+            current_category(&info, &[ip("192.168.9.9"), ip("10.8.0.2")]),
+            Ok(Category::Public)
+        );
+        assert_eq!(
+            current_category(&info, &[ip("::ffff:192.168.1.5")]),
+            Ok(Category::Private)
+        );
+        assert_eq!(
+            current_category(&info, &[ip("192.168.9.9")]),
+            Err("not_matched")
+        );
         assert_eq!(current_category(&info, &[]), Err("not_matched"));
-        let no_profiles = parse_net_info(r#"{"p":[],"a":[{"i":16,"ips":["192.168.1.5"]}]}"#).unwrap();
-        assert_eq!(current_category(&no_profiles, &[ip("192.168.1.5")]), Err("no_profile"));
+        let no_profiles =
+            parse_net_info(r#"{"p":[],"a":[{"i":16,"ips":["192.168.1.5"]}]}"#).unwrap();
+        assert_eq!(
+            current_category(&no_profiles, &[ip("192.168.1.5")]),
+            Err("no_profile")
+        );
         assert!(parse_net_info("не json").is_none());
         assert!(parse_net_info("[]").is_none());
 
@@ -2179,7 +2837,11 @@ mod tests {
         let c = get(&r, CHECK_NETWORK_PROFILE);
         assert_eq!((c.status, c.reason), (Status::Unknown, "not_matched"));
         let c = get(&r, CHECK_FIREWALL_RULE);
-        assert_eq!((c.status, c.reason), (Status::Unknown, "profile_unknown"), "правило только для частной сети");
+        assert_eq!(
+            (c.status, c.reason),
+            (Status::Unknown, "profile_unknown"),
+            "правило только для частной сети"
+        );
         f.firewall = fw(vec![rule(true, None)]);
         assert_eq!(fw_check(&f).reason, "allowed_any_profile");
 
@@ -2201,7 +2863,10 @@ mod tests {
         f.profile = net(Category::Public);
         let mut profiles = [FwProfile::default(); 3];
         profiles[2].enabled = Some(false);
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![],
+        };
         let r = evaluate(&f);
         let c = get(&r, CHECK_NETWORK_PROFILE);
         assert_eq!((c.status, c.reason), (Status::Ok, "public_firewall_off"));
@@ -2211,7 +2876,10 @@ mod tests {
         // Выключен брандмауэр другого профиля — общедоступная сеть по-прежнему warn.
         let mut profiles = [FwProfile::default(); 3];
         profiles[1].enabled = Some(false);
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![],
+        };
         assert_eq!(get(&evaluate(&f), CHECK_NETWORK_PROFILE).reason, "public");
     }
 
@@ -2230,8 +2898,16 @@ mod tests {
         let c = fw_check(&f);
         assert_eq!(c.reason, "other_profile");
         assert!(c.detail.contains("уже частная"), "{}", c.detail);
-        assert!(!c.fix_hint.as_deref().unwrap().contains("отметьте"), "{:?}", c.fix_hint);
-        assert!(c.fix_hint.as_deref().unwrap().contains("Помощь по локальной сети"));
+        assert!(
+            !c.fix_hint.as_deref().unwrap().contains("отметьте"),
+            "{:?}",
+            c.fix_hint
+        );
+        assert!(c
+            .fix_hint
+            .as_deref()
+            .unwrap()
+            .contains("Помощь по локальной сети"));
         // Доменная сеть: профиль не поменять — команда (она добавляет и доменную) или администратор.
         f.profile = net(Category::Domain);
         f.firewall = fw(vec![rule(true, Some(vec![Category::Private]))]);
@@ -2252,30 +2928,87 @@ mod tests {
         let rule = parse_fw_rule(lan, Some(exe), false, OWN).expect("наше правило");
         assert_eq!(rule.protocol, Some(6));
         assert_eq!(rule.ports, Some(vec![(4061, 4061)]));
-        assert_eq!(rule.profiles, Some(vec![Category::Domain, Category::Private]));
-        assert_eq!(rule.remote, RemoteScope { lan: true, internet: false }, "LocalSubnet — только своя сеть");
-        assert!(parse_fw_rule(lan, Some(r"c:\other\dpp.exe"), false, OWN).is_none(), "правило другой программы не касается узла");
-        assert!(parse_fw_rule(&lan.replace("Active=TRUE", "Active=FALSE"), Some(exe), false, OWN).is_none());
+        assert_eq!(
+            rule.profiles,
+            Some(vec![Category::Domain, Category::Private])
+        );
+        assert_eq!(
+            rule.remote,
+            RemoteScope {
+                lan: true,
+                internet: false
+            },
+            "LocalSubnet — только своя сеть"
+        );
+        assert!(
+            parse_fw_rule(lan, Some(r"c:\other\dpp.exe"), false, OWN).is_none(),
+            "правило другой программы не касается узла"
+        );
+        assert!(parse_fw_rule(
+            &lan.replace("Active=TRUE", "Active=FALSE"),
+            Some(exe),
+            false,
+            OWN
+        )
+        .is_none());
         assert!(parse_fw_rule(&lan.replace("Dir=In", "Dir=Out"), Some(exe), false, OWN).is_none());
-        assert!(parse_fw_rule(r"v2.33|Action=Allow|Active=TRUE|Dir=In|Svc=Dnscache|Name=x|", Some(exe), false, OWN).is_none());
+        assert!(parse_fw_rule(
+            r"v2.33|Action=Allow|Active=TRUE|Dir=In|Svc=Dnscache|Name=x|",
+            Some(exe),
+            false,
+            OWN
+        )
+        .is_none());
         let range = parse_fw_rule(r"v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=4000-4100|LPort=RPC|Name=ports|", None, false, OWN).unwrap();
         assert_eq!(range.ports, Some(vec![(4000, 4100)]));
         assert_eq!(range.remote, ANY_REMOTE, "без RA4/RA6 — любые адреса");
-        let rpc_only = parse_fw_rule(r"v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=RPC|Name=rpc|", None, false, OWN).unwrap();
+        let rpc_only = parse_fw_rule(
+            r"v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=RPC|Name=rpc|",
+            None,
+            false,
+            OWN,
+        )
+        .unwrap();
 
         let rules = vec![rule.clone(), rpc_only];
-        let lan_v = |rules: &[FwRule], proto, port, cat| fw_verdict(rules, proto, port, cat, Source::Lan, true);
-        assert_eq!(lan_v(&rules, 6, 4061, Category::Private), FwVerdict::Allowed);
-        assert_eq!(lan_v(&rules, 6, 4062, Category::Private), FwVerdict::NoRule, "служебные слова портов не подходят");
-        assert_eq!(lan_v(&rules, 17, 4061, Category::Private), FwVerdict::NoRule);
-        assert_eq!(lan_v(&rules, 6, 4061, Category::Public), FwVerdict::AllowedElsewhere);
-        assert_eq!(lan_v(&[range], 6, 4061, Category::Public), FwVerdict::Allowed, "без Profile — все профили");
+        let lan_v = |rules: &[FwRule], proto, port, cat| {
+            fw_verdict(rules, proto, port, cat, Source::Lan, true)
+        };
+        assert_eq!(
+            lan_v(&rules, 6, 4061, Category::Private),
+            FwVerdict::Allowed
+        );
+        assert_eq!(
+            lan_v(&rules, 6, 4062, Category::Private),
+            FwVerdict::NoRule,
+            "служебные слова портов не подходят"
+        );
+        assert_eq!(
+            lan_v(&rules, 17, 4061, Category::Private),
+            FwVerdict::NoRule
+        );
+        assert_eq!(
+            lan_v(&rules, 6, 4061, Category::Public),
+            FwVerdict::AllowedElsewhere
+        );
+        assert_eq!(
+            lan_v(&[range], 6, 4061, Category::Public),
+            FwVerdict::Allowed,
+            "без Profile — все профили"
+        );
         // Запрет для программы (Windows создаёт его при «Отмена» в окне брандмауэра) сильнее разрешения.
         let block_raw = r"v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=%TESTNETDIAG_ROOT%\dpp.exe|Name=dpp.exe|";
-        assert!(parse_fw_rule(block_raw, Some(exe), false, OWN).is_none(), "переменная не задана — путь не наш");
+        assert!(
+            parse_fw_rule(block_raw, Some(exe), false, OWN).is_none(),
+            "переменная не задана — путь не наш"
+        );
         std::env::set_var("TESTNETDIAG_ROOT", r"C:\Program Files\MultiStation");
-        let block = parse_fw_rule(block_raw, Some(exe), false, OWN).expect("путь с переменной окружения");
-        assert_eq!(lan_v(&[rule.clone(), block.clone()], 6, 4061, Category::Private), FwVerdict::Blocked);
+        let block =
+            parse_fw_rule(block_raw, Some(exe), false, OWN).expect("путь с переменной окружения");
+        assert_eq!(
+            lan_v(&[rule.clone(), block.clone()], 6, 4061, Category::Private),
+            FwVerdict::Blocked
+        );
 
         let mut f = base();
         f.firewall = fw(vec![rule.clone(), block]);
@@ -2286,53 +3019,160 @@ mod tests {
         f.firewall = fw(vec![]);
         let c = fw_check(&f);
         assert_eq!((c.status, c.reason), (Status::Warn, "no_rule"));
-        assert!(c.fix_hint.as_deref().unwrap_or_default().contains("Помощь по локальной сети"));
+        assert!(c
+            .fix_hint
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Помощь по локальной сети"));
         let mut profiles = [FwProfile::default(); 3];
         profiles[1].enabled = Some(false);
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![],
+        };
         assert_eq!(fw_check(&f).reason, "firewall_off");
         f.firewall = fw(vec![rule]);
         let c = fw_check(&f);
         assert_eq!(c.reason, "allowed");
-        assert!(c.detail.contains("UDP 43100"), "правила для обнаружения нет — сказано спокойно: {}", c.detail);
+        assert!(
+            c.detail.contains("UDP 43100"),
+            "правила для обнаружения нет — сказано спокойно: {}",
+            c.detail
+        );
     }
 
     #[test]
     fn remote_addresses_of_rules() {
-        let parse = |ra: &str| parse_fw_rule(&format!("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|{ra}|Name=x|"), None, false, OWN).unwrap().remote;
-        let lan_only = RemoteScope { lan: true, internet: false };
+        let parse = |ra: &str| {
+            parse_fw_rule(
+                &format!("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|{ra}|Name=x|"),
+                None,
+                false,
+                OWN,
+            )
+            .unwrap()
+            .remote
+        };
+        let lan_only = RemoteScope {
+            lan: true,
+            internet: false,
+        };
         let specific = RemoteScope::default();
         assert_eq!(parse("RA4=LocalSubnet|RA6=LocalSubnet"), lan_only);
         assert_eq!(parse("RA42=IntrAnet"), lan_only);
-        assert_eq!(parse("RA4=192.168.1.0/255.255.255.0"), lan_only, "частная подсеть с маской");
-        assert_eq!(parse("RA4=192.168.0.0/16"), lan_only, "частная подсеть с длиной префикса");
+        assert_eq!(
+            parse("RA4=192.168.1.0/255.255.255.0"),
+            lan_only,
+            "частная подсеть с маской"
+        );
+        assert_eq!(
+            parse("RA4=192.168.0.0/16"),
+            lan_only,
+            "частная подсеть с длиной префикса"
+        );
         // Частная подсеть без адреса устройства (офисные администраторы из групповой политики) — не своя сеть.
         assert_eq!(parse("RA4=10.0.0.0/8"), specific);
-        let no_own = parse_fw_rule("v2.33|Action=Allow|Active=TRUE|Dir=In|RA4=192.168.1.0/255.255.255.0|Name=x|", None, true, &[]).unwrap();
+        let no_own = parse_fw_rule(
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|RA4=192.168.1.0/255.255.255.0|Name=x|",
+            None,
+            true,
+            &[],
+        )
+        .unwrap();
         assert_eq!(no_own.remote, specific);
         assert_eq!(parse("RA4=192.168.1.1-192.168.1.254"), lan_only);
-        assert_eq!(parse("RA6=fd00::/8"), specific, "ULA-диапазон без адреса устройства");
+        assert_eq!(
+            parse("RA6=fd00::/8"),
+            specific,
+            "ULA-диапазон без адреса устройства"
+        );
         let own6 = ["fd00::5".parse::<IpAddr>().unwrap()];
-        let ula = parse_fw_rule("v2.33|Action=Allow|Active=TRUE|Dir=In|RA6=fd00::/8|Name=x|", None, false, &own6).unwrap();
+        let ula = parse_fw_rule(
+            "v2.33|Action=Allow|Active=TRUE|Dir=In|RA6=fd00::/8|Name=x|",
+            None,
+            false,
+            &own6,
+        )
+        .unwrap();
         assert_eq!(ula.remote, lan_only);
-        assert_eq!(parse("RA4=192.168.1.7"), specific, "один адрес своей сети — не вся сеть");
+        assert_eq!(
+            parse("RA4=192.168.1.7"),
+            specific,
+            "один адрес своей сети — не вся сеть"
+        );
         assert_eq!(parse("RA4=203.0.113.5"), specific);
         assert_eq!(parse("RA4=DNS,DHCP"), specific);
-        assert_eq!(parse("RA42=Internet"), RemoteScope { lan: false, internet: true });
+        assert_eq!(
+            parse("RA42=Internet"),
+            RemoteScope {
+                lan: false,
+                internet: true
+            }
+        );
         assert_eq!(parse("RA4=*"), ANY_REMOTE);
         assert_eq!(parse("RA4=0.0.0.0-255.255.255.255"), ANY_REMOTE);
         assert_eq!(parse("RA4=LocalSubnet|RA42=Internet"), ANY_REMOTE);
 
         // Запрет для конкретного удалённого адреса — не полный запрет.
         let allow = rule(true, None);
-        let block_one = FwRule { remote: specific, ..rule(false, None) };
-        assert_eq!(fw_verdict(&[allow.clone(), block_one], 6, 4061, Category::Private, Source::Lan, true), FwVerdict::Allowed);
-        let block_lan = FwRule { remote: lan_only, ..rule(false, None) };
-        assert_eq!(fw_verdict(&[allow.clone(), block_lan.clone()], 6, 4061, Category::Private, Source::Lan, true), FwVerdict::Blocked);
-        assert_eq!(fw_verdict(&[allow, block_lan], 6, 4061, Category::Private, Source::Internet, true), FwVerdict::Allowed);
+        let block_one = FwRule {
+            remote: specific,
+            ..rule(false, None)
+        };
+        assert_eq!(
+            fw_verdict(
+                &[allow.clone(), block_one],
+                6,
+                4061,
+                Category::Private,
+                Source::Lan,
+                true
+            ),
+            FwVerdict::Allowed
+        );
+        let block_lan = FwRule {
+            remote: lan_only,
+            ..rule(false, None)
+        };
+        assert_eq!(
+            fw_verdict(
+                &[allow.clone(), block_lan.clone()],
+                6,
+                4061,
+                Category::Private,
+                Source::Lan,
+                true
+            ),
+            FwVerdict::Blocked
+        );
+        assert_eq!(
+            fw_verdict(
+                &[allow, block_lan],
+                6,
+                4061,
+                Category::Private,
+                Source::Internet,
+                true
+            ),
+            FwVerdict::Allowed
+        );
         // Разрешение нашей программе или порту только для отдельных адресов — не «разрешено».
-        let allow_one = FwRule { remote: specific, targeted: true, ..rule(true, None) };
-        assert_eq!(fw_verdict(&[allow_one.clone()], 6, 4061, Category::Private, Source::Lan, true), FwVerdict::Limited);
+        let allow_one = FwRule {
+            remote: specific,
+            targeted: true,
+            ..rule(true, None)
+        };
+        assert_eq!(
+            fw_verdict(
+                &[allow_one.clone()],
+                6,
+                4061,
+                Category::Private,
+                Source::Lan,
+                true
+            ),
+            FwVerdict::Limited
+        );
         let mut f = base();
         f.firewall = fw(vec![allow_one]);
         let c = fw_check(&f);
@@ -2348,9 +3188,19 @@ mod tests {
     #[test]
     fn local_only_rule_with_external_access_is_a_warning() {
         let mut f = base();
-        let lan_rule = FwRule { remote: RemoteScope { lan: true, internet: false }, ..rule(true, Some(vec![Category::Private, Category::Domain])) };
+        let lan_rule = FwRule {
+            remote: RemoteScope {
+                lan: true,
+                internet: false,
+            },
+            ..rule(true, Some(vec![Category::Private, Category::Domain]))
+        };
         f.firewall = fw(vec![lan_rule.clone()]);
-        assert_eq!(fw_check(&f).reason, "allowed", "без «Доступа снаружи» правила своей сети достаточно");
+        assert_eq!(
+            fw_check(&f).reason,
+            "allowed",
+            "без «Доступа снаружи» правила своей сети достаточно"
+        );
         let setups: [fn(&mut Facts); 3] = [
             |f| {
                 f.reach_enabled = true;
@@ -2366,7 +3216,10 @@ mod tests {
             let c = get(&r, CHECK_FIREWALL_RULE);
             assert_eq!((c.status, c.reason), (Status::Warn, "local_only_rule"));
             let hint = c.fix_hint.as_deref().unwrap();
-            assert!(hint.contains("Доступ из интернета") && hint.contains("Помощь по локальной сети"), "{hint}");
+            assert!(
+                hint.contains("Доступ из интернета") && hint.contains("Помощь по локальной сети"),
+                "{hint}"
+            );
             assert_ne!(r.network_condition, "normal");
             // Внешнее правило (любые адреса, все профили) исправляет.
             let mut f = f.clone();
@@ -2384,38 +3237,68 @@ mod tests {
         // «Блокировать все входящие подключения» (DoNotAllowExceptions=1): разрешения не действуют.
         let mut profiles = [FwProfile::default(); 3];
         profiles[1].block_all = true;
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![allow.clone()] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![allow.clone()],
+        };
         let c = fw_check(&f);
         assert_eq!((c.status, c.reason), (Status::Warn, "block_all"));
         assert!(c.fix_hint.as_deref().unwrap().contains("Блокировать все"));
         profiles[1].block_all_by_policy = true;
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![allow.clone()] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![allow.clone()],
+        };
         assert!(fw_check(&f).fix_hint.unwrap().contains("администратор"));
         assert_eq!(evaluate(&f).network_condition, "restricted");
 
         // DefaultInboundAction=Allow: без правила подключения проходят, но запрет сильнее.
         let mut profiles = [FwProfile::default(); 3];
         profiles[1].default_allow = true;
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![],
+        };
         let c = fw_check(&f);
         assert_eq!((c.status, c.reason), (Status::Ok, "default_allow"));
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![rule(false, None)] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![rule(false, None)],
+        };
         assert_eq!(fw_check(&f).reason, "blocked");
 
         // Политика AllowLocalPolicyMerge=0: локальное разрешение не действует, правило политики — действует.
         let mut profiles = [FwProfile::default(); 3];
         profiles[1].local_rules_ignored = true;
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![allow.clone()] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![allow.clone()],
+        };
         let c = fw_check(&f);
         assert_eq!((c.status, c.reason), (Status::Warn, "local_rules_ignored"));
         assert!(c.fix_hint.unwrap().contains("администратор"));
-        let policy_allow = FwRule { policy: true, ..allow.clone() };
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![policy_allow] };
+        let policy_allow = FwRule {
+            policy: true,
+            ..allow.clone()
+        };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![policy_allow],
+        };
         assert_eq!(fw_check(&f).reason, "allowed");
         // Локальный запрет при игнорируемых локальных правилах тоже не действует.
-        let parsed = parse_fw_rule(r"v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=4061|Name=gpo|", None, true, OWN).unwrap();
+        let parsed = parse_fw_rule(
+            r"v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=4061|Name=gpo|",
+            None,
+            true,
+            OWN,
+        )
+        .unwrap();
         assert!(parsed.policy);
-        f.firewall = FirewallFacts::Read { profiles, rules: vec![parsed, rule(false, None)] };
+        f.firewall = FirewallFacts::Read {
+            profiles,
+            rules: vec![parsed, rule(false, None)],
+        };
         assert_eq!(fw_check(&f).reason, "allowed");
     }
 
@@ -2437,7 +3320,10 @@ mod tests {
         f.upnp_state = "not_public".into();
         f.client_enabled = true;
         f.in_family = true;
-        f.family = vec![FamilyDevice { reachable_now: Some(false), last_success_ago: None }];
+        f.family = vec![FamilyDevice {
+            reachable_now: Some(false),
+            last_success_ago: None,
+        }];
         f.contacts = 1;
         f.contacts_queued = 1;
         scenarios.push(f);
@@ -2456,11 +3342,33 @@ mod tests {
         scenarios.push(f);
         let mut f = base();
         f.reach_enabled = true;
-        f.firewall = fw(vec![FwRule { remote: RemoteScope { lan: true, internet: false }, ..rule(true, None) }]);
+        f.firewall = fw(vec![FwRule {
+            remote: RemoteScope {
+                lan: true,
+                internet: false,
+            },
+            ..rule(true, None)
+        }]);
         scenarios.push(f);
         for f in &scenarios {
             let text = serde_json::to_string(&evaluate(f)).unwrap();
-            for bad in ["401", "403", "500", "error", "Error", "ошибк", "Ошибк", "сбой", "panic", "os error", "private_key", "token", "192.168", "127.0.0.1", "169.254"] {
+            for bad in [
+                "401",
+                "403",
+                "500",
+                "error",
+                "Error",
+                "ошибк",
+                "Ошибк",
+                "сбой",
+                "panic",
+                "os error",
+                "private_key",
+                "token",
+                "192.168",
+                "127.0.0.1",
+                "169.254",
+            ] {
                 assert!(!text.contains(bad), "«{bad}» в ответе: {text}");
             }
         }
@@ -2468,10 +3376,26 @@ mod tests {
 
     #[test]
     fn family_probe_urls_are_http_only() {
-        assert_eq!(health_url("http://192.168.1.9:4000/").as_deref(), Some("http://192.168.1.9:4000/api/peer/health"));
-        assert_eq!(health_url(" https://node.example.org ").as_deref(), Some("https://node.example.org/api/peer/health"));
-        assert_eq!(health_url("http://[fd00::5]:4000").as_deref(), Some("http://[fd00::5]:4000/api/peer/health"));
-        for bad in ["file:///etc/passwd", "ftp://192.168.1.9:21", "javascript:alert(1)", "192.168.1.9:4000", "не адрес", ""] {
+        assert_eq!(
+            health_url("http://192.168.1.9:4000/").as_deref(),
+            Some("http://192.168.1.9:4000/api/peer/health")
+        );
+        assert_eq!(
+            health_url(" https://node.example.org ").as_deref(),
+            Some("https://node.example.org/api/peer/health")
+        );
+        assert_eq!(
+            health_url("http://[fd00::5]:4000").as_deref(),
+            Some("http://[fd00::5]:4000/api/peer/health")
+        );
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://192.168.1.9:21",
+            "javascript:alert(1)",
+            "192.168.1.9:4000",
+            "не адрес",
+            "",
+        ] {
             assert!(health_url(bad).is_none(), "{bad}");
         }
     }
@@ -2490,7 +3414,11 @@ mod tests {
     fn serve_peer(node: &Arc<Node>, listener: tokio::net::TcpListener) {
         let router = crate::api::peer_router(Arc::clone(node));
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
         });
     }
 
@@ -2525,8 +3453,14 @@ mod tests {
         let redirect = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let e_port = redirect.local_addr().unwrap().port();
         let app = axum::Router::new()
-            .route("/api/peer/health", axum::routing::get(|| async { axum::response::Redirect::temporary("/real") }))
-            .route("/real", axum::routing::get(|| async { Json(serde_json::json!({"device_id": "device-e"})) }));
+            .route(
+                "/api/peer/health",
+                axum::routing::get(|| async { axum::response::Redirect::temporary("/real") }),
+            )
+            .route(
+                "/real",
+                axum::routing::get(|| async { Json(serde_json::json!({"device_id": "device-e"})) }),
+            );
         tokio::spawn(async move {
             let _ = axum::serve(redirect, app).await;
         });
@@ -2559,22 +3493,47 @@ mod tests {
 
         let started = std::time::Instant::now();
         let r = diagnose(&node).await;
-        assert!(started.elapsed() < Duration::from_secs(8), "пробы идут параллельно и с пределом: {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "пробы идут параллельно и с пределом: {:?}",
+            started.elapsed()
+        );
         let listener = get(&r, CHECK_PEER_LISTENER);
         if bound.dual_stack {
-            assert_eq!((listener.status, listener.reason), (Status::Ok, "dual_stack"));
+            assert_eq!(
+                (listener.status, listener.reason),
+                (Status::Ok, "dual_stack")
+            );
         } else {
             assert!(listener.reason.starts_with("ipv4_only"), "{listener:?}");
         }
         let c = get(&r, CHECK_PORT_LOCAL);
-        assert_eq!((c.status, c.reason), (Status::Ok, "answers"), "на порту отвечает именно этот узел");
+        assert_eq!(
+            (c.status, c.reason),
+            (Status::Ok, "answers"),
+            "на порту отвечает именно этот узел"
+        );
         let c = get(&r, CHECK_FAMILY_DEVICES);
-        assert_eq!((c.status, c.reason), (Status::Ok, "some_reachable"), "{c:?}");
-        assert!(c.detail.contains("1 из 5"), "редирект и не-http адрес не считаются ответом: {}", c.detail);
+        assert_eq!(
+            (c.status, c.reason),
+            (Status::Ok, "some_reachable"),
+            "{c:?}"
+        );
+        assert!(
+            c.detail.contains("1 из 5"),
+            "редирект и не-http адрес не считаются ответом: {}",
+            c.detail
+        );
 
         let text = serde_json::to_string(&r).unwrap();
         let identity = node.identity();
-        for secret in [node.local_token.as_str(), identity.private_key_b64.as_str(), b_id.as_str(), "127.0.0.1", "192.168.1.5"] {
+        for secret in [
+            node.local_token.as_str(),
+            identity.private_key_b64.as_str(),
+            b_id.as_str(),
+            "127.0.0.1",
+            "192.168.1.5",
+        ] {
             assert!(!text.contains(secret), "в ответе не должно быть «{secret}»");
         }
     }
@@ -2594,18 +3553,42 @@ mod tests {
         };
         let res = router.clone().oneshot(request(None)).await.unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::UNAUTHORIZED);
-        let res = router.clone().oneshot(request(Some("not-the-token"))).await.unwrap();
+        let res = router
+            .clone()
+            .oneshot(request(Some("not-the-token")))
+            .await
+            .unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::UNAUTHORIZED);
-        let res = router.clone().oneshot(request(Some(&node.local_token))).await.unwrap();
+        let res = router
+            .clone()
+            .oneshot(request(Some(&node.local_token)))
+            .await
+            .unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let v: Value = serde_json::from_slice(&body).unwrap();
-        let codes: Vec<&str> = v["checks"].as_array().unwrap().iter().map(|c| c["code"].as_str().unwrap()).collect();
+        let codes: Vec<&str> = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["code"].as_str().unwrap())
+            .collect();
         assert_eq!(codes, ALL_CHECKS.to_vec());
-        assert!(["ok", "warn", "fail", "unknown"].contains(&v["condition"].as_str().unwrap()), "{v}");
+        assert!(
+            ["ok", "warn", "fail", "unknown"].contains(&v["condition"].as_str().unwrap()),
+            "{v}"
+        );
         for c in v["checks"].as_array().unwrap() {
-            assert!(["ok", "warn", "fail", "unknown"].contains(&c["status"].as_str().unwrap()), "{c}");
-            assert!(c["title"].is_string() && c["detail"].is_string() && c.get("fix_hint").is_some(), "{c}");
+            assert!(
+                ["ok", "warn", "fail", "unknown"].contains(&c["status"].as_str().unwrap()),
+                "{c}"
+            );
+            assert!(
+                c["title"].is_string() && c["detail"].is_string() && c.get("fix_hint").is_some(),
+                "{c}"
+            );
         }
         if !cfg!(windows) {
             assert_eq!(v["checks"][3]["status"], "unknown");

@@ -42,7 +42,10 @@ enum UpnpState {
     Failed(String),
     /// Внешний адрес роутера не публичный (CGNAT/двойной NAT): проброс бесполезен.
     NotPublic(String),
-    Mapped { external_ip: String, external_port: u16 },
+    Mapped {
+        external_ip: String,
+        external_port: u16,
+    },
 }
 
 pub fn enabled(node: &Node) -> bool {
@@ -56,10 +59,17 @@ pub fn extra_addresses(node: &Node) -> Vec<String> {
     }
     let st = node.reach.inner.lock().expect("reach lock").clone();
     let mut out = Vec::new();
-    if let UpnpState::Mapped { external_ip, external_port } = &st.upnp {
+    if let UpnpState::Mapped {
+        external_ip,
+        external_port,
+    } = &st.upnp
+    {
         out.push(format!("http://{external_ip}:{external_port}"));
     }
-    if node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed) {
+    if node
+        .peer_dual_stack
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
         for ip in &st.ipv6 {
             out.push(format!("http://[{ip}]:{}", node.peer_port));
         }
@@ -81,8 +91,14 @@ pub fn status(node: &Node) -> Value {
         UpnpState::Mapped { .. } => ("mapped", String::new()),
     };
     // IPv6-адреса показываются только когда peer-порт действительно слушает IPv6 (dual-stack `[::]`).
-    let dual_stack = node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed);
-    let ipv6: Vec<String> = if dual_stack { st.ipv6.clone() } else { Vec::new() };
+    let dual_stack = node
+        .peer_dual_stack
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let ipv6: Vec<String> = if dual_stack {
+        st.ipv6.clone()
+    } else {
+        Vec::new()
+    };
     json!({
         "enabled": on,
         "dual_stack": dual_stack,
@@ -182,8 +198,14 @@ pub fn next_advertise(
     peer_port: u16,
     still_assigned: &dyn Fn(IpAddr) -> bool,
 ) -> AdvertiseStep {
-    let Some(ip) = detected else { return AdvertiseStep::Same };
-    let scheme = current.split_once("://").map(|(s, _)| s).filter(|s| *s == "https").unwrap_or("http");
+    let Some(ip) = detected else {
+        return AdvertiseStep::Same;
+    };
+    let scheme = current
+        .split_once("://")
+        .map(|(s, _)| s)
+        .filter(|s| *s == "https")
+        .unwrap_or("http");
     let host = match ip {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => format!("[{v6}]"),
@@ -193,7 +215,11 @@ pub fn next_advertise(
         return AdvertiseStep::Same;
     }
     if let Some(old) = url_host_ip(current).map(|ip| ip.to_canonical()) {
-        if !old.is_loopback() && !old.is_unspecified() && old != ip.to_canonical() && still_assigned(old) {
+        if !old.is_loopback()
+            && !old.is_unspecified()
+            && old != ip.to_canonical()
+            && still_assigned(old)
+        {
             return AdvertiseStep::KeepAssigned;
         }
     }
@@ -210,7 +236,10 @@ pub fn url_host_ip(address: &str) -> Option<IpAddr> {
     let authority = rest.split('/').next().unwrap_or_default();
     let host = match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority),
+        None => authority
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(authority),
     };
     host.trim().parse().ok()
 }
@@ -221,7 +250,11 @@ pub fn without_ipv6_zone(address: &str) -> std::borrow::Cow<'_, str> {
     if let (Some(open), Some(pct)) = (address.find('['), address.find('%')) {
         if let Some(close) = address[open..].find(']').map(|i| i + open) {
             if open < pct && pct < close {
-                return std::borrow::Cow::Owned(format!("{}{}", &address[..pct], &address[close..]));
+                return std::borrow::Cow::Owned(format!(
+                    "{}{}",
+                    &address[..pct],
+                    &address[close..]
+                ));
             }
         }
     }
@@ -242,11 +275,23 @@ pub fn refresh_advertise_to(node: &Node, lan_ip: Option<IpAddr>) -> Option<Strin
 /// всегда приводится к новому адресу (даже если там был устаревший чужой): семья узнаёт его при ближайшей
 /// синхронизации — из `listen_url` запроса и из списка `peers` ответа. Синхронная функция: замок базы берётся и
 /// отпускается здесь же.
-pub fn refresh_advertise_with(node: &Node, lan_ip: Option<IpAddr>, still_assigned: &dyn Fn(IpAddr) -> bool) -> Option<String> {
-    if !node.advertise_auto.load(std::sync::atomic::Ordering::Relaxed) {
+pub fn refresh_advertise_with(
+    node: &Node,
+    lan_ip: Option<IpAddr>,
+    still_assigned: &dyn Fn(IpAddr) -> bool,
+) -> Option<String> {
+    if !node
+        .advertise_auto
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
         return None;
     }
-    match next_advertise(&node.advertise_url(), lan_ip, node.peer_port, still_assigned) {
+    match next_advertise(
+        &node.advertise_url(),
+        lan_ip,
+        node.peer_port,
+        still_assigned,
+    ) {
         AdvertiseStep::Same | AdvertiseStep::KeepAssigned => {
             // Сеть вернулась: следующий переход на публичный адрес снова попадёт в журнал.
             if lan_ip.is_some() {
@@ -255,7 +300,13 @@ pub fn refresh_advertise_with(node: &Node, lan_ip: Option<IpAddr>, still_assigne
             None
         }
         AdvertiseStep::HoldPublic => {
-            let first = node.reach.advertise_held.lock().expect("reach lock").replace(lan_ip?) != lan_ip;
+            let first = node
+                .reach
+                .advertise_held
+                .lock()
+                .expect("reach lock")
+                .replace(lan_ip?)
+                != lan_ip;
             if first {
                 crate::applog::important(
                     node,
@@ -288,11 +339,21 @@ pub fn refresh_advertise_with(node: &Node, lan_ip: Option<IpAddr>, still_assigne
 /// ([`refresh`]: UPnP для нового адреса в сети). Первая проверка — через `every` после запуска (при запуске адрес только
 /// что определён). Задача держит только слабую ссылку на узел: закрытый узел её завершает; `RunningNode::abort`
 /// снимает её сразу. Замок базы во время ожидания не держится.
-pub fn spawn_advertise_refresh<F>(node: &Arc<Node>, every: Duration, detect: F) -> tokio::task::JoinHandle<()>
+pub fn spawn_advertise_refresh<F>(
+    node: &Arc<Node>,
+    every: Duration,
+    detect: F,
+) -> tokio::task::JoinHandle<()>
 where
     F: Fn() -> Option<IpAddr> + Send + 'static,
 {
-    spawn_advertise_refresh_with(node, every, detect, ip_assigned_locally, |node: Arc<Node>| async move { refresh(&node).await })
+    spawn_advertise_refresh_with(
+        node,
+        every,
+        detect,
+        ip_assigned_locally,
+        |node: Arc<Node>| async move { refresh(&node).await },
+    )
 }
 
 /// [`spawn_advertise_refresh`] с подменяемыми проверкой адресов интерфейсов и действием после смены (для тестов:
@@ -318,7 +379,10 @@ where
         loop {
             tick.tick().await;
             let Some(node) = weak.upgrade() else { return };
-            if !node.advertise_auto.load(std::sync::atomic::Ordering::Relaxed) {
+            if !node
+                .advertise_auto
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 continue;
             }
             // Замки базы и состояния берутся и отпускаются внутри синхронных функций — до `await`.
@@ -371,7 +435,11 @@ pub fn yggdrasil_address() -> Option<Ipv6Addr> {
 /// IPv4 своей сети: частный (RFC 1918), loopback, link-local, CGNAT 100.64.0.0/10, `0.0.0.0`.
 fn is_local_v4(ip: &std::net::Ipv4Addr) -> bool {
     let o = ip.octets();
-    ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
 }
 
 /// Публичный ли IPv4: не своей сети ([`is_local_v4`]) и не зарезервированный — `0.0.0.0/8`, `192.0.0.0/24` (служебные,
@@ -395,7 +463,10 @@ pub fn is_local_source(ip: &IpAddr) -> bool {
         IpAddr::V4(v4) => is_local_v4(&v4),
         IpAddr::V6(v6) => {
             let s0 = v6.segments()[0];
-            v6.is_loopback() || v6.is_unspecified() || (s0 & 0xffc0) == 0xfe80 || (s0 & 0xfe00) == 0xfc00
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (s0 & 0xffc0) == 0xfe80
+                || (s0 & 0xfe00) == 0xfc00
         }
     }
 }
@@ -407,7 +478,11 @@ pub fn is_local_source(ip: &IpAddr) -> bool {
 /// каждом запросе извне, поэтому переключение действует сразу.
 pub fn external_allowed(node: &Node) -> bool {
     enabled(node)
-        || owner_advertised_publicly(&node.advertise_url(), node.advertise_auto.load(std::sync::atomic::Ordering::Relaxed))
+        || owner_advertised_publicly(
+            &node.advertise_url(),
+            node.advertise_auto
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
         || crate::tunnel::hub_enabled(node)
         || crate::tunnel::hub_contacts_enabled(node)
 }
@@ -419,7 +494,15 @@ pub fn owner_advertised_publicly(advertise_url: &str, advertise_auto: bool) -> b
 
 /// Суффиксы имён своей сети (mDNS, роутеры, RFC 8375 `home.arpa`, ICANN `internal`): такие имена из интернета не
 /// разрешаются, поэтому интернет они не открывают.
-const LOCAL_NAME_SUFFIXES: [&str; 7] = ["local", "lan", "home.arpa", "home", "internal", "localdomain", "localhost"];
+const LOCAL_NAME_SUFFIXES: [&str; 7] = [
+    "local",
+    "lan",
+    "home.arpa",
+    "home",
+    "internal",
+    "localdomain",
+    "localhost",
+];
 
 /// Объявленный адрес узла публичный: публичный IP или публичное доменное имя. Не публичны loopback, частные,
 /// link-local, ULA и имена своей сети: без точки (`mypc`) или с локальным суффиксом (`mypc.lan`, `nas.local`,
@@ -430,7 +513,10 @@ pub fn advertised_publicly(advertise_url: &str) -> bool {
     let authority = rest.split('/').next().unwrap_or_default();
     let host = match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority),
+        None => authority
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(authority),
     };
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
@@ -443,7 +529,9 @@ pub fn advertised_publicly(advertise_url: &str) -> bool {
         };
     }
     let local_name = !host.contains('.')
-        || LOCAL_NAME_SUFFIXES.iter().any(|s| host == *s || host.ends_with(&format!(".{s}")));
+        || LOCAL_NAME_SUFFIXES
+            .iter()
+            .any(|s| host == *s || host.ends_with(&format!(".{s}")));
     !local_name
 }
 
@@ -462,7 +550,9 @@ async fn map_port(node: &Arc<Node>) -> Result<UpnpState, String> {
 
 /// Проброс порта через роутер с известным адресом описания (для проверки без настоящего роутера).
 pub async fn apply_gateway(node: &Arc<Node>, location: &str, lan_ip: &str) {
-    let upnp = map_at(node, location, lan_ip).await.unwrap_or_else(UpnpState::Failed);
+    let upnp = map_at(node, location, lan_ip)
+        .await
+        .unwrap_or_else(UpnpState::Failed);
     let mut st = node.reach.inner.lock().expect("reach lock");
     st.upnp = upnp;
     st.checked_at = crate::crypto::now_unix();
@@ -480,9 +570,11 @@ async fn map_at(node: &Arc<Node>, location: &str, lan_ip: &str) -> Result<UpnpSt
         .text()
         .await
         .map_err(|e| e.to_string())?;
-    let (control_url, service) = find_control(&desc, &location).ok_or("в описании роутера нет службы WANIPConnection")?;
+    let (control_url, service) =
+        find_control(&desc, &location).ok_or("в описании роутера нет службы WANIPConnection")?;
     let ext = soap(node, &control_url, &service, "GetExternalIPAddress", "").await?;
-    let external_ip = parse_tag(&ext, "NewExternalIPAddress").ok_or("роутер не вернул внешний адрес")?;
+    let external_ip =
+        parse_tag(&ext, "NewExternalIPAddress").ok_or("роутер не вернул внешний адрес")?;
     match external_ip.parse::<IpAddr>() {
         Ok(IpAddr::V4(v4)) if is_public_v4(&v4) => {}
         _ => return Ok(UpnpState::NotPublic(external_ip)),
@@ -492,7 +584,12 @@ async fn map_at(node: &Arc<Node>, location: &str, lan_ip: &str) -> Result<UpnpSt
     for port in candidate_ports(internal) {
         let args = add_mapping_args(port, internal, lan_ip);
         match soap(node, &control_url, &service, "AddPortMapping", &args).await {
-            Ok(_) => return Ok(UpnpState::Mapped { external_ip, external_port: port }),
+            Ok(_) => {
+                return Ok(UpnpState::Mapped {
+                    external_ip,
+                    external_port: port,
+                })
+            }
             Err(e) => last_err = e,
         }
     }
@@ -504,8 +601,18 @@ async fn remove_mapping(node: &Arc<Node>) {
         UpnpState::Mapped { external_port, .. } => external_port,
         _ => return,
     };
-    let Some(location) = discover_igd().await else { return };
-    let Ok(resp) = node.http.get(&location).timeout(Duration::from_secs(5)).send().await else { return };
+    let Some(location) = discover_igd().await else {
+        return;
+    };
+    let Ok(resp) = node
+        .http
+        .get(&location)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    else {
+        return;
+    };
     let Ok(desc) = resp.text().await else { return };
     if let Some((control_url, service)) = find_control(&desc, &location) {
         let args = format!(
@@ -544,14 +651,23 @@ async fn discover_igd() -> Option<String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         let left = deadline.checked_duration_since(tokio::time::Instant::now())?;
-        let (n, _) = tokio::time::timeout(left, sock.recv_from(&mut buf)).await.ok()?.ok()?;
+        let (n, _) = tokio::time::timeout(left, sock.recv_from(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
         if let Some(loc) = parse_ssdp_location(&String::from_utf8_lossy(&buf[..n])) {
             return Some(loc);
         }
     }
 }
 
-async fn soap(node: &Arc<Node>, control_url: &str, service: &str, action: &str, args: &str) -> Result<String, String> {
+async fn soap(
+    node: &Arc<Node>,
+    control_url: &str,
+    service: &str,
+    action: &str,
+    args: &str,
+) -> Result<String, String> {
     let body = format!(
         "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
          s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>\
@@ -572,7 +688,8 @@ async fn soap(node: &Arc<Node>, control_url: &str, service: &str, action: &str, 
     if ok {
         Ok(text)
     } else {
-        Err(parse_tag(&text, "errorDescription").unwrap_or_else(|| format!("{action}: отказ роутера")))
+        Err(parse_tag(&text, "errorDescription")
+            .unwrap_or_else(|| format!("{action}: отказ роутера")))
     }
 }
 
@@ -581,7 +698,9 @@ async fn soap(node: &Arc<Node>, control_url: &str, service: &str, action: &str, 
 pub fn parse_ssdp_location(resp: &str) -> Option<String> {
     resp.lines().find_map(|l| {
         let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("location").then(|| v.trim().to_string())
+        k.trim()
+            .eq_ignore_ascii_case("location")
+            .then(|| v.trim().to_string())
     })
 }
 
@@ -599,7 +718,10 @@ pub fn find_control(desc: &str, location: &str) -> Option<(String, String)> {
     while let Some(pos) = rest.find("<service>") {
         let block_end = rest[pos..].find("</service>")? + pos;
         let block = &rest[pos..block_end];
-        if let (Some(kind), Some(ctrl)) = (parse_tag(block, "serviceType"), parse_tag(block, "controlURL")) {
+        if let (Some(kind), Some(ctrl)) = (
+            parse_tag(block, "serviceType"),
+            parse_tag(block, "controlURL"),
+        ) {
             if kind.contains("WANIPConnection") || kind.contains("WANPPPConnection") {
                 let url = if ctrl.starts_with("http") {
                     ctrl
@@ -618,7 +740,10 @@ pub fn find_control(desc: &str, location: &str) -> Option<(String, String)> {
 
 fn url_origin(url: &str) -> Option<String> {
     let after = url.find("://")? + 3;
-    let end = url[after..].find('/').map(|i| i + after).unwrap_or(url.len());
+    let end = url[after..]
+        .find('/')
+        .map(|i| i + after)
+        .unwrap_or(url.len());
     Some(url[..end].to_string())
 }
 
@@ -629,7 +754,10 @@ mod tests {
     #[test]
     fn ssdp_location_is_found_case_insensitively() {
         let r = "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nLocation: http://192.168.1.1:5000/rootDesc.xml\r\nST: x\r\n\r\n";
-        assert_eq!(parse_ssdp_location(r).as_deref(), Some("http://192.168.1.1:5000/rootDesc.xml"));
+        assert_eq!(
+            parse_ssdp_location(r).as_deref(),
+            Some("http://192.168.1.1:5000/rootDesc.xml")
+        );
         assert_eq!(parse_ssdp_location("HTTP/1.1 200 OK\r\n\r\n"), None);
     }
 
@@ -651,30 +779,82 @@ mod tests {
         assert!(!is_public_v4(&"192.168.0.5".parse().unwrap()));
         assert!(!is_public_v4(&"100.64.3.1".parse().unwrap()), "CGNAT");
         assert!(is_public_v4(&"100.128.0.1".parse().unwrap()));
-        for reserved in ["0.1.2.3", "192.0.0.4", "192.0.0.170", "198.18.0.1", "198.19.255.1", "224.0.0.251", "239.255.255.250", "240.0.0.1", "255.255.255.255"] {
-            assert!(!is_public_v4(&reserved.parse().unwrap()), "{reserved} — зарезервированный, не публичный");
+        for reserved in [
+            "0.1.2.3",
+            "192.0.0.4",
+            "192.0.0.170",
+            "198.18.0.1",
+            "198.19.255.1",
+            "224.0.0.251",
+            "239.255.255.250",
+            "240.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(
+                !is_public_v4(&reserved.parse().unwrap()),
+                "{reserved} — зарезервированный, не публичный"
+            );
         }
-        for public in ["192.0.1.1", "192.0.2.1", "198.17.0.1", "198.20.0.1", "223.255.255.1", "203.0.113.7"] {
+        for public in [
+            "192.0.1.1",
+            "192.0.2.1",
+            "198.17.0.1",
+            "198.20.0.1",
+            "223.255.255.1",
+            "203.0.113.7",
+        ] {
             assert!(is_public_v4(&public.parse().unwrap()), "{public}");
         }
-        assert!(!advertised_publicly("http://192.0.0.4:4000"), "CLAT 464XLAT — не публичный");
+        assert!(
+            !advertised_publicly("http://192.0.0.4:4000"),
+            "CLAT 464XLAT — не публичный"
+        );
         assert!(!advertised_publicly("http://198.18.0.5:4000"));
         assert!(!advertised_publicly("http://240.0.0.1:4000"));
-        assert!(!advertised_publicly("http://[ff02::1]:4000"), "групповой IPv6");
+        assert!(
+            !advertised_publicly("http://[ff02::1]:4000"),
+            "групповой IPv6"
+        );
         assert!(is_ygg_v6(&"200::1".parse().unwrap()) && is_ygg_v6(&"3ff:1::1".parse().unwrap()));
         assert!(!is_ygg_v6(&"2001:db8::1".parse().unwrap()));
         assert!(is_global_v6(&"2a00:1450::1".parse().unwrap()));
         assert!(!is_global_v6(&"fe80::1".parse().unwrap()));
         assert!(!is_global_v6(&"fd00::1".parse().unwrap()));
-        assert!(!is_global_v6(&"200::1".parse().unwrap()), "Yggdrasil — отдельная ступень");
+        assert!(
+            !is_global_v6(&"200::1".parse().unwrap()),
+            "Yggdrasil — отдельная ступень"
+        );
     }
 
     #[test]
     fn local_sources_are_lan_link_local_ula_and_mapped_lan() {
-        for s in ["127.0.0.1", "::1", "10.1.2.3", "172.16.0.9", "192.168.1.5", "169.254.3.4", "100.64.1.1", "fe80::1", "fd12:3456::7", "fc00::1", "::ffff:192.168.1.5", "::ffff:127.0.0.1"] {
+        for s in [
+            "127.0.0.1",
+            "::1",
+            "10.1.2.3",
+            "172.16.0.9",
+            "192.168.1.5",
+            "169.254.3.4",
+            "100.64.1.1",
+            "fe80::1",
+            "fd12:3456::7",
+            "fc00::1",
+            "::ffff:192.168.1.5",
+            "::ffff:127.0.0.1",
+        ] {
             assert!(is_local_source(&s.parse().unwrap()), "{s} — своя сеть");
         }
-        for s in ["8.8.8.8", "2001:db8::1", "2a00:1450::1", "::ffff:8.8.8.8", "200::1", "64:ff9b::808:808", "192.0.0.4", "198.18.0.1", "240.0.0.1"] {
+        for s in [
+            "8.8.8.8",
+            "2001:db8::1",
+            "2a00:1450::1",
+            "::ffff:8.8.8.8",
+            "200::1",
+            "64:ff9b::808:808",
+            "192.0.0.4",
+            "198.18.0.1",
+            "240.0.0.1",
+        ] {
             assert!(!is_local_source(&s.parse().unwrap()), "{s} — снаружи");
         }
     }
@@ -696,11 +876,15 @@ mod tests {
         assert_eq!(st["dual_stack"], json!(false));
         assert_eq!(st["ipv6"], json!([]), "без dual-stack IPv6 не обещается");
         assert!(extra_addresses(&node).is_empty());
-        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
+        node.peer_dual_stack
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let st = status(&node);
         assert_eq!(st["dual_stack"], json!(true));
         assert_eq!(st["ipv6"], json!(["2001:db8::5"]));
-        assert_eq!(extra_addresses(&node), vec!["http://[2001:db8::5]:4000".to_string()]);
+        assert_eq!(
+            extra_addresses(&node),
+            vec!["http://[2001:db8::5]:4000".to_string()]
+        );
     }
 
     #[test]
@@ -713,7 +897,10 @@ mod tests {
         assert!(advertised_publicly("http://203.0.113.7:4100"));
         assert!(advertised_publicly("https://node.example.org"));
         assert!(advertised_publicly("http://[2001:db8::5]:4000"));
-        assert!(advertised_publicly("http://[200:dead::1]:4000"), "Yggdrasil объявлен владельцем");
+        assert!(
+            advertised_publicly("http://[200:dead::1]:4000"),
+            "Yggdrasil объявлен владельцем"
+        );
         // Имена своей сети интернет не открывают (решение владельца: публичный домен/IP — да, локальные суффиксы — нет).
         for local in [
             "http://mypc.lan:4000",
@@ -731,18 +918,36 @@ mod tests {
         ] {
             assert!(!advertised_publicly(local), "{local} — имя своей сети");
         }
-        for public in ["https://node.example.org", "http://lan.example.com:4000", "http://local.example.net", "https://my.home.example.org"] {
+        for public in [
+            "https://node.example.org",
+            "http://lan.example.com:4000",
+            "http://local.example.net",
+            "https://my.home.example.org",
+        ] {
             assert!(advertised_publicly(public), "{public} — публичный домен");
         }
         // IPv6 с зоной: зона отбрасывается, вид адреса — по самому адресу.
         assert!(!advertised_publicly("http://[fe80::1%25eth0]:4000"));
         assert!(!advertised_publicly("http://[fe80::1%eth0]:4000"));
         assert!(advertised_publicly("http://[2001:db8::5%25eth0]:4000"));
-        assert_eq!(url_host_ip("http://[fe80::1%25eth0]:4000"), Some("fe80::1".parse().unwrap()));
-        assert_eq!(url_host_ip("http://[fe80::1%eth0]/x"), Some("fe80::1".parse().unwrap()));
-        assert_eq!(url_host_ip("https://192.168.1.5:4000/t/a"), Some("192.168.1.5".parse().unwrap()));
+        assert_eq!(
+            url_host_ip("http://[fe80::1%25eth0]:4000"),
+            Some("fe80::1".parse().unwrap())
+        );
+        assert_eq!(
+            url_host_ip("http://[fe80::1%eth0]/x"),
+            Some("fe80::1".parse().unwrap())
+        );
+        assert_eq!(
+            url_host_ip("https://192.168.1.5:4000/t/a"),
+            Some("192.168.1.5".parse().unwrap())
+        );
         assert_eq!(url_host_ip("https://node.example.org"), None);
-        assert_eq!(without_ipv6_zone("http://a%25b.example"), "http://a%25b.example", "зона только внутри скобок");
+        assert_eq!(
+            without_ipv6_zone("http://a%25b.example"),
+            "http://a%25b.example",
+            "зона только внутри скобок"
+        );
     }
 
     fn node_advertised(dir: &std::path::Path, advertise: &str) -> Arc<Node> {
@@ -758,10 +963,19 @@ mod tests {
 
     async fn health_from(node: &Arc<Node>, from: &str) -> u16 {
         use tower::ServiceExt;
-        let mut req = axum::http::Request::builder().uri("/api/peer/health").body(axum::body::Body::empty()).unwrap();
+        let mut req = axum::http::Request::builder()
+            .uri("/api/peer/health")
+            .body(axum::body::Body::empty())
+            .unwrap();
         let addr: SocketAddr = from.parse().unwrap();
-        req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
-        crate::api::peer_router(Arc::clone(node)).oneshot(req).await.unwrap().status().as_u16()
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        crate::api::peer_router(Arc::clone(node))
+            .oneshot(req)
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
     }
 
     /// Публичный адрес, который узел определил сам (`advertise_auto`), интернет не открывает; тот же адрес, заданный
@@ -773,16 +987,33 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let manual = node_advertised(dir.path(), advertise);
             assert!(external_allowed(&manual), "{advertise}");
-            assert_eq!(health_from(&manual, "198.51.100.9:5000").await, 200, "{advertise}");
+            assert_eq!(
+                health_from(&manual, "198.51.100.9:5000").await,
+                200,
+                "{advertise}"
+            );
 
             // Определён узлом сам: только своя сеть.
             let dir = tempfile::tempdir().unwrap();
             let auto = node_advertised(dir.path(), advertise);
-            auto.advertise_auto.store(true, std::sync::atomic::Ordering::Relaxed);
+            auto.advertise_auto
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             assert!(!external_allowed(&auto), "{advertise}");
-            assert_eq!(health_from(&auto, "192.168.1.20:5000").await, 200, "своя сеть отвечает всегда");
-            assert_eq!(health_from(&auto, "198.51.100.9:5000").await, 403, "{advertise}");
-            assert_eq!(health_from(&auto, "[2001:db8::1]:5000").await, 403, "{advertise}");
+            assert_eq!(
+                health_from(&auto, "192.168.1.20:5000").await,
+                200,
+                "своя сеть отвечает всегда"
+            );
+            assert_eq!(
+                health_from(&auto, "198.51.100.9:5000").await,
+                403,
+                "{advertise}"
+            );
+            assert_eq!(
+                health_from(&auto, "[2001:db8::1]:5000").await,
+                403,
+                "{advertise}"
+            );
             // Посредник семьи / друзей — решение владельца.
             for key in ["tunnel_hub", "tunnel_hub_contacts"] {
                 auto.set_setting(key, "1").unwrap();
@@ -815,14 +1046,30 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let node = node_advertised(dir.path(), advertise);
             assert_eq!(external_allowed(&node), internet, "{advertise}");
-            assert_eq!(health_from(&node, "192.168.1.20:5000").await, 200, "своя сеть отвечает всегда: {advertise}");
+            assert_eq!(
+                health_from(&node, "192.168.1.20:5000").await,
+                200,
+                "своя сеть отвечает всегда: {advertise}"
+            );
             let expected = if internet { 200 } else { 403 };
-            assert_eq!(health_from(&node, "203.0.113.9:5000").await, expected, "{advertise}");
-            assert_eq!(health_from(&node, "[2001:db8::1]:5000").await, expected, "{advertise}");
+            assert_eq!(
+                health_from(&node, "203.0.113.9:5000").await,
+                expected,
+                "{advertise}"
+            );
+            assert_eq!(
+                health_from(&node, "[2001:db8::1]:5000").await,
+                expected,
+                "{advertise}"
+            );
             // «Доступ снаружи» по-прежнему открывает интернет и узлу с локальным именем.
             node.set_setting(ENABLED_SETTING, "1").unwrap();
             assert!(external_allowed(&node));
-            assert_eq!(health_from(&node, "203.0.113.9:5000").await, 200, "{advertise}");
+            assert_eq!(
+                health_from(&node, "203.0.113.9:5000").await,
+                200,
+                "{advertise}"
+            );
         }
     }
 
@@ -831,7 +1078,11 @@ mod tests {
         node.db
             .lock()
             .unwrap()
-            .query_row("SELECT address FROM devices WHERE device_id=?1", [me], |r| r.get(0))
+            .query_row(
+                "SELECT address FROM devices WHERE device_id=?1",
+                [me],
+                |r| r.get(0),
+            )
             .unwrap()
     }
 
@@ -845,12 +1096,22 @@ mod tests {
             crate::server::initial_advertise(None, 4061, "192.168.1.5"),
             ("http://192.168.1.5:4061".to_string(), true)
         );
-        assert_eq!(crate::server::initial_advertise(Some("  ".into()), 4061, "10.0.0.2").1, true);
         assert_eq!(
-            crate::server::initial_advertise(Some("https://node.example.org".into()), 4061, "192.168.1.5"),
+            crate::server::initial_advertise(Some("  ".into()), 4061, "10.0.0.2").1,
+            true
+        );
+        assert_eq!(
+            crate::server::initial_advertise(
+                Some("https://node.example.org".into()),
+                4061,
+                "192.168.1.5"
+            ),
             ("https://node.example.org".to_string(), false)
         );
-        assert!(ADVERTISE_REFRESH_SECS >= 30, "проверка смены сети не чаще раза в 30 с");
+        assert!(
+            ADVERTISE_REFRESH_SECS >= 30,
+            "проверка смены сети не чаще раза в 30 с"
+        );
     }
 
     /// Адрес, заданный владельцем, не перезаписывается никогда — ни функцией, ни фоновой задачей.
@@ -859,11 +1120,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let node = node_advertised(dir.path(), "http://192.168.1.5:4000");
         crate::sync::create_network(&node, "Семья").unwrap();
-        assert!(!node.advertise_auto.load(std::sync::atomic::Ordering::Relaxed), "Node::open — адрес из конфигурации");
+        assert!(
+            !node
+                .advertise_auto
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "Node::open — адрес из конфигурации"
+        );
         assert_eq!(refresh_advertise_to(&node, ip("192.168.7.7")), None);
         assert_eq!(refresh_advertise_to(&node, ip("10.0.0.9")), None);
         assert_eq!(node.advertise_url(), "http://192.168.1.5:4000");
-        assert_eq!(own_device_address(&node).as_deref(), Some("http://192.168.1.5:4000"));
+        assert_eq!(
+            own_device_address(&node).as_deref(),
+            Some("http://192.168.1.5:4000")
+        );
     }
 
     /// Решение о смене автоадреса — чистая функция: та же сеть, нет сети, VPN/второй адаптер (прежний адрес ещё на
@@ -873,17 +1142,42 @@ mod tests {
         let none = |_: IpAddr| false;
         let old_here = |ip: IpAddr| ip == "192.168.1.5".parse::<IpAddr>().unwrap();
         let cur = "http://192.168.1.5:4000";
-        assert_eq!(next_advertise(cur, ip("192.168.1.5"), 4000, &none), AdvertiseStep::Same);
-        assert_eq!(next_advertise(cur, None, 4000, &none), AdvertiseStep::Same, "сети нет — прежний адрес");
+        assert_eq!(
+            next_advertise(cur, ip("192.168.1.5"), 4000, &none),
+            AdvertiseStep::Same
+        );
+        assert_eq!(
+            next_advertise(cur, None, 4000, &none),
+            AdvertiseStep::Same,
+            "сети нет — прежний адрес"
+        );
         // VPN подключён: маршрут к роутеру ушёл на адрес туннеля, но адрес Wi-Fi ещё назначен — не меняем.
-        assert_eq!(next_advertise(cur, ip("10.8.0.2"), 4000, &old_here), AdvertiseStep::KeepAssigned);
-        assert_eq!(next_advertise(cur, ip("100.96.1.2"), 4000, &old_here), AdvertiseStep::KeepAssigned);
+        assert_eq!(
+            next_advertise(cur, ip("10.8.0.2"), 4000, &old_here),
+            AdvertiseStep::KeepAssigned
+        );
+        assert_eq!(
+            next_advertise(cur, ip("100.96.1.2"), 4000, &old_here),
+            AdvertiseStep::KeepAssigned
+        );
         // Прежнего адреса на машине больше нет — переходим.
-        assert_eq!(next_advertise(cur, ip("10.8.0.2"), 4000, &none), AdvertiseStep::Change("http://10.8.0.2:4000".into()));
+        assert_eq!(
+            next_advertise(cur, ip("10.8.0.2"), 4000, &none),
+            AdvertiseStep::Change("http://10.8.0.2:4000".into())
+        );
         // Частный → публичный: без владельца не переходим; публичный → публичный и публичный → частный — да.
-        assert_eq!(next_advertise(cur, ip("203.0.113.50"), 4000, &none), AdvertiseStep::HoldPublic);
-        assert_eq!(next_advertise(cur, ip("2001:db8::5"), 4000, &none), AdvertiseStep::HoldPublic);
-        assert_eq!(next_advertise("http://127.0.0.1:4000", ip("203.0.113.50"), 4000, &none), AdvertiseStep::HoldPublic);
+        assert_eq!(
+            next_advertise(cur, ip("203.0.113.50"), 4000, &none),
+            AdvertiseStep::HoldPublic
+        );
+        assert_eq!(
+            next_advertise(cur, ip("2001:db8::5"), 4000, &none),
+            AdvertiseStep::HoldPublic
+        );
+        assert_eq!(
+            next_advertise("http://127.0.0.1:4000", ip("203.0.113.50"), 4000, &none),
+            AdvertiseStep::HoldPublic
+        );
         assert_eq!(
             next_advertise("http://203.0.113.7:4000", ip("203.0.113.50"), 4000, &none),
             AdvertiseStep::Change("http://203.0.113.50:4000".into())
@@ -893,7 +1187,10 @@ mod tests {
             AdvertiseStep::Change("http://192.168.1.9:4000".into())
         );
         // CLAT 192.0.0.4 — не публичный: переход разрешён.
-        assert_eq!(next_advertise(cur, ip("192.0.0.4"), 4000, &none), AdvertiseStep::Change("http://192.0.0.4:4000".into()));
+        assert_eq!(
+            next_advertise(cur, ip("192.0.0.4"), 4000, &none),
+            AdvertiseStep::Change("http://192.0.0.4:4000".into())
+        );
         // Запуск без сети (loopback назначен всегда) — при появлении сети адрес меняется.
         let all = |_: IpAddr| true;
         assert_eq!(
@@ -901,9 +1198,20 @@ mod tests {
             AdvertiseStep::Change("http://192.168.1.9:4000".into())
         );
         // IPv6 в скобках, https сохраняется, зона прежнего адреса не мешает разбору.
-        assert_eq!(next_advertise("https://192.168.1.5:4000", ip("fd00::5"), 4000, &none), AdvertiseStep::Change("https://[fd00::5]:4000".into()));
+        assert_eq!(
+            next_advertise("https://192.168.1.5:4000", ip("fd00::5"), 4000, &none),
+            AdvertiseStep::Change("https://[fd00::5]:4000".into())
+        );
         let ll_here = |ip: IpAddr| ip == "fe80::1".parse::<IpAddr>().unwrap();
-        assert_eq!(next_advertise("http://[fe80::1%25eth0]:4000", ip("192.168.1.9"), 4000, &ll_here), AdvertiseStep::KeepAssigned);
+        assert_eq!(
+            next_advertise(
+                "http://[fe80::1%25eth0]:4000",
+                ip("192.168.1.9"),
+                4000,
+                &ll_here
+            ),
+            AdvertiseStep::KeepAssigned
+        );
         // Настоящая проверка адресов интерфейсов: loopback назначен всегда, документационный адрес — нет.
         assert!(ip_assigned_locally("127.0.0.1".parse().unwrap()));
         assert!(!ip_assigned_locally("203.0.113.254".parse().unwrap()));
@@ -914,41 +1222,85 @@ mod tests {
         let gone = |_: IpAddr| false;
         let dir = tempfile::tempdir().unwrap();
         let node = node_advertised(dir.path(), "http://192.168.1.5:4000");
-        node.advertise_auto.store(true, std::sync::atomic::Ordering::Relaxed);
+        node.advertise_auto
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         crate::sync::create_network(&node, "Семья").unwrap();
-        assert_eq!(own_device_address(&node).as_deref(), Some("http://192.168.1.5:4000"));
-        assert_eq!(refresh_advertise_with(&node, ip("192.168.1.5"), &gone), None, "та же сеть — без изменений");
-        assert_eq!(refresh_advertise_with(&node, ip("192.168.7.7"), &gone).as_deref(), Some("http://192.168.7.7:4000"));
+        assert_eq!(
+            own_device_address(&node).as_deref(),
+            Some("http://192.168.1.5:4000")
+        );
+        assert_eq!(
+            refresh_advertise_with(&node, ip("192.168.1.5"), &gone),
+            None,
+            "та же сеть — без изменений"
+        );
+        assert_eq!(
+            refresh_advertise_with(&node, ip("192.168.7.7"), &gone).as_deref(),
+            Some("http://192.168.7.7:4000")
+        );
         assert_eq!(node.advertise_url(), "http://192.168.7.7:4000");
-        assert_eq!(own_device_address(&node).as_deref(), Some("http://192.168.7.7:4000"), "своя строка для семьи");
+        assert_eq!(
+            own_device_address(&node).as_deref(),
+            Some("http://192.168.7.7:4000"),
+            "своя строка для семьи"
+        );
         assert_eq!(status(&node)["lan"], "http://192.168.7.7:4000");
         // Сети нет — прежний адрес остаётся.
         assert_eq!(refresh_advertise_with(&node, None, &gone), None);
         assert_eq!(node.advertise_url(), "http://192.168.7.7:4000");
         // VPN: прежний адрес ещё на машине — остаётся.
         let still_here = |ip: IpAddr| ip == "192.168.7.7".parse::<IpAddr>().unwrap();
-        assert_eq!(refresh_advertise_with(&node, ip("10.8.0.2"), &still_here), None);
+        assert_eq!(
+            refresh_advertise_with(&node, ip("10.8.0.2"), &still_here),
+            None
+        );
         assert_eq!(node.advertise_url(), "http://192.168.7.7:4000");
         // IPv6 — в скобках; схема https сохраняется.
-        assert_eq!(refresh_advertise_with(&node, ip("fd00::5"), &gone).as_deref(), Some("http://[fd00::5]:4000"));
+        assert_eq!(
+            refresh_advertise_with(&node, ip("fd00::5"), &gone).as_deref(),
+            Some("http://[fd00::5]:4000")
+        );
         node.set_advertise_url("https://192.168.7.7:4000".into());
-        assert_eq!(refresh_advertise_with(&node, ip("10.1.2.3"), &gone).as_deref(), Some("https://10.1.2.3:4000"));
+        assert_eq!(
+            refresh_advertise_with(&node, ip("10.1.2.3"), &gone).as_deref(),
+            Some("https://10.1.2.3:4000")
+        );
         // В своей строке остался устаревший адрес (не равный прежнему): после смены она всё равно приводится к новому.
         let me = node.identity().device_id;
-        node.db.lock().unwrap().execute("UPDATE devices SET address='http://10.0.0.77:4000' WHERE device_id=?1", [&me]).unwrap();
+        node.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE devices SET address='http://10.0.0.77:4000' WHERE device_id=?1",
+                [&me],
+            )
+            .unwrap();
         assert!(refresh_advertise_with(&node, ip("10.9.9.9"), &gone).is_some());
-        assert_eq!(own_device_address(&node).as_deref(), Some("https://10.9.9.9:4000"));
+        assert_eq!(
+            own_device_address(&node).as_deref(),
+            Some("https://10.9.9.9:4000")
+        );
         // Частный → публичный: адрес остаётся, в журнале одна запись без адреса.
         for _ in 0..3 {
-            assert_eq!(refresh_advertise_with(&node, ip("203.0.113.50"), &gone), None);
+            assert_eq!(
+                refresh_advertise_with(&node, ip("203.0.113.50"), &gone),
+                None
+            );
         }
         assert_eq!(node.advertise_url(), "https://10.9.9.9:4000");
-        assert_eq!(own_device_address(&node).as_deref(), Some("https://10.9.9.9:4000"));
+        assert_eq!(
+            own_device_address(&node).as_deref(),
+            Some("https://10.9.9.9:4000")
+        );
         assert!(!external_allowed(&node));
         let log = crate::applog::list(&node, 50, false, None, Some("network")).unwrap();
         let text = log.to_string();
         assert!(text.contains("адрес узла обновлён"), "{text}");
-        assert_eq!(text.matches("узел оставил прежний адрес").count(), 1, "одна запись, а не на каждой проверке: {text}");
+        assert_eq!(
+            text.matches("узел оставил прежний адрес").count(),
+            1,
+            "одна запись, а не на каждой проверке: {text}"
+        );
         for addr in ["10.9.9.9", "203.0.113.50", "192.168.7.7"] {
             assert!(!text.contains(addr), "журнал без адресов ({addr}): {text}");
         }
@@ -992,43 +1344,88 @@ mod tests {
         let every = Duration::from_millis(40);
         let dir = tempfile::tempdir().unwrap();
         let auto = node_advertised(dir.path(), "http://192.168.1.5:4000");
-        auto.advertise_auto.store(true, std::sync::atomic::Ordering::Relaxed);
+        auto.advertise_auto
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let dir_m = tempfile::tempdir().unwrap();
         let manual = node_advertised(dir_m.path(), "http://192.168.1.5:4000");
-        let task = spawn_advertise_refresh_with(&auto, every, detector(&detected), gone, on_change(&remapped));
-        let task_m = spawn_advertise_refresh_with(&manual, every, detector(&detected), gone, on_change(&remapped));
+        let task = spawn_advertise_refresh_with(
+            &auto,
+            every,
+            detector(&detected),
+            gone,
+            on_change(&remapped),
+        );
+        let task_m = spawn_advertise_refresh_with(
+            &manual,
+            every,
+            detector(&detected),
+            gone,
+            on_change(&remapped),
+        );
 
         *detected.lock().unwrap() = ip("10.20.30.40");
         assert!(
-            wait_until(|| auto.advertise_url() == "http://10.20.30.40:4000", Duration::from_secs(5)).await,
+            wait_until(
+                || auto.advertise_url() == "http://10.20.30.40:4000",
+                Duration::from_secs(5)
+            )
+            .await,
             "новый адрес без перезапуска: {}",
             auto.advertise_url()
         );
         tokio::time::sleep(every * 3).await;
-        assert_eq!(manual.advertise_url(), "http://192.168.1.5:4000", "ручной адрес не меняется");
-        assert_eq!(remapped.load(std::sync::atomic::Ordering::SeqCst), 0, "«Доступ снаружи» выключен — UPnP не трогается");
+        assert_eq!(
+            manual.advertise_url(),
+            "http://192.168.1.5:4000",
+            "ручной адрес не меняется"
+        );
+        assert_eq!(
+            remapped.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "«Доступ снаружи» выключен — UPnP не трогается"
+        );
 
         // «Доступ снаружи» включён: после смены адреса — новый проброс порта, ровно один раз на смену.
         auto.set_setting(ENABLED_SETTING, "1").unwrap();
         *detected.lock().unwrap() = ip("10.20.30.41");
         assert!(
-            wait_until(|| remapped.load(std::sync::atomic::Ordering::SeqCst) == 1, Duration::from_secs(5)).await,
+            wait_until(
+                || remapped.load(std::sync::atomic::Ordering::SeqCst) == 1,
+                Duration::from_secs(5)
+            )
+            .await,
             "проброс порта заново после смены адреса"
         );
         tokio::time::sleep(every * 3).await;
-        assert_eq!(remapped.load(std::sync::atomic::Ordering::SeqCst), 1, "без смены адреса — без нового проброса");
+        assert_eq!(
+            remapped.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "без смены адреса — без нового проброса"
+        );
         *detected.lock().unwrap() = ip("10.20.30.40");
-        assert!(wait_until(|| auto.advertise_url() == "http://10.20.30.40:4000", Duration::from_secs(5)).await);
+        assert!(
+            wait_until(
+                || auto.advertise_url() == "http://10.20.30.40:4000",
+                Duration::from_secs(5)
+            )
+            .await
+        );
 
         task.abort();
         let _ = task.await;
         *detected.lock().unwrap() = ip("10.20.30.99");
         tokio::time::sleep(every * 4).await;
-        assert_eq!(auto.advertise_url(), "http://10.20.30.40:4000", "после остановки адрес не меняется");
+        assert_eq!(
+            auto.advertise_url(),
+            "http://10.20.30.40:4000",
+            "после остановки адрес не меняется"
+        );
 
         drop(manual);
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), task_m).await.is_ok(),
+            tokio::time::timeout(Duration::from_secs(5), task_m)
+                .await
+                .is_ok(),
             "закрытый узел завершает задачу"
         );
     }

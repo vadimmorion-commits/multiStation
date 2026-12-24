@@ -61,9 +61,12 @@ pub fn platform_asset_name(manifest: &Value) -> Option<String> {
 fn pick_asset(assets: &[Value]) -> Option<(String, String, Option<String>)> {
     let android = cfg!(target_os = "android");
     let windows = cfg!(windows);
-    let asset = assets
-        .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()).map(|n| asset_matches_for(n, android, windows)).unwrap_or(false))?;
+    let asset = assets.iter().find(|a| {
+        a.get("name")
+            .and_then(|n| n.as_str())
+            .map(|n| asset_matches_for(n, android, windows))
+            .unwrap_or(false)
+    })?;
     let name = asset.get("name")?.as_str()?.to_string();
     let url = asset.get("browser_download_url")?.as_str()?.to_string();
     let digest = asset
@@ -150,12 +153,24 @@ fn install_verified(
     signatures: &Value,
     asset_name: &str,
 ) -> AppResult<()> {
-    crate::applog::important(node, "info", "update", "Обновление проверено и устанавливается", asset_name);
+    crate::applog::important(
+        node,
+        "info",
+        "update",
+        "Обновление проверено и устанавливается",
+        asset_name,
+    );
     // Проверенный манифест хранится для самопроверки после обновления.
     let trusted = dir.join("trusted");
-    std::fs::create_dir_all(&trusted).map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
+    std::fs::create_dir_all(&trusted)
+        .map_err(|e| AppError::internal(format!("trusted dir: {e}")))?;
     std::fs::write(trusted.join(crate::release::MANIFEST_FILE), manifest)
-        .and_then(|_| std::fs::write(trusted.join(crate::release::SIGNATURE_FILE), signatures.to_string()))
+        .and_then(|_| {
+            std::fs::write(
+                trusted.join(crate::release::SIGNATURE_FILE),
+                signatures.to_string(),
+            )
+        })
         .map_err(|e| AppError::internal(format!("save manifest: {e}")))?;
     #[cfg(target_os = "android")]
     {
@@ -164,28 +179,40 @@ fn install_verified(
         std::fs::create_dir_all(&install_dir)
             .map_err(|e| AppError::internal(format!("install dir: {e}")))?;
         let apk = install_dir.join(asset_name);
-        std::fs::write(&apk, bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
+        std::fs::write(&apk, bytes)
+            .map_err(|e| AppError::internal(format!("write update: {e}")))?;
         crate::android::install_apk(&apk)?;
         return Ok(());
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::fs::write(new_path, bytes).map_err(|e| AppError::internal(format!("write update: {e}")))?;
+        std::fs::write(new_path, bytes)
+            .map_err(|e| AppError::internal(format!("write update: {e}")))?;
 
-        let current_exe = std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
+        let current_exe =
+            std::env::current_exe().map_err(|e| AppError::internal(format!("exe path: {e}")))?;
         let args: Vec<String> = std::env::args().skip(1).collect();
         let script = dir.join("apply.cmd");
         let mut cmd = String::new();
         cmd.push_str("@echo off\r\n");
         cmd.push_str("timeout /t 2 /nobreak >nul\r\n");
-        cmd.push_str(&format!("move /Y \"{}\" \"{}.old\" >nul\r\n", current_exe.display(), current_exe.display()));
-        cmd.push_str(&format!("move /Y \"{}\" \"{}\" >nul\r\n", new_path.display(), current_exe.display()));
+        cmd.push_str(&format!(
+            "move /Y \"{}\" \"{}.old\" >nul\r\n",
+            current_exe.display(),
+            current_exe.display()
+        ));
+        cmd.push_str(&format!(
+            "move /Y \"{}\" \"{}\" >nul\r\n",
+            new_path.display(),
+            current_exe.display()
+        ));
         let mut launch = format!("\"{}\"", current_exe.display());
         for a in &args {
             launch.push_str(&format!(" \"{}\"", a.replace('"', "")));
         }
         cmd.push_str(&format!("start \"\" {}\r\n", launch));
-        std::fs::write(&script, cmd).map_err(|e| AppError::internal(format!("write script: {e}")))?;
+        std::fs::write(&script, cmd)
+            .map_err(|e| AppError::internal(format!("write script: {e}")))?;
 
         #[cfg(windows)]
         {
@@ -229,8 +256,14 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .ok_or_else(|| AppError::internal("release has no suitable asset"))?;
     // Обновление принимается только с подписанным манифестом владельца.
     let (Some(manifest_url), Some(signature_url)) = (
-        check.get("manifest_url").and_then(|v| v.as_str()).map(str::to_string),
-        check.get("signature_url").and_then(|v| v.as_str()).map(str::to_string),
+        check
+            .get("manifest_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        check
+            .get("signature_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
     ) else {
         return Err(AppError::forbidden(
             "this release has no signed manifest: update refused (download it manually only if you trust the source)",
@@ -284,7 +317,15 @@ pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         crate::release::REQUIRED_SIGNATURES,
     )?;
     crate::status::check_not_revoked(&node, parsed["version"].as_str().unwrap_or(""))?;
-    install_verified(&node, &dir, &new_path, &bytes, &manifest, &signatures, &asset_name)?;
+    install_verified(
+        &node,
+        &dir,
+        &new_path,
+        &bytes,
+        &manifest,
+        &signatures,
+        &asset_name,
+    )?;
 
     Ok(Json(json!({
         "ok": true,
@@ -308,7 +349,9 @@ pub(crate) fn staged_dir(node: &Node) -> PathBuf {
 
 pub(crate) fn require_adult_for_update(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("updates can be installed only by an adult"));
+        return Err(AppError::forbidden(
+            "updates can be installed only by an adult",
+        ));
     }
     Ok(())
 }
@@ -321,13 +364,34 @@ pub struct StagedRelease {
     pub signatures: Value,
 }
 
-fn verify_staged_for(dir: &std::path::Path, current: &str, trusted: &[&str], required: usize, android: bool) -> AppResult<StagedRelease> {
-    let read = |k: &str| std::fs::read(dir.join(k)).map_err(|_| AppError::bad_request("upload the program file, the manifest and the signature first"));
+fn verify_staged_for(
+    dir: &std::path::Path,
+    current: &str,
+    trusted: &[&str],
+    required: usize,
+    android: bool,
+) -> AppResult<StagedRelease> {
+    let read = |k: &str| {
+        std::fs::read(dir.join(k)).map_err(|_| {
+            AppError::bad_request("upload the program file, the manifest and the signature first")
+        })
+    };
     let (bytes, manifest, sig_raw) = (read("asset")?, read("manifest")?, read("signature")?);
-    let signatures: Value = serde_json::from_slice(&sig_raw).map_err(|_| AppError::forbidden("signature file is malformed"))?;
-    let manifest_value: Value = serde_json::from_slice(&manifest).map_err(|_| AppError::forbidden("release manifest is malformed"))?;
-    let asset_name = platform_asset_in(&manifest_value, android).unwrap_or_else(|| OFFLINE_ASSET.to_string());
-    let parsed = crate::release::verify_update(&manifest, &signatures, &asset_name, &bytes, current, trusted, required)?;
+    let signatures: Value = serde_json::from_slice(&sig_raw)
+        .map_err(|_| AppError::forbidden("signature file is malformed"))?;
+    let manifest_value: Value = serde_json::from_slice(&manifest)
+        .map_err(|_| AppError::forbidden("release manifest is malformed"))?;
+    let asset_name =
+        platform_asset_in(&manifest_value, android).unwrap_or_else(|| OFFLINE_ASSET.to_string());
+    let parsed = crate::release::verify_update(
+        &manifest,
+        &signatures,
+        &asset_name,
+        &bytes,
+        current,
+        trusted,
+        required,
+    )?;
     Ok(StagedRelease {
         version: parsed["version"].as_str().unwrap_or_default().to_string(),
         asset_name,
@@ -339,7 +403,12 @@ fn verify_staged_for(dir: &std::path::Path, current: &str, trusted: &[&str], req
 
 /// Проверяет три файла из каталога: подпись, версия новее, хэш программы совпадает с манифестом.
 /// На Android программа — APK из манифеста (`*-android.apk`), на ПК — переносимая сборка.
-pub fn verify_staged_with(dir: &std::path::Path, current: &str, trusted: &[&str], required: usize) -> AppResult<StagedRelease> {
+pub fn verify_staged_with(
+    dir: &std::path::Path,
+    current: &str,
+    trusted: &[&str],
+    required: usize,
+) -> AppResult<StagedRelease> {
     verify_staged_for(dir, current, trusted, required, cfg!(target_os = "android"))
 }
 
@@ -352,17 +421,22 @@ pub async fn stage_file(
     require_adult_for_update(&node)?;
     let kind = q.get("kind").map(String::as_str).unwrap_or("");
     if !STAGED_KINDS.contains(&kind) {
-        return Err(AppError::bad_request("kind must be asset, manifest or signature"));
+        return Err(AppError::bad_request(
+            "kind must be asset, manifest or signature",
+        ));
     }
     if body.is_empty() {
         return Err(AppError::bad_request("empty file"));
     }
     if kind != "asset" && body.len() > 1024 * 1024 {
-        return Err(AppError::bad_request("manifest and signature files must be small"));
+        return Err(AppError::bad_request(
+            "manifest and signature files must be small",
+        ));
     }
     let dir = staged_dir(&node);
     std::fs::create_dir_all(&dir).map_err(|e| AppError::internal(format!("staging dir: {e}")))?;
-    std::fs::write(dir.join(kind), &body).map_err(|e| AppError::internal(format!("stage file: {e}")))?;
+    std::fs::write(dir.join(kind), &body)
+        .map_err(|e| AppError::internal(format!("stage file: {e}")))?;
     Ok(Json(json!({ "staged": kind, "size": body.len() })))
 }
 
@@ -371,12 +445,25 @@ pub async fn verify_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
     require_adult_for_update(&node)?;
     let keys = crate::update_share::trusted_keys();
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-    let r = verify_staged_with(&staged_dir(&node), CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES);
+    let r = verify_staged_with(
+        &staged_dir(&node),
+        CURRENT_VERSION,
+        &refs,
+        crate::release::REQUIRED_SIGNATURES,
+    );
     let r = r.and_then(|rel| crate::status::check_not_revoked(&node, &rel.version).map(|_| rel));
     match r {
-        Ok(rel) => Ok(Json(json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION }))),
+        Ok(rel) => Ok(Json(
+            json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION }),
+        )),
         Err(e) => {
-            crate::applog::important(&node, "warn", "update", "Файл обновления не прошёл проверку", &e.message);
+            crate::applog::important(
+                &node,
+                "warn",
+                "update",
+                "Файл обновления не прошёл проверку",
+                &e.message,
+            );
             Err(e)
         }
     }
@@ -386,21 +473,42 @@ pub async fn verify_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
 pub async fn install_staged(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult_for_update(&node)?;
     if !cfg!(windows) && !cfg!(target_os = "android") {
-        return Err(AppError::bad_request("installing from a file is supported on Windows and Android only"));
+        return Err(AppError::bad_request(
+            "installing from a file is supported on Windows and Android only",
+        ));
     }
     let dir = update_dir(&node);
     let keys = crate::update_share::trusted_keys();
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-    let rel = match verify_staged_with(&staged_dir(&node), CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES) {
+    let rel = match verify_staged_with(
+        &staged_dir(&node),
+        CURRENT_VERSION,
+        &refs,
+        crate::release::REQUIRED_SIGNATURES,
+    ) {
         Ok(r) => r,
         Err(e) => {
-            crate::applog::important(&node, "warn", "update", "Установка из файла отклонена", &e.message);
+            crate::applog::important(
+                &node,
+                "warn",
+                "update",
+                "Установка из файла отклонена",
+                &e.message,
+            );
             return Err(e);
         }
     };
     crate::status::check_not_revoked(&node, &rel.version)?;
     let new_path = dir.join("dpp-new.exe");
-    install_verified(&node, &dir, &new_path, &rel.bytes, &rel.manifest, &rel.signatures, &rel.asset_name)?;
+    install_verified(
+        &node,
+        &dir,
+        &new_path,
+        &rel.bytes,
+        &rel.manifest,
+        &rel.signatures,
+        &rel.asset_name,
+    )?;
     let _ = std::fs::remove_dir_all(staged_dir(&node));
     Ok(Json(json!({
         "ok": true,
@@ -434,8 +542,10 @@ mod tests {
         let manifest = serde_json::to_vec(&json!({
             "version": version,
             "assets": { OFFLINE_ASSET: crate::crypto::sha256_hex(asset) },
-        })).unwrap();
-        let sigs = json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
+        }))
+        .unwrap();
+        let sigs =
+            json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
         (manifest, sigs, crate::crypto::public_key_b64(&sk))
     }
 
@@ -480,8 +590,10 @@ mod tests {
                 OFFLINE_ASSET: crate::crypto::sha256_hex(exe),
                 "MultiStation-9.9.9-android.apk": crate::crypto::sha256_hex(apk),
             },
-        })).unwrap();
-        let sigs = json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
+        }))
+        .unwrap();
+        let sigs =
+            json!({ "signatures": [crate::release::sign_manifest(&manifest, &seed).unwrap()] });
         stage(dir.path(), apk, &manifest, &sigs);
         let ok = verify_staged_for(dir.path(), "0.2.3", &[pk.as_str()], 1, true).unwrap();
         assert_eq!(ok.asset_name, "MultiStation-9.9.9-android.apk");
@@ -496,10 +608,21 @@ mod tests {
 
     #[test]
     fn android_asset_is_picked_by_suffix() {
-        let manifest = json!({ "assets": { OFFLINE_ASSET: "aa", "MultiStation-0.2.4-android.apk": "bb" } });
-        assert_eq!(platform_asset_in(&manifest, true).as_deref(), Some("MultiStation-0.2.4-android.apk"));
-        assert_eq!(platform_asset_in(&manifest, false).as_deref(), Some(OFFLINE_ASSET));
-        assert!(asset_matches_for("MultiStation-0.2.4-android.apk", true, false));
+        let manifest =
+            json!({ "assets": { OFFLINE_ASSET: "aa", "MultiStation-0.2.4-android.apk": "bb" } });
+        assert_eq!(
+            platform_asset_in(&manifest, true).as_deref(),
+            Some("MultiStation-0.2.4-android.apk")
+        );
+        assert_eq!(
+            platform_asset_in(&manifest, false).as_deref(),
+            Some(OFFLINE_ASSET)
+        );
+        assert!(asset_matches_for(
+            "MultiStation-0.2.4-android.apk",
+            true,
+            false
+        ));
         assert!(!asset_matches_for("dpp-windows-x64.exe", true, false));
         assert!(asset_matches_for("dpp-linux-x64", false, false));
     }

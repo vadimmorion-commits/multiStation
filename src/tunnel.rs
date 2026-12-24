@@ -27,7 +27,10 @@ use tower::ServiceExt;
 
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
-use crate::sync::{signed_post_json, verify_peer_request, HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
+use crate::sync::{
+    signed_post_json, verify_peer_request, HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE,
+    HEADER_TIMESTAMP,
+};
 
 const HUB_SETTING: &str = "tunnel_hub";
 const CLIENT_SETTING: &str = "tunnel_client";
@@ -176,10 +179,20 @@ pub struct Links {
 pub fn links(node: &Node) -> Links {
     let hub = node.tunnel.hub.lock().expect("tunnel lock");
     let client = node.tunnel.client.lock().expect("tunnel lock");
-    let fresh = |seen: &Instant, limit: u64| (seen.elapsed() < Duration::from_secs(limit)).then(|| seen.elapsed().as_secs() as i64);
+    let fresh = |seen: &Instant, limit: u64| {
+        (seen.elapsed() < Duration::from_secs(limit)).then(|| seen.elapsed().as_secs() as i64)
+    };
     Links {
-        hub_slots: hub.slots.iter().filter_map(|(id, s)| Some((id.clone(), fresh(&s.last_seen, SLOT_FRESH_SECS)?))).collect(),
-        hubs: client.connected.iter().filter_map(|(id, (_, seen))| Some((id.clone(), fresh(seen, SLOT_FRESH_SECS + 30)?))).collect(),
+        hub_slots: hub
+            .slots
+            .iter()
+            .filter_map(|(id, s)| Some((id.clone(), fresh(&s.last_seen, SLOT_FRESH_SECS)?)))
+            .collect(),
+        hubs: client
+            .connected
+            .iter()
+            .filter_map(|(id, (_, seen))| Some((id.clone(), fresh(seen, SLOT_FRESH_SECS + 30)?)))
+            .collect(),
         contact_hubs: client
             .contact_hubs
             .iter()
@@ -190,19 +203,35 @@ pub fn links(node: &Node) -> Links {
 
 /// Только для тестов: отметить живые связи через посредника (без настоящего долгого опроса).
 #[cfg(test)]
-pub(crate) fn test_mark_links(node: &Node, hub_slot: Option<(&str, &str)>, hub: Option<&str>, contact_hub: Option<&str>) {
+pub(crate) fn test_mark_links(
+    node: &Node,
+    hub_slot: Option<(&str, &str)>,
+    hub: Option<&str>,
+    contact_hub: Option<&str>,
+) {
     if let Some((key, name)) = hub_slot {
         node.tunnel.hub.lock().unwrap().slots.insert(
             key.to_string(),
-            Slot { name: name.to_string(), jobs: VecDeque::new(), last_seen: Instant::now(), notify: Arc::new(Notify::new()) },
+            Slot {
+                name: name.to_string(),
+                jobs: VecDeque::new(),
+                last_seen: Instant::now(),
+                notify: Arc::new(Notify::new()),
+            },
         );
     }
     let mut c = node.tunnel.client.lock().unwrap();
     if let Some(id) = hub {
-        c.connected.insert(id.to_string(), ("http://192.168.1.77:4000".into(), Instant::now()));
+        c.connected.insert(
+            id.to_string(),
+            ("http://192.168.1.77:4000".into(), Instant::now()),
+        );
     }
     if let Some(id) = contact_hub {
-        c.contact_hubs.insert(id.to_string(), ("http://203.0.113.9:4000/t/slot".into(), Instant::now()));
+        c.contact_hubs.insert(
+            id.to_string(),
+            ("http://203.0.113.9:4000/t/slot".into(), Instant::now()),
+        );
     }
 }
 
@@ -242,7 +271,6 @@ pub async fn set_enabled(
     hub: Option<bool>,
     hub_contacts: Option<bool>,
     client: Option<bool>,
-
 ) -> AppResult<Value> {
     if let Some(h) = hub_contacts {
         node.set_setting(HUB_CONTACTS_SETTING, if h { "1" } else { "0" })?;
@@ -272,7 +300,11 @@ pub async fn set_enabled(
 // ---------- Хаб ----------
 
 /// Устройство семьи забирает у хаба очередной запрос контакта (долгий опрос).
-pub async fn peer_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_poll(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/tunnel/poll", &body)?;
     if !hub_enabled(&node) {
         return Err(AppError::forbidden("this device is not a family relay"));
@@ -281,10 +313,21 @@ pub async fn peer_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: 
 }
 
 /// Друг или сосед забирает запросы контактов своей семьи (общий ключ семьи, поэтому очередь одна на семью).
-pub async fn contact_poll(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
-    let (id, name) = crate::contacts::authenticate_relay_user(&node, &headers, "/api/peer/tunnel/contact/poll", &body)?;
+pub async fn contact_poll(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let (id, name) = crate::contacts::authenticate_relay_user(
+        &node,
+        &headers,
+        "/api/peer/tunnel/contact/poll",
+        &body,
+    )?;
     if !hub_contacts_enabled(&node) {
-        return Err(AppError::forbidden("this device does not relay for friends and neighbors"));
+        return Err(AppError::forbidden(
+            "this device does not relay for friends and neighbors",
+        ));
     }
     Ok(do_poll(&node, format!("c-{id}"), name).await)
 }
@@ -325,13 +368,26 @@ async fn do_poll(node: &Arc<Node>, slot_key: String, name: String) -> Json<Value
 }
 
 /// Устройство возвращает ответ на запрос контакта.
-pub async fn peer_reply(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_reply(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/tunnel/reply", &body)?;
     accept_reply(&node, &auth.device_id, &body)
 }
 
-pub async fn contact_reply(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
-    let (id, _) = crate::contacts::authenticate_relay_user(&node, &headers, "/api/peer/tunnel/contact/reply", &body)?;
+pub async fn contact_reply(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let (id, _) = crate::contacts::authenticate_relay_user(
+        &node,
+        &headers,
+        "/api/peer/tunnel/contact/reply",
+        &body,
+    )?;
     accept_reply(&node, &format!("c-{id}"), &body)
 }
 
@@ -346,7 +402,9 @@ fn accept_reply(node: &Arc<Node>, owner_key: &str, body: &[u8]) -> AppResult<Jso
     let sender = {
         let mut hub = node.tunnel.hub.lock().expect("tunnel lock");
         match hub.waiting.get(&input.id) {
-            Some((owner, _)) if owner == owner_key => hub.waiting.remove(&input.id).map(|(_, tx)| tx),
+            Some((owner, _)) if owner == owner_key => {
+                hub.waiting.remove(&input.id).map(|(_, tx)| tx)
+            }
             _ => None,
         }
     };
@@ -357,7 +415,11 @@ fn accept_reply(node: &Arc<Node>, owner_key: &str, body: &[u8]) -> AppResult<Jso
 }
 
 /// Входящий запрос контакта на адрес `/t/<id устройства>/…`: передаём устройству и ждём ответ.
-pub async fn forward(State(node): State<Arc<Node>>, Path((device_id, rest)): Path<(String, String)>, req: Request) -> Response {
+pub async fn forward(
+    State(node): State<Arc<Node>>,
+    Path((device_id, rest)): Path<(String, String)>,
+    req: Request,
+) -> Response {
     if !hub_enabled(&node) && !hub_contacts_enabled(&node) {
         return AppError::not_found("not found").into_response();
     }
@@ -366,7 +428,11 @@ pub async fn forward(State(node): State<Arc<Node>>, Path((device_id, rest)): Pat
         return AppError::forbidden("this path is not available through the relay").into_response();
     }
     let method = req.method().to_string();
-    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
     let mut fwd_headers = Vec::new();
     for name in FORWARDED_HEADERS {
         if let Some(v) = req.headers().get(name).and_then(|v| v.to_str().ok()) {
@@ -382,31 +448,58 @@ pub async fn forward(State(node): State<Arc<Node>>, Path((device_id, rest)): Pat
     {
         let mut hub = node.tunnel.hub.lock().expect("tunnel lock");
         let Some(slot) = hub.slots.get_mut(&device_id) else {
-            return AppError::new(StatusCode::BAD_GATEWAY, "device is not connected to this relay").into_response();
+            return AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "device is not connected to this relay",
+            )
+            .into_response();
         };
         if slot.last_seen.elapsed() > Duration::from_secs(SLOT_FRESH_SECS) {
-            return AppError::new(StatusCode::BAD_GATEWAY, "device is not connected to this relay").into_response();
+            return AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "device is not connected to this relay",
+            )
+            .into_response();
         }
-        slot.jobs.push_back(Job { id: job_id.clone(), method, path: format!("{path}{query}"), headers: fwd_headers, body: b64(&body) });
+        slot.jobs.push_back(Job {
+            id: job_id.clone(),
+            method,
+            path: format!("{path}{query}"),
+            headers: fwd_headers,
+            body: b64(&body),
+        });
         slot.notify.notify_one();
         hub.waiting.insert(job_id.clone(), (device_id, tx));
     }
     let result = tokio::time::timeout(Duration::from_secs(JOB_WAIT_SECS), rx).await;
-    node.tunnel.hub.lock().expect("tunnel lock").waiting.remove(&job_id);
+    node.tunnel
+        .hub
+        .lock()
+        .expect("tunnel lock")
+        .waiting
+        .remove(&job_id);
     match result {
         Ok(Ok(reply)) => {
             let bytes = unb64(&reply.body).unwrap_or_default();
             let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut res = (status, bytes).into_response();
             if let Ok(v) = reply.content_type.parse() {
-                res.headers_mut().insert(axum::http::header::CONTENT_TYPE, v);
+                res.headers_mut()
+                    .insert(axum::http::header::CONTENT_TYPE, v);
             }
             if reply.enc {
-                res.headers_mut().insert(crate::contact_enc::HEADER_ENC, axum::http::HeaderValue::from_static("1"));
+                res.headers_mut().insert(
+                    crate::contact_enc::HEADER_ENC,
+                    axum::http::HeaderValue::from_static("1"),
+                );
             }
             res
         }
-        _ => AppError::new(StatusCode::GATEWAY_TIMEOUT, "device did not answer through the relay").into_response(),
+        _ => AppError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "device did not answer through the relay",
+        )
+        .into_response(),
     }
 }
 
@@ -419,7 +512,13 @@ pub async fn maintenance(node: &Arc<Node>) {
     }
     for (cid, addrs) in crate::contacts::relay_candidates(node) {
         let key = format!("contact:{cid}");
-        let start = node.tunnel.client.lock().expect("tunnel lock").running.insert(key.clone());
+        let start = node
+            .tunnel
+            .client
+            .lock()
+            .expect("tunnel lock")
+            .running
+            .insert(key.clone());
         if start {
             let node = Arc::clone(node);
             tokio::spawn(async move {
@@ -438,14 +537,22 @@ pub async fn maintenance(node: &Arc<Node>) {
         ) else {
             return;
         };
-        let rows = stmt.query_map([&me], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
+        let rows = stmt.query_map([&me], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
         match rows {
             Ok(r) => r.flatten().collect(),
             Err(_) => return,
         }
     };
     for (id, addr) in hubs {
-        let start = node.tunnel.client.lock().expect("tunnel lock").running.insert(id.clone());
+        let start = node
+            .tunnel
+            .client
+            .lock()
+            .expect("tunnel lock")
+            .running
+            .insert(id.clone());
         if start {
             let node = Arc::clone(node);
             tokio::spawn(async move {
@@ -462,7 +569,9 @@ async fn poll_hub(node: &Arc<Node>, hub_id: &str, hub_addr: &str) {
     let base = hub_addr.trim_end_matches('/').to_string();
     let mut pause = Duration::from_millis(500);
     while client_enabled(node) {
-        let resp = match signed_post_json(node, &format!("{base}/api/peer/tunnel/poll"), json!({})).await {
+        let resp = match signed_post_json(node, &format!("{base}/api/peer/tunnel/poll"), json!({}))
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 pause = Duration::from_millis(500);
                 r
@@ -480,11 +589,15 @@ async fn poll_hub(node: &Arc<Node>, hub_id: &str, hub_addr: &str) {
             .expect("tunnel lock")
             .connected
             .insert(hub_id.to_string(), (base.clone(), Instant::now()));
-        let Ok(v) = resp.json::<Value>().await else { return };
+        let Ok(v) = resp.json::<Value>().await else {
+            return;
+        };
         if v["job"].is_null() {
             continue;
         }
-        let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else { continue };
+        let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else {
+            continue;
+        };
         let node2 = Arc::clone(node);
         let base2 = base.clone();
         tokio::spawn(async move {
@@ -501,12 +614,22 @@ async fn poll_contact_hub(node: &Arc<Node>, contact_id: &str, addresses: &[Strin
         let base = base.trim_end_matches('/').to_string();
         let mut connected_once = false;
         while client_enabled(node) {
-            let poll = crate::contacts::post_to(node, contact_id, &base, "/api/peer/tunnel/contact/poll", json!({}), Some(POLL_WAIT_SECS + 10)).await;
+            let poll = crate::contacts::post_to(
+                node,
+                contact_id,
+                &base,
+                "/api/peer/tunnel/contact/poll",
+                json!({}),
+                Some(POLL_WAIT_SECS + 10),
+            )
+            .await;
             let resp = match poll {
                 Ok(r) if r.status().is_success() => r,
                 _ => break,
             };
-            let Ok(v) = resp.json::<Value>().await else { return };
+            let Ok(v) = resp.json::<Value>().await else {
+                return;
+            };
             connected_once = true;
             if let Some(slot) = v["slot"].as_str() {
                 node.tunnel
@@ -514,19 +637,32 @@ async fn poll_contact_hub(node: &Arc<Node>, contact_id: &str, addresses: &[Strin
                     .lock()
                     .expect("tunnel lock")
                     .contact_hubs
-                    .insert(contact_id.to_string(), (format!("{base}/t/{slot}"), Instant::now()));
+                    .insert(
+                        contact_id.to_string(),
+                        (format!("{base}/t/{slot}"), Instant::now()),
+                    );
             }
             if v["job"].is_null() {
                 continue;
             }
-            let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else { continue };
+            let Ok(job) = serde_json::from_value::<Job>(v["job"].clone()) else {
+                continue;
+            };
             let node2 = Arc::clone(node);
             let base2 = base.clone();
             let cid = contact_id.to_string();
             tokio::spawn(async move {
                 let reply = run_job(&node2, &job).await;
                 let body = json!({ "id": job.id, "status": reply.status, "content_type": reply.content_type, "body": reply.body, "enc": reply.enc });
-                let _ = crate::contacts::post_to(&node2, &cid, &base2, "/api/peer/tunnel/contact/reply", body, None).await;
+                let _ = crate::contacts::post_to(
+                    &node2,
+                    &cid,
+                    &base2,
+                    "/api/peer/tunnel/contact/reply",
+                    body,
+                    None,
+                )
+                .await;
             });
         }
         if connected_once {
@@ -537,25 +673,40 @@ async fn poll_contact_hub(node: &Arc<Node>, contact_id: &str, addresses: &[Strin
 
 /// Выполняет запрос контакта своим же peer API (без сети), только по разрешённым путям.
 async fn run_job(node: &Arc<Node>, job: &Job) -> Reply {
-    let fail = |status: u16, msg: &str| Reply { status, content_type: "application/json".into(), body: b64(json!({ "error": msg }).to_string().as_bytes()), enc: false };
+    let fail = |status: u16, msg: &str| Reply {
+        status,
+        content_type: "application/json".into(),
+        body: b64(json!({ "error": msg }).to_string().as_bytes()),
+        enc: false,
+    };
     let path_only = job.path.split('?').next().unwrap_or("");
     if !path_only.starts_with(ALLOWED_PREFIX) || job.method != "POST" {
         return fail(403, "this path is not available through the relay");
     }
-    let Ok(body) = unb64(&job.body) else { return fail(400, "bad body") };
-    let mut builder = axum::http::Request::builder().method(job.method.as_str()).uri(&job.path);
+    let Ok(body) = unb64(&job.body) else {
+        return fail(400, "bad body");
+    };
+    let mut builder = axum::http::Request::builder()
+        .method(job.method.as_str())
+        .uri(&job.path);
     for (k, v) in &job.headers {
         if FORWARDED_HEADERS.contains(&k.as_str()) {
             builder = builder.header(k.as_str(), v.as_str());
         }
     }
-    let Ok(req) = builder.body(axum::body::Body::from(body)) else { return fail(400, "bad request") };
+    let Ok(req) = builder.body(axum::body::Body::from(body)) else {
+        return fail(400, "bad request");
+    };
     let resp = match crate::api::peer_router(Arc::clone(node)).oneshot(req).await {
         Ok(r) => r,
         Err(never) => match never {},
     };
     let status = resp.status().as_u16();
-    let enc = resp.headers().get(crate::contact_enc::HEADER_ENC).and_then(|v| v.to_str().ok()) == Some("1");
+    let enc = resp
+        .headers()
+        .get(crate::contact_enc::HEADER_ENC)
+        .and_then(|v| v.to_str().ok())
+        == Some("1");
     let content_type = resp
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -563,7 +714,12 @@ async fn run_job(node: &Arc<Node>, job: &Job) -> Reply {
         .unwrap_or("application/octet-stream")
         .to_string();
     match axum::body::to_bytes(resp.into_body(), MAX_BODY * 2).await {
-        Ok(bytes) => Reply { status, content_type, body: b64(&bytes), enc },
+        Ok(bytes) => Reply {
+            status,
+            content_type,
+            body: b64(&bytes),
+            enc,
+        },
         Err(_) => fail(502, "answer is too large"),
     }
 }

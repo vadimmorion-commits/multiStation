@@ -46,12 +46,44 @@ pub fn presets() -> Vec<(&'static str, Profile)> {
     vec![
         (
             "builtin-music-artist-album",
-            base("Музыка: исполнитель/альбом", "music_artist_album", "{исполнитель|Неизвестен}/{альбом|Без альбома}", &["music"]),
+            base(
+                "Музыка: исполнитель/альбом",
+                "music_artist_album",
+                "{исполнитель|Неизвестен}/{альбом|Без альбома}",
+                &["music"],
+            ),
         ),
-        ("builtin-photo-year-month", base("Фото: год/месяц", "photo_year_month", "{год}/{месяц}", &["photo"])),
-        ("builtin-photo-year-month-day", base("Фото: год/месяц/день", "photo_year_month_day", "{год}/{месяц}/{день}", &["photo"])),
-        ("builtin-video-year", base("Видео: год", "video_year", "{год}", &["video"])),
-        ("builtin-documents-by-type", base("Документы: по типу", "documents_by_type", "{тип}/{расширение}", &["document"])),
+        (
+            "builtin-photo-year-month",
+            base(
+                "Фото: год/месяц",
+                "photo_year_month",
+                "{год}/{месяц}",
+                &["photo"],
+            ),
+        ),
+        (
+            "builtin-photo-year-month-day",
+            base(
+                "Фото: год/месяц/день",
+                "photo_year_month_day",
+                "{год}/{месяц}/{день}",
+                &["photo"],
+            ),
+        ),
+        (
+            "builtin-video-year",
+            base("Видео: год", "video_year", "{год}", &["video"]),
+        ),
+        (
+            "builtin-documents-by-type",
+            base(
+                "Документы: по типу",
+                "documents_by_type",
+                "{тип}/{расширение}",
+                &["document"],
+            ),
+        ),
     ]
 }
 
@@ -92,17 +124,39 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
         types: serde_json::from_value(s["types"].clone()).unwrap_or_default(),
         mode,
         conflict_policy,
-        duplicate_policy: s["duplicate_policy"].as_str().unwrap_or(&d.duplicate_policy).to_string(),
+        duplicate_policy: s["duplicate_policy"]
+            .as_str()
+            .unwrap_or(&d.duplicate_policy)
+            .to_string(),
         project: s["project"].as_str().unwrap_or("").to_string(),
-        max_depth: s["max_depth"].as_u64().map(|v| v as usize).unwrap_or(d.max_depth),
-        max_files: s["max_files"].as_u64().map(|v| v as usize).unwrap_or(d.max_files),
+        max_depth: s["max_depth"]
+            .as_u64()
+            .map(|v| v as usize)
+            .unwrap_or(d.max_depth),
+        max_files: s["max_files"]
+            .as_u64()
+            .map(|v| v as usize)
+            .unwrap_or(d.max_files),
     };
-    Ok(Stored { id, profile, builtin: s["builtin"].as_bool().unwrap_or(false), created_at, updated_at })
+    Ok(Stored {
+        id,
+        profile,
+        builtin: s["builtin"].as_bool().unwrap_or(false),
+        created_at,
+        updated_at,
+    })
 }
 
-const COLS: &str = "profile_id, name, mode, roots, template, conflict_policy, settings, created_at, updated_at";
+const COLS: &str =
+    "profile_id, name, mode, roots, template, conflict_policy, settings, created_at, updated_at";
 
-fn insert_row(conn: &Connection, id: &str, p: &Profile, builtin: bool, now: i64) -> rusqlite::Result<()> {
+fn insert_row(
+    conn: &Connection,
+    id: &str,
+    p: &Profile,
+    builtin: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO org_profiles (profile_id, name, mode, roots, template, conflict_policy, settings, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
@@ -123,27 +177,44 @@ fn insert_row(conn: &Connection, id: &str, p: &Profile, builtin: bool, now: i64)
 /// Создаёт готовые профили один раз (при первом обращении). Удалённые пользователем не возвращаются.
 pub fn seed_builtin(db: &Mutex<Connection>, now: i64) {
     let conn = db.lock().expect("db lock");
-    let seeded: Option<String> =
-        conn.query_row("SELECT value FROM settings WHERE key=?1", [SEEDED_KEY], |r| r.get(0)).optional().ok().flatten();
+    let seeded: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [SEEDED_KEY],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
     if seeded.is_some() {
         return;
     }
     for (id, p) in presets() {
         let _ = insert_row(&conn, id, &p, true, now);
     }
-    let _ = conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, '1')", [SEEDED_KEY]);
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, '1')",
+        [SEEDED_KEY],
+    );
 }
 
 pub fn list(db: &Mutex<Connection>) -> rusqlite::Result<Vec<Stored>> {
     let conn = db.lock().expect("db lock");
-    let mut st = conn.prepare(&format!("SELECT {COLS} FROM org_profiles ORDER BY created_at, rowid"))?;
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM org_profiles ORDER BY created_at, rowid"
+    ))?;
     let rows = st.query_map([], from_row)?.collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
 pub fn get(db: &Mutex<Connection>, id: &str) -> rusqlite::Result<Option<Stored>> {
     let conn = db.lock().expect("db lock");
-    conn.query_row(&format!("SELECT {COLS} FROM org_profiles WHERE profile_id=?1"), [id], from_row).optional()
+    conn.query_row(
+        &format!("SELECT {COLS} FROM org_profiles WHERE profile_id=?1"),
+        [id],
+        from_row,
+    )
+    .optional()
 }
 
 pub fn create(db: &Mutex<Connection>, p: &Profile, now: i64) -> rusqlite::Result<String> {
@@ -154,7 +225,13 @@ pub fn create(db: &Mutex<Connection>, p: &Profile, now: i64) -> rusqlite::Result
 }
 
 /// Обновляет профиль; признак заготовки сохраняется. `false`, если профиля нет.
-pub fn update(db: &Mutex<Connection>, id: &str, p: &Profile, builtin: bool, now: i64) -> rusqlite::Result<bool> {
+pub fn update(
+    db: &Mutex<Connection>,
+    id: &str,
+    p: &Profile,
+    builtin: bool,
+    now: i64,
+) -> rusqlite::Result<bool> {
     let conn = db.lock().expect("db lock");
     let n = conn.execute(
         "UPDATE org_profiles SET name=?2, mode=?3, roots=?4, template=?5, conflict_policy=?6, settings=?7, updated_at=?8

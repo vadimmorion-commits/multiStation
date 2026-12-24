@@ -178,11 +178,15 @@ pub fn classify(address: &str) -> &'static str {
     // Зону IPv6 (`[fe80::1%25eth0]`) `url` не разбирает; для вида адреса она не важна.
     let address = crate::reach::without_ipv6_zone(address.trim());
     let address = address.as_ref();
-    let Ok(url) = reqwest::Url::parse(address) else { return via::NONE };
+    let Ok(url) = reqwest::Url::parse(address) else {
+        return via::NONE;
+    };
     if !matches!(url.scheme(), "http" | "https") {
         return via::NONE;
     }
-    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else { return via::NONE };
+    let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
+        return via::NONE;
+    };
     if url.path().starts_with("/t/") {
         return via::RELAY;
     }
@@ -276,8 +280,12 @@ struct ContactExchange {
 
 /// device_id устройств своей семьи, которые этот узел знает и которые не отозваны (активные и ждущие одобрения).
 fn known_family_ids(node: &Node, network_id: &str) -> std::collections::HashSet<String> {
-    let Ok(conn) = node.db.lock() else { return Default::default() };
-    let Ok(mut stmt) = conn.prepare("SELECT device_id FROM devices WHERE network_id=?1 AND status<>'revoked'") else {
+    let Ok(conn) = node.db.lock() else {
+        return Default::default();
+    };
+    let Ok(mut stmt) =
+        conn.prepare("SELECT device_id FROM devices WHERE network_id=?1 AND status<>'revoked'")
+    else {
         return Default::default();
     };
     let ids = match stmt.query_map([network_id], |r| r.get::<_, String>(0)) {
@@ -288,7 +296,9 @@ fn known_family_ids(node: &Node, network_id: &str) -> std::collections::HashSet<
 }
 
 fn family_rows(node: &Node, network_id: &str, me: &str) -> Vec<FamilyRow> {
-    let Ok(conn) = node.db.lock() else { return Vec::new() };
+    let Ok(conn) = node.db.lock() else {
+        return Vec::new();
+    };
     let Ok(mut stmt) = conn.prepare(
         "SELECT d.device_id, d.name, d.address, s.last_attempt_at, s.last_success_at, s.last_error
          FROM devices d LEFT JOIN peer_sync s ON s.peer_device_id=d.device_id
@@ -301,7 +311,9 @@ fn family_rows(node: &Node, network_id: &str, me: &str) -> Vec<FamilyRow> {
         Ok(FamilyRow {
             device_id: r.get(0)?,
             name: r.get(1)?,
-            address: r.get::<_, Option<String>>(2)?.filter(|a| !a.trim().is_empty()),
+            address: r
+                .get::<_, Option<String>>(2)?
+                .filter(|a| !a.trim().is_empty()),
             last_attempt: r.get(3)?,
             last_success: r.get(4)?,
             last_error: r.get::<_, Option<String>>(5)?.filter(|e| !e.is_empty()),
@@ -315,7 +327,9 @@ fn family_rows(node: &Node, network_id: &str, me: &str) -> Vec<FamilyRow> {
 
 /// Действующие контакты: друзья, соседи, пробный период, который ещё не истёк (как в диагностике).
 fn contact_rows(node: &Node, now: i64) -> Vec<ContactRow> {
-    let Ok(conn) = node.db.lock() else { return Vec::new() };
+    let Ok(conn) = node.db.lock() else {
+        return Vec::new();
+    };
     let Ok(mut stmt) = conn.prepare(
         "SELECT contact_id, name, status, addresses FROM family_contacts
          WHERE status IN ('friend','neighbor') OR (status='trial' AND (trial_until IS NULL OR trial_until >= ?1))
@@ -383,21 +397,33 @@ pub fn build(node: &Node, now: i64) -> Topology {
     let links = crate::tunnel::links(node);
     let peers = crate::discovery::list(node);
     let lan_ip = crate::reach::current_lan_ip();
-    let local_ip = crate::discovery::local_ip().and_then(|s| s.parse::<IpAddr>().ok()).filter(|ip| !ip.is_unspecified());
+    let local_ip = crate::discovery::local_ip()
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .filter(|ip| !ip.is_unspecified());
     let interval = crate::sync::sync_interval_secs(node) as i64;
     let fresh_secs = FRESH_SECS.max(interval.saturating_mul(2));
     let hub = crate::tunnel::hub_enabled(node);
     let contacts_hub = crate::tunnel::hub_contacts_enabled(node);
 
-    let family = network_id.as_deref().map(|net| family_rows(node, net, &me)).unwrap_or_default();
-    let known_family = network_id.as_deref().map(|net| known_family_ids(node, net)).unwrap_or_default();
+    let family = network_id
+        .as_deref()
+        .map(|net| family_rows(node, net, &me))
+        .unwrap_or_default();
+    let known_family = network_id
+        .as_deref()
+        .map(|net| known_family_ids(node, net))
+        .unwrap_or_default();
     let seen = crate::sync::peers_seen(node);
     let contacts = contact_rows(node, now);
     let exchange = contact_exchange(node, &me);
 
     let advertise = classify(&advertise_url);
     let advertise_current = host_ip(&advertise_url).and_then(|adv| {
-        let current: Vec<IpAddr> = [lan_ip, local_ip].into_iter().flatten().map(|ip| ip.to_canonical()).collect();
+        let current: Vec<IpAddr> = [lan_ip, local_ip]
+            .into_iter()
+            .flatten()
+            .map(|ip| ip.to_canonical())
+            .collect();
         (!current.is_empty()).then(|| current.contains(&adv.to_canonical()))
     });
     let this = ThisNode {
@@ -410,7 +436,10 @@ pub fn build(node: &Node, now: i64) -> Topology {
         in_family: network_id.is_some(),
         external_allowed: crate::reach::external_allowed(node),
         reach_enabled: reach["enabled"] == Value::Bool(true),
-        upnp: reach["upnp"]["state"].as_str().unwrap_or("unknown").to_string(),
+        upnp: reach["upnp"]["state"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string(),
         ipv6: reach["ipv6"].as_array().is_some_and(|a| !a.is_empty()),
         public_address: crate::reach::advertised_publicly(&advertise_url),
         hub,
@@ -441,11 +470,24 @@ pub fn build(node: &Node, now: i64) -> Topology {
     // Соседи по UDP: device_id -> секунд назад.
     let heard: HashMap<&str, i64> = peers
         .iter()
-        .filter_map(|p| Some((p["device_id"].as_str()?, p["last_seen_secs_ago"].as_i64().unwrap_or(0))))
+        .filter_map(|p| {
+            Some((
+                p["device_id"].as_str()?,
+                p["last_seen_secs_ago"].as_i64().unwrap_or(0),
+            ))
+        })
         .collect();
-    let slot_ago: HashMap<&str, i64> = links.hub_slots.iter().map(|(k, a)| (k.as_str(), *a)).collect();
+    let slot_ago: HashMap<&str, i64> = links
+        .hub_slots
+        .iter()
+        .map(|(k, a)| (k.as_str(), *a))
+        .collect();
     let hub_ago: HashMap<&str, i64> = links.hubs.iter().map(|(k, a)| (k.as_str(), *a)).collect();
-    let contact_hub_ago: HashMap<&str, i64> = links.contact_hubs.iter().map(|(k, a)| (k.as_str(), *a)).collect();
+    let contact_hub_ago: HashMap<&str, i64> = links
+        .contact_hubs
+        .iter()
+        .map(|(k, a)| (k.as_str(), *a))
+        .collect();
 
     // ----- Устройства семьи -----
     truncated.family = family.len().saturating_sub(MAX_FAMILY);
@@ -454,7 +496,10 @@ pub fn build(node: &Node, now: i64) -> Topology {
         let id = format!("family-{}", i + 1);
         let route = row.address.as_deref().map(classify).unwrap_or(via::NONE);
         let last_sync_ago = secs_ago(row.last_success.as_deref(), now);
-        let last_inbound_ago = seen.get(&row.device_id).and_then(|s| s.inbound_at).map(|t| (now - t).max(0));
+        let last_inbound_ago = seen
+            .get(&row.device_id)
+            .and_then(|s| s.inbound_at)
+            .map(|t| (now - t).max(0));
         let attempted = row.last_attempt.is_some();
         // Последняя попытка не удалась: ошибка записана при последней попытке (успех её затирает).
         let failed = row.last_error.is_some();
@@ -464,7 +509,8 @@ pub fn build(node: &Node, now: i64) -> Topology {
         // (до устройства не достучаться, но оно тянет данные само). Иначе — исходящая неудача новее: устройство пропало.
         let inbound_link = last_inbound_ago.is_some_and(|a| {
             a <= fresh_secs
-                && (last_attempt_ago.is_none_or(|t| a < t) || last_sync_ago.is_none_or(|s| s > fresh_secs))
+                && (last_attempt_ago.is_none_or(|t| a < t)
+                    || last_sync_ago.is_none_or(|s| s > fresh_secs))
         });
         let edge_status = if inbound_link {
             status::OK
@@ -481,7 +527,8 @@ pub fn build(node: &Node, now: i64) -> Topology {
         let nearby = heard.get(row.device_id.as_str()).copied();
         let as_slot = slot_ago.get(row.device_id.as_str()).copied();
         let as_hub = hub_ago.get(row.device_id.as_str()).copied();
-        let live = nearby.is_some() || as_slot.is_some() || as_hub.is_some() || edge_status == status::OK;
+        let live =
+            nearby.is_some() || as_slot.is_some() || as_hub.is_some() || edge_status == status::OK;
         let online = if live {
             Some(true)
         } else if edge_status == status::FAILING {
@@ -539,10 +586,15 @@ pub fn build(node: &Node, now: i64) -> Topology {
         // Контакт слышен по UDP в своей сети (их адрес совпадает с объявленным соседом) — значит, напрямую рядом.
         let near = peers.iter().find_map(|p| {
             let url = p["peer_url"].as_str()?.trim_end_matches('/');
-            c.addresses.iter().any(|a| a.trim_end_matches('/') == url).then(|| p["last_seen_secs_ago"].as_i64().unwrap_or(0))
+            c.addresses
+                .iter()
+                .any(|a| a.trim_end_matches('/') == url)
+                .then(|| p["last_seen_secs_ago"].as_i64().unwrap_or(0))
         });
         let as_relay = contact_hub_ago.get(c.contact_id.as_str()).copied();
-        let as_slot = slot_ago.get(format!("c-{}", c.contact_id).as_str()).copied();
+        let as_slot = slot_ago
+            .get(format!("c-{}", c.contact_id).as_str())
+            .copied();
         let route = contact_via(&routes, near.is_some());
         let ex = exchange.get(&c.contact_id);
         let last_ok = ex.and_then(|e| e.last_ok).map(|t| (now - t).max(0));
@@ -612,11 +664,20 @@ pub fn build(node: &Node, now: i64) -> Topology {
     let family_ids: Vec<&str> = family.iter().map(|r| r.device_id.as_str()).collect();
     let mut nearby: Vec<&Value> = peers
         .iter()
-        .filter(|p| p["device_id"].as_str().is_some_and(|d| !family_ids.contains(&d)))
+        .filter(|p| {
+            p["device_id"]
+                .as_str()
+                .is_some_and(|d| !family_ids.contains(&d))
+        })
         // Контакт, найденный по адресу, уже показан как контакт.
         .filter(|p| {
-            let url = p["peer_url"].as_str().unwrap_or_default().trim_end_matches('/');
-            !contacts.iter().any(|c| c.addresses.iter().any(|a| a.trim_end_matches('/') == url))
+            let url = p["peer_url"]
+                .as_str()
+                .unwrap_or_default()
+                .trim_end_matches('/');
+            !contacts
+                .iter()
+                .any(|c| c.addresses.iter().any(|a| a.trim_end_matches('/') == url))
         })
         .collect();
     truncated.nearby = nearby.len().saturating_sub(MAX_NEARBY);
@@ -635,7 +696,16 @@ pub fn build(node: &Node, now: i64) -> Topology {
             address_kind: p["peer_url"].as_str().map(classify).unwrap_or(via::NONE),
             // Семья — только устройство, известное по device_id как не отозванное; совпадение network_id в анонсе
             // (его может прислать кто угодно) или отозванное устройство — `other`.
-            relation: Some(if p["device_id"].as_str().is_some_and(|d| known_family.contains(d)) { "family" } else { "other" }),
+            relation: Some(
+                if p["device_id"]
+                    .as_str()
+                    .is_some_and(|d| known_family.contains(d))
+                {
+                    "family"
+                } else {
+                    "other"
+                },
+            ),
         });
         nearby_edges.push(TEdge {
             from: "this".into(),
@@ -655,7 +725,13 @@ pub fn build(node: &Node, now: i64) -> Topology {
     edges.extend(hub_link_edges);
     edges.extend(contact_edges);
     edges.extend(nearby_edges);
-    Topology { checked_at: now, this, nodes, edges, truncated }
+    Topology {
+        checked_at: now,
+        this,
+        nodes,
+        edges,
+        truncated,
+    }
 }
 
 fn hub_link(from: &str, to: &str, ago: i64) -> TEdge {
@@ -680,7 +756,15 @@ fn contact_via(routes: &[&'static str], near: bool) -> &'static str {
     if near {
         return via::LAN;
     }
-    for preferred in [via::INTERNET, via::IPV6, via::YGG, via::RELAY, via::LAN, via::SAME_COMPUTER, via::ONION] {
+    for preferred in [
+        via::INTERNET,
+        via::IPV6,
+        via::YGG,
+        via::RELAY,
+        via::LAN,
+        via::SAME_COMPUTER,
+        via::ONION,
+    ] {
         if routes.contains(&preferred) {
             return preferred;
         }
@@ -716,7 +800,13 @@ mod tests {
             .unwrap();
     }
 
-    fn mark_sync(node: &Node, id: &str, attempt_ago: i64, success_ago: Option<i64>, error: Option<&str>) {
+    fn mark_sync(
+        node: &Node,
+        id: &str,
+        attempt_ago: i64,
+        success_ago: Option<i64>,
+        error: Option<&str>,
+    ) {
         let at = |ago: i64| (chrono::Utc::now() - chrono::Duration::seconds(ago)).to_rfc3339();
         node.db
             .lock()
@@ -728,12 +818,29 @@ mod tests {
             .unwrap();
     }
 
-    fn mark_sync_again(node: &Node, id: &str, attempt_ago: i64, success_ago: Option<i64>, error: Option<&str>) {
-        node.db.lock().unwrap().execute("DELETE FROM peer_sync WHERE peer_device_id=?1", [id]).unwrap();
+    fn mark_sync_again(
+        node: &Node,
+        id: &str,
+        attempt_ago: i64,
+        success_ago: Option<i64>,
+        error: Option<&str>,
+    ) {
+        node.db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM peer_sync WHERE peer_device_id=?1", [id])
+            .unwrap();
         mark_sync(node, id, attempt_ago, success_ago, error);
     }
 
-    fn add_contact(node: &Node, id: &str, name: &str, status: &str, addresses: &[&str], trial_until: Option<i64>) {
+    fn add_contact(
+        node: &Node,
+        id: &str,
+        name: &str,
+        status: &str,
+        addresses: &[&str],
+        trial_until: Option<i64>,
+    ) {
         node.db
             .lock()
             .unwrap()
@@ -745,7 +852,14 @@ mod tests {
             .unwrap();
     }
 
-    fn add_message(node: &Node, contact: &str, direction: &str, status: &str, ts: i64, attempts: i64) {
+    fn add_message(
+        node: &Node,
+        contact: &str,
+        direction: &str,
+        status: &str,
+        ts: i64,
+        attempts: i64,
+    ) {
         let me = node.identity().device_id;
         node.db
             .lock()
@@ -759,11 +873,17 @@ mod tests {
     }
 
     fn node_by<'a>(t: &'a Topology, name: &str) -> &'a TNode {
-        t.nodes.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("узел {name}: {:?}", t.nodes))
+        t.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("узел {name}: {:?}", t.nodes))
     }
 
     fn edge_to<'a>(t: &'a Topology, id: &str, kind: &str) -> &'a TEdge {
-        t.edges.iter().find(|e| e.kind == kind && (e.to == id || e.from == id)).unwrap_or_else(|| panic!("ребро {kind} {id}: {:?}", t.edges))
+        t.edges
+            .iter()
+            .find(|e| e.kind == kind && (e.to == id || e.from == id))
+            .unwrap_or_else(|| panic!("ребро {kind} {id}: {:?}", t.edges))
     }
 
     #[test]
@@ -799,10 +919,22 @@ mod tests {
             assert_eq!(classify(a), v, "{a}");
         }
         assert_eq!(local_address_kind(None), "none");
-        assert_eq!(local_address_kind(Some("192.168.1.5".parse().unwrap())), "lan");
-        assert_eq!(local_address_kind(Some("100.70.0.3".parse().unwrap())), "cgnat");
-        assert_eq!(local_address_kind(Some("169.254.2.2".parse().unwrap())), "link_local");
-        assert_eq!(local_address_kind(Some("203.0.113.5".parse().unwrap())), "public");
+        assert_eq!(
+            local_address_kind(Some("192.168.1.5".parse().unwrap())),
+            "lan"
+        );
+        assert_eq!(
+            local_address_kind(Some("100.70.0.3".parse().unwrap())),
+            "cgnat"
+        );
+        assert_eq!(
+            local_address_kind(Some("169.254.2.2".parse().unwrap())),
+            "link_local"
+        );
+        assert_eq!(
+            local_address_kind(Some("203.0.113.5".parse().unwrap())),
+            "public"
+        );
     }
 
     #[test]
@@ -829,14 +961,50 @@ mod tests {
         crate::sync::create_network(&node, "Семья").unwrap();
         let net = node.network_id().unwrap();
         let now = crate::crypto::now_unix();
-        add_device(&node, "aaaaaaaa-lan-ok", "Ноутбук", Some("http://192.168.1.20:4061"), "2026-12-01T00:00:00Z");
-        add_device(&node, "bbbbbbbb-v6-stale", "Телефон", Some("http://[2001:db8::7]:4061"), "2026-12-02T00:00:00Z");
-        add_device(&node, "cccccccc-vps-fail", "VPS", Some("https://node.example.org"), "2026-12-03T00:00:00Z");
-        add_device(&node, "dddddddd-none", "Старый", None, "2026-12-04T00:00:00Z");
-        add_device(&node, "eeeeeeee-hub-client", "Дача", Some("http://192.168.50.2:4061"), "2026-12-05T00:00:00Z");
+        add_device(
+            &node,
+            "aaaaaaaa-lan-ok",
+            "Ноутбук",
+            Some("http://192.168.1.20:4061"),
+            "2026-12-01T00:00:00Z",
+        );
+        add_device(
+            &node,
+            "bbbbbbbb-v6-stale",
+            "Телефон",
+            Some("http://[2001:db8::7]:4061"),
+            "2026-12-02T00:00:00Z",
+        );
+        add_device(
+            &node,
+            "cccccccc-vps-fail",
+            "VPS",
+            Some("https://node.example.org"),
+            "2026-12-03T00:00:00Z",
+        );
+        add_device(
+            &node,
+            "dddddddd-none",
+            "Старый",
+            None,
+            "2026-12-04T00:00:00Z",
+        );
+        add_device(
+            &node,
+            "eeeeeeee-hub-client",
+            "Дача",
+            Some("http://192.168.50.2:4061"),
+            "2026-12-05T00:00:00Z",
+        );
         mark_sync(&node, "aaaaaaaa-lan-ok", 60, Some(60), None);
         mark_sync(&node, "bbbbbbbb-v6-stale", 7200, Some(7200), None);
-        mark_sync(&node, "cccccccc-vps-fail", 30, Some(5000), Some("timeout 203.0.113.7"));
+        mark_sync(
+            &node,
+            "cccccccc-vps-fail",
+            30,
+            Some(5000),
+            Some("timeout 203.0.113.7"),
+        );
         // Отозванное устройство на карту не попадает.
         node.db.lock().unwrap().execute(
             "INSERT INTO devices(device_id, network_id, name, public_key, status, address, joined_at) VALUES('ffff-revoked', ?1, 'Отозван', 'pk', 'revoked', NULL, '2026-12-06T00:00:00Z')",
@@ -845,33 +1013,104 @@ mod tests {
         // Сосед по UDP: сам «Ноутбук» и чужое устройство рядом.
         {
             let mut d = node.discovered.lock().unwrap();
-            d.insert("aaaaaaaa-lan-ok".into(), ("Ноутбук".into(), "http://192.168.1.20:4061".into(), net.clone(), now));
-            d.insert("zzzz-foreign".into(), ("Чужой ПК".into(), "http://192.168.1.99:4061".into(), String::new(), now - 3));
+            d.insert(
+                "aaaaaaaa-lan-ok".into(),
+                (
+                    "Ноутбук".into(),
+                    "http://192.168.1.20:4061".into(),
+                    net.clone(),
+                    now,
+                ),
+            );
+            d.insert(
+                "zzzz-foreign".into(),
+                (
+                    "Чужой ПК".into(),
+                    "http://192.168.1.99:4061".into(),
+                    String::new(),
+                    now - 3,
+                ),
+            );
         }
         // Мы посредник семьи: «Дача» за NAT держит подключение; «VPS» — посредник для нас.
         node.set_setting("tunnel_hub", "1").unwrap();
-        crate::tunnel::test_mark_links(&node, Some(("eeeeeeee-hub-client", "Дача")), Some("cccccccc-vps-fail"), Some("c2"));
+        crate::tunnel::test_mark_links(
+            &node,
+            Some(("eeeeeeee-hub-client", "Дача")),
+            Some("cccccccc-vps-fail"),
+            Some("c2"),
+        );
         // Контакты.
-        add_contact(&node, "c1", "Ивановы", "friend", &["http://192.168.0.10:4061", "http://198.51.100.4:4061"], None);
-        add_contact(&node, "c2", "Петровы", "neighbor", &["http://10.1.1.1:4061", "http://198.51.100.9:4061/t/x"], None);
-        add_contact(&node, "c3", "Пробные", "trial", &["http://[2001:db8::99]:4061"], Some(now + 3600));
-        add_contact(&node, "c4", "Истёкшие", "trial", &["http://198.51.100.5:4061"], Some(now - 10));
-        add_contact(&node, "c5", "Запрос", "requested", &["http://198.51.100.6:4061"], None);
+        add_contact(
+            &node,
+            "c1",
+            "Ивановы",
+            "friend",
+            &["http://192.168.0.10:4061", "http://198.51.100.4:4061"],
+            None,
+        );
+        add_contact(
+            &node,
+            "c2",
+            "Петровы",
+            "neighbor",
+            &["http://10.1.1.1:4061", "http://198.51.100.9:4061/t/x"],
+            None,
+        );
+        add_contact(
+            &node,
+            "c3",
+            "Пробные",
+            "trial",
+            &["http://[2001:db8::99]:4061"],
+            Some(now + 3600),
+        );
+        add_contact(
+            &node,
+            "c4",
+            "Истёкшие",
+            "trial",
+            &["http://198.51.100.5:4061"],
+            Some(now - 10),
+        );
+        add_contact(
+            &node,
+            "c5",
+            "Запрос",
+            "requested",
+            &["http://198.51.100.6:4061"],
+            None,
+        );
         add_message(&node, "c1", "in", "delivered", now - 120, 0);
         add_message(&node, "c2", "out", "queued", now - 50, 3);
         add_message(&node, "c2", "in", "delivered", now - 90_000, 0);
 
         let t = build(&node, now);
-        assert!(t.this.in_family && t.this.hub && t.this.external_allowed, "посредник принимает интернет");
+        assert!(
+            t.this.in_family && t.this.hub && t.this.external_allowed,
+            "посредник принимает интернет"
+        );
         assert_eq!(t.nodes[0].roles, vec!["hub"]);
 
         let lan = node_by(&t, "Ноутбук");
-        assert_eq!((lan.kind, lan.address_kind, lan.online), ("family", via::LAN, Some(true)));
+        assert_eq!(
+            (lan.kind, lan.address_kind, lan.online),
+            ("family", via::LAN, Some(true))
+        );
         assert_eq!(lan.short_id.as_deref(), Some("aaaaaa"));
         let e = edge_to(&t, &lan.id, "family");
-        assert_eq!((e.via, e.status, e.seen_nearby), (via::LAN, status::OK, true));
-        assert!(e.last_sync_ago.is_some_and(|a| (55..=120).contains(&a)), "{e:?}");
-        assert!(e.last_contact_ago.is_some_and(|a| a <= 5), "UDP свежее синхронизации: {e:?}");
+        assert_eq!(
+            (e.via, e.status, e.seen_nearby),
+            (via::LAN, status::OK, true)
+        );
+        assert!(
+            e.last_sync_ago.is_some_and(|a| (55..=120).contains(&a)),
+            "{e:?}"
+        );
+        assert!(
+            e.last_contact_ago.is_some_and(|a| a <= 5),
+            "UDP свежее синхронизации: {e:?}"
+        );
 
         let v6 = node_by(&t, "Телефон");
         let e = edge_to(&t, &v6.id, "family");
@@ -883,50 +1122,108 @@ mod tests {
         assert_eq!((e.via, e.status), (via::INTERNET, status::FAILING));
         assert_eq!(vps.roles, vec!["hub"], "к нему подключён этот узел");
         assert_eq!(vps.online, Some(true), "подключение к посреднику живо");
-        let link = t.edges.iter().find(|e| e.kind == "hub_link" && e.to == vps.id).unwrap();
-        assert_eq!((link.from.as_str(), link.via, link.status), ("this", via::RELAY, status::OK));
+        let link = t
+            .edges
+            .iter()
+            .find(|e| e.kind == "hub_link" && e.to == vps.id)
+            .unwrap();
+        assert_eq!(
+            (link.from.as_str(), link.via, link.status),
+            ("this", via::RELAY, status::OK)
+        );
 
         let none = node_by(&t, "Старый");
         let e = edge_to(&t, &none.id, "family");
-        assert_eq!((e.via, e.status, e.last_contact_ago), (via::NONE, status::NEVER, None));
+        assert_eq!(
+            (e.via, e.status, e.last_contact_ago),
+            (via::NONE, status::NEVER, None)
+        );
 
         let dacha = node_by(&t, "Дача");
-        let link = t.edges.iter().find(|e| e.kind == "hub_link" && e.from == dacha.id).unwrap();
+        let link = t
+            .edges
+            .iter()
+            .find(|e| e.kind == "hub_link" && e.from == dacha.id)
+            .unwrap();
         assert_eq!(link.to, "this", "подключается к этому узлу-посреднику");
         assert_eq!(dacha.online, Some(true));
         assert!(t.nodes.iter().all(|n| n.name != "Отозван"));
 
         let c1 = node_by(&t, "Ивановы");
-        assert_eq!((c1.kind, c1.relation, c1.address_kind), ("contact", Some("friend"), via::INTERNET));
+        assert_eq!(
+            (c1.kind, c1.relation, c1.address_kind),
+            ("contact", Some("friend"), via::INTERNET)
+        );
         let e = edge_to(&t, &c1.id, "contact");
-        assert_eq!((e.status, e.routes.clone(), e.queued), (status::OK, vec![via::LAN, via::INTERNET], 0));
+        assert_eq!(
+            (e.status, e.routes.clone(), e.queued),
+            (status::OK, vec![via::LAN, via::INTERNET], 0)
+        );
         assert!(e.last_contact_ago.is_some_and(|a| (115..=125).contains(&a)));
 
         let c2 = node_by(&t, "Петровы");
         assert_eq!(c2.roles, vec!["relay"]);
         let e = edge_to(&t, &c2.id, "contact");
-        assert_eq!((e.via, e.status, e.queued), (via::RELAY, status::FAILING, 1), "очередь с повторами");
-        assert!(t.edges.iter().any(|e| e.kind == "hub_link" && e.from == "this" && e.to == c2.id));
+        assert_eq!(
+            (e.via, e.status, e.queued),
+            (via::RELAY, status::FAILING, 1),
+            "очередь с повторами"
+        );
+        assert!(t
+            .edges
+            .iter()
+            .any(|e| e.kind == "hub_link" && e.from == "this" && e.to == c2.id));
 
         let c3 = node_by(&t, "Пробные");
         assert_eq!(c3.relation, Some("trial"));
         assert_eq!(edge_to(&t, &c3.id, "contact").status, status::NEVER);
-        assert!(t.nodes.iter().all(|n| n.name != "Истёкшие" && n.name != "Запрос"), "истёкший пробный срок и запросы не показываются");
+        assert!(
+            t.nodes
+                .iter()
+                .all(|n| n.name != "Истёкшие" && n.name != "Запрос"),
+            "истёкший пробный срок и запросы не показываются"
+        );
 
         let foreign = node_by(&t, "Чужой ПК");
-        assert_eq!((foreign.kind, foreign.relation, foreign.online), ("nearby", Some("other"), Some(true)));
+        assert_eq!(
+            (foreign.kind, foreign.relation, foreign.online),
+            ("nearby", Some("other"), Some(true))
+        );
         assert_eq!(edge_to(&t, &foreign.id, "nearby").via, via::LAN);
-        assert_eq!(t.nodes.iter().filter(|n| n.kind == "nearby").count(), 1, "устройство семьи не дублируется как сосед");
+        assert_eq!(
+            t.nodes.iter().filter(|n| n.kind == "nearby").count(),
+            1,
+            "устройство семьи не дублируется как сосед"
+        );
 
         // Ни адресов, ни ключей, ни полных id, ни текста ошибки.
         let text = serde_json::to_string(&t).unwrap();
         let identity = node.identity();
         for secret in [
-            "192.168", "198.51", "203.0.113", "2001:db8", "example.org", "4061", "/t/", "pk-secret", "their-secret-key",
-            "timeout", identity.device_id.as_str(), identity.public_key.as_str(), identity.private_key_b64.as_str(),
-            node.local_token.as_str(), "aaaaaaaa-lan-ok", "zzzz-foreign", net.as_str(), "\"c1\"", "\"c2\"",
+            "192.168",
+            "198.51",
+            "203.0.113",
+            "2001:db8",
+            "example.org",
+            "4061",
+            "/t/",
+            "pk-secret",
+            "their-secret-key",
+            "timeout",
+            identity.device_id.as_str(),
+            identity.public_key.as_str(),
+            identity.private_key_b64.as_str(),
+            node.local_token.as_str(),
+            "aaaaaaaa-lan-ok",
+            "zzzz-foreign",
+            net.as_str(),
+            "\"c1\"",
+            "\"c2\"",
         ] {
-            assert!(!text.contains(secret), "в ответе не должно быть «{secret}»: {text}");
+            assert!(
+                !text.contains(secret),
+                "в ответе не должно быть «{secret}»: {text}"
+            );
         }
     }
 
@@ -935,18 +1232,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let node = open_node(dir.path(), "http://192.168.1.5:4061");
         let now = crate::crypto::now_unix();
-        add_contact(&node, "n1", "Соседи", "neighbor", &["http://192.168.1.40:4061", "http://198.51.100.7:4061"], None);
+        add_contact(
+            &node,
+            "n1",
+            "Соседи",
+            "neighbor",
+            &["http://192.168.1.40:4061", "http://198.51.100.7:4061"],
+            None,
+        );
         add_message(&node, "n1", "in", "delivered", now - 100, 0);
         add_message(&node, "n1", "out", "failed", now - 10, 5);
-        node.discovered
-            .lock()
-            .unwrap()
-            .insert("their-device".into(), ("Соседи-ПК".into(), "http://192.168.1.40:4061/".into(), "other-net".into(), now));
+        node.discovered.lock().unwrap().insert(
+            "their-device".into(),
+            (
+                "Соседи-ПК".into(),
+                "http://192.168.1.40:4061/".into(),
+                "other-net".into(),
+                now,
+            ),
+        );
         let t = build(&node, now);
         let n = node_by(&t, "Соседи");
         let e = edge_to(&t, &n.id, "contact");
-        assert_eq!((e.via, e.seen_nearby, e.status), (via::LAN, true, status::FAILING), "{e:?}");
-        assert!(t.nodes.iter().all(|n| n.kind != "nearby"), "контакт рядом не дублируется соседом");
+        assert_eq!(
+            (e.via, e.seen_nearby, e.status),
+            (via::LAN, true, status::FAILING),
+            "{e:?}"
+        );
+        assert!(
+            t.nodes.iter().all(|n| n.kind != "nearby"),
+            "контакт рядом не дублируется соседом"
+        );
     }
 
     /// Устройство за CGNAT само тянет данные: исходящая синхронизация к нему не проходит, но свежий входящий запрос —
@@ -957,16 +1273,44 @@ mod tests {
         let node = open_node(dir.path(), "http://192.168.1.5:4061");
         crate::sync::create_network(&node, "Семья").unwrap();
         let now = crate::crypto::now_unix();
-        add_device(&node, "nat-phone", "Телефон", Some("http://10.20.0.7:4061"), "2026-12-01T00:00:00Z");
-        add_device(&node, "pull-only", "Планшет", Some("http://10.20.0.8:4061"), "2026-12-02T00:00:00Z");
-        add_device(&node, "old-inbound", "Старый", Some("http://10.20.0.9:4061"), "2026-12-03T00:00:00Z");
+        add_device(
+            &node,
+            "nat-phone",
+            "Телефон",
+            Some("http://10.20.0.7:4061"),
+            "2026-12-01T00:00:00Z",
+        );
+        add_device(
+            &node,
+            "pull-only",
+            "Планшет",
+            Some("http://10.20.0.8:4061"),
+            "2026-12-02T00:00:00Z",
+        );
+        add_device(
+            &node,
+            "old-inbound",
+            "Старый",
+            Some("http://10.20.0.9:4061"),
+            "2026-12-03T00:00:00Z",
+        );
         mark_sync(&node, "nat-phone", 20, None, Some("connect timeout"));
         mark_sync(&node, "old-inbound", 20, None, Some("connect timeout"));
         // Обе стороны связывались, потом устройство пропало: наша неудача новее его входящего запроса.
-        add_device(&node, "went-off", "Ноутбук", Some("http://10.20.0.10:4061"), "2026-12-04T00:00:00Z");
+        add_device(
+            &node,
+            "went-off",
+            "Ноутбук",
+            Some("http://10.20.0.10:4061"),
+            "2026-12-04T00:00:00Z",
+        );
         mark_sync(&node, "went-off", 10, Some(60), Some("connect refused"));
         let t = build(&node, now);
-        assert_eq!(edge_to(&t, &node_by(&t, "Телефон").id, "family").status, status::FAILING, "до входящего запроса");
+        assert_eq!(
+            edge_to(&t, &node_by(&t, "Телефон").id, "family").status,
+            status::FAILING,
+            "до входящего запроса"
+        );
 
         crate::sync::note_inbound(&node, "nat-phone", true);
         crate::sync::note_inbound(&node, "pull-only", false);
@@ -977,23 +1321,42 @@ mod tests {
         let phone = node_by(&t, "Телефон");
         let e = edge_to(&t, &phone.id, "family");
         assert_eq!((e.status, phone.online), (status::OK, Some(true)), "{e:?}");
-        assert!(e.last_inbound_ago.is_some_and(|a| a <= 5) && e.last_contact_ago.is_some_and(|a| a <= 5), "{e:?}");
+        assert!(
+            e.last_inbound_ago.is_some_and(|a| a <= 5)
+                && e.last_contact_ago.is_some_and(|a| a <= 5),
+            "{e:?}"
+        );
         assert_eq!(e.last_sync_ago, None);
         let tab = node_by(&t, "Планшет");
-        assert_eq!((edge_to(&t, &tab.id, "family").status, tab.online), (status::OK, Some(true)), "своих попыток не было");
+        assert_eq!(
+            (edge_to(&t, &tab.id, "family").status, tab.online),
+            (status::OK, Some(true)),
+            "своих попыток не было"
+        );
         let old = node_by(&t, "Старый");
         let e = edge_to(&t, &old.id, "family");
-        assert_eq!((e.status, old.online), (status::FAILING, Some(false)), "давний входящий запрос связь не подтверждает");
+        assert_eq!(
+            (e.status, old.online),
+            (status::FAILING, Some(false)),
+            "давний входящий запрос связь не подтверждает"
+        );
         assert!(e.last_inbound_ago.is_some_and(|a| a >= 9_990));
         let off = node_by(&t, "Ноутбук");
         let e = edge_to(&t, &off.id, "family");
-        assert_eq!((e.status, off.online), (status::FAILING, Some(false)), "исходящая неудача новее входящего: {e:?}");
+        assert_eq!(
+            (e.status, off.online),
+            (status::FAILING, Some(false)),
+            "исходящая неудача новее входящего: {e:?}"
+        );
         // Тот же телефон за CGNAT: наша попытка после его запроса снова не удалась, но свежей исходящей связи нет —
         // связь по-прежнему есть (без «мигания» ok/failing между попытками).
         mark_sync_again(&node, "nat-phone", 1, None, Some("connect timeout"));
         crate::sync::test_set_inbound_at(&node, "nat-phone", now - 100);
         let t = build(&node, now);
-        assert_eq!(edge_to(&t, &node_by(&t, "Телефон").id, "family").status, status::OK);
+        assert_eq!(
+            edge_to(&t, &node_by(&t, "Телефон").id, "family").status,
+            status::OK
+        );
     }
 
     /// Сосед по UDP — `family` только если его device_id известен как не отозванный член семьи; совпадение network_id
@@ -1013,16 +1376,51 @@ mod tests {
         }
         {
             let mut d = node.discovered.lock().unwrap();
-            d.insert("dev-pending".into(), ("Новый".into(), "http://192.168.1.60:4061".into(), net.clone(), now));
-            d.insert("dev-revoked".into(), ("Отозванный".into(), "http://192.168.1.61:4061".into(), net.clone(), now));
-            d.insert("spoofer".into(), ("Подделка".into(), "http://192.168.1.62:4061".into(), net.clone(), now));
+            d.insert(
+                "dev-pending".into(),
+                (
+                    "Новый".into(),
+                    "http://192.168.1.60:4061".into(),
+                    net.clone(),
+                    now,
+                ),
+            );
+            d.insert(
+                "dev-revoked".into(),
+                (
+                    "Отозванный".into(),
+                    "http://192.168.1.61:4061".into(),
+                    net.clone(),
+                    now,
+                ),
+            );
+            d.insert(
+                "spoofer".into(),
+                (
+                    "Подделка".into(),
+                    "http://192.168.1.62:4061".into(),
+                    net.clone(),
+                    now,
+                ),
+            );
         }
         let t = build(&node, now);
         assert_eq!(node_by(&t, "Новый").relation, Some("family"));
         assert_eq!(node_by(&t, "Отозванный").relation, Some("other"));
-        assert_eq!(node_by(&t, "Подделка").relation, Some("other"), "network_id из UDP ничего не доказывает");
+        assert_eq!(
+            node_by(&t, "Подделка").relation,
+            Some("other"),
+            "network_id из UDP ничего не доказывает"
+        );
 
-        add_contact(&node, "c9", "Друзья", "friend", &["http://198.51.100.4:4061"], None);
+        add_contact(
+            &node,
+            "c9",
+            "Друзья",
+            "friend",
+            &["http://198.51.100.4:4061"],
+            None,
+        );
         add_message(&node, "c9", "in", "delivered", now - 100, 0);
         // Сообщение другого устройства семьи не дошло — не наша неудача.
         node.db.lock().unwrap().execute(
@@ -1031,10 +1429,17 @@ mod tests {
             rusqlite::params![now - 10, (now - 10) * 1000],
         ).unwrap();
         let t = build(&node, now);
-        assert_eq!(edge_to(&t, &node_by(&t, "Друзья").id, "contact").status, status::OK);
+        assert_eq!(
+            edge_to(&t, &node_by(&t, "Друзья").id, "contact").status,
+            status::OK
+        );
         add_message(&node, "c9", "out", "failed", now - 5, 5);
         let t = build(&node, now);
-        assert_eq!(edge_to(&t, &node_by(&t, "Друзья").id, "contact").status, status::FAILING, "своя неудача");
+        assert_eq!(
+            edge_to(&t, &node_by(&t, "Друзья").id, "contact").status,
+            status::FAILING,
+            "своя неудача"
+        );
     }
 
     #[test]
@@ -1043,10 +1448,19 @@ mod tests {
         let node = open_node(dir.path(), "http://192.168.1.5:4061");
         crate::sync::create_network(&node, "Семья").unwrap();
         for i in 0..(MAX_FAMILY + 3) {
-            add_device(&node, &format!("dev-{i:03}"), &format!("У{i}"), None, &format!("2026-12-01T00:00:{:02}Z", i % 60));
+            add_device(
+                &node,
+                &format!("dev-{i:03}"),
+                &format!("У{i}"),
+                None,
+                &format!("2026-12-01T00:00:{:02}Z", i % 60),
+            );
         }
         let t = build(&node, crate::crypto::now_unix());
-        assert_eq!(t.nodes.iter().filter(|n| n.kind == "family").count(), MAX_FAMILY);
+        assert_eq!(
+            t.nodes.iter().filter(|n| n.kind == "family").count(),
+            MAX_FAMILY
+        );
         assert_eq!(t.truncated.family, 3);
     }
 
@@ -1065,23 +1479,49 @@ mod tests {
         };
         let res = router.clone().oneshot(request(None)).await.unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::UNAUTHORIZED);
-        let res = router.clone().oneshot(request(Some("not-the-token"))).await.unwrap();
+        let res = router
+            .clone()
+            .oneshot(request(Some("not-the-token")))
+            .await
+            .unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::UNAUTHORIZED);
-        let res = router.clone().oneshot(request(Some(&node.local_token))).await.unwrap();
+        let res = router
+            .clone()
+            .oneshot(request(Some(&node.local_token)))
+            .await
+            .unwrap();
         assert_eq!(res.status(), axum::http::StatusCode::OK);
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let v: Value = serde_json::from_slice(&body).unwrap();
         for key in ["checked_at", "this", "nodes", "edges", "truncated"] {
             assert!(v.get(key).is_some(), "{key}: {v}");
         }
         for key in [
-            "advertise", "advertise_auto", "advertise_current", "local_address", "listening", "dual_stack", "in_family",
-            "external_allowed", "reach_enabled", "upnp", "ipv6", "public_address", "hub", "contacts_hub", "hub_client",
+            "advertise",
+            "advertise_auto",
+            "advertise_current",
+            "local_address",
+            "listening",
+            "dual_stack",
+            "in_family",
+            "external_allowed",
+            "reach_enabled",
+            "upnp",
+            "ipv6",
+            "public_address",
+            "hub",
+            "contacts_hub",
+            "hub_client",
         ] {
             assert!(v["this"].get(key).is_some(), "this.{key}: {v}");
         }
         assert_eq!(v["nodes"][0]["id"], "this");
         let text = String::from_utf8_lossy(&body);
-        assert!(!text.contains(&node.local_token) && !text.contains("192.168.1.5"), "{text}");
+        assert!(
+            !text.contains(&node.local_token) && !text.contains("192.168.1.5"),
+            "{text}"
+        );
     }
 }

@@ -38,7 +38,9 @@ const RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// трогали систему. В релизной сборке без `test-hooks` переменная игнорируется.
 fn autostart_test_file() -> Option<PathBuf> {
     if cfg!(any(debug_assertions, feature = "test-hooks")) {
-        std::env::var_os("DPP_TEST_AUTOSTART_FILE").filter(|v| !v.is_empty()).map(PathBuf::from)
+        std::env::var_os("DPP_TEST_AUTOSTART_FILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
     } else {
         None
     }
@@ -54,7 +56,10 @@ pub fn autostart_test_override_active() -> bool {
 #[cfg(windows)]
 fn reg_command(args: &[&str]) -> std::io::Result<std::process::Output> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("reg").args(args).creation_flags(0x0800_0000).output()
+    std::process::Command::new("reg")
+        .args(args)
+        .creation_flags(0x0800_0000)
+        .output()
 }
 
 /// Правило брандмауэра для входящих подключений.
@@ -99,7 +104,10 @@ impl Autostart for DesktopPlatform {
 
     fn command(&self) -> Option<String> {
         if let Some(file) = autostart_test_file() {
-            return std::fs::read_to_string(file).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            return std::fs::read_to_string(file)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
         }
         #[cfg(windows)]
         {
@@ -133,7 +141,17 @@ impl Autostart for DesktopPlatform {
         #[cfg(windows)]
         {
             let out = if enabled {
-                reg_command(&["add", RUN_KEY, "/v", AUTOSTART_NAME, "/t", "REG_SZ", "/d", command, "/f"])?
+                reg_command(&[
+                    "add",
+                    RUN_KEY,
+                    "/v",
+                    AUTOSTART_NAME,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    command,
+                    "/f",
+                ])?
             } else if self.command().is_none() {
                 return Ok(());
             } else {
@@ -143,12 +161,22 @@ impl Autostart for DesktopPlatform {
                 return Ok(());
             }
             let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(std::io::Error::new(std::io::ErrorKind::Other, if msg.is_empty() { "reg.exe failed".to_string() } else { msg }));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                if msg.is_empty() {
+                    "reg.exe failed".to_string()
+                } else {
+                    msg
+                },
+            ));
         }
         #[cfg(not(windows))]
         {
             let _ = (enabled, command);
-            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "autostart is not supported on this system"))
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "autostart is not supported on this system",
+            ))
         }
     }
 }

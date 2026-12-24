@@ -59,7 +59,10 @@ pub fn source_key(ip: IpAddr) -> String {
 /// `x:x:x:x::/64` нормализуется; не-IP строки — без пробелов по краям.
 pub fn canonical_source(source: &str) -> String {
     let s = source.trim();
-    let bare = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
+    let bare = s
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .unwrap_or(s);
     if let Some(net) = bare.strip_suffix("/64") {
         if let Ok(IpAddr::V6(v6)) = net.parse::<IpAddr>() {
             return format!("{}/64", crate::dos::v6_prefix64(&v6));
@@ -76,7 +79,10 @@ pub fn canonical_source(source: &str) -> String {
 fn blacklist_candidates(source: &str) -> [String; 3] {
     let canonical = canonical_source(source);
     let s = source.trim();
-    let bare = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
+    let bare = s
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .unwrap_or(s);
     match bare.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
         Ok(ip) => {
             let net = match ip {
@@ -142,8 +148,13 @@ pub fn unblacklist(node: &Arc<Node>, source: &str) -> AppResult<bool> {
     let canonical = canonical_source(source);
     let exact = {
         let s = source.trim();
-        let bare = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
-        bare.parse::<IpAddr>().map(|ip| ip.to_canonical().to_string()).unwrap_or_else(|_| canonical.clone())
+        let bare = s
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .unwrap_or(s);
+        bare.parse::<IpAddr>()
+            .map(|ip| ip.to_canonical().to_string())
+            .unwrap_or_else(|_| canonical.clone())
     };
     let conn = node.db.lock().expect("db lock");
     let n = conn.execute(
@@ -155,7 +166,9 @@ pub fn unblacklist(node: &Arc<Node>, source: &str) -> AppResult<bool> {
 
 pub fn list_blacklist(node: &Arc<Node>) -> AppResult<Vec<Value>> {
     let conn = node.db.lock().expect("db lock");
-    let mut stmt = conn.prepare("SELECT source, reason, created_at FROM peer_blacklist ORDER BY created_at DESC")?;
+    let mut stmt = conn.prepare(
+        "SELECT source, reason, created_at FROM peer_blacklist ORDER BY created_at DESC",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok(json!({
             "source": r.get::<_, String>(0)?,
@@ -168,7 +181,9 @@ pub fn list_blacklist(node: &Arc<Node>) -> AppResult<Vec<Value>> {
 
 pub fn list_knocks(node: &Arc<Node>, limit: i64) -> AppResult<Vec<Value>> {
     let conn = node.db.lock().expect("db lock");
-    let mut stmt = conn.prepare("SELECT source, action, created_at FROM knock_attempts ORDER BY id DESC LIMIT ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT source, action, created_at FROM knock_attempts ORDER BY id DESC LIMIT ?1",
+    )?;
     let rows = stmt.query_map(rusqlite::params![limit.clamp(1, 500)], |r| {
         Ok(json!({
             "source": r.get::<_, String>(0)?,
@@ -214,7 +229,13 @@ pub fn record_knock(node: &Arc<Node>, source: &str, action: &str) -> AppResult<V
     }
     let blocked = should_autoblock(attempts, limit);
     if blocked {
-        crate::applog::important(node, "warn", "security", "Источник заблокирован после неудачных попыток", source);
+        crate::applog::important(
+            node,
+            "warn",
+            "security",
+            "Источник заблокирован после неудачных попыток",
+            source,
+        );
     }
     Ok(json!({
         "blocked": blocked,
@@ -269,19 +290,41 @@ mod tests {
     #[test]
     fn global_ipv6_sources_are_keyed_by_readable_64() {
         assert_eq!(canonical_source("2001:db8::1"), "2001:db8::/64");
-        assert_eq!(canonical_source("2001:db8:1:2:aaaa::5"), "2001:db8:1:2::/64");
+        assert_eq!(
+            canonical_source("2001:db8:1:2:aaaa::5"),
+            "2001:db8:1:2::/64"
+        );
         assert_eq!(canonical_source("[2001:db8:1:2::9]"), "2001:db8:1:2::/64");
-        assert_eq!(canonical_source("2001:db8:1:2::/64"), "2001:db8:1:2::/64", "ключ из списка не меняется");
-        assert_eq!(canonical_source("2001:0db8:0001:0002:0000::/64"), "2001:db8:1:2::/64");
+        assert_eq!(
+            canonical_source("2001:db8:1:2::/64"),
+            "2001:db8:1:2::/64",
+            "ключ из списка не меняется"
+        );
+        assert_eq!(
+            canonical_source("2001:0db8:0001:0002:0000::/64"),
+            "2001:db8:1:2::/64"
+        );
         // Своя сеть IPv6 — полный адрес: устройства дома не делят один счётчик.
         assert_eq!(canonical_source("fe80::1"), "fe80::1");
         assert_eq!(canonical_source("fd00::1:2"), "fd00::1:2");
-        assert_eq!(source_key("2001:db8:5:6::7".parse().unwrap()), "2001:db8:5:6::/64");
-        assert_eq!(source_key("::ffff:198.51.100.7".parse().unwrap()), "198.51.100.7");
+        assert_eq!(
+            source_key("2001:db8:5:6::7".parse().unwrap()),
+            "2001:db8:5:6::/64"
+        );
+        assert_eq!(
+            source_key("::ffff:198.51.100.7".parse().unwrap()),
+            "198.51.100.7"
+        );
         let [a, b, c] = blacklist_candidates("2001:db8:1:2::9");
-        assert_eq!((a.as_str(), b.as_str(), c.as_str()), ("2001:db8:1:2::/64", "2001:db8:1:2::9", "2001:db8:1:2::/64"));
+        assert_eq!(
+            (a.as_str(), b.as_str(), c.as_str()),
+            ("2001:db8:1:2::/64", "2001:db8:1:2::9", "2001:db8:1:2::/64")
+        );
         let [a, b, c] = blacklist_candidates("fd00::1");
-        assert_eq!((a.as_str(), b.as_str(), c.as_str()), ("fd00::1", "fd00::1", "fd00::/64"));
+        assert_eq!(
+            (a.as_str(), b.as_str(), c.as_str()),
+            ("fd00::1", "fd00::1", "fd00::/64")
+        );
     }
 
     fn mem_db() -> rusqlite::Connection {
@@ -294,9 +337,16 @@ mod tests {
     fn old_attempts_are_pruned_after_a_week() {
         let conn = mem_db();
         let now = 10_000_000;
-        for (src, at) in [("a", now - KNOCK_RETENTION_SECS - 1), ("b", now - KNOCK_RETENTION_SECS + 1), ("c", now)] {
-            conn.execute("INSERT INTO knock_attempts(source, action, created_at) VALUES(?1, 'x', ?2)", rusqlite::params![src, at])
-                .unwrap();
+        for (src, at) in [
+            ("a", now - KNOCK_RETENTION_SECS - 1),
+            ("b", now - KNOCK_RETENTION_SECS + 1),
+            ("c", now),
+        ] {
+            conn.execute(
+                "INSERT INTO knock_attempts(source, action, created_at) VALUES(?1, 'x', ?2)",
+                rusqlite::params![src, at],
+            )
+            .unwrap();
         }
         assert_eq!(prune_attempts_conn(&conn, now).unwrap(), 1);
         let left: Vec<String> = conn
@@ -322,9 +372,16 @@ mod tests {
         }
         assert_eq!(trim_auto_blacklist(&conn, 10).unwrap(), 2);
         let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(count("SELECT COUNT(*) FROM peer_blacklist WHERE reason LIKE 'auto:%'"), 10);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM peer_blacklist WHERE reason LIKE 'auto:%'"),
+            10
+        );
         assert_eq!(count("SELECT COUNT(*) FROM peer_blacklist WHERE source IN ('198.51.100.0', '198.51.100.1')"), 0, "вытеснены самые старые");
-        assert_eq!(count("SELECT COUNT(*) FROM peer_blacklist WHERE source = 'manual-old'"), 1, "ручная запись не тронута");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM peer_blacklist WHERE source = 'manual-old'"),
+            1,
+            "ручная запись не тронута"
+        );
         assert_eq!(trim_auto_blacklist(&conn, 10).unwrap(), 0);
     }
 }

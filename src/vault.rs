@@ -75,10 +75,12 @@ fn derive(password: &str, salt: &[u8], iterations: u32) -> Vec<u8> {
 }
 
 fn derive_argon2id(password: &str, salt: &[u8]) -> Vec<u8> {
-    let params = argon2::Params::new(ARGON_MEM_KIB, ARGON_PASSES, ARGON_LANES, Some(32)).expect("argon2 params");
+    let params = argon2::Params::new(ARGON_MEM_KIB, ARGON_PASSES, ARGON_LANES, Some(32))
+        .expect("argon2 params");
     let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut out = vec![0u8; 32];
-    a.hash_password_into(password.as_bytes(), salt, &mut out).expect("argon2 hash");
+    a.hash_password_into(password.as_bytes(), salt, &mut out)
+        .expect("argon2 hash");
     out
 }
 
@@ -104,7 +106,12 @@ pub fn has_password(node: &Node) -> bool {
 
 /// Пароль был задан, но файл хранилища пропал (удалён или не восстановлен).
 pub fn vault_missing(node: &Node) -> bool {
-    node.get_setting(PROTECTED_SETTING).ok().flatten().as_deref() == Some("true") && !has_password(node)
+    node.get_setting(PROTECTED_SETTING)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("true")
+        && !has_password(node)
 }
 
 pub fn verify_password(node: &Node, password: &str) -> bool {
@@ -113,7 +120,10 @@ pub fn verify_password(node: &Node, password: &str) -> bool {
     let (Some(salt), Some(hash)) = (parent["salt"].as_str(), parent["hash"].as_str()) else {
         return false;
     };
-    let (Ok(salt), Ok(hash)) = (crate::crypto::b64_decode(salt), crate::crypto::b64_decode(hash)) else {
+    let (Ok(salt), Ok(hash)) = (
+        crate::crypto::b64_decode(salt),
+        crate::crypto::b64_decode(hash),
+    ) else {
         return false;
     };
     let computed = if parent["algo"].as_str() == Some("argon2id") {
@@ -130,12 +140,20 @@ fn needs_upgrade(node: &Node) -> bool {
     read_vault(node)["parent"]["algo"].as_str() != Some("argon2id")
 }
 
-pub fn set_password(node: &Node, new_password: &str, old_password: Option<&str>) -> AppResult<Value> {
+pub fn set_password(
+    node: &Node,
+    new_password: &str,
+    old_password: Option<&str>,
+) -> AppResult<Value> {
     if new_password.chars().count() < MIN_PASSWORD_LEN {
-        return Err(AppError::bad_request("password must be at least 6 characters"));
+        return Err(AppError::bad_request(
+            "password must be at least 6 characters",
+        ));
     }
     if vault_missing(node) {
-        return Err(AppError::conflict("parent vault is missing: restore it before setting a new password"));
+        return Err(AppError::conflict(
+            "parent vault is missing: restore it before setting a new password",
+        ));
     }
     if has_password(node) && !node.parent.is_unlocked() {
         let old = old_password.unwrap_or_default();
@@ -149,7 +167,13 @@ pub fn set_password(node: &Node, new_password: &str, old_password: Option<&str>)
     node.set_setting(PROTECTED_SETTING, "true")?;
     node.parent.set_unlocked(true);
     reset_failures(node);
-    crate::applog::important(node, "info", "security", "Задан или изменён пароль родителя", "");
+    crate::applog::important(
+        node,
+        "info",
+        "security",
+        "Задан или изменён пароль родителя",
+        "",
+    );
     Ok(status(node))
 }
 
@@ -173,7 +197,13 @@ fn register_failure(node: &Node) {
     f.1 = now_secs();
     let count = f.0;
     drop(f);
-    crate::applog::important(node, "warn", "security", "Неверный пароль родителя", &format!("подряд ошибок: {count}"));
+    crate::applog::important(
+        node,
+        "warn",
+        "security",
+        "Неверный пароль родителя",
+        &format!("подряд ошибок: {count}"),
+    );
 }
 
 fn reset_failures(node: &Node) {
@@ -182,7 +212,9 @@ fn reset_failures(node: &Node) {
 
 pub fn unlock(node: &Node, password: &str) -> AppResult<Value> {
     if vault_missing(node) {
-        return Err(AppError::conflict("parent vault is missing: restore it from another device"));
+        return Err(AppError::conflict(
+            "parent vault is missing: restore it from another device",
+        ));
     }
     if !has_password(node) {
         return Err(AppError::bad_request("parent password is not set"));
@@ -197,7 +229,13 @@ pub fn unlock(node: &Node, password: &str) -> AppResult<Value> {
     if needs_upgrade(node) {
         // Пароль только что подтверждён: заменяем старый хэш на Argon2id.
         if write_parent_hash(node, password).is_ok() {
-            crate::applog::important(node, "info", "security", "Хэш пароля родителя обновлён до Argon2id", "");
+            crate::applog::important(
+                node,
+                "info",
+                "security",
+                "Хэш пароля родителя обновлён до Argon2id",
+                "",
+            );
         }
     }
     crate::applog::important(node, "info", "security", "Родитель вошёл", "");
@@ -222,7 +260,9 @@ pub fn status(node: &Node) -> Value {
 /// устройство) или родитель разблокирован.
 pub fn require_parent(node: &Node) -> AppResult<()> {
     if vault_missing(node) {
-        return Err(AppError::forbidden("parent vault is missing: restore it before changing roles"));
+        return Err(AppError::forbidden(
+            "parent vault is missing: restore it before changing roles",
+        ));
     }
     if has_password(node) && !node.parent.is_unlocked() {
         return Err(AppError::forbidden("parent unlock required"));

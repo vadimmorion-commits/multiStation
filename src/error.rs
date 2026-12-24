@@ -14,7 +14,11 @@ pub struct AppError {
 
 impl AppError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into(), code: None }
+        Self {
+            status,
+            message: message.into(),
+            code: None,
+        }
     }
     /// Добавляет машинный код: тело ответа станет `{"error": текст, "code": код}`.
     pub fn with_code(mut self, code: &'static str) -> Self {

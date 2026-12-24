@@ -53,18 +53,52 @@ pub enum Var {
 pub const VARIABLES: &[(Var, &str, &str, &str)] = &[
     (Var::Year, "год", "year", "Год: 2024"),
     (Var::Month, "месяц", "month", "Месяц числом: 03"),
-    (Var::MonthName, "месяц_имя", "month_name", "Название месяца: Март"),
+    (
+        Var::MonthName,
+        "месяц_имя",
+        "month_name",
+        "Название месяца: Март",
+    ),
     (Var::Day, "день", "day", "День месяца: 15"),
-    (Var::Artist, "исполнитель", "artist", "Исполнитель из тегов аудио"),
+    (
+        Var::Artist,
+        "исполнитель",
+        "artist",
+        "Исполнитель из тегов аудио",
+    ),
     (Var::Album, "альбом", "album", "Альбом из тегов аудио"),
-    (Var::Track, "трек", "track", "Номер трека из тегов, две цифры: 07"),
-    (Var::Type, "тип", "type", "Тип файла: Музыка, Фото, Видео, Документы"),
-    (Var::Project, "проект", "project", "Название проекта из профиля"),
-    (Var::Name, "имя", "name", "Имя файла без расширения; задаёт имя файла, если стоит в последней части"),
+    (
+        Var::Track,
+        "трек",
+        "track",
+        "Номер трека из тегов, две цифры: 07",
+    ),
+    (
+        Var::Type,
+        "тип",
+        "type",
+        "Тип файла: Музыка, Фото, Видео, Документы",
+    ),
+    (
+        Var::Project,
+        "проект",
+        "project",
+        "Название проекта из профиля",
+    ),
+    (
+        Var::Name,
+        "имя",
+        "name",
+        "Имя файла без расширения; задаёт имя файла, если стоит в последней части",
+    ),
     (Var::Ext, "расширение", "ext", "Расширение без точки: mp3"),
 ];
 
-const EXTRA_ALIASES: &[(&str, Var)] = &[("название_месяца", Var::MonthName), ("имя_месяца", Var::MonthName), ("ext", Var::Ext)];
+const EXTRA_ALIASES: &[(&str, Var)] = &[
+    ("название_месяца", Var::MonthName),
+    ("имя_месяца", Var::MonthName),
+    ("ext", Var::Ext),
+];
 
 impl Var {
     pub fn parse(name: &str) -> Option<Var> {
@@ -79,7 +113,11 @@ impl Var {
 
     /// Русское название переменной.
     pub fn name_ru(self) -> &'static str {
-        VARIABLES.iter().find(|(v, ..)| *v == self).map(|(_, ru, ..)| *ru).unwrap_or("")
+        VARIABLES
+            .iter()
+            .find(|(v, ..)| *v == self)
+            .map(|(_, ru, ..)| *ru)
+            .unwrap_or("")
     }
 
     pub fn is_date(self) -> bool {
@@ -93,7 +131,18 @@ impl Var {
 
 /// Названия месяцев в именительном падеже.
 pub const MONTH_NAMES_RU: [&str; 12] = [
-    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+    "Январь",
+    "Февраль",
+    "Март",
+    "Апрель",
+    "Май",
+    "Июнь",
+    "Июль",
+    "Август",
+    "Сентябрь",
+    "Октябрь",
+    "Ноябрь",
+    "Декабрь",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,11 +205,18 @@ impl Rendered {
 }
 
 fn err(pos: usize, message: impl Into<String>) -> TemplateError {
-    TemplateError { pos, message: message.into() }
+    TemplateError {
+        pos,
+        message: message.into(),
+    }
 }
 
 fn var_list_ru() -> String {
-    VARIABLES.iter().map(|(_, ru, en, _)| format!("{{{ru}}} ({en})")).collect::<Vec<_>>().join(", ")
+    VARIABLES
+        .iter()
+        .map(|(_, ru, en, _)| format!("{{{ru}}} ({en})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Разбирает шаблон. Ошибка содержит позицию и понятный текст.
@@ -170,7 +226,10 @@ pub fn parse(src: &str) -> Result<Template, TemplateError> {
         return Err(err(1, "шаблон пустой. Пример: {год}/{месяц}"));
     }
     if chars.len() > MAX_TEMPLATE_CHARS {
-        return Err(err(MAX_TEMPLATE_CHARS + 1, format!("шаблон длиннее {MAX_TEMPLATE_CHARS} символов")));
+        return Err(err(
+            MAX_TEMPLATE_CHARS + 1,
+            format!("шаблон длиннее {MAX_TEMPLATE_CHARS} символов"),
+        ));
     }
     let mut segments: Vec<Vec<Part>> = Vec::new();
     let mut cur: Vec<Part> = Vec::new();
@@ -193,14 +252,21 @@ pub fn parse(src: &str) -> Result<Template, TemplateError> {
     ) -> Result<(), TemplateError> {
         flush_lit(lit, cur);
         let only_lit: Option<String> = if cur.iter().all(|p| matches!(p, Part::Lit(_))) {
-            Some(cur.iter().map(|p| if let Part::Lit(s) = p { s.as_str() } else { "" }).collect())
+            Some(
+                cur.iter()
+                    .map(|p| if let Part::Lit(s) = p { s.as_str() } else { "" })
+                    .collect(),
+            )
         } else {
             None
         };
         if let Some(l) = only_lit {
             let t = l.trim();
             if t == ".." {
-                return Err(err(seg_start, "часть «..» запрещена: путь не может выходить из папки назначения"));
+                return Err(err(
+                    seg_start,
+                    "часть «..» запрещена: путь не может выходить из папки назначения",
+                ));
             }
             if t.is_empty() || t == "." {
                 cur.clear();
@@ -225,7 +291,12 @@ pub fn parse(src: &str) -> Result<Template, TemplateError> {
                 let mut body = String::new();
                 loop {
                     match chars.get(j) {
-                        None => return Err(err(open, "не закрыта скобка «{». Добавьте «}» после имени переменной")),
+                        None => {
+                            return Err(err(
+                                open,
+                                "не закрыта скобка «{». Добавьте «}» после имени переменной",
+                            ))
+                        }
                         Some('{') => return Err(err(j + 1, "вложенные скобки не поддерживаются")),
                         Some('}') => break,
                         Some(ch) => body.push(*ch),
@@ -242,11 +313,17 @@ pub fn parse(src: &str) -> Result<Template, TemplateError> {
                 let Some(var) = Var::parse(&name) else {
                     return Err(err(
                         open + 1,
-                        format!("неизвестная переменная «{{{}}}». Доступны: {}", name.trim(), var_list_ru()),
+                        format!(
+                            "неизвестная переменная «{{{}}}». Доступны: {}",
+                            name.trim(),
+                            var_list_ru()
+                        ),
                     ));
                 };
                 flush_lit(&mut lit, &mut cur);
-                let default = default.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+                let default = default
+                    .map(|d| d.trim().to_string())
+                    .filter(|d| !d.is_empty());
                 cur.push(Part::Var { var, default });
                 i = j + 1;
             }
@@ -259,9 +336,15 @@ pub fn parse(src: &str) -> Result<Template, TemplateError> {
     }
     end_segment(&mut segments, &mut cur, &mut lit, seg_start)?;
     if segments.is_empty() {
-        return Err(err(1, "в шаблоне нет ни одной папки. Пример: {год}/{месяц}"));
+        return Err(err(
+            1,
+            "в шаблоне нет ни одной папки. Пример: {год}/{месяц}",
+        ));
     }
-    Ok(Template { source: src.to_string(), segments })
+    Ok(Template {
+        source: src.to_string(),
+        segments,
+    })
 }
 
 impl Template {
@@ -283,25 +366,47 @@ impl Template {
         let has_filename = self
             .segments
             .last()
-            .map(|s| s.iter().any(|p| matches!(p, Part::Var { var: Var::Name, .. })))
+            .map(|s| {
+                s.iter()
+                    .any(|p| matches!(p, Part::Var { var: Var::Name, .. }))
+            })
             .unwrap_or(false);
-        TemplateInfo { uses_date, uses_tags, has_filename }
+        TemplateInfo {
+            uses_date,
+            uses_tags,
+            has_filename,
+        }
     }
 }
 
 fn value_of(var: Var, ctx: &FileCtx) -> String {
     match var {
-        Var::Year => ctx.date.map(|d| format!("{:04}", d.year)).unwrap_or_default(),
-        Var::Month => ctx.date.filter(|d| d.month != 0).map(|d| format!("{:02}", d.month)).unwrap_or_default(),
+        Var::Year => ctx
+            .date
+            .map(|d| format!("{:04}", d.year))
+            .unwrap_or_default(),
+        Var::Month => ctx
+            .date
+            .filter(|d| d.month != 0)
+            .map(|d| format!("{:02}", d.month))
+            .unwrap_or_default(),
         Var::MonthName => ctx
             .date
             .filter(|d| (1..=12).contains(&d.month))
             .map(|d| MONTH_NAMES_RU[d.month as usize - 1].to_string())
             .unwrap_or_default(),
-        Var::Day => ctx.date.filter(|d| d.day != 0).map(|d| format!("{:02}", d.day)).unwrap_or_default(),
+        Var::Day => ctx
+            .date
+            .filter(|d| d.day != 0)
+            .map(|d| format!("{:02}", d.day))
+            .unwrap_or_default(),
         Var::Artist => ctx.artist.trim().to_string(),
         Var::Album => ctx.album.trim().to_string(),
-        Var::Track => ctx.track.filter(|t| *t > 0).map(|t| format!("{t:02}")).unwrap_or_default(),
+        Var::Track => ctx
+            .track
+            .filter(|t| *t > 0)
+            .map(|t| format!("{t:02}"))
+            .unwrap_or_default(),
         Var::Type => ctx.kind.trim().to_string(),
         Var::Project => ctx.project.trim().to_string(),
         Var::Name => ctx.name.trim().to_string(),
@@ -358,7 +463,11 @@ pub fn render(t: &Template, ctx: &FileCtx) -> Rendered {
             dirs.push(sanitize_segment(&text));
         }
     }
-    Rendered { dirs, file_name, empty_vars }
+    Rendered {
+        dirs,
+        file_name,
+        empty_vars,
+    }
 }
 
 /// Предупреждение о длине полного пути (в символах) или `None`.
@@ -428,7 +537,10 @@ mod tests {
     #[test]
     fn full_example_and_filename_part() {
         let c = ctx();
-        assert_eq!(rel("{год}/{месяц}/{исполнитель}/{альбом}", &c), "2024/03/Queen/A Night at the Opera/orig.mp3");
+        assert_eq!(
+            rel("{год}/{месяц}/{исполнитель}/{альбом}", &c),
+            "2024/03/Queen/A Night at the Opera/orig.mp3"
+        );
         assert_eq!(rel(r"{year}\{month}", &c), "2024/03/orig.mp3");
         // `{имя}` в последней части задаёт имя файла, расширение дописывается.
         let t = parse("{исполнитель}/{трек} - {имя}").unwrap();
@@ -438,7 +550,10 @@ mod tests {
         assert_eq!(r.file_name.as_deref(), Some("07 - Bohemian Rhapsody.mp3"));
         // Расширение не дублируется, если задано явно.
         let t = parse("{имя}.{ext}").unwrap();
-        assert_eq!(render(&t, &c).file_name.as_deref(), Some("Bohemian Rhapsody.mp3"));
+        assert_eq!(
+            render(&t, &c).file_name.as_deref(),
+            Some("Bohemian Rhapsody.mp3")
+        );
         // Без {имя} файл сохраняет имя.
         assert!(!parse("{год}").unwrap().info().has_filename);
         // {ext} как папка не задаёт имя файла.
@@ -452,7 +567,10 @@ mod tests {
         let mut c = ctx();
         c.artist = String::new();
         c.album = "  ".into();
-        assert_eq!(rel("{исполнитель|Неизвестен}/{альбом|Без альбома}", &c), "Неизвестен/Без альбома/orig.mp3");
+        assert_eq!(
+            rel("{исполнитель|Неизвестен}/{альбом|Без альбома}", &c),
+            "Неизвестен/Без альбома/orig.mp3"
+        );
         // Без текста по умолчанию часть пропускается.
         assert_eq!(rel("{год}/{исполнитель}/{альбом}", &c), "2024/orig.mp3");
         assert_eq!(rel("{исполнитель}", &c), "orig.mp3");
@@ -483,7 +601,10 @@ mod tests {
         let mut c = ctx();
         c.artist = "Земфира 🎸".into();
         c.album = "Прости меня моя любовь ♥".into();
-        assert_eq!(rel("{исполнитель}/{альбом}", &c), "Земфира 🎸/Прости меня моя любовь ♥/orig.mp3");
+        assert_eq!(
+            rel("{исполнитель}/{альбом}", &c),
+            "Земфира 🎸/Прости меня моя любовь ♥/orig.mp3"
+        );
         let t = parse("Мои файлы 📁/{год}").unwrap();
         assert_eq!(render(&t, &c).dirs, vec!["Мои файлы 📁", "2024"]);
     }
@@ -493,7 +614,10 @@ mod tests {
         let mut c = ctx();
         c.artist = "AC/DC".into();
         c.album = "What?: <Live> |*".into();
-        assert_eq!(rel("{исполнитель}/{альбом}", &c), "AC_DC/What__ _Live_ __/orig.mp3");
+        assert_eq!(
+            rel("{исполнитель}/{альбом}", &c),
+            "AC_DC/What__ _Live_ __/orig.mp3"
+        );
         c.artist = "CON".into();
         c.album = "nul.txt".into();
         assert_eq!(rel("{исполнитель}/{альбом}", &c), "_CON/_nul.txt/orig.mp3");
@@ -509,7 +633,10 @@ mod tests {
         // Очень длинное значение обрезается до предела сегмента.
         c.artist = "Я".repeat(500);
         let r = render(&parse("{исполнитель}").unwrap(), &c);
-        assert_eq!(r.dirs[0].chars().count(), crate::organizer::io::MAX_SEGMENT_CHARS);
+        assert_eq!(
+            r.dirs[0].chars().count(),
+            crate::organizer::io::MAX_SEGMENT_CHARS
+        );
     }
 
     #[test]
@@ -523,7 +650,11 @@ mod tests {
     fn errors_have_position_and_russian_text() {
         let e = parse("{год}/{foo}").unwrap_err();
         assert_eq!(e.pos, 8);
-        assert!(e.message.contains("неизвестная переменная «{foo}»"), "{}", e.message);
+        assert!(
+            e.message.contains("неизвестная переменная «{foo}»"),
+            "{}",
+            e.message
+        );
         assert!(e.message.contains("{год}"), "список доступных переменных");
         assert!(e.to_string().starts_with("Шаблон, позиция 8:"));
 
@@ -561,7 +692,10 @@ mod tests {
     #[test]
     fn literals_and_mixed_segments() {
         let c = ctx();
-        assert_eq!(rel("Архив/{год}-{месяц} {месяц_имя}", &c), "Архив/2024-03 Март/orig.mp3");
+        assert_eq!(
+            rel("Архив/{год}-{месяц} {месяц_имя}", &c),
+            "Архив/2024-03 Март/orig.mp3"
+        );
         assert_eq!(rel("{проект|Общее}/{тип}", &c), "Дача/Музыка/orig.mp3");
     }
 }

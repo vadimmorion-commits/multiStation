@@ -8,13 +8,14 @@
 
 use super::{
     check_account, check_handoff_path, exit_error, install_chain, install_object_protected,
-    new_session_name, prepare_level, raw_to_reg_value, reg_export_text, reg_value_raw, serve, session_name_ok,
-    store_object_trusted, store_rel_ok, tech, AceKind, AceView, Backend, Conn, Handoff, HelperClient, HelperCtx, Hive,
-    InstallRole, IoFail, LaunchError, LevelState, PeerInfo, ProcessWatch, RegSection, ServeEnd, ServerConfig, ServiceState,
-    SnapshotStore, StoreFail, StoreLevel, CONNECT_TIMEOUT,
-    EXIT_BAD_HANDOFF, EXIT_INSTALL_NOT_PROTECTED, EXIT_NOT_ELEVATED, EXIT_NO_CLIENT, EXIT_PIPE,
-    FRAME_TIMEOUT, HANDSHAKE_TIMEOUT, HELPER_SUBCOMMAND, IDLE_SECS, MAX_EXPORT_BYTES, MAX_HANDOFF_BYTES,
-    MAX_SESSION_SECS, PROTOCOL_VERSION, REG_LINK_T, UAC_TIMEOUT, UNAVAILABLE_INSTALL,
+    new_session_name, prepare_level, raw_to_reg_value, reg_export_text, reg_value_raw, serve,
+    session_name_ok, store_object_trusted, store_rel_ok, tech, AceKind, AceView, Backend, Conn,
+    Handoff, HelperClient, HelperCtx, Hive, InstallRole, IoFail, LaunchError, LevelState, PeerInfo,
+    ProcessWatch, RegSection, ServeEnd, ServerConfig, ServiceState, SnapshotStore, StoreFail,
+    StoreLevel, CONNECT_TIMEOUT, EXIT_BAD_HANDOFF, EXIT_INSTALL_NOT_PROTECTED, EXIT_NOT_ELEVATED,
+    EXIT_NO_CLIENT, EXIT_PIPE, FRAME_TIMEOUT, HANDSHAKE_TIMEOUT, HELPER_SUBCOMMAND, IDLE_SECS,
+    MAX_EXPORT_BYTES, MAX_HANDOFF_BYTES, MAX_SESSION_SECS, PROTOCOL_VERSION, REG_LINK_T,
+    UAC_TIMEOUT, UNAVAILABLE_INSTALL,
 };
 use crate::db::Node;
 use crate::syshelp::{command_protected, RegKind, RegValue, ServiceStart, PROTECTED_TARGET_RU};
@@ -28,61 +29,74 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_CANCELLED,
-    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_DATA,
-    ERROR_NO_MORE_ITEMS, ERROR_OPERATION_ABORTED, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-    ERROR_PIPE_NOT_CONNECTED, ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-    ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0,
+    CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+    ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NO_DATA, ERROR_NO_MORE_ITEMS, ERROR_OPERATION_ABORTED,
+    ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+    ERROR_PRIVILEGE_NOT_HELD, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+    ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSidSubAuthority, GetSidSubAuthorityCount,
-    GetTokenInformation, IsValidSid, TokenElevation, TokenIntegrityLevel, TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE,
-    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSidSubAuthority,
+    GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, TokenElevation, TokenIntegrityLevel,
+    TokenSessionId, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
+    INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FileDispositionInfo, FileRenameInfo, FlushFileBuffers, FILE_RENAME_INFO, GetDriveTypeW, GetFileInformationByHandle,
-    GetFileSizeEx, GetFinalPathNameByHandleW, ReadFile, SetFileInformationByHandle, WriteFile, BY_HANDLE_FILE_INFORMATION,
-    CREATE_NEW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_FIRST_PIPE_INSTANCE,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_DATA, OPEN_ALWAYS, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT, SYNCHRONIZE, VOLUME_NAME_DOS,
+    CreateDirectoryW, CreateFileW, FileDispositionInfo, FileRenameInfo, FlushFileBuffers,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileSizeEx, GetFinalPathNameByHandleW, ReadFile,
+    SetFileInformationByHandle, WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_NEW, DELETE,
+    FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAG_OVERLAPPED, FILE_FLAG_WRITE_THROUGH, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_NONE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, OPEN_ALWAYS, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, READ_CONTROL, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
+    VOLUME_NAME_DOS,
 };
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 #[cfg(test)]
 use windows_sys::Win32::System::Registry::HKEY_USERS;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_CREATE_SUB_KEY, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
-    KEY_WOW64_64KEY, REG_CREATED_NEW_KEY, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
+    KEY_CREATE_SUB_KEY, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY,
+    REG_CREATED_NEW_KEY, REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW,
-    QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatus, StartServiceW, QUERY_SERVICE_CONFIGW, SC_HANDLE,
-    SC_MANAGER_CONNECT, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-    SERVICE_CONTROL_STOP, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START, SERVICE_DISABLED, SERVICE_NO_CHANGE,
-    SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STOP,
-    SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
+    OpenSCManagerW, OpenServiceW, QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatus,
+    StartServiceW, QUERY_SERVICE_CONFIGW, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_AUTO_START,
+    SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_CONTROL_STOP,
+    SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START, SERVICE_DISABLED, SERVICE_NO_CHANGE,
+    SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_START_PENDING,
+    SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
 };
-use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
+use windows_sys::Win32::System::SystemInformation::{
+    GetSystemDirectoryW, GetSystemWindowsDirectoryW,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
-    OpenProcessToken, ResetEvent, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId,
+    GetProcessTimes, OpenProcess, OpenProcessToken, ResetEvent, TerminateProcess,
+    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SEE_MASK_UNICODE, SHELLEXECUTEINFOW,
+    ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+    SEE_MASK_UNICODE, SHELLEXECUTEINFOW,
 };
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -124,7 +138,10 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn wide_path(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    p.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 fn last_error() -> u32 {
@@ -135,7 +152,11 @@ fn last_error() -> u32 {
 /// Ошибка WinAPI: спокойный текст для пользователя и техническая вставка с кодом Windows (`split_technical` уносит её
 /// в `details` и журналы, в `message` её нет).
 fn win_err(what: &str, code: u32) -> String {
-    format!("{what}: {}{}", calm_win_error(code), tech(std::io::Error::from_raw_os_error(code as i32)))
+    format!(
+        "{what}: {}{}",
+        calm_win_error(code),
+        tech(std::io::Error::from_raw_os_error(code as i32))
+    )
 }
 
 fn calm_win_error(code: u32) -> &'static str {
@@ -225,7 +246,8 @@ fn token_info(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u64>,
     let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
     let len = (buf.len() * 8) as u32;
     // SAFETY: буфер не меньше `needed` байт и выровнен по 8.
-    if unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut needed) } == 0 {
+    if unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut needed) } == 0
+    {
         return Err(win_err("сведения токена", last_error()));
     }
     Ok(buf)
@@ -268,7 +290,15 @@ fn token_is_elevated(token: HANDLE) -> Result<bool, String> {
     let mut len = 0u32;
     let size = size_of::<TOKEN_ELEVATION>() as u32;
     // SAFETY: буфер — TOKEN_ELEVATION своего размера.
-    let ok = unsafe { GetTokenInformation(token, TokenElevation, (&mut elevation as *mut TOKEN_ELEVATION).cast(), size, &mut len) };
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            size,
+            &mut len,
+        )
+    };
     if ok == 0 {
         return Err(win_err("повышение токена", last_error()));
     }
@@ -302,7 +332,15 @@ fn token_session(token: HANDLE) -> Result<u32, String> {
     let mut session = 0u32;
     let mut len = 0u32;
     // SAFETY: буфер — u32 своего размера.
-    let ok = unsafe { GetTokenInformation(token, TokenSessionId, (&mut session as *mut u32).cast(), size_of::<u32>() as u32, &mut len) };
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenSessionId,
+            (&mut session as *mut u32).cast(),
+            size_of::<u32>() as u32,
+            &mut len,
+        )
+    };
     if ok == 0 {
         return Err(win_err("сеанс токена", last_error()));
     }
@@ -312,7 +350,10 @@ fn token_session(token: HANDLE) -> Result<u32, String> {
 /// Время создания процесса (FILETIME, интервалы по 100 нс): вместе с PID однозначно указывает на процесс — PID
 /// после его завершения может достаться другому.
 fn process_started(process: HANDLE) -> Result<u64, String> {
-    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: дескриптор процесса действителен, структуры своего размера.
     if unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
@@ -343,8 +384,9 @@ struct ProcIdentity {
 
 fn process_identity(pid: u32) -> Result<ProcIdentity, String> {
     // SAFETY: только запрос сведений; дескриптор закрывает OwnedHandle.
-    let process = OwnedHandle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
-        .ok_or_else(|| win_err("процесс", last_error()))?;
+    let process =
+        OwnedHandle::from_raw(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
+            .ok_or_else(|| win_err("процесс", last_error()))?;
     let token = process_token(process.raw())?;
     Ok(ProcIdentity {
         sid: token_user_sid(token.raw())?,
@@ -378,14 +420,26 @@ impl Sd {
         let w = wide(sddl);
         let mut p: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: строка с нулём; дескриптор освобождает LocalMem.
-        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(w.as_ptr(), SDDL_REVISION_1, &mut p, null_mut()) } == 0 {
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut p,
+                null_mut(),
+            )
+        } == 0
+        {
             return Err(win_err("права доступа (SDDL)", last_error()));
         }
         Ok(Sd(LocalMem(p)))
     }
 
     fn attrs(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.0 .0, bInheritHandle: 0 }
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0 .0,
+            bInheritHandle: 0,
+        }
     }
 
     #[cfg(test)]
@@ -395,7 +449,11 @@ impl Sd {
 }
 
 /// Создаёт объект с DACL и меткой целостности; если метку поставить нельзя (нет привилегии), — только с DACL.
-fn with_label<T>(dacl: &str, label: &str, mut create: impl FnMut(&SECURITY_ATTRIBUTES) -> Result<T, u32>) -> Result<T, String> {
+fn with_label<T>(
+    dacl: &str,
+    label: &str,
+    mut create: impl FnMut(&SECURITY_ATTRIBUTES) -> Result<T, u32>,
+) -> Result<T, String> {
     let sd = Sd::parse(&format!("{dacl}{label}"))?;
     match create(&sd.attrs()) {
         Err(ERROR_PRIVILEGE_NOT_HELD) => {
@@ -411,7 +469,16 @@ fn object_sd(h: HANDLE, kind: SE_OBJECT_TYPE) -> Result<LocalMem, String> {
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: отдельные указатели владельца и DACL не нужны (они внутри sd); sd освобождает LocalMem.
     let rc = unsafe {
-        GetSecurityInfo(h, kind, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, null_mut(), null_mut(), null_mut(), null_mut(), &mut sd)
+        GetSecurityInfo(
+            h,
+            kind,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        )
     };
     if rc != ERROR_SUCCESS {
         return Err(win_err("права доступа объекта", rc));
@@ -436,7 +503,9 @@ unsafe fn sd_has_dacl(sd: PSECURITY_DESCRIPTOR) -> bool {
     let mut present = 0;
     let mut defaulted = 0;
     let mut dacl: *mut ACL = null_mut();
-    GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0 && present != 0 && !dacl.is_null()
+    GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0
+        && present != 0
+        && !dacl.is_null()
 }
 
 /// Владелец и DACL в виде для проверок helper.rs ([`super::acl_controlled`]); `None` вместо DACL — его нет (доступ
@@ -444,7 +513,9 @@ unsafe fn sd_has_dacl(sd: PSECURITY_DESCRIPTOR) -> bool {
 ///
 /// # Safety
 /// `sd` — действительный дескриптор безопасности.
-pub(crate) unsafe fn sd_view(sd: PSECURITY_DESCRIPTOR) -> Result<(String, Option<Vec<AceView>>), String> {
+pub(crate) unsafe fn sd_view(
+    sd: PSECURITY_DESCRIPTOR,
+) -> Result<(String, Option<Vec<AceView>>), String> {
     let owner = sd_owner(sd)?;
     let mut present = 0;
     let mut defaulted = 0;
@@ -468,10 +539,24 @@ pub(crate) unsafe fn sd_view(sd: PSECURITY_DESCRIPTOR) -> Result<(String, Option
             t @ (ACCESS_ALLOWED_ACE_TYPE | ACCESS_DENIED_ACE_TYPE) => {
                 let a = &*(ace as *const ACCESS_ALLOWED_ACE);
                 let sid = sid_string(&a.SidStart as *const u32 as PSID)?;
-                let kind = if t == ACCESS_ALLOWED_ACE_TYPE { AceKind::Allow } else { AceKind::Deny };
-                AceView { kind, inherit_only, mask: a.Mask, sid }
+                let kind = if t == ACCESS_ALLOWED_ACE_TYPE {
+                    AceKind::Allow
+                } else {
+                    AceKind::Deny
+                };
+                AceView {
+                    kind,
+                    inherit_only,
+                    mask: a.Mask,
+                    sid,
+                }
             }
-            _ => AceView { kind: AceKind::Other, inherit_only, mask: 0, sid: String::new() },
+            _ => AceView {
+                kind: AceKind::Other,
+                inherit_only,
+                mask: 0,
+                sid: String::new(),
+            },
         };
         aces.push(view);
     }
@@ -512,9 +597,26 @@ fn strip_verbatim(p: &str) -> &str {
 // ---------------------------------------------------------------------------
 // Файлы
 
-fn create_file(path: &[u16], access: u32, share: u32, sa: *const SECURITY_ATTRIBUTES, disposition: u32, flags: u32) -> Result<OwnedHandle, u32> {
+fn create_file(
+    path: &[u16],
+    access: u32,
+    share: u32,
+    sa: *const SECURITY_ATTRIBUTES,
+    disposition: u32,
+    flags: u32,
+) -> Result<OwnedHandle, u32> {
     // SAFETY: путь с нулём; атрибуты безопасности (если есть) живы на время вызова.
-    let h = unsafe { CreateFileW(path.as_ptr(), access, share, sa, disposition, flags, null_mut()) };
+    let h = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            access,
+            share,
+            sa,
+            disposition,
+            flags,
+            null_mut(),
+        )
+    };
     OwnedHandle::from_raw(h).ok_or_else(last_error)
 }
 
@@ -530,7 +632,9 @@ fn file_info(h: &OwnedHandle) -> Result<BY_HANDLE_FILE_INFORMATION, String> {
 
 fn plain_file(h: &OwnedHandle) -> Result<(), String> {
     let info = file_info(h)?;
-    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.nNumberOfLinks != 1 {
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || info.nNumberOfLinks != 1
+    {
         return Err("не обычный файл (папка, ссылка или жёсткая ссылка)".to_string());
     }
     Ok(())
@@ -550,7 +654,14 @@ fn final_path(h: &OwnedHandle) -> Result<String, String> {
     let mut buf = vec![0u16; 1024];
     loop {
         // SAFETY: буфер указанной длины.
-        let n = unsafe { GetFinalPathNameByHandleW(h.raw(), buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS) } as usize;
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                h.raw(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
         if n == 0 {
             return Err(win_err("настоящий путь", last_error()));
         }
@@ -578,7 +689,16 @@ fn read_all(h: &OwnedHandle, max: usize) -> Result<Vec<u8>, String> {
     while off < buf.len() {
         let mut n = 0u32;
         // SAFETY: запись в свой буфер в пределах его длины, синхронный дескриптор.
-        if unsafe { ReadFile(h.raw(), buf[off..].as_mut_ptr(), (buf.len() - off) as u32, &mut n, null_mut()) } == 0 {
+        if unsafe {
+            ReadFile(
+                h.raw(),
+                buf[off..].as_mut_ptr(),
+                (buf.len() - off) as u32,
+                &mut n,
+                null_mut(),
+            )
+        } == 0
+        {
             return Err(win_err("чтение файла", last_error()));
         }
         if n == 0 {
@@ -595,7 +715,17 @@ fn write_all(h: &OwnedHandle, data: &[u8]) -> Result<(), String> {
     while off < data.len() {
         let mut n = 0u32;
         // SAFETY: чтение своего буфера в пределах его длины, синхронный дескриптор.
-        if unsafe { WriteFile(h.raw(), data[off..].as_ptr(), (data.len() - off) as u32, &mut n, null_mut()) } == 0 || n == 0 {
+        if unsafe {
+            WriteFile(
+                h.raw(),
+                data[off..].as_ptr(),
+                (data.len() - off) as u32,
+                &mut n,
+                null_mut(),
+            )
+        } == 0
+            || n == 0
+        {
             return Err(win_err("запись файла", last_error()));
         }
         off += n as usize;
@@ -608,7 +738,12 @@ fn delete_by_handle(h: &OwnedHandle) {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: структура своего размера.
     unsafe {
-        SetFileInformationByHandle(h.raw(), FileDispositionInfo, (&info as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32)
+        SetFileInformationByHandle(
+            h.raw(),
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
     };
 }
 
@@ -625,8 +760,13 @@ fn open_dir(path: &Path) -> Result<OwnedHandle, String> {
     )
     .map_err(|e| win_err(&format!("папка {}", path.display()), e))?;
     let info = file_info(&h)?;
-    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(format!("{} — не обычная папка (ссылка или файл)", path.display()));
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(format!(
+            "{} — не обычная папка (ссылка или файл)",
+            path.display()
+        ));
     }
     Ok(h)
 }
@@ -689,7 +829,9 @@ pub(crate) fn install_guard(exe: &Path) -> Result<InstallGuard, InstallFail> {
     let (plain, chain) = install_chain(&real).map_err(InstallFail::NotProtected)?;
     drive_fixed(&plain).map_err(InstallFail::NotProtected)?;
     if !object_protected(&file, InstallRole::Exe)? {
-        return Err(not_protected("файл программы доступен на запись без прав администратора"));
+        return Err(not_protected(
+            "файл программы доступен на запись без прав администратора",
+        ));
     }
     let mut handles = vec![file];
     let app_dir = chain.first().map(|(d, _)| d.clone());
@@ -697,10 +839,14 @@ pub(crate) fn install_guard(exe: &Path) -> Result<InstallGuard, InstallFail> {
         let h = open_dir(Path::new(&dir)).map_err(InstallFail::Failed)?;
         let real_dir = final_path(&h).map_err(InstallFail::Failed)?;
         if !same_path(strip_verbatim(&real_dir), &dir) {
-            return Err(not_protected("путь к программе изменился во время проверки"));
+            return Err(not_protected(
+                "путь к программе изменился во время проверки",
+            ));
         }
         if !object_protected(&h, role)? {
-            return Err(not_protected("папка программы доступна на запись без прав администратора"));
+            return Err(not_protected(
+                "папка программы доступна на запись без прав администратора",
+            ));
         }
         handles.push(h);
     }
@@ -709,17 +855,22 @@ pub(crate) fn install_guard(exe: &Path) -> Result<InstallGuard, InstallFail> {
     if let Some(dir) = app_dir {
         handles.extend(app_dir_libraries(Path::new(&dir))?);
     }
-    Ok(InstallGuard { exe: plain, _handles: handles })
+    Ok(InstallGuard {
+        exe: plain,
+        _handles: handles,
+    })
 }
 
 /// Файлы рядом с exe, которые загрузчик Windows может взять вместо системных (`*.dll`, `dpp.exe.manifest`,
 /// `dpp.exe.local`, см. `is_loader_file_name`): каждый — обычный файл (не ссылка), защищённый от записи без прав
 /// администратора; дескрипторы без разделения записи и удаления держат их неизменными до ответа в окне UAC.
 fn app_dir_libraries(dir: &Path) -> Result<Vec<OwnedHandle>, InstallFail> {
-    let entries = std::fs::read_dir(dir).map_err(|e| InstallFail::Failed(format!("папка программы не прочитана{}", tech(e))))?;
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| InstallFail::Failed(format!("папка программы не прочитана{}", tech(e))))?;
     let mut out = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| InstallFail::Failed(format!("папка программы не прочитана{}", tech(e))))?;
+        let entry = entry
+            .map_err(|e| InstallFail::Failed(format!("папка программы не прочитана{}", tech(e))))?;
         if !super::is_loader_file_name(&entry.file_name().to_string_lossy()) {
             continue;
         }
@@ -734,7 +885,9 @@ fn app_dir_libraries(dir: &Path) -> Result<Vec<OwnedHandle>, InstallFail> {
         .map_err(|e| InstallFail::Failed(win_err("библиотека рядом с программой", e)))?;
         let info = file_info(&h).map_err(InstallFail::Failed)?;
         if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(InstallFail::NotProtected("рядом с программой лежит ссылка вместо библиотеки".to_string()));
+            return Err(InstallFail::NotProtected(
+                "рядом с программой лежит ссылка вместо библиотеки".to_string(),
+            ));
         }
         if !object_protected(&h, InstallRole::Exe)? {
             return Err(InstallFail::NotProtected(
@@ -773,20 +926,35 @@ pub(crate) struct HandoffFile {
 /// (процессы Low и AppContainer того же пользователя его не прочитают). Без ACL (FAT) и не на локальном несъёмном
 /// диске файл не создаётся.
 pub(crate) fn write_handoff(dir: &Path, handoff: &Handoff) -> Result<HandoffFile, String> {
-    let path = dir.join(format!("helper-{}.json", crate::crypto::hex(&crate::crypto::random_bytes(16))));
+    let path = dir.join(format!(
+        "helper-{}.json",
+        crate::crypto::hex(&crate::crypto::random_bytes(16))
+    ));
     let body = serde_json::to_vec(handoff).map_err(|e| e.to_string())?;
     let w = wide_path(&path);
     let dacl = format!("D:P(A;;FA;;;{})(A;;FA;;;SY)(A;;FA;;;BA)", handoff.user_sid);
     let flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH | FILE_FLAG_DELETE_ON_CLOSE | SQOS;
     // Закрытие дескриптора при любой ошибке ниже удаляет файл (FILE_FLAG_DELETE_ON_CLOSE).
     let file = with_label(&dacl, "S:(ML;;NRNWNX;;;ME)", |sa| {
-        create_file(&w, GENERIC_WRITE | READ_CONTROL | DELETE, FILE_SHARE_READ, sa, CREATE_NEW, flags)
+        create_file(
+            &w,
+            GENERIC_WRITE | READ_CONTROL | DELETE,
+            FILE_SHARE_READ,
+            sa,
+            CREATE_NEW,
+            flags,
+        )
     })
     .map_err(|e| format!("handoff-файл не создан: {e}"))?;
     // SAFETY: дескриптор безопасности только что получен.
-    let has_acl = object_sd(file.raw(), SE_FILE_OBJECT).map(|sd| unsafe { sd_has_dacl(sd.0) }).unwrap_or(false);
+    let has_acl = object_sd(file.raw(), SE_FILE_OBJECT)
+        .map(|sd| unsafe { sd_has_dacl(sd.0) })
+        .unwrap_or(false);
     if !has_acl {
-        return Err("на этом диске нет прав доступа к файлам (FAT?): секрет помощника записать некуда".to_string());
+        return Err(
+            "на этом диске нет прав доступа к файлам (FAT?): секрет помощника записать некуда"
+                .to_string(),
+        );
     }
     write_all(&file, &body)?;
     // SAFETY: дескриптор файла действителен.
@@ -796,7 +964,11 @@ pub(crate) fn write_handoff(dir: &Path, handoff: &Handoff) -> Result<HandoffFile
     let real = final_path(&file)?;
     check_handoff_path(Path::new(&real))?;
     drive_fixed(&real)?;
-    Ok(HandoffFile { _handle: file, path: strip_verbatim(&real).to_string(), sha256: crate::crypto::sha256_hex(&body) })
+    Ok(HandoffFile {
+        _handle: file,
+        path: strip_verbatim(&real).to_string(),
+        sha256: crate::crypto::sha256_hex(&body),
+    })
 }
 
 /// Помощник: читает handoff-файл, ничего не удаляя (удаляет узел, закрывая свой дескриптор). Открывается с запретом
@@ -832,7 +1004,8 @@ pub(crate) fn read_handoff(path: &Path) -> Result<(Vec<u8>, String), String> {
 
 fn new_event() -> Result<OwnedHandle, String> {
     // SAFETY: безымянное событие с ручным сбросом.
-    OwnedHandle::from_raw(unsafe { CreateEventW(null(), 1, 0, null()) }).ok_or_else(|| win_err("событие", last_error()))
+    OwnedHandle::from_raw(unsafe { CreateEventW(null(), 1, 0, null()) })
+        .ok_or_else(|| win_err("событие", last_error()))
 }
 
 fn pipe_fail(code: u32) -> IoFail {
@@ -844,12 +1017,20 @@ fn pipe_fail(code: u32) -> IoFail {
 }
 
 fn wait_ms(deadline: Instant) -> u32 {
-    deadline.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX - 1)) as u32
+    deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .min(u128::from(u32::MAX - 1)) as u32
 }
 
 /// Ждёт перекрытую операцию до срока. По сроку отменяет её и дожидается отмены: только после этого буфер и
 /// OVERLAPPED свободны. `err` — `None`, если вызов завершился сразу, иначе код ошибки сразу после вызова.
-fn io_finish(h: HANDLE, ov: &OVERLAPPED, err: Option<u32>, deadline: Instant) -> Result<u32, IoFail> {
+fn io_finish(
+    h: HANDLE,
+    ov: &OVERLAPPED,
+    err: Option<u32>,
+    deadline: Instant,
+) -> Result<u32, IoFail> {
     let mut n = 0u32;
     if let Some(e) = err {
         if e != ERROR_IO_PENDING {
@@ -884,13 +1065,19 @@ pub(crate) struct PipeConn {
 
 impl PipeConn {
     pub(crate) fn new(pipe: OwnedHandle) -> Result<Self, String> {
-        Ok(Self { pipe, event: new_event()? })
+        Ok(Self {
+            pipe,
+            event: new_event()?,
+        })
     }
 
     fn overlapped(&self) -> OVERLAPPED {
         // SAFETY: сброс своего события перед новой операцией.
         unsafe { ResetEvent(self.event.raw()) };
-        OVERLAPPED { hEvent: self.event.raw(), ..Default::default() }
+        OVERLAPPED {
+            hEvent: self.event.raw(),
+            ..Default::default()
+        }
     }
 
     pub(crate) fn raw(&self) -> HANDLE {
@@ -905,7 +1092,15 @@ impl Conn for PipeConn {
             let mut ov = self.overlapped();
             let chunk = (buf.len() - off).min(1 << 20) as u32;
             // SAFETY: буфер и OVERLAPPED живут до завершения операции: io_finish дожидается её или её отмены.
-            let ok = unsafe { ReadFile(self.pipe.raw(), buf[off..].as_mut_ptr(), chunk, null_mut(), &mut ov) };
+            let ok = unsafe {
+                ReadFile(
+                    self.pipe.raw(),
+                    buf[off..].as_mut_ptr(),
+                    chunk,
+                    null_mut(),
+                    &mut ov,
+                )
+            };
             let err = if ok == 0 { Some(last_error()) } else { None };
             let n = io_finish(self.pipe.raw(), &ov, err, deadline)?;
             if n == 0 {
@@ -922,7 +1117,15 @@ impl Conn for PipeConn {
             let mut ov = self.overlapped();
             let chunk = (buf.len() - off).min(1 << 20) as u32;
             // SAFETY: см. read_exact_until.
-            let ok = unsafe { WriteFile(self.pipe.raw(), buf[off..].as_ptr(), chunk, null_mut(), &mut ov) };
+            let ok = unsafe {
+                WriteFile(
+                    self.pipe.raw(),
+                    buf[off..].as_ptr(),
+                    chunk,
+                    null_mut(),
+                    &mut ov,
+                )
+            };
             let err = if ok == 0 { Some(last_error()) } else { None };
             let n = io_finish(self.pipe.raw(), &ov, err, deadline)?;
             if n == 0 {
@@ -941,22 +1144,26 @@ pub(crate) fn create_server_pipe(name: &str, user_sid: &str) -> Result<OwnedHand
         return Err("имя канала или SID не по образцу".to_string());
     }
     let w = wide(name);
-    with_label(&format!("D:P(A;;{PIPE_CLIENT_MASK};;;{user_sid})"), "S:(ML;;NWNR;;;ME)", |sa| {
-        // SAFETY: имя с нулём, атрибуты безопасности живы на время вызова.
-        let h = unsafe {
-            CreateNamedPipeW(
-                w.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                64 * 1024,
-                64 * 1024,
-                0,
-                sa,
-            )
-        };
-        OwnedHandle::from_raw(h).ok_or_else(last_error)
-    })
+    with_label(
+        &format!("D:P(A;;{PIPE_CLIENT_MASK};;;{user_sid})"),
+        "S:(ML;;NWNR;;;ME)",
+        |sa| {
+            // SAFETY: имя с нулём, атрибуты безопасности живы на время вызова.
+            let h = unsafe {
+                CreateNamedPipeW(
+                    w.as_ptr(),
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    64 * 1024,
+                    64 * 1024,
+                    0,
+                    sa,
+                )
+            };
+            OwnedHandle::from_raw(h).ok_or_else(last_error)
+        },
+    )
 }
 
 /// Ждёт подключения к каналу не дольше `timeout`.
@@ -968,10 +1175,12 @@ pub(crate) fn accept(conn: &PipeConn, timeout: Duration) -> Result<(), String> {
     if err == Some(ERROR_PIPE_CONNECTED) {
         return Ok(());
     }
-    io_finish(conn.raw(), &ov, err, Instant::now() + timeout).map(|_| ()).map_err(|e| match e {
-        IoFail::Timeout => "узел не подключился к каналу вовремя".to_string(),
-        other => other.to_string(),
-    })
+    io_finish(conn.raw(), &ov, err, Instant::now() + timeout)
+        .map(|_| ())
+        .map_err(|e| match e {
+            IoFail::Timeout => "узел не подключился к каналу вовремя".to_string(),
+            other => other.to_string(),
+        })
 }
 
 /// Кто подключился: PID клиента канала, время создания этого процесса и SID его токена. Не прочитать, уровень ниже
@@ -980,13 +1189,29 @@ pub(crate) fn pipe_peer(conn: &PipeConn) -> PeerInfo {
     let mut pid = 0u32;
     // SAFETY: дескриптор канала действителен.
     if unsafe { GetNamedPipeClientProcessId(conn.raw(), &mut pid) } == 0 || pid == 0 {
-        return PeerInfo { pid: 0, started: 0, sid: String::new() };
+        return PeerInfo {
+            pid: 0,
+            started: 0,
+            sid: String::new(),
+        };
     }
     let own_session = current_session().ok();
     match process_identity(pid) {
-        Ok(p) if p.rid >= MEDIUM_RID && Some(p.session) == own_session => PeerInfo { pid, started: p.started, sid: p.sid },
-        Ok(p) => PeerInfo { pid, started: p.started, sid: String::new() },
-        Err(_) => PeerInfo { pid, started: 0, sid: String::new() },
+        Ok(p) if p.rid >= MEDIUM_RID && Some(p.session) == own_session => PeerInfo {
+            pid,
+            started: p.started,
+            sid: p.sid,
+        },
+        Ok(p) => PeerInfo {
+            pid,
+            started: p.started,
+            sid: String::new(),
+        },
+        Err(_) => PeerInfo {
+            pid,
+            started: 0,
+            sid: String::new(),
+        },
     }
 }
 
@@ -1011,7 +1236,11 @@ pub(crate) enum ConnectFail {
 }
 
 /// Подключение узла к каналу помощника: ждёт, пока помощник его создаст; помощник завершился — сразу его код.
-pub(crate) fn connect_client(name: &str, deadline: Instant, watch: Option<&WinProcess>) -> Result<OwnedHandle, ConnectFail> {
+pub(crate) fn connect_client(
+    name: &str,
+    deadline: Instant,
+    watch: Option<&WinProcess>,
+) -> Result<OwnedHandle, ConnectFail> {
     let w = wide(name);
     loop {
         if let Some(code) = watch.and_then(|p| p.exit_code()) {
@@ -1019,13 +1248,22 @@ pub(crate) fn connect_client(name: &str, deadline: Instant, watch: Option<&WinPr
         }
         match open_client_pipe(name) {
             Ok(h) => return Ok(h),
-            Err(_) if Instant::now() >= deadline => return Err(ConnectFail::Other("помощник не открыл канал вовремя".to_string())),
+            Err(_) if Instant::now() >= deadline => {
+                return Err(ConnectFail::Other(
+                    "помощник не открыл канал вовремя".to_string(),
+                ))
+            }
             Err(ERROR_FILE_NOT_FOUND) => std::thread::sleep(Duration::from_millis(100)),
             Err(ERROR_PIPE_BUSY) => {
                 // SAFETY: имя с нулём.
                 unsafe { WaitNamedPipeW(w.as_ptr(), 500) };
             }
-            Err(e) => return Err(ConnectFail::Other(win_err("подключение к каналу помощника", e))),
+            Err(e) => {
+                return Err(ConnectFail::Other(win_err(
+                    "подключение к каналу помощника",
+                    e,
+                )))
+            }
         }
     }
 }
@@ -1087,14 +1325,20 @@ fn shell_runas(exe: &Path, params: &str) -> Result<WinProcess, LaunchError> {
     // SAFETY: структура из указателей и чисел, нули допустимы.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_UNICODE;
+    info.fMask =
+        SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_UNICODE;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = params.as_ptr();
     info.lpDirectory = dir.as_ptr();
     info.nShow = 0; // SW_HIDE: окно консоли отладочной сборки не показывается.
-    // SAFETY: COM для оболочки в этом потоке; освобождается, только если инициализация удалась.
-    let hr = unsafe { CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+                    // SAFETY: COM для оболочки в этом потоке; освобождается, только если инициализация удалась.
+    let hr = unsafe {
+        CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
     // SAFETY: структура заполнена, строки живут до конца вызова. Вызов ждёт ответа в окне UAC.
     let ok = unsafe { ShellExecuteExW(&mut info) };
     let err = if ok == 0 { Some(last_error()) } else { None };
@@ -1106,14 +1350,18 @@ fn shell_runas(exe: &Path, params: &str) -> Result<WinProcess, LaunchError> {
         Some(ERROR_CANCELLED) => Err(LaunchError::Cancelled),
         Some(e) => Err(LaunchError::Failed(win_err("запуск помощника", e))),
         None => {
-            let handle = OwnedHandle::from_raw(info.hProcess)
-                .ok_or_else(|| LaunchError::Failed("нет дескриптора процесса помощника".to_string()))?;
+            let handle = OwnedHandle::from_raw(info.hProcess).ok_or_else(|| {
+                LaunchError::Failed("нет дескриптора процесса помощника".to_string())
+            })?;
             // SAFETY: дескриптор процесса действителен.
             let pid = unsafe { GetProcessId(handle.raw()) };
             if pid == 0 {
                 return Err(LaunchError::Failed(win_err("PID помощника", last_error())));
             }
-            Ok(WinProcess { handle: Arc::new(handle), pid })
+            Ok(WinProcess {
+                handle: Arc::new(handle),
+                pid,
+            })
         }
     }
 }
@@ -1137,7 +1385,9 @@ fn runas_with_timeout(guard: InstallGuard, params: String) -> Result<WinProcess,
     match rx.recv_timeout(UAC_TIMEOUT) {
         Ok(result) => result,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(LaunchError::TimedOut),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(LaunchError::Failed("запуск помощника прерван".to_string())),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(LaunchError::Failed("запуск помощника прерван".to_string()))
+        }
     }
 }
 
@@ -1152,14 +1402,21 @@ pub(crate) fn launch(node: &Arc<Node>) -> Result<HelperClient, LaunchError> {
     let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
     let guard = match install_guard(&exe) {
         Ok(g) => g,
-        Err(InstallFail::NotProtected(_)) => return Err(LaunchError::Unavailable(UNAVAILABLE_INSTALL)),
-        Err(InstallFail::Failed(e)) => return Err(failed(format!("проверка папки программы: {e}"))),
+        Err(InstallFail::NotProtected(_)) => {
+            return Err(LaunchError::Unavailable(UNAVAILABLE_INSTALL))
+        }
+        Err(InstallFail::Failed(e)) => {
+            return Err(failed(format!("проверка папки программы: {e}")))
+        }
     };
     let user_sid = current_user_sid().map_err(failed)?;
     let secret = crate::crypto::random_bytes(32);
     let handoff = Handoff {
         v: PROTOCOL_VERSION,
-        pipe: format!(r"\\.\pipe\dpp-syshelp-{}", crate::crypto::hex(&crate::crypto::random_bytes(16))),
+        pipe: format!(
+            r"\\.\pipe\dpp-syshelp-{}",
+            crate::crypto::hex(&crate::crypto::random_bytes(16))
+        ),
         secret: crate::crypto::b64url_encode(&secret),
         // SAFETY: без параметров.
         node_pid: unsafe { GetCurrentProcessId() },
@@ -1167,28 +1424,39 @@ pub(crate) fn launch(node: &Arc<Node>) -> Result<HelperClient, LaunchError> {
         user_sid,
         created_at: crate::syshelp::now_secs(),
     };
-    let dir = std::path::absolute(node.data_dir.join("syshelp")).map_err(|e| failed(e.to_string()))?;
+    let dir =
+        std::path::absolute(node.data_dir.join("syshelp")).map_err(|e| failed(e.to_string()))?;
     std::fs::create_dir_all(&dir).map_err(|e| failed(format!("папка {}: {e}", dir.display())))?;
     // Папка и файл держатся открытыми до подключения помощника: их не переименовать и не подменить.
     let _dir_guard = open_dir(&dir).map_err(failed)?;
     let file = write_handoff(&dir, &handoff).map_err(failed)?;
-    let params = format!("{HELPER_SUBCOMMAND} --handoff \"{}\" --sha256 {}", file.path, file.sha256);
+    let params = format!(
+        "{HELPER_SUBCOMMAND} --handoff \"{}\" --sha256 {}",
+        file.path, file.sha256
+    );
     let process = runas_with_timeout(guard, params)?;
     let killer = process.killer();
     let fail_and_kill = |e: String| {
         terminate(&killer);
         failed(e)
     };
-    let pipe = match connect_client(&handoff.pipe, Instant::now() + CONNECT_TIMEOUT, Some(&process)) {
+    let pipe = match connect_client(
+        &handoff.pipe,
+        Instant::now() + CONNECT_TIMEOUT,
+        Some(&process),
+    ) {
         Ok(p) => p,
         Err(ConnectFail::Exited(code)) => return Err(exit_error(code)),
         Err(ConnectFail::Other(e)) => return Err(fail_and_kill(e)),
     };
     if server_pid(&pipe) != Some(process.pid) {
-        return Err(fail_and_kill("канал открыт не процессом помощника".to_string()));
+        return Err(fail_and_kill(
+            "канал открыт не процессом помощника".to_string(),
+        ));
     }
     let conn = PipeConn::new(pipe).map_err(&fail_and_kill)?;
-    let client = HelperClient::handshake(Box::new(conn), &secret, Some(Box::new(process))).map_err(&fail_and_kill)?;
+    let client = HelperClient::handshake(Box::new(conn), &secret, Some(Box::new(process)))
+        .map_err(&fail_and_kill)?;
     // Помощник прочитал handoff-файл и подключён: файл больше не нужен (закрытие дескриптора его удаляет).
     drop(file);
     Ok(client)
@@ -1220,10 +1488,15 @@ fn helper_session(path: &Path, sha256: &str) -> Result<ServeEnd, (i32, String)> 
     check_handoff_path(path).map_err(bad)?;
     let (bytes, owner) = read_handoff(path).map_err(bad)?;
     let actual = crate::crypto::sha256_hex(&bytes);
-    if !super::lower_hex_ok(sha256, 64) || !crate::crypto::constant_time_eq(actual.as_bytes(), sha256.as_bytes()) {
-        return Err(bad("содержимое handoff-файла не то, что передал узел".to_string()));
+    if !super::lower_hex_ok(sha256, 64)
+        || !crate::crypto::constant_time_eq(actual.as_bytes(), sha256.as_bytes())
+    {
+        return Err(bad(
+            "содержимое handoff-файла не то, что передал узел".to_string()
+        ));
     }
-    let handoff: Handoff = serde_json::from_slice(&bytes).map_err(|e| bad(format!("handoff не разобран: {e}")))?;
+    let handoff: Handoff =
+        serde_json::from_slice(&bytes).map_err(|e| bad(format!("handoff не разобран: {e}")))?;
     let secret = handoff.validate(crate::syshelp::now_secs())?;
     if !sid_parses(&handoff.user_sid) || !owner.eq_ignore_ascii_case(&handoff.user_sid) {
         return Err(bad("handoff-файл создан не пользователем узла".to_string()));
@@ -1232,11 +1505,16 @@ fn helper_session(path: &Path, sha256: &str) -> Result<ServeEnd, (i32, String)> 
     let own_sid = current_user_sid().map_err(bad)?;
     check_account(&own_sid, &handoff.user_sid)?;
     if !current_elevated().unwrap_or(false) {
-        return Err((EXIT_NOT_ELEVATED, "помощник запущен без прав администратора".to_string()));
+        return Err((
+            EXIT_NOT_ELEVATED,
+            "помощник запущен без прав администратора".to_string(),
+        ));
     }
     let node = process_identity(handoff.node_pid).map_err(|e| bad(format!("процесс узла: {e}")))?;
     if !node.sid.eq_ignore_ascii_case(&handoff.user_sid) || node.started != handoff.node_started {
-        return Err(bad("процесс узла не тот, что записал handoff-файл".to_string()));
+        return Err(bad(
+            "процесс узла не тот, что записал handoff-файл".to_string()
+        ));
     }
     if current_session().ok() != Some(node.session) {
         return Err(bad("процесс узла в другом сеансе Windows".to_string()));
@@ -1306,17 +1584,27 @@ fn program_data_dir() -> Result<String, String> {
         .ok_or("папка Windows не на диске")?
         .to_string();
     let fallback = format!(r"{drive}\ProgramData");
-    let Ok(key) = reg_open(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", 0, KEY_QUERY_VALUE) else {
+    let Ok(key) = reg_open(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+        0,
+        KEY_QUERY_VALUE,
+    ) else {
         return Ok(fallback);
     };
     let raw = match query_raw(key.0, "ProgramData") {
         Ok(Some((ty, bytes))) => raw_to_reg_value(ty, &bytes).ok(),
         _ => None,
     };
-    let Some(value) = raw.filter(|v| matches!(v.kind, RegKind::Sz | RegKind::ExpandSz)) else { return Ok(fallback) };
+    let Some(value) = raw.filter(|v| matches!(v.kind, RegKind::Sz | RegKind::ExpandSz)) else {
+        return Ok(fallback);
+    };
     let text = value.data.trim_end_matches('\0').to_string();
     const SYSTEM_DRIVE: &str = "%SystemDrive%";
-    if text.get(..SYSTEM_DRIVE.len()).is_some_and(|p| p.eq_ignore_ascii_case(SYSTEM_DRIVE)) {
+    if text
+        .get(..SYSTEM_DRIVE.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(SYSTEM_DRIVE))
+    {
         let rest = &text[SYSTEM_DRIVE.len()..];
         if rest.starts_with('\\') && !rest.contains('%') {
             return Ok(format!("{drive}{rest}"));
@@ -1324,7 +1612,12 @@ fn program_data_dir() -> Result<String, String> {
         return Ok(fallback);
     }
     let b = text.as_bytes();
-    if b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && !text.contains('%') {
+    if b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && b[2] == b'\\'
+        && !text.contains('%')
+    {
         return Ok(text);
     }
     Ok(fallback)
@@ -1376,7 +1669,9 @@ impl StoreLevel for WinLevel<'_> {
             Err(e) => return Err(win_err(&format!("папка {}", self.path), e)),
         };
         let info = file_info(&h)?;
-        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
             return Ok((LevelState::NotPlainDir, Some(h)));
         }
         if !same_path(strip_verbatim(&final_path(&h)?), self.path) {
@@ -1391,7 +1686,11 @@ impl StoreLevel for WinLevel<'_> {
     fn quarantine(&mut self, handle: Option<OwnedHandle>, new_name: &str) -> Result<(), String> {
         // Свой дескриптор без FILE_SHARE_DELETE мешал бы переименованию.
         drop(handle);
-        let parent = self.path.rsplit_once('\\').map(|(p, _)| p).ok_or("у папки страховки нет родителя")?;
+        let parent = self
+            .path
+            .rsplit_once('\\')
+            .map(|(p, _)| p)
+            .ok_or("у папки страховки нет родителя")?;
         let h = create_file(
             &wide(self.path),
             DELETE | SYNCHRONIZE,
@@ -1417,11 +1716,23 @@ fn rename_by_handle(h: &OwnedHandle, target: &str) -> Result<(), String> {
     // SAFETY: буфер не меньше `size` байт и выровнен; имя копируется в хвост структуры в пределах буфера.
     let ok = unsafe {
         (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(name.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), name.len());
-        SetFileInformationByHandle(h.raw(), FileRenameInfo, info.cast::<c_void>().cast_const(), size as u32)
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            h.raw(),
+            FileRenameInfo,
+            info.cast::<c_void>().cast_const(),
+            size as u32,
+        )
     };
     if ok == 0 {
-        return Err(win_err("переименование чужой папки страховки", last_error()));
+        return Err(win_err(
+            "переименование чужой папки страховки",
+            last_error(),
+        ));
     }
     Ok(())
 }
@@ -1437,7 +1748,11 @@ impl WinStore {
     /// без прав (тесты) — папки пользователя. Помощник с правами откладывает в сторону чужое по имени уровня
     /// (`prepare_level`): заранее созданная пользователем или другой программой папка, ссылка или файл переименовываются
     /// в `<имя>.untrusted-<время>-<случайное>`, и создаётся своя папка с нужным ACL.
-    pub(crate) fn open_in(base: &Path, user_sid: &str, elevated: bool) -> Result<WinStore, StoreFail> {
+    pub(crate) fn open_in(
+        base: &Path,
+        user_sid: &str,
+        elevated: bool,
+    ) -> Result<WinStore, StoreFail> {
         if !super::sid_text_ok(user_sid) || !sid_parses(user_sid) {
             return Err(StoreFail::other("SID не по образцу"));
         }
@@ -1445,12 +1760,20 @@ impl WinStore {
         let mut path = strip_verbatim(&final_path(&base).map_err(StoreFail::other)?).to_string();
         let mut parents = vec![base];
         let user_dir = dir_sddl(elevated, user_sid);
-        let levels = [("MultiStation", ADMIN_DIR_SDDL), ("syshelp", ADMIN_DIR_SDDL), (user_sid, user_dir.as_str())];
+        let levels = [
+            ("MultiStation", ADMIN_DIR_SDDL),
+            ("syshelp", ADMIN_DIR_SDDL),
+            (user_sid, user_dir.as_str()),
+        ];
         let now = crate::syshelp::now_secs();
         let mut moved_aside = Vec::new();
         for (name, sddl) in levels {
             path = format!("{path}\\{name}");
-            let mut level = WinLevel { path: &path, sddl: if elevated { sddl } else { user_dir.as_str() }, elevated };
+            let mut level = WinLevel {
+                path: &path,
+                sddl: if elevated { sddl } else { user_dir.as_str() },
+                elevated,
+            };
             let salt = crate::crypto::hex(&crate::crypto::random_bytes(3));
             let (h, moved) = prepare_level(&mut level, name, elevated, now, &salt)?;
             if let Some(m) = moved {
@@ -1459,8 +1782,17 @@ impl WinStore {
             }
             parents.push(h);
         }
-        let root = parents.pop().ok_or_else(|| StoreFail::other("нет папки страховки"))?;
-        Ok(WinStore { root, _parents: parents, user_sid: user_sid.to_string(), elevated, session: Mutex::new(None), moved_aside })
+        let root = parents
+            .pop()
+            .ok_or_else(|| StoreFail::other("нет папки страховки"))?;
+        Ok(WinStore {
+            root,
+            _parents: parents,
+            user_sid: user_sid.to_string(),
+            elevated,
+            session: Mutex::new(None),
+            moved_aside,
+        })
     }
 
     /// Чужие объекты, отложенные при открытии (новые имена).
@@ -1470,7 +1802,9 @@ impl WinStore {
 
     #[cfg(test)]
     pub(crate) fn root_path(&self) -> String {
-        final_path(&self.root).map(|p| strip_verbatim(&p).to_string()).unwrap_or_default()
+        final_path(&self.root)
+            .map(|p| strip_verbatim(&p).to_string())
+            .unwrap_or_default()
     }
 
     /// Папка текущего сеанса (создаётся при первой записи). Писать можно только в неё.
@@ -1502,7 +1836,11 @@ impl WinStore {
     }
 
     fn current_session(&self) -> Option<String> {
-        self.session.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(s, _)| s.clone())
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(s, _)| s.clone())
     }
 }
 
@@ -1510,7 +1848,8 @@ fn split_rel(rel: &str) -> Result<(&str, &str), String> {
     if !store_rel_ok(rel) {
         return Err("имя файла страховки не по образцу".to_string());
     }
-    rel.split_once('/').ok_or_else(|| "имя файла страховки не по образцу".to_string())
+    rel.split_once('/')
+        .ok_or_else(|| "имя файла страховки не по образцу".to_string())
 }
 
 impl SnapshotStore for WinStore {
@@ -1519,7 +1858,11 @@ impl SnapshotStore for WinStore {
         let dir = self.session_dir(session)?;
         let path = format!("{dir}\\{file}");
         // Выгрузка ветки может содержать и другие значения раздела: её читают только Администраторы.
-        let sd = Sd::parse(&file_sddl(self.elevated, &self.user_sid, file.ends_with("-export.reg")))?;
+        let sd = Sd::parse(&file_sddl(
+            self.elevated,
+            &self.user_sid,
+            file.ends_with("-export.reg"),
+        ))?;
         let sa = sd.attrs();
         let h = create_file(
             &wide(&path),
@@ -1608,7 +1951,9 @@ impl SnapshotStore for WinStore {
                 continue;
             }
             // symlink_metadata: ссылки и точки соединения — не сеансы (их уборка не трогает).
-            let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
+            let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
+                continue;
+            };
             if meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                 out.push(name);
             }
@@ -1647,7 +1992,15 @@ fn reg_open(parent: HKEY, sub: &str, options: u32, access: u32) -> Result<Key, u
     let w = wide(sub);
     let mut out: HKEY = null_mut();
     // SAFETY: имя с нулём; ключ закрывает Key.
-    match unsafe { RegOpenKeyExW(parent, w.as_ptr(), options, access | KEY_WOW64_64KEY, &mut out) } {
+    match unsafe {
+        RegOpenKeyExW(
+            parent,
+            w.as_ptr(),
+            options,
+            access | KEY_WOW64_64KEY,
+            &mut out,
+        )
+    } {
         ERROR_SUCCESS => Ok(Key(out)),
         e => Err(e),
     }
@@ -1670,7 +2023,9 @@ fn query_raw(key: HKEY, name: &str) -> Result<Option<(u32, Vec<u8>)>, String> {
         let mut buf = vec![0u8; size as usize];
         let mut got = size;
         // SAFETY: буфер `size` байт.
-        match unsafe { RegQueryValueExW(key, w.as_ptr(), null(), &mut ty, buf.as_mut_ptr(), &mut got) } {
+        match unsafe {
+            RegQueryValueExW(key, w.as_ptr(), null(), &mut ty, buf.as_mut_ptr(), &mut got)
+        } {
             ERROR_SUCCESS => {
                 buf.truncate(got as usize);
                 return Ok(Some((ty, buf)));
@@ -1687,8 +2042,15 @@ fn query_raw(key: HKEY, name: &str) -> Result<Option<(u32, Vec<u8>)>, String> {
 fn link_target(key: HKEY) -> Result<Option<String>, String> {
     match query_raw(key, "SymbolicLinkValue")? {
         Some((REG_LINK_T, bytes)) => {
-            let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            Ok(Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()))
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            Ok(Some(
+                String::from_utf16_lossy(&units)
+                    .trim_end_matches('\0')
+                    .to_string(),
+            ))
         }
         _ => Ok(None),
     }
@@ -1696,7 +2058,8 @@ fn link_target(key: HKEY) -> Result<Option<String>, String> {
 
 /// (длина имени значения, длина данных, число подразделов, длина имени подраздела) — наибольшие.
 fn key_info(key: HKEY) -> Result<(u32, u32, u32, u32), String> {
-    let (mut subkeys, mut max_sub, mut values, mut max_name, mut max_data) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut subkeys, mut max_sub, mut values, mut max_name, mut max_data) =
+        (0u32, 0u32, 0u32, 0u32, 0u32);
     // SAFETY: ненужные выходные параметры — null.
     let rc = unsafe {
         RegQueryInfoKeyW(
@@ -1773,8 +2136,15 @@ fn wait_service(svc: &ScHandle, pending: u32) -> Result<u32, String> {
             return Ok(state);
         }
         if Instant::now() >= deadline {
-            let what = if pending == SERVICE_START_PENDING { "запускается" } else { "останавливается" };
-            return Err(format!("служба всё ещё {what} через {} с", SERVICE_WAIT.as_secs()));
+            let what = if pending == SERVICE_START_PENDING {
+                "запускается"
+            } else {
+                "останавливается"
+            };
+            return Err(format!(
+                "служба всё ещё {what} через {} с",
+                SERVICE_WAIT.as_secs()
+            ));
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -1823,7 +2193,8 @@ impl WinBackend {
         match hive {
             Hive::Hklm => {
                 walked == ["system", "currentcontrolset"]
-                    && t.strip_prefix(r"\registry\machine\system\controlset").is_some_and(|d| d.len() == 3 && d.bytes().all(|b| b.is_ascii_digit()))
+                    && t.strip_prefix(r"\registry\machine\system\controlset")
+                        .is_some_and(|d| d.len() == 3 && d.bytes().all(|b| b.is_ascii_digit()))
             }
             #[cfg(test)]
             Hive::Hkcu => {
@@ -1839,7 +2210,13 @@ impl WinBackend {
 
     /// Открывает раздел по частям, не проходя по ссылкам реестра (кроме системной CurrentControlSet). `create` —
     /// недостающие разделы создаются. `Ok(None)` — раздела нет.
-    fn open_key(&self, hive: Hive, path: &str, access: u32, create: bool) -> Result<Option<Key>, String> {
+    fn open_key(
+        &self,
+        hive: Hive,
+        path: &str,
+        access: u32,
+        create: bool,
+    ) -> Result<Option<Key>, String> {
         let (root, mut comps): (HKEY, Vec<&str>) = match hive {
             Hive::Hklm => (HKEY_LOCAL_MACHINE, Vec::new()),
             #[cfg(test)]
@@ -1851,7 +2228,11 @@ impl WinBackend {
         let mut cur: Option<Key> = None;
         let mut walked: Vec<String> = Vec::new();
         for (i, comp) in comps.iter().enumerate() {
-            let want = if i + 1 == comps.len() { access | KEY_QUERY_VALUE } else { KEY_QUERY_VALUE };
+            let want = if i + 1 == comps.len() {
+                access | KEY_QUERY_VALUE
+            } else {
+                KEY_QUERY_VALUE
+            };
             let parent = cur.as_ref().map_or(root, |k| k.0);
             walked.push(comp.to_lowercase());
             match self.open_step(hive, parent, comp, want, create, &walked, hidden)? {
@@ -1874,16 +2255,28 @@ impl WinBackend {
         walked: &[String],
         hidden: usize,
     ) -> Result<Option<Key>, String> {
-        let shown = || format!("{}\\{}", hive.tag(), walked[hidden.min(walked.len())..].join("\\"));
+        let shown = || {
+            format!(
+                "{}\\{}",
+                hive.tag(),
+                walked[hidden.min(walked.len())..].join("\\")
+            )
+        };
         for _ in 0..3 {
             match reg_open(parent, comp, REG_OPTION_OPEN_LINK, want) {
                 Ok(k) => {
-                    let Some(target) = link_target(k.0)? else { return Ok(Some(k)) };
+                    let Some(target) = link_target(k.0)? else {
+                        return Ok(Some(k));
+                    };
                     if !self.allowed_link(hive, walked, &target) {
-                        return Err(format!("раздел {} — ссылка реестра: помощник по ссылкам не ходит", shown()));
+                        return Err(format!(
+                            "раздел {} — ссылка реестра: помощник по ссылкам не ходит",
+                            shown()
+                        ));
                     }
                     drop(k);
-                    let followed = reg_open(parent, comp, 0, want).map_err(|e| win_err(&format!("раздел {}", shown()), e))?;
+                    let followed = reg_open(parent, comp, 0, want)
+                        .map_err(|e| win_err(&format!("раздел {}", shown()), e))?;
                     if link_target(followed.0)?.is_some() {
                         return Err(format!("раздел {}: ссылка ведёт на ссылку", shown()));
                     }
@@ -1891,13 +2284,24 @@ impl WinBackend {
                 }
                 Err(ERROR_FILE_NOT_FOUND) if !create => return Ok(None),
                 Err(ERROR_FILE_NOT_FOUND) => {
-                    let creator = reg_open(parent, "", 0, KEY_CREATE_SUB_KEY).map_err(|e| win_err(&format!("создание раздела {}", shown()), e))?;
+                    let creator = reg_open(parent, "", 0, KEY_CREATE_SUB_KEY)
+                        .map_err(|e| win_err(&format!("создание раздела {}", shown()), e))?;
                     let w = wide(comp);
                     let mut out: HKEY = null_mut();
                     let mut disposition = 0u32;
                     // SAFETY: имя с нулём; новый ключ закрывает Key.
                     let rc = unsafe {
-                        RegCreateKeyExW(creator.0, w.as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE, want | KEY_WOW64_64KEY, null(), &mut out, &mut disposition)
+                        RegCreateKeyExW(
+                            creator.0,
+                            w.as_ptr(),
+                            0,
+                            null(),
+                            REG_OPTION_NON_VOLATILE,
+                            want | KEY_WOW64_64KEY,
+                            null(),
+                            &mut out,
+                            &mut disposition,
+                        )
                     };
                     if rc != ERROR_SUCCESS {
                         return Err(win_err(&format!("создание раздела {}", shown()), rc));
@@ -1915,7 +2319,15 @@ impl WinBackend {
         Err(format!("раздел {} меняется во время открытия", shown()))
     }
 
-    fn export_key(&self, key: &Key, name: &str, depth: usize, out: &mut Vec<RegSection>, notes: &mut Vec<String>, budget: &mut ExportBudget) -> Result<(), String> {
+    fn export_key(
+        &self,
+        key: &Key,
+        name: &str,
+        depth: usize,
+        out: &mut Vec<RegSection>,
+        notes: &mut Vec<String>,
+        budget: &mut ExportBudget,
+    ) -> Result<(), String> {
         budget.keys += 1;
         if budget.keys > MAX_EXPORT_KEYS {
             return Err(format!("в ветке больше {MAX_EXPORT_KEYS} разделов"));
@@ -1932,7 +2344,16 @@ impl WinBackend {
             let mut ty = 0u32;
             // SAFETY: буферы указанной длины.
             let rc = unsafe {
-                RegEnumValueW(key.0, index, name_buf.as_mut_ptr(), &mut name_len, null(), &mut ty, data_buf.as_mut_ptr(), &mut data_len)
+                RegEnumValueW(
+                    key.0,
+                    index,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    null(),
+                    &mut ty,
+                    data_buf.as_mut_ptr(),
+                    &mut data_len,
+                )
             };
             match rc {
                 ERROR_SUCCESS => {
@@ -1960,7 +2381,9 @@ impl WinBackend {
             return Ok(());
         }
         if depth >= MAX_EXPORT_DEPTH {
-            notes.push(format!("глубже {MAX_EXPORT_DEPTH} уровней не выгружено: {name}"));
+            notes.push(format!(
+                "глубже {MAX_EXPORT_DEPTH} уровней не выгружено: {name}"
+            ));
             return Ok(());
         }
         let mut subs = Vec::new();
@@ -1969,7 +2392,18 @@ impl WinBackend {
         loop {
             let mut len = sub_buf.len() as u32;
             // SAFETY: буфер указанной длины; класс и время не нужны.
-            let rc = unsafe { RegEnumKeyExW(key.0, index, sub_buf.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut()) };
+            let rc = unsafe {
+                RegEnumKeyExW(
+                    key.0,
+                    index,
+                    sub_buf.as_mut_ptr(),
+                    &mut len,
+                    null(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
             match rc {
                 ERROR_SUCCESS => {
                     subs.push(String::from_utf16_lossy(&sub_buf[..len as usize]));
@@ -1991,7 +2425,9 @@ impl WinBackend {
                     self.export_key(&child, &child_name, depth + 1, out, notes, budget)?;
                 }
                 Err(ERROR_FILE_NOT_FOUND) => continue,
-                Err(ERROR_ACCESS_DENIED) => notes.push(format!("нет доступа, не выгружено: {child_name}")),
+                Err(ERROR_ACCESS_DENIED) => {
+                    notes.push(format!("нет доступа, не выгружено: {child_name}"))
+                }
                 Err(e) => return Err(win_err(&format!("раздел {child_name}"), e)),
             }
         }
@@ -2001,26 +2437,40 @@ impl WinBackend {
 
 impl Backend for WinBackend {
     fn read_value(&self, hive: Hive, path: &str, name: &str) -> Result<Option<RegValue>, String> {
-        let Some(key) = self.open_key(hive, path, KEY_QUERY_VALUE, false)? else { return Ok(None) };
+        let Some(key) = self.open_key(hive, path, KEY_QUERY_VALUE, false)? else {
+            return Ok(None);
+        };
         match query_raw(key.0, name)? {
             None => Ok(None),
             Some((ty, bytes)) => raw_to_reg_value(ty, &bytes).map(Some),
         }
     }
 
-    fn write_value(&self, hive: Hive, path: &str, name: &str, value: &RegValue) -> Result<(), String> {
-        let key = self.open_key(hive, path, KEY_SET_VALUE, true)?.ok_or_else(|| "раздел реестра не создан".to_string())?;
+    fn write_value(
+        &self,
+        hive: Hive,
+        path: &str,
+        name: &str,
+        value: &RegValue,
+    ) -> Result<(), String> {
+        let key = self
+            .open_key(hive, path, KEY_SET_VALUE, true)?
+            .ok_or_else(|| "раздел реестра не создан".to_string())?;
         let (ty, bytes) = reg_value_raw(value)?;
         let w = wide(name);
         // SAFETY: имя с нулём, данные своей длины.
-        match unsafe { RegSetValueExW(key.0, w.as_ptr(), 0, ty, bytes.as_ptr(), bytes.len() as u32) } {
+        match unsafe {
+            RegSetValueExW(key.0, w.as_ptr(), 0, ty, bytes.as_ptr(), bytes.len() as u32)
+        } {
             ERROR_SUCCESS => Ok(()),
             e => Err(win_err(&format!("запись значения {name}"), e)),
         }
     }
 
     fn delete_value(&self, hive: Hive, path: &str, name: &str) -> Result<(), String> {
-        let Some(key) = self.open_key(hive, path, KEY_SET_VALUE, false)? else { return Ok(()) };
+        let Some(key) = self.open_key(hive, path, KEY_SET_VALUE, false)? else {
+            return Ok(());
+        };
         let w = wide(name);
         // SAFETY: имя с нулём.
         match unsafe { RegDeleteValueW(key.0, w.as_ptr()) } {
@@ -2030,11 +2480,20 @@ impl Backend for WinBackend {
     }
 
     fn export_branch(&self, hive: Hive, path: &str) -> Result<Option<String>, String> {
-        let Some(key) = self.open_key(hive, path, KEY_READ, false)? else { return Ok(None) };
+        let Some(key) = self.open_key(hive, path, KEY_READ, false)? else {
+            return Ok(None);
+        };
         let mut sections = Vec::new();
         let mut notes = Vec::new();
         let mut budget = ExportBudget { keys: 0, bytes: 0 };
-        self.export_key(&key, &format!("{}\\{path}", hive.long()), 0, &mut sections, &mut notes, &mut budget)?;
+        self.export_key(
+            &key,
+            &format!("{}\\{path}", hive.long()),
+            0,
+            &mut sections,
+            &mut notes,
+            &mut budget,
+        )?;
         Ok(Some(reg_export_text(&sections, &notes)))
     }
 
@@ -2057,13 +2516,22 @@ impl Backend for WinBackend {
             let cfg = &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
             (cfg.dwServiceType, cfg.dwStartType)
         };
-        let mut start = ServiceStart::from_code(start_code).ok_or_else(|| format!("неизвестный тип запуска службы: {start_code}"))?;
+        let mut start = ServiceStart::from_code(start_code)
+            .ok_or_else(|| format!("неизвестный тип запуска службы: {start_code}"))?;
         if start == ServiceStart::Auto {
-            let mut delayed = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: 0 };
+            let mut delayed = SERVICE_DELAYED_AUTO_START_INFO {
+                fDelayedAutostart: 0,
+            };
             let size = size_of::<SERVICE_DELAYED_AUTO_START_INFO>() as u32;
             // SAFETY: буфер — структура своего размера.
             let ok = unsafe {
-                QueryServiceConfig2W(svc.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, (&mut delayed as *mut SERVICE_DELAYED_AUTO_START_INFO).cast(), size, &mut needed)
+                QueryServiceConfig2W(
+                    svc.0,
+                    SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                    (&mut delayed as *mut SERVICE_DELAYED_AUTO_START_INFO).cast(),
+                    size,
+                    &mut needed,
+                )
             };
             if ok != 0 && delayed.fDelayedAutostart != 0 {
                 start = ServiceStart::AutoDelayed;
@@ -2071,7 +2539,11 @@ impl Backend for WinBackend {
         }
         let running = service_status(&svc)?.dwCurrentState != SERVICE_STOPPED;
         // Драйверы ядра, файловых систем и распознаватели (0x1, 0x2, 0x8) помощник не трогает.
-        Ok(ServiceState { start, running, driver: service_type & 0x0F != 0 })
+        Ok(ServiceState {
+            start,
+            running,
+            driver: service_type & 0x0F != 0,
+        })
     }
 
     fn service_set_start(&self, name: &str, start: ServiceStart) -> Result<(), String> {
@@ -2079,22 +2551,47 @@ impl Backend for WinBackend {
             ServiceStart::Auto | ServiceStart::AutoDelayed => SERVICE_AUTO_START,
             ServiceStart::Demand => SERVICE_DEMAND_START,
             ServiceStart::Disabled => SERVICE_DISABLED,
-            ServiceStart::Boot | ServiceStart::System => return Err("типы boot и system помощник не ставит".to_string()),
+            ServiceStart::Boot | ServiceStart::System => {
+                return Err("типы boot и system помощник не ставит".to_string())
+            }
         };
         let (_scm, svc) = open_service(name, SERVICE_CHANGE_CONFIG | SERVICE_QUERY_CONFIG)?;
         // SAFETY: меняется только тип запуска (остальное SERVICE_NO_CHANGE и null).
         let ok = unsafe {
-            ChangeServiceConfigW(svc.0, SERVICE_NO_CHANGE, code, SERVICE_NO_CHANGE, null(), null(), null_mut(), null(), null(), null(), null())
+            ChangeServiceConfigW(
+                svc.0,
+                SERVICE_NO_CHANGE,
+                code,
+                SERVICE_NO_CHANGE,
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                null(),
+            )
         };
         if ok == 0 {
             return Err(win_err(&format!("тип запуска службы {name}"), last_error()));
         }
         if code == SERVICE_AUTO_START {
-            let delayed = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: i32::from(start == ServiceStart::AutoDelayed) };
+            let delayed = SERVICE_DELAYED_AUTO_START_INFO {
+                fDelayedAutostart: i32::from(start == ServiceStart::AutoDelayed),
+            };
             // SAFETY: структура своего размера.
-            let ok = unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, (&delayed as *const SERVICE_DELAYED_AUTO_START_INFO).cast()) };
+            let ok = unsafe {
+                ChangeServiceConfig2W(
+                    svc.0,
+                    SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                    (&delayed as *const SERVICE_DELAYED_AUTO_START_INFO).cast(),
+                )
+            };
             if ok == 0 {
-                return Err(win_err(&format!("отложенный запуск службы {name}"), last_error()));
+                return Err(win_err(
+                    &format!("отложенный запуск службы {name}"),
+                    last_error(),
+                ));
             }
         }
         Ok(())
@@ -2163,12 +2660,16 @@ impl Backend for WinBackend {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW);
-        let mut child = cmd.spawn().map_err(|e| format!("powercfg не запущен: {e}"))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("powercfg не запущен: {e}"))?;
         let deadline = Instant::now() + POWERCFG_TIMEOUT;
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -2198,12 +2699,19 @@ mod tests {
     use super::super::tests::{MemStore, MockBackend};
     use super::*;
     use serde_json::json;
-    use windows_sys::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, SE_KERNEL_OBJECT,
+    };
     use windows_sys::Win32::Security::LABEL_SECURITY_INFORMATION;
-    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, RegSetValueExW as RegSet, HKEY_CURRENT_USER, REG_OPTION_CREATE_LINK};
+    use windows_sys::Win32::System::Registry::{
+        RegDeleteTreeW, RegSetValueExW as RegSet, HKEY_CURRENT_USER, REG_OPTION_CREATE_LINK,
+    };
 
     fn pipe_name() -> String {
-        format!(r"\\.\pipe\dpp-syshelp-{}", crate::crypto::hex(&crate::crypto::random_bytes(16)))
+        format!(
+            r"\\.\pipe\dpp-syshelp-{}",
+            crate::crypto::hex(&crate::crypto::random_bytes(16))
+        )
     }
 
     fn my_pid() -> u32 {
@@ -2216,7 +2724,12 @@ mod tests {
     }
 
     /// Помощник в потоке этого процесса на настоящем канале; `expect_pid` и `expect_started` — какой процесс он примет.
-    fn spawn_server(name: &str, expect_pid: u32, expect_started: u64, secret: Vec<u8>) -> std::thread::JoinHandle<ServeEnd> {
+    fn spawn_server(
+        name: &str,
+        expect_pid: u32,
+        expect_started: u64,
+        secret: Vec<u8>,
+    ) -> std::thread::JoinHandle<ServeEnd> {
         let sid = current_user_sid().unwrap();
         let pipe = create_server_pipe(name, &sid).unwrap();
         std::thread::spawn(move || {
@@ -2225,7 +2738,12 @@ mod tests {
             let peer = pipe_peer(&conn);
             let backend = MockBackend::default();
             let store = MemStore::default();
-            let mut ctx = HelperCtx::new(&backend, &store, new_session_name(crate::syshelp::now_secs()), sid.clone());
+            let mut ctx = HelperCtx::new(
+                &backend,
+                &store,
+                new_session_name(crate::syshelp::now_secs()),
+                sid.clone(),
+            );
             let cfg = ServerConfig {
                 secret,
                 expect_pid,
@@ -2242,7 +2760,9 @@ mod tests {
     }
 
     fn connect(name: &str) -> OwnedHandle {
-        connect_client(name, Instant::now() + Duration::from_secs(10), None).map_err(|e| format!("{e:?}")).unwrap()
+        connect_client(name, Instant::now() + Duration::from_secs(10), None)
+            .map_err(|e| format!("{e:?}"))
+            .unwrap()
     }
 
     #[test]
@@ -2251,10 +2771,19 @@ mod tests {
         let secret = crate::crypto::random_bytes(32);
         let server = spawn_server(&name, my_pid(), my_started(), secret.clone());
         let handle = connect(&name);
-        assert_eq!(server_pid(&handle), Some(my_pid()), "сервер канала — этот процесс");
-        let client = HelperClient::handshake(Box::new(PipeConn::new(handle).unwrap()), &secret, None).unwrap();
+        assert_eq!(
+            server_pid(&handle),
+            Some(my_pid()),
+            "сервер канала — этот процесс"
+        );
+        let client =
+            HelperClient::handshake(Box::new(PipeConn::new(handle).unwrap()), &secret, None)
+                .unwrap();
         assert_eq!(client.pid, my_pid());
-        assert!(client.expires_in() <= Duration::from_secs(60), "абсолютный срок сеанса из приветствия");
+        assert!(
+            client.expires_in() <= Duration::from_secs(60),
+            "абсолютный срок сеанса из приветствия"
+        );
         assert_eq!(client.call("ping", json!({})).unwrap()["pong"], true);
         client.call("shutdown", json!({})).unwrap();
         assert_eq!(server.join().unwrap(), ServeEnd::Shutdown);
@@ -2268,18 +2797,39 @@ mod tests {
             let server = spawn_server(&name, pid, started, secret.clone());
             let handle = connect(&name);
             // Помощник закрывает канал, не прочитав ни байта: приветствие либо не уходит, либо остаётся без ответа.
-            let err = HelperClient::handshake(Box::new(PipeConn::new(handle).unwrap()), &secret, None).err().unwrap();
-            assert!(err.contains("не ответил") || err.contains("не отправлено"), "{err}");
-            assert_eq!(server.join().unwrap(), ServeEnd::WrongPeer, "PID {pid}, время запуска {started}");
+            let err =
+                HelperClient::handshake(Box::new(PipeConn::new(handle).unwrap()), &secret, None)
+                    .err()
+                    .unwrap();
+            assert!(
+                err.contains("не ответил") || err.contains("не отправлено"),
+                "{err}"
+            );
+            assert_eq!(
+                server.join().unwrap(),
+                ServeEnd::WrongPeer,
+                "PID {pid}, время запуска {started}"
+            );
         }
     }
 
     #[test]
     fn real_pipe_wrong_secret_is_refused() {
         let name = pipe_name();
-        let server = spawn_server(&name, my_pid(), my_started(), crate::crypto::random_bytes(32));
+        let server = spawn_server(
+            &name,
+            my_pid(),
+            my_started(),
+            crate::crypto::random_bytes(32),
+        );
         let handle = connect(&name);
-        let err = HelperClient::handshake(Box::new(PipeConn::new(handle).unwrap()), &crate::crypto::random_bytes(32), None).err().unwrap();
+        let err = HelperClient::handshake(
+            Box::new(PipeConn::new(handle).unwrap()),
+            &crate::crypto::random_bytes(32),
+            None,
+        )
+        .err()
+        .unwrap();
         assert!(err.contains("bad_secret"), "{err}");
         assert_eq!(server.join().unwrap(), ServeEnd::BadHello);
     }
@@ -2311,21 +2861,39 @@ mod tests {
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: дескриптор канала действителен; sd освобождает LocalMem.
         let rc = unsafe {
-            GetSecurityInfo(pipe.raw(), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, null_mut(), null_mut(), null_mut(), null_mut(), &mut sd)
+            GetSecurityInfo(
+                pipe.raw(),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            )
         };
         assert_eq!(rc, ERROR_SUCCESS);
         let _free = LocalMem(sd);
         let mut text: *mut u16 = null_mut();
         // SAFETY: см. выше.
         let ok = unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, &mut text, null_mut())
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                &mut text,
+                null_mut(),
+            )
         };
         assert_ne!(ok, 0);
         let _free_text = LocalMem(text.cast());
         // SAFETY: строка с нулём.
         let sddl = unsafe { wide_ptr_to_string(text) }.to_ascii_uppercase();
         assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
-        assert!(sddl.contains(&format!("(A;;0X12019B;;;{})", sid.to_ascii_uppercase())), "{sddl}");
+        assert!(
+            sddl.contains(&format!("(A;;0X12019B;;;{})", sid.to_ascii_uppercase())),
+            "{sddl}"
+        );
         assert!(!sddl.contains("(D;"), "{sddl}");
     }
 
@@ -2343,14 +2911,24 @@ mod tests {
             store_object_trusted(&owner, dacl.as_deref())
         };
         // Снимок: пользователю только чтение.
-        assert!(trusted(&format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x120089;;;{sid})")));
-        assert!(trusted(&format!("O:SYD:P(A;;FA;;;SY)(A;;FR;;;BU)(D;;FA;;;{sid})")));
+        assert!(trusted(&format!(
+            "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x120089;;;{sid})"
+        )));
+        assert!(trusted(&format!(
+            "O:SYD:P(A;;FA;;;SY)(A;;FR;;;BU)(D;;FA;;;{sid})"
+        )));
         // Запись «только для наследования» к самому объекту не относится.
-        assert!(trusted(&format!("O:BAD:P(A;;FA;;;BA)(A;OICIIO;FA;;;{sid})")));
+        assert!(trusted(&format!(
+            "O:BAD:P(A;;FA;;;BA)(A;OICIIO;FA;;;{sid})"
+        )));
         // Пользователь может удалить снимок (DELETE) — уже не «записан помощником».
-        assert!(!trusted(&format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x130089;;;{sid})")));
+        assert!(!trusted(&format!(
+            "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x130089;;;{sid})"
+        )));
         // Удаление содержимого папки (FILE_DELETE_CHILD).
-        assert!(!trusted(&format!("O:BAD:P(A;;FA;;;BA)(A;;0x120040;;;{sid})")));
+        assert!(!trusted(&format!(
+            "O:BAD:P(A;;FA;;;BA)(A;;0x120040;;;{sid})"
+        )));
         // Владелец — пользователь: может переписать права.
         assert!(!trusted(&format!("O:{sid}D:P(A;;FA;;;SY)")));
         // Пользователю дана запись.
@@ -2360,7 +2938,9 @@ mod tests {
         // Нет DACL — доступ всем.
         assert!(!trusted("O:BA"));
         // Записи других типов (условная) — не разбираем, не доверяем.
-        assert!(!trusted(&format!("O:BAD:P(A;;FA;;;BA)(XA;;FR;;;{sid};(Exists x))")));
+        assert!(!trusted(&format!(
+            "O:BAD:P(A;;FA;;;BA)(XA;;FR;;;{sid};(Exists x))"
+        )));
     }
 
     #[test]
@@ -2375,24 +2955,50 @@ mod tests {
         let program_files = format!(
             "O:{ti}D:P(A;;FA;;;{ti})(A;CIIO;GA;;;{ti})(A;;0x1301bf;;;SY)(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;BA)(A;OICIIO;GA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GXGR;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;AC)"
         );
-        for role in [InstallRole::Exe, InstallRole::AppDir, InstallRole::Ancestor, InstallRole::Root] {
+        for role in [
+            InstallRole::Exe,
+            InstallRole::AppDir,
+            InstallRole::Ancestor,
+            InstallRole::Root,
+        ] {
             assert!(ok(&program_files, role), "{role:?}");
         }
         // Папка в профиле: владелец — пользователь.
-        assert!(!ok(&format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"), InstallRole::AppDir));
+        assert!(!ok(
+            &format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"),
+            InstallRole::AppDir
+        ));
         // Владелец — Администраторы, но пользователи могут создавать файлы (подложить DLL) в папке программы.
         let users_add_file = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;;0x1200ab;;;BU)";
         assert!(!ok(users_add_file, InstallRole::AppDir));
         // ...а в папке выше создавать новые папки можно: путь к программе так не подменить.
-        assert!(ok("O:BAD:P(A;OICI;FA;;;BA)(A;;0x1200ad;;;AU)", InstallRole::Ancestor));
+        assert!(ok(
+            "O:BAD:P(A;OICI;FA;;;BA)(A;;0x1200ad;;;AU)",
+            InstallRole::Ancestor
+        ));
         // Удалять и переименовывать вложенное в папке выше (FILE_DELETE_CHILD) — нельзя.
-        assert!(!ok("O:BAD:P(A;OICI;FA;;;BA)(A;;0x1200e9;;;AU)", InstallRole::Ancestor));
+        assert!(!ok(
+            "O:BAD:P(A;OICI;FA;;;BA)(A;;0x1200e9;;;AU)",
+            InstallRole::Ancestor
+        ));
         // Корень диска с «Изменением» для Прошедших проверку (DELETE на корне не опасен) — можно; FILE_DELETE_CHILD — нет.
-        assert!(ok("O:SYD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;;0x1301bf;;;AU)(A;OICIIO;SDGXGWGR;;;AU)", InstallRole::Root));
-        assert!(!ok("O:SYD:P(A;OICI;FA;;;BA)(A;;0x1301bf;;;AU)", InstallRole::Ancestor));
-        assert!(!ok("O:SYD:P(A;OICI;FA;;;BA)(A;;0x1301ff;;;AU)", InstallRole::Root));
+        assert!(ok(
+            "O:SYD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;;0x1301bf;;;AU)(A;OICIIO;SDGXGWGR;;;AU)",
+            InstallRole::Root
+        ));
+        assert!(!ok(
+            "O:SYD:P(A;OICI;FA;;;BA)(A;;0x1301bf;;;AU)",
+            InstallRole::Ancestor
+        ));
+        assert!(!ok(
+            "O:SYD:P(A;OICI;FA;;;BA)(A;;0x1301ff;;;AU)",
+            InstallRole::Root
+        ));
         // Файл программы: запись атрибутов или данных пользователю — нельзя.
-        assert!(!ok(&format!("O:BAD:P(A;;FA;;;BA)(A;;0x120116;;;{sid})"), InstallRole::Exe));
+        assert!(!ok(
+            &format!("O:BAD:P(A;;FA;;;BA)(A;;0x120116;;;{sid})"),
+            InstallRole::Exe
+        ));
         assert!(!ok("O:BA", InstallRole::Exe), "без DACL доступ у всех");
     }
 
@@ -2401,24 +3007,51 @@ mod tests {
         // Системный exe в System32 — защищён (владелец TrustedInstaller, пользователям только чтение).
         let cmd = system_dir().unwrap().join("cmd.exe");
         let guard = install_guard(&cmd).map_err(|e| format!("{e:?}")).unwrap();
-        assert!(guard.exe.to_ascii_lowercase().ends_with(r"\system32\cmd.exe"), "{}", guard.exe);
+        assert!(
+            guard
+                .exe
+                .to_ascii_lowercase()
+                .ends_with(r"\system32\cmd.exe"),
+            "{}",
+            guard.exe
+        );
         drop(guard);
         // Копия во временной папке пользователя — нет: туда без прав администратора можно подложить DLL.
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("dpp.exe");
         std::fs::write(&exe, b"MZ").unwrap();
-        assert!(matches!(install_guard(&exe), Err(InstallFail::NotProtected(_))));
+        assert!(matches!(
+            install_guard(&exe),
+            Err(InstallFail::NotProtected(_))
+        ));
         // Файл, открытый так, как его держит проверка до ответа в окне UAC (только с разделением чтения), не
         // переименовать и не изменить.
-        let file = create_file(&wide_path(&exe), GENERIC_READ | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ, null(), OPEN_EXISTING, 0).unwrap();
-        assert!(std::fs::rename(&exe, dir.path().join("other.exe")).is_err(), "переименование при открытом файле");
-        assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err(), "запись при открытом файле");
+        let file = create_file(
+            &wide_path(&exe),
+            GENERIC_READ | READ_CONTROL | SYNCHRONIZE,
+            FILE_SHARE_READ,
+            null(),
+            OPEN_EXISTING,
+            0,
+        )
+        .unwrap();
+        assert!(
+            std::fs::rename(&exe, dir.path().join("other.exe")).is_err(),
+            "переименование при открытом файле"
+        );
+        assert!(
+            std::fs::OpenOptions::new().write(true).open(&exe).is_err(),
+            "запись при открытом файле"
+        );
         drop(file);
         // Тестовый exe лежит в папке сборки пользователя: и сам помощник отказался бы работать.
         let own = std::env::current_exe().unwrap();
         if matches!(install_guard(&own), Err(InstallFail::NotProtected(_))) {
             let name = format!("helper-{}.json", "0".repeat(32));
-            assert_eq!(run_helper(&dir.path().join("syshelp").join(name), &"0".repeat(64)), EXIT_INSTALL_NOT_PROTECTED);
+            assert_eq!(
+                run_helper(&dir.path().join("syshelp").join(name), &"0".repeat(64)),
+                EXIT_INSTALL_NOT_PROTECTED
+            );
         }
     }
 
@@ -2427,10 +3060,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("readme.txt"), b"x").unwrap();
         // Без библиотек — проверять нечего.
-        assert!(app_dir_libraries(dir.path()).map_err(|e| format!("{e:?}")).unwrap().is_empty());
+        assert!(app_dir_libraries(dir.path())
+            .map_err(|e| format!("{e:?}"))
+            .unwrap()
+            .is_empty());
         // Библиотека во временной папке пользователя доступна ему на запись — подмена DLL.
         std::fs::write(dir.path().join("version.dll"), b"MZ").unwrap();
-        assert!(matches!(app_dir_libraries(dir.path()), Err(InstallFail::NotProtected(_))));
+        assert!(matches!(
+            app_dir_libraries(dir.path()),
+            Err(InstallFail::NotProtected(_))
+        ));
     }
 
     #[test]
@@ -2442,18 +3081,35 @@ mod tests {
         std::fs::write(format!(r"{path}\planted.txt"), b"x").unwrap();
         let sid = current_user_sid().unwrap();
         let sddl = dir_sddl(false, &sid);
-        let mut level = WinLevel { path: &path, sddl: &sddl, elevated: false };
+        let mut level = WinLevel {
+            path: &path,
+            sddl: &sddl,
+            elevated: false,
+        };
         assert!(!level.create().unwrap(), "папка уже есть");
         let (state, handle) = level.open().unwrap();
-        assert_eq!(state, LevelState::Trusted, "без прав владелец не проверяется");
-        level.quarantine(handle, "MultiStation.untrusted-1-ab").unwrap();
-        assert!(Path::new(&format!(r"{base}\MultiStation.untrusted-1-ab\planted.txt")).is_file(), "чужое отложено целиком");
+        assert_eq!(
+            state,
+            LevelState::Trusted,
+            "без прав владелец не проверяется"
+        );
+        level
+            .quarantine(handle, "MultiStation.untrusted-1-ab")
+            .unwrap();
+        assert!(
+            Path::new(&format!(r"{base}\MultiStation.untrusted-1-ab\planted.txt")).is_file(),
+            "чужое отложено целиком"
+        );
         assert!(!Path::new(&path).exists());
         assert!(level.create().unwrap(), "своя папка создана заново");
         // Файл вместо папки — «не обычная папка».
         let file_path = format!(r"{base}\syshelp");
         std::fs::write(&file_path, b"x").unwrap();
-        let mut f = WinLevel { path: &file_path, sddl: &sddl, elevated: false };
+        let mut f = WinLevel {
+            path: &file_path,
+            sddl: &sddl,
+            elevated: false,
+        };
         assert_eq!(f.open().unwrap().0, LevelState::NotPlainDir);
         f.quarantine(None, "syshelp.untrusted-1-cd").unwrap();
         assert!(Path::new(&format!(r"{base}\syshelp.untrusted-1-cd")).is_file());
@@ -2488,7 +3144,10 @@ mod tests {
         // Помощник читает (дважды — ничего не удаляя), владелец — пользователь узла, SHA-256 совпадает.
         for _ in 0..2 {
             let (bytes, owner) = read_handoff(&path).unwrap();
-            assert!(owner.eq_ignore_ascii_case(&sid), "владелец — пользователь узла");
+            assert!(
+                owner.eq_ignore_ascii_case(&sid),
+                "владелец — пользователь узла"
+            );
             assert_eq!(crate::crypto::sha256_hex(&bytes), file.sha256);
             let back: Handoff = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(back, handoff);
@@ -2497,13 +3156,23 @@ mod tests {
         assert!(path.exists());
         // Узел закрыл дескриптор (помощник подключился или запуск сорвался) — файла нет.
         drop(file);
-        assert!(!path.exists(), "handoff-файл удаляется при закрытии дескриптора узла");
+        assert!(
+            !path.exists(),
+            "handoff-файл удаляется при закрытии дескриптора узла"
+        );
         // Путь с другим регистром букв — тот же файл; путь не в настоящем виде (через `..`) — нет.
         let file = write_handoff(&syshelp, &handoff).unwrap();
         assert!(read_handoff(Path::new(&file.path.to_uppercase())).is_ok());
         let name = Path::new(&file.path).file_name().unwrap().to_owned();
-        let roundabout = Path::new(&file.path).parent().unwrap().join("..").join("syshelp").join(name);
-        assert!(read_handoff(&roundabout).unwrap_err().contains("не по своему пути"));
+        let roundabout = Path::new(&file.path)
+            .parent()
+            .unwrap()
+            .join("..")
+            .join("syshelp")
+            .join(name);
+        assert!(read_handoff(&roundabout)
+            .unwrap_err()
+            .contains("не по своему пути"));
     }
 
     #[test]
@@ -2513,9 +3182,18 @@ mod tests {
         std::fs::create_dir_all(&syshelp).unwrap();
         // Путь не по образцу и несуществующий файл.
         let zeros = "0".repeat(64);
-        assert_eq!(run_helper(&syshelp.join("other.json"), &zeros), EXIT_BAD_HANDOFF);
+        assert_eq!(
+            run_helper(&syshelp.join("other.json"), &zeros),
+            EXIT_BAD_HANDOFF
+        );
         let code = |r: Result<ServeEnd, (i32, String)>| r.err().map(|(c, _)| c);
-        assert_eq!(code(helper_session(&syshelp.join(format!("helper-{}.json", "0".repeat(32))), &zeros)), Some(EXIT_BAD_HANDOFF));
+        assert_eq!(
+            code(helper_session(
+                &syshelp.join(format!("helper-{}.json", "0".repeat(32))),
+                &zeros
+            )),
+            Some(EXIT_BAD_HANDOFF)
+        );
         let sid = current_user_sid().unwrap();
         let file = write_handoff(&syshelp, &test_handoff(&sid)).unwrap();
         let path = PathBuf::from(&file.path);
@@ -2525,16 +3203,28 @@ mod tests {
         let mut old = test_handoff(&sid);
         old.created_at -= super::super::HANDOFF_MAX_AGE_SECS + 5;
         let old_file = write_handoff(&syshelp, &old).unwrap();
-        assert_eq!(code(helper_session(Path::new(&old_file.path), &old_file.sha256)), Some(super::super::EXIT_HANDOFF_EXPIRED));
+        assert_eq!(
+            code(helper_session(Path::new(&old_file.path), &old_file.sha256)),
+            Some(super::super::EXIT_HANDOFF_EXPIRED)
+        );
         // В handoff-файле другой пользователь, чем владелец файла: не принимается (чужую учётную запись помощника
         // проверяет `check_account`, см. тесты helper/tests.rs).
         let other = test_handoff("S-1-5-21-1-2-3-1001");
         let other_file = write_handoff(&syshelp, &other).unwrap();
-        assert_eq!(code(helper_session(Path::new(&other_file.path), &other_file.sha256)), Some(EXIT_BAD_HANDOFF));
+        assert_eq!(
+            code(helper_session(
+                Path::new(&other_file.path),
+                &other_file.sha256
+            )),
+            Some(EXIT_BAD_HANDOFF)
+        );
         if current_elevated().unwrap_or(true) {
             return; // с правами помощник ждал бы узел на канале
         }
-        assert_eq!(code(helper_session(&path, &file.sha256)), Some(EXIT_NOT_ELEVATED));
+        assert_eq!(
+            code(helper_session(&path, &file.sha256)),
+            Some(EXIT_NOT_ELEVATED)
+        );
     }
 
     #[test]
@@ -2544,31 +3234,73 @@ mod tests {
         let elevated = current_elevated().unwrap_or(false);
         let store = WinStore::open_in(dir.path(), &sid, elevated).unwrap();
         let root = store.root_path();
-        assert!(root.to_ascii_lowercase().ends_with(&format!(r"\multistation\syshelp\{}", sid.to_ascii_lowercase())), "{root}");
+        assert!(
+            root.to_ascii_lowercase().ends_with(&format!(
+                r"\multistation\syshelp\{}",
+                sid.to_ascii_lowercase()
+            )),
+            "{root}"
+        );
         let session = new_session_name(crate::syshelp::now_secs());
         let rel = super::super::snapshot_rel(&session, 1, "registry_set_dword");
         store.create(&rel, b"{\"a\":1}\n").unwrap();
-        assert!(store.create(&rel, b"x").is_err(), "существующий файл не перезаписывается");
+        assert!(
+            store.create(&rel, b"x").is_err(),
+            "существующий файл не перезаписывается"
+        );
         let (bytes, admin) = store.read(&rel, 1024).unwrap().unwrap();
         assert_eq!(bytes, b"{\"a\":1}\n");
-        assert_eq!(admin, elevated, "без прав файл не считается записанным помощником");
-        assert!(store.read(&super::super::snapshot_rel(&session, 2, "registry_set_dword"), 1024).unwrap().is_none());
-        assert!(store.create("../x/0001-registry_set_dword.json", b"x").is_err());
-        assert!(store.create(&format!("{session}/..\\evil.json"), b"x").is_err());
-        assert!(store.create(&super::super::snapshot_rel("h1-00000000", 1, "registry_set_dword"), b"x").is_err(), "только текущий сеанс");
-        store.create(&super::super::export_rel(&session, 2), b"\xff\xfe").unwrap();
+        assert_eq!(
+            admin, elevated,
+            "без прав файл не считается записанным помощником"
+        );
+        assert!(store
+            .read(
+                &super::super::snapshot_rel(&session, 2, "registry_set_dword"),
+                1024
+            )
+            .unwrap()
+            .is_none());
+        assert!(store
+            .create("../x/0001-registry_set_dword.json", b"x")
+            .is_err());
+        assert!(store
+            .create(&format!("{session}/..\\evil.json"), b"x")
+            .is_err());
+        assert!(
+            store
+                .create(
+                    &super::super::snapshot_rel("h1-00000000", 1, "registry_set_dword"),
+                    b"x"
+                )
+                .is_err(),
+            "только текущий сеанс"
+        );
+        store
+            .create(&super::super::export_rel(&session, 2), b"\xff\xfe")
+            .unwrap();
         store.append_log(&session, "{\"op\":\"x\"}").unwrap();
         store.append_log(&session, "{\"op\":\"y\"}").unwrap();
-        let log = std::fs::read_to_string(Path::new(&root).join(&session).join("journal.jsonl")).unwrap();
+        let log =
+            std::fs::read_to_string(Path::new(&root).join(&session).join("journal.jsonl")).unwrap();
         assert_eq!(log.lines().count(), 2);
         // Сеансы и уборка: текущий не удаляется, старый — удаляется, ссылка вместо папки — не сеанс.
         let old = "h1000-0000abcd";
         std::fs::create_dir(Path::new(&root).join(old)).unwrap();
-        std::fs::write(Path::new(&root).join(old).join("0001-registry_set_dword.json"), b"{}").unwrap();
+        std::fs::write(
+            Path::new(&root)
+                .join(old)
+                .join("0001-registry_set_dword.json"),
+            b"{}",
+        )
+        .unwrap();
         let mut names = store.sessions().unwrap();
         names.sort();
         assert_eq!(names, vec![old.to_string(), session.clone()]);
-        assert!(store.remove_session(&session).is_err(), "текущий сеанс не удаляется");
+        assert!(
+            store.remove_session(&session).is_err(),
+            "текущий сеанс не удаляется"
+        );
         store.remove_session(old).unwrap();
         assert_eq!(store.sessions().unwrap(), vec![session.clone()]);
         assert!(store.read(&rel, 1024).unwrap().is_some());
@@ -2603,7 +3335,14 @@ mod tests {
             // SAFETY: открывается сама своя ссылка во временном разделе (без перехода по ней) и удаляется по дескриптору.
             unsafe {
                 let mut h: HKEY = null_mut();
-                if RegOpenKeyExW(HKEY_CURRENT_USER, w.as_ptr(), REG_OPTION_OPEN_LINK, DELETE | KEY_WOW64_64KEY, &mut h) == ERROR_SUCCESS {
+                if RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    w.as_ptr(),
+                    REG_OPTION_OPEN_LINK,
+                    DELETE | KEY_WOW64_64KEY,
+                    &mut h,
+                ) == ERROR_SUCCESS
+                {
                     NtDeleteKey(h);
                     RegCloseKey(h);
                 }
@@ -2613,22 +3352,45 @@ mod tests {
 
     #[test]
     fn win_backend_registry_roundtrip_on_temp_key_and_link_refusal() {
-        let path = format!(r"Software\dpp-test-{}", crate::crypto::hex(&crate::crypto::random_bytes(6)));
+        let path = format!(
+            r"Software\dpp-test-{}",
+            crate::crypto::hex(&crate::crypto::random_bytes(6))
+        );
         let _cleanup = TempKey(path.clone());
         let backend = WinBackend::new();
         let sub = format!(r"{path}\Inner");
         assert_eq!(backend.read_value(Hive::Hkcu, &sub, "Flag").unwrap(), None);
-        backend.write_value(Hive::Hkcu, &sub, "Flag", &RegValue::dword(1)).unwrap();
-        backend.write_value(Hive::Hkcu, &sub, "Text", &RegValue::new(RegKind::Sz, "a \"b\" c\\d")).unwrap();
-        assert_eq!(backend.read_value(Hive::Hkcu, &sub, "Flag").unwrap(), Some(RegValue::dword(1)));
+        backend
+            .write_value(Hive::Hkcu, &sub, "Flag", &RegValue::dword(1))
+            .unwrap();
+        backend
+            .write_value(
+                Hive::Hkcu,
+                &sub,
+                "Text",
+                &RegValue::new(RegKind::Sz, "a \"b\" c\\d"),
+            )
+            .unwrap();
+        assert_eq!(
+            backend.read_value(Hive::Hkcu, &sub, "Flag").unwrap(),
+            Some(RegValue::dword(1))
+        );
         let text = backend.export_branch(Hive::Hkcu, &path).unwrap().unwrap();
-        assert!(text.contains(&format!("[HKEY_CURRENT_USER\\{sub}]")), "{text}");
+        assert!(
+            text.contains(&format!("[HKEY_CURRENT_USER\\{sub}]")),
+            "{text}"
+        );
         assert!(text.contains("\"Flag\"=dword:00000001"), "{text}");
         assert!(text.contains(r#""Text"="a \"b\" c\\d""#), "{text}");
         backend.delete_value(Hive::Hkcu, &sub, "Flag").unwrap();
         backend.delete_value(Hive::Hkcu, &sub, "Flag").unwrap();
         assert_eq!(backend.read_value(Hive::Hkcu, &sub, "Flag").unwrap(), None);
-        assert_eq!(backend.export_branch(Hive::Hkcu, &format!(r"{path}\Missing")).unwrap(), None);
+        assert_eq!(
+            backend
+                .export_branch(Hive::Hkcu, &format!(r"{path}\Missing"))
+                .unwrap(),
+            None
+        );
 
         // Ссылка реестра внутри своего временного раздела: помощник по ней не ходит и не выгружает её.
         let link = format!(r"{path}\Link");
@@ -2638,7 +3400,17 @@ mod tests {
         // SAFETY: создаётся ссылка в своём временном разделе.
         let rc = unsafe {
             // 0x20 — KEY_CREATE_LINK.
-            RegCreateKeyExW(HKEY_CURRENT_USER, wl.as_ptr(), 0, null(), REG_OPTION_CREATE_LINK, KEY_SET_VALUE | 0x20 | KEY_WOW64_64KEY, null(), &mut out, &mut disposition)
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                wl.as_ptr(),
+                0,
+                null(),
+                REG_OPTION_CREATE_LINK,
+                KEY_SET_VALUE | 0x20 | KEY_WOW64_64KEY,
+                null(),
+                &mut out,
+                &mut disposition,
+            )
         };
         if rc != ERROR_SUCCESS {
             return; // ссылки в HKCU запрещены политикой: проверять нечего
@@ -2651,7 +3423,16 @@ mod tests {
             .collect();
         let name = wide("SymbolicLinkValue");
         // SAFETY: данные своей длины.
-        let rc = unsafe { RegSet(link_key.0, name.as_ptr(), 0, REG_LINK_T, target.as_ptr(), target.len() as u32) };
+        let rc = unsafe {
+            RegSet(
+                link_key.0,
+                name.as_ptr(),
+                0,
+                REG_LINK_T,
+                target.as_ptr(),
+                target.len() as u32,
+            )
+        };
         drop(link_key);
         if rc != ERROR_SUCCESS {
             return;
@@ -2660,25 +3441,50 @@ mod tests {
         assert!(err.contains("ссылка"), "{err}");
         // Без SID пользователя и без цели ссылки в тексте ошибки.
         let me = current_user_sid().unwrap();
-        assert!(!err.to_ascii_lowercase().contains(&me.to_ascii_lowercase()), "{err}");
+        assert!(
+            !err.to_ascii_lowercase().contains(&me.to_ascii_lowercase()),
+            "{err}"
+        );
         assert!(!err.contains("REGISTRY"), "{err}");
-        assert!(backend.write_value(Hive::Hkcu, &link, "Flag", &RegValue::dword(1)).is_err());
+        assert!(backend
+            .write_value(Hive::Hkcu, &link, "Flag", &RegValue::dword(1))
+            .is_err());
         let text = backend.export_branch(Hive::Hkcu, &path).unwrap().unwrap();
         assert!(text.contains("ссылка реестра не выгружена"), "{text}");
         // Цель ссылки цела (её не удалила уборка ссылки), после уборки временного раздела нет совсем.
         drop(_link_cleanup);
-        assert_eq!(backend.read_value(Hive::Hkcu, &sub, "Text").unwrap(), Some(RegValue::new(RegKind::Sz, "a \"b\" c\\d")));
+        assert_eq!(
+            backend.read_value(Hive::Hkcu, &sub, "Text").unwrap(),
+            Some(RegValue::new(RegKind::Sz, "a \"b\" c\\d"))
+        );
         drop(_cleanup);
-        assert_eq!(reg_open(HKEY_CURRENT_USER, &path, 0, KEY_READ).err(), Some(ERROR_FILE_NOT_FOUND), "временный раздел удалён");
+        assert_eq!(
+            reg_open(HKEY_CURRENT_USER, &path, 0, KEY_READ).err(),
+            Some(ERROR_FILE_NOT_FOUND),
+            "временный раздел удалён"
+        );
     }
 
     #[test]
     fn win_backend_follows_current_control_set_read_only() {
         let backend = WinBackend::new();
         // Только чтение HKLM: проходит разрешённая ссылка CurrentControlSet.
-        assert!(backend.read_value(Hive::Hklm, r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled").is_ok());
+        assert!(backend
+            .read_value(
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Control\Power",
+                "HibernateEnabled"
+            )
+            .is_ok());
         let _ = backend.hibernate_enabled();
-        assert!(backend.read_value(Hive::Hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName").unwrap().is_some());
+        assert!(backend
+            .read_value(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                "ProductName"
+            )
+            .unwrap()
+            .is_some());
     }
 
     #[test]
@@ -2686,7 +3492,10 @@ mod tests {
         let backend = WinBackend::new();
         let state = backend.service_query("Winmgmt").unwrap();
         assert!(!state.driver);
-        assert!(backend.service_query("DppNoSuchService").unwrap_err().contains("нет"));
+        assert!(backend
+            .service_query("DppNoSuchService")
+            .unwrap_err()
+            .contains("нет"));
     }
 
     #[test]
@@ -2694,7 +3503,10 @@ mod tests {
         // Путь не зависит от переменных окружения (их у повышенного процесса задаёт пользователь).
         let dir = program_data_dir().unwrap();
         let b = dir.as_bytes();
-        assert!(b.len() > 3 && b[1] == b':' && b[2] == b'\\' && !dir.contains('%'), "{dir}");
+        assert!(
+            b.len() > 3 && b[1] == b':' && b[2] == b'\\' && !dir.contains('%'),
+            "{dir}"
+        );
         drive_fixed(&dir).unwrap();
         assert!(drive_fixed(r"\\server\share\x").is_err());
         assert!(drive_fixed(r"\\?\UNC\server\share\x").is_err());

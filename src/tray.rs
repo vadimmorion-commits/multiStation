@@ -57,19 +57,30 @@ pub fn disabled_for_tests() -> bool {
         if std::env::var("DPP_TRAY_IN_TESTS").is_ok_and(|v| v == "1") {
             return false;
         }
-        cfg!(test) || std::env::current_exe().map(|p| is_cargo_test_exe(&p)).unwrap_or(false)
+        cfg!(test)
+            || std::env::current_exe()
+                .map(|p| is_cargo_test_exe(&p))
+                .unwrap_or(false)
     })
 }
 
 /// Тестовый exe cargo: лежит в папке `deps`, над которой (до трёх уровней) есть `target`, либо процесс запущен cargo
 /// (`CARGO_MANIFEST_DIR` задан). Обычная установка (`%LOCALAPPDATA%\MultiStation`, Program Files) сюда не подходит.
 pub(crate) fn is_cargo_test_exe(exe: &Path) -> bool {
-    let Some(dir) = exe.parent() else { return false };
-    if !dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("deps")) {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    if !dir
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("deps"))
+    {
         return false;
     }
     std::env::var_os("CARGO_MANIFEST_DIR").is_some()
-        || dir.ancestors().skip(1).take(3).any(|a| a.file_name().is_some_and(|n| n.eq_ignore_ascii_case("target")))
+        || dir.ancestors().skip(1).take(3).any(|a| {
+            a.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("target"))
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -121,7 +132,10 @@ pub(crate) enum HideStep {
 #[cfg_attr(not(all(windows, not(target_os = "android"))), allow(dead_code))]
 impl Core {
     pub(crate) const fn new() -> Self {
-        Core { phase: Phase::Idle, hwnd: 0 }
+        Core {
+            phase: Phase::Idle,
+            hwnd: 0,
+        }
     }
 
     /// Шаг `ensure`; `triggered` — этот вызывающий уже запустил поток или повтор: тогда «не показан» — окончательный
@@ -221,7 +235,11 @@ pub fn is_shown() -> bool {
 }
 
 #[cfg_attr(not(all(windows, not(target_os = "android"))), allow(dead_code))]
-fn ensure_with(wait: Duration, mut spawn: impl FnMut() -> bool, mut retry: impl FnMut(isize) -> bool) -> Result<(), TrayError> {
+fn ensure_with(
+    wait: Duration,
+    mut spawn: impl FnMut() -> bool,
+    mut retry: impl FnMut(isize) -> bool,
+) -> Result<(), TrayError> {
     let deadline = Instant::now() + wait;
     let mut g = core();
     let mut triggered = false;
@@ -253,7 +271,10 @@ fn ensure_with(wait: Duration, mut spawn: impl FnMut() -> bool, mut retry: impl 
         if left.is_zero() {
             return Err(TrayError::NotShown);
         }
-        g = CHANGED.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        g = CHANGED
+            .wait_timeout(g, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
 }
 
@@ -274,7 +295,10 @@ fn hide_with(wait: Duration, mut post: impl FnMut(isize) -> bool) -> bool {
         if left.is_zero() {
             return false;
         }
-        g = CHANGED.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        g = CHANGED
+            .wait_timeout(g, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
 }
 
@@ -326,7 +350,8 @@ mod win {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -359,9 +384,11 @@ mod win {
         "не синхронизируется и недоступен для других устройств семьи: взять с него файлы нельзя. ",
         "Включить снова можно запуском приложения."
     );
-    const CONFIRM_BUTTONS: &str = "«Выключить» — остановить узел сейчас. «Отмена» — оставить его работать.";
+    const CONFIRM_BUTTONS: &str =
+        "«Выключить» — остановить узел сейчас. «Отмена» — оставить его работать.";
     /// Если кнопки не удалось переименовать (хук не установлен), остаются стандартные «ОК» и «Отмена».
-    const CONFIRM_BUTTONS_OK: &str = "«ОК» — выключить узел сейчас. «Отмена» — оставить его работать.";
+    const CONFIRM_BUTTONS_OK: &str =
+        "«ОК» — выключить узел сейчас. «Отмена» — оставить его работать.";
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -373,7 +400,10 @@ mod win {
 
     /// Поток значка (`Builder::spawn`: при `panic = "abort"` сбой `thread::spawn` уронил бы весь процесс).
     pub(super) fn spawn_thread() -> bool {
-        std::thread::Builder::new().name("tray-icon".into()).spawn(run).is_ok()
+        std::thread::Builder::new()
+            .name("tray-icon".into())
+            .spawn(run)
+            .is_ok()
     }
 
     fn post(hwnd: isize, msg: u32) -> bool {
@@ -492,7 +522,12 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         let tb = TASKBAR_CREATED.load(Ordering::SeqCst);
         if tb != 0 && msg == tb {
             // Explorer перезапущен: прежний значок пропал вместе с ним, добавляем заново (с повтором).
@@ -574,16 +609,21 @@ mod win {
         let Some(node) = NODE.get().cloned() else {
             return;
         };
-        let spawned = std::thread::Builder::new().name("tray-open".into()).spawn(move || {
-            let url = format!("http://127.0.0.1:{}/?t={}", node.local_port, node.local_token);
-            let profile = node.data_dir.join("ui-profile");
-            let watch = Arc::clone(&node);
-            let _ = crate::desktop::open_and_watch(&url, &profile, move |lived_long| {
-                if lived_long {
-                    crate::desktop::window_closed_local(&watch);
-                }
+        let spawned = std::thread::Builder::new()
+            .name("tray-open".into())
+            .spawn(move || {
+                let url = format!(
+                    "http://127.0.0.1:{}/?t={}",
+                    node.local_port, node.local_token
+                );
+                let profile = node.data_dir.join("ui-profile");
+                let watch = Arc::clone(&node);
+                let _ = crate::desktop::open_and_watch(&url, &profile, move |lived_long| {
+                    if lived_long {
+                        crate::desktop::window_closed_local(&watch);
+                    }
+                });
             });
-        });
         if let Err(e) = spawned {
             eprintln!("tray: окно не открыто: {e}");
         }
@@ -620,32 +660,47 @@ mod win {
             }
             return;
         }
-        let spawned = std::thread::Builder::new().name("tray-confirm".into()).spawn(move || {
-            // SAFETY: хук только своего потока; строки живут до конца вызова MessageBoxW.
-            let answer = unsafe {
-                let hook = SetWindowsHookExW(WH_CBT, Some(confirm_hook), std::ptr::null_mut(), GetCurrentThreadId());
-                CONFIRM_HOOK.store(hook as isize, Ordering::SeqCst);
-                let buttons = if hook.is_null() { CONFIRM_BUTTONS_OK } else { CONFIRM_BUTTONS };
-                let text = wide(&format!("{CONFIRM_TEXT}\n\n{buttons}"));
-                let caption = wide("MultiStation — выключить узел?");
-                let answer = MessageBoxW(
-                    std::ptr::null_mut(),
-                    text.as_ptr(),
-                    caption.as_ptr(),
-                    MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
-                );
-                let left = CONFIRM_HOOK.swap(0, Ordering::SeqCst);
-                if left != 0 {
-                    UnhookWindowsHookEx(left as HHOOK);
+        let spawned = std::thread::Builder::new()
+            .name("tray-confirm".into())
+            .spawn(move || {
+                // SAFETY: хук только своего потока; строки живут до конца вызова MessageBoxW.
+                let answer = unsafe {
+                    let hook = SetWindowsHookExW(
+                        WH_CBT,
+                        Some(confirm_hook),
+                        std::ptr::null_mut(),
+                        GetCurrentThreadId(),
+                    );
+                    CONFIRM_HOOK.store(hook as isize, Ordering::SeqCst);
+                    let buttons = if hook.is_null() {
+                        CONFIRM_BUTTONS_OK
+                    } else {
+                        CONFIRM_BUTTONS
+                    };
+                    let text = wide(&format!("{CONFIRM_TEXT}\n\n{buttons}"));
+                    let caption = wide("MultiStation — выключить узел?");
+                    let answer = MessageBoxW(
+                        std::ptr::null_mut(),
+                        text.as_ptr(),
+                        caption.as_ptr(),
+                        MB_OKCANCEL
+                            | MB_ICONWARNING
+                            | MB_DEFBUTTON2
+                            | MB_SETFOREGROUND
+                            | MB_TOPMOST,
+                    );
+                    let left = CONFIRM_HOOK.swap(0, Ordering::SeqCst);
+                    if left != 0 {
+                        UnhookWindowsHookEx(left as HHOOK);
+                    }
+                    answer
+                };
+                CONFIRM_HWND.store(0, Ordering::SeqCst);
+                CONFIRM_OPEN.store(false, Ordering::SeqCst);
+                if answer == IDOK {
+                    crate::desktop::shutdown_node(&node);
                 }
-                answer
-            };
-            CONFIRM_HWND.store(0, Ordering::SeqCst);
-            CONFIRM_OPEN.store(false, Ordering::SeqCst);
-            if answer == IDOK {
-                crate::desktop::shutdown_node(&node);
-            }
-        });
+            });
         if let Err(e) = spawned {
             CONFIRM_OPEN.store(false, Ordering::SeqCst);
             eprintln!("tray: окно подтверждения не открыто: {e}");
@@ -659,13 +714,22 @@ mod tests {
 
     #[test]
     fn tray_is_disabled_under_cargo_test_and_test_exe_is_recognised() {
-        assert!(disabled_for_tests(), "в cargo test настоящий значок не показывается");
-        assert!(is_cargo_test_exe(Path::new(r"C:\w\proj\target\debug\deps\mvp1-0123abcd.exe")));
-        assert!(is_cargo_test_exe(Path::new(r"C:\w\proj\target\x86_64-pc-windows-msvc\debug\deps\dpp-1.exe")));
+        assert!(
+            disabled_for_tests(),
+            "в cargo test настоящий значок не показывается"
+        );
+        assert!(is_cargo_test_exe(Path::new(
+            r"C:\w\proj\target\debug\deps\mvp1-0123abcd.exe"
+        )));
+        assert!(is_cargo_test_exe(Path::new(
+            r"C:\w\proj\target\x86_64-pc-windows-msvc\debug\deps\dpp-1.exe"
+        )));
         // Установленная программа — не тест, даже если её папка называется странно.
         let installed = Path::new(r"C:\Users\u\AppData\Local\MultiStation\dpp.exe");
         assert!(!is_cargo_test_exe(installed));
-        assert!(!is_cargo_test_exe(Path::new(r"C:\Program Files\MultiStation\dpp.exe")));
+        assert!(!is_cargo_test_exe(Path::new(
+            r"C:\Program Files\MultiStation\dpp.exe"
+        )));
     }
 
     #[test]
@@ -710,7 +774,10 @@ mod tests {
         assert_eq!(c.ensure_step(false), EnsureStep::Spawn);
         assert_eq!(c.hide_step(), HideStep::Wait);
         assert_eq!(c.phase, Phase::Stopping);
-        assert!(!c.window_created(9), "окно, созданное после просьбы убрать значок, закрывается");
+        assert!(
+            !c.window_created(9),
+            "окно, созданное после просьбы убрать значок, закрывается"
+        );
         c.thread_ended();
         assert_eq!(c.hide_step(), HideStep::Done);
 
@@ -724,10 +791,21 @@ mod tests {
         assert_eq!(s.hide_step(), HideStep::Wait);
         s.icon_added();
         assert_eq!(s.phase, Phase::Stopping);
-        assert!(!s.readd_started(), "во время уборки значок после перезапуска Explorer не возвращается");
-        assert_eq!(s.ensure_step(false), EnsureStep::Wait, "новый ensure ждёт конца уборки");
+        assert!(
+            !s.readd_started(),
+            "во время уборки значок после перезапуска Explorer не возвращается"
+        );
+        assert_eq!(
+            s.ensure_step(false),
+            EnsureStep::Wait,
+            "новый ensure ждёт конца уборки"
+        );
         s.thread_ended();
-        assert_eq!(s.ensure_step(false), EnsureStep::Spawn, "после уборки — новый поток");
+        assert_eq!(
+            s.ensure_step(false),
+            EnsureStep::Spawn,
+            "после уборки — новый поток"
+        );
 
         // Перезапуск Explorer при показанном значке: снова «добавляется», потом «показан».
         let mut r = Core::new();

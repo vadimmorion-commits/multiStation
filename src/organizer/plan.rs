@@ -125,11 +125,15 @@ impl Profile {
         }
         for t in &self.types {
             if !TYPE_NAMES.contains(&t.as_str()) {
-                return Err(format!("Неизвестный тип файлов «{t}». Допустимо: music, photo, video, document, other"));
+                return Err(format!(
+                    "Неизвестный тип файлов «{t}». Допустимо: music, photo, video, document, other"
+                ));
             }
         }
         if self.max_depth == 0 || self.max_depth > HARD_MAX_DEPTH {
-            return Err(format!("Глубина обхода должна быть от 1 до {HARD_MAX_DEPTH}"));
+            return Err(format!(
+                "Глубина обхода должна быть от 1 до {HARD_MAX_DEPTH}"
+            ));
         }
         if self.max_files == 0 || self.max_files > HARD_MAX_FILES {
             return Err(format!("Число файлов должно быть от 1 до {HARD_MAX_FILES}"));
@@ -160,15 +164,24 @@ pub enum Kind {
     Other,
 }
 
-const MUSIC_EXT: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "aiff", "aif", "ape", "wv"];
+const MUSIC_EXT: &[&str] = &[
+    "mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "aiff", "aif", "ape", "wv",
+];
 const PHOTO_EXT: &[&str] = &[
-    "jpg", "jpeg", "jpe", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "dng", "cr2", "nef", "arw", "orf", "rw2",
+    "jpg", "jpeg", "jpe", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "dng", "cr2",
+    "nef", "arw", "orf", "rw2",
 ];
-const VIDEO_EXT: &[&str] = &["mp4", "m4v", "mov", "mkv", "avi", "wmv", "webm", "mpg", "mpeg", "3gp", "3g2", "mts", "m2ts", "flv"];
+const VIDEO_EXT: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "avi", "wmv", "webm", "mpg", "mpeg", "3gp", "3g2", "mts", "m2ts",
+    "flv",
+];
 const DOC_EXT: &[&str] = &[
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub", "fb2", "djvu",
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv",
+    "md", "epub", "fb2", "djvu",
 ];
-const EXIF_EXT: &[&str] = &["jpg", "jpeg", "jpe", "tif", "tiff", "dng", "cr2", "nef", "arw", "orf", "rw2"];
+const EXIF_EXT: &[&str] = &[
+    "jpg", "jpeg", "jpe", "tif", "tiff", "dng", "cr2", "nef", "arw", "orf", "rw2",
+];
 const MP4_EXT: &[&str] = &["mp4", "m4v", "mov", "3gp", "3g2"];
 
 impl Kind {
@@ -228,7 +241,10 @@ impl std::fmt::Display for PlanError {
         match self {
             PlanError::Invalid(s) | PlanError::NotAllowed(s) | PlanError::Db(s) => write!(f, "{s}"),
             PlanError::Cancelled => write!(f, "Построение плана отменено"),
-            PlanError::Timeout => write!(f, "Построение плана заняло слишком много времени: выберите меньше папок"),
+            PlanError::Timeout => write!(
+                f,
+                "Построение плана заняло слишком много времени: выберите меньше папок"
+            ),
         }
     }
 }
@@ -270,16 +286,23 @@ fn guard_error(e: IoError, which: &str) -> PlanError {
                 "system or program folder" => "folder_system",
                 "outside the added folders" => "folder_outside",
                 "path must be absolute" => "folder_relative",
-                "no folders were added" => return PlanError::Invalid("Добавьте хотя бы одну папку-источник".into()),
+                "no folders were added" => {
+                    return PlanError::Invalid("Добавьте хотя бы одну папку-источник".into())
+                }
                 _ => "not_allowed",
             };
             if code == "folder_relative" {
-                PlanError::Invalid(format!("{which}: нужен полный путь, например C:\\Фото. Получено: {}", path.display()))
+                PlanError::Invalid(format!(
+                    "{which}: нужен полный путь, например C:\\Фото. Получено: {}",
+                    path.display()
+                ))
             } else {
                 PlanError::NotAllowed(format!("{which}: {} ({})", reason_ru(code), path.display()))
             }
         }
-        IoError::NotFound(p) => PlanError::Invalid(format!("{which}: папка не найдена ({})", p.display())),
+        IoError::NotFound(p) => {
+            PlanError::Invalid(format!("{which}: папка не найдена ({})", p.display()))
+        }
         other => PlanError::Invalid(format!("{which}: папка недоступна ({other})")),
     }
 }
@@ -450,7 +473,10 @@ fn compile_masks(masks: &[String]) -> Vec<Mask> {
         .filter(|m| !m.is_empty())
         .map(|m| {
             let m = m.replace('\\', "/");
-            Mask { by_path: m.contains('/'), pat: m.to_lowercase().chars().collect() }
+            Mask {
+                by_path: m.contains('/'),
+                pat: m.to_lowercase().chars().collect(),
+            }
         })
         .collect()
 }
@@ -461,7 +487,9 @@ fn masks_hit(masks: &[Mask], name: &str, rel: &str) -> bool {
     }
     let n: Vec<char> = name.to_lowercase().chars().collect();
     let r: Vec<char> = rel.to_lowercase().chars().collect();
-    masks.iter().any(|m| glob_match(&m.pat, if m.by_path { &r } else { &n }))
+    masks
+        .iter()
+        .any(|m| glob_match(&m.pat, if m.by_path { &r } else { &n }))
 }
 
 fn is_service_file(name: &str) -> bool {
@@ -470,7 +498,9 @@ fn is_service_file(name: &str) -> bool {
         || l == "desktop.ini"
         || l == ".ds_store"
         || l.starts_with("~$")
-        || [".dpp-part", ".crdownload", ".part", ".!ut"].iter().any(|s| l.ends_with(s))
+        || [".dpp-part", ".crdownload", ".part", ".!ut"]
+            .iter()
+            .any(|s| l.ends_with(s))
 }
 
 fn is_service_dir(name: &str) -> bool {
@@ -548,7 +578,9 @@ fn check_stop(cx: &PlanCtx<'_>) -> Result<(), PlanError> {
 
 fn split_name(name: &str) -> (String, String) {
     match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => (name[..i].to_string(), name[i + 1..].to_string()),
+        Some(i) if i > 0 && i + 1 < name.len() => {
+            (name[..i].to_string(), name[i + 1..].to_string())
+        }
         _ => (name.to_string(), String::new()),
     }
 }
@@ -570,7 +602,11 @@ impl<'a> Walker<'a> {
                 Err(_) => self.unreadable_dirs += 1,
             }
         }
-        items.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+        items.sort_by(|a, b| {
+            a.0.to_lowercase()
+                .cmp(&b.0.to_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
         for (name, e) in items {
             if self.truncated {
                 return Ok(());
@@ -633,7 +669,9 @@ impl<'a> Walker<'a> {
                 return;
             }
             let age_days = (self.cx.now - mtime).max(0) / 86_400;
-            if (ex.min_age_days > 0 && age_days < ex.min_age_days as i64) || (ex.max_age_days > 0 && age_days > ex.max_age_days as i64) {
+            if (ex.min_age_days > 0 && age_days < ex.min_age_days as i64)
+                || (ex.max_age_days > 0 && age_days > ex.max_age_days as i64)
+            {
                 self.excluded += 1;
                 return;
             }
@@ -650,7 +688,16 @@ impl<'a> Walker<'a> {
                 Err(_) => blocked = Some("source_not_allowed"),
             }
         }
-        self.entries.push(Entry { path: full, file_name: name.to_string(), stem, ext, size, mtime, kind, blocked });
+        self.entries.push(Entry {
+            path: full,
+            file_name: name.to_string(),
+            stem,
+            ext,
+            size,
+            mtime,
+            kind,
+            blocked,
+        });
     }
 }
 
@@ -664,7 +711,12 @@ struct Meta {
 }
 
 fn gather(e: &Entry) -> Meta {
-    let mut meta = Meta { artist: String::new(), album: String::new(), track: None, chosen: None };
+    let mut meta = Meta {
+        artist: String::new(),
+        album: String::new(),
+        track: None,
+        chosen: None,
+    };
     let mut meta_date: Option<(Ymd, DateSource)> = None;
     let ext = e.ext.to_lowercase();
     match e.kind {
@@ -673,17 +725,24 @@ fn gather(e: &Entry) -> Meta {
                 meta.artist = t.artist;
                 meta.album = t.album;
                 meta.track = t.track;
-                meta_date = t.year.and_then(|y| Ymd::year_only(y as i32)).map(|d| (d, DateSource::Tags));
+                meta_date = t
+                    .year
+                    .and_then(|y| Ymd::year_only(y as i32))
+                    .map(|d| (d, DateSource::Tags));
             }
         }
         Kind::Photo => {
             if EXIF_EXT.contains(&ext.as_str()) {
-                meta_date = exif::read_photo(&e.path).and_then(|m| m.taken()).map(|d| (d, DateSource::Exif));
+                meta_date = exif::read_photo(&e.path)
+                    .and_then(|m| m.taken())
+                    .map(|d| (d, DateSource::Exif));
             }
         }
         Kind::Video => {
             if MP4_EXT.contains(&ext.as_str()) {
-                meta_date = exif::read_video(&e.path).and_then(|m| m.created).map(|d| (d, DateSource::Exif));
+                meta_date = exif::read_video(&e.path)
+                    .and_then(|m| m.created)
+                    .map(|d| (d, DateSource::Exif));
             }
         }
         _ => {}
@@ -708,7 +767,9 @@ fn key_of(p: &Path) -> String {
 }
 
 fn canon(p: &Path) -> PathBuf {
-    fs::canonicalize(io::long_path(p)).map(|c| io::strip_long_path(&c)).unwrap_or_else(|_| p.to_path_buf())
+    fs::canonicalize(io::long_path(p))
+        .map(|c| io::strip_long_path(&c))
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// `name (2).ext`, `name (3).ext`, ...: имя, которого нет ни в плане, ни на диске.
@@ -717,7 +778,11 @@ fn pick_unique(desired: &Path, taken: &mut HashSet<String>) -> Option<PathBuf> {
     let name = desired.file_name()?.to_string_lossy().to_string();
     let (stem, ext) = split_name(&name);
     for n in 2..10_000u32 {
-        let cand = if ext.is_empty() { dir.join(format!("{stem} ({n})")) } else { dir.join(format!("{stem} ({n}).{ext}")) };
+        let cand = if ext.is_empty() {
+            dir.join(format!("{stem} ({n})"))
+        } else {
+            dir.join(format!("{stem} ({n}).{ext}"))
+        };
         let k = key_of(&cand);
         if !taken.contains(&k) && !io::exists(&cand) && !io::exists(&io::part_path(&cand)) {
             taken.insert(k);
@@ -762,14 +827,24 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
 
     // Пути: каждый корень проверяется отдельно, чтобы ошибка называла нужную папку.
     let mut roots: Vec<PathBuf> = Vec::new();
-    for s in profile.sources.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    for s in profile
+        .sources
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         let p = PathBuf::from(s);
-        PathGuard::new(std::slice::from_ref(&p), cx.data_dir).map_err(|e| guard_error(e, &format!("Источник «{s}»")))?;
+        PathGuard::new(std::slice::from_ref(&p), cx.data_dir)
+            .map_err(|e| guard_error(e, &format!("Источник «{s}»")))?;
         roots.push(canon(&p));
     }
     let dest_raw = PathBuf::from(profile.dest_root.trim());
-    PathGuard::new(std::slice::from_ref(&dest_raw), cx.data_dir)
-        .map_err(|e| guard_error(e, &format!("Папка назначения «{}»", profile.dest_root.trim())))?;
+    PathGuard::new(std::slice::from_ref(&dest_raw), cx.data_dir).map_err(|e| {
+        guard_error(
+            e,
+            &format!("Папка назначения «{}»", profile.dest_root.trim()),
+        )
+    })?;
     let dest = canon(&dest_raw);
     let mut guard_roots = roots.clone();
     guard_roots.push(dest.clone());
@@ -785,9 +860,15 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
     }
 
     let types: HashSet<&'static str> = if profile.types.is_empty() {
-        ["music", "photo", "video", "document"].into_iter().collect()
+        ["music", "photo", "video", "document"]
+            .into_iter()
+            .collect()
     } else {
-        TYPE_NAMES.iter().copied().filter(|t| profile.types.iter().any(|x| x.as_str() == *t)).collect()
+        TYPE_NAMES
+            .iter()
+            .copied()
+            .filter(|t| profile.types.iter().any(|x| x.as_str() == *t))
+            .collect()
     };
     let mut walker = Walker {
         guard: &guard,
@@ -807,7 +888,15 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
     for r in &scan_roots {
         walker.walk_dir(r, r, 0)?;
     }
-    let Walker { mut entries, excluded, unreadable_dirs, skipped_links, truncated, depth_limited, .. } = walker;
+    let Walker {
+        mut entries,
+        excluded,
+        unreadable_dirs,
+        skipped_links,
+        truncated,
+        depth_limited,
+        ..
+    } = walker;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let n = entries.len();
 
@@ -849,7 +938,9 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
             }
         }
         for (_, mut g) in groups.into_iter().filter(|(_, g)| g.len() > 1) {
-            g.sort_by(|&a, &b| (entries[a].mtime, &entries[a].path).cmp(&(entries[b].mtime, &entries[b].path)));
+            g.sort_by(|&a, &b| {
+                (entries[a].mtime, &entries[a].path).cmp(&(entries[b].mtime, &entries[b].path))
+            });
             let canonical = entries[g[0]].path.to_string_lossy().to_string();
             for &i in &g[1..] {
                 ops[i].dup_of = canonical.clone();
@@ -906,14 +997,19 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
                 _ => {}
             }
         }
-        if info.uses_tags && e.kind == Kind::Music && r.empty_vars.iter().any(|v: &Var| v.is_tag()) {
+        if info.uses_tags && e.kind == Kind::Music && r.empty_vars.iter().any(|v: &Var| v.is_tag())
+        {
             ops[i].warnings.push("no_tags");
         }
         let mut p = dest.clone();
         for d in &r.dirs {
             p.push(d);
         }
-        p.push(r.file_name.clone().unwrap_or_else(|| io::sanitize_segment(&e.file_name)));
+        p.push(
+            r.file_name
+                .clone()
+                .unwrap_or_else(|| io::sanitize_segment(&e.file_name)),
+        );
         match guard.check_target(&p) {
             Ok(full) => {
                 if same_path(&full, &e.path) {
@@ -946,8 +1042,14 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
         }
     }
     for (_, mut idxs) in groups {
-        idxs.sort_by(|&a, &b| (entries[a].mtime, &entries[a].path).cmp(&(entries[b].mtime, &entries[b].path)));
-        let winner = if profile.conflict_policy == "keep_newer" { *idxs.last().unwrap() } else { idxs[0] };
+        idxs.sort_by(|&a, &b| {
+            (entries[a].mtime, &entries[a].path).cmp(&(entries[b].mtime, &entries[b].path))
+        });
+        let winner = if profile.conflict_policy == "keep_newer" {
+            *idxs.last().unwrap()
+        } else {
+            idxs[0]
+        };
         let want = desired[winner].clone().unwrap();
         // Проигравшие внутри плана.
         for &i in idxs.iter().filter(|&&i| i != winner) {
@@ -994,7 +1096,11 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
         ops[winner].conflict = "exists";
         match profile.conflict_policy.as_str() {
             "keep_newer" if !is_dir => {
-                let dst_mtime = dst_meta.as_ref().and_then(|m| m.modified().ok()).map(io::unix_secs).unwrap_or(0);
+                let dst_mtime = dst_meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .map(io::unix_secs)
+                    .unwrap_or(0);
                 if entries[winner].mtime > dst_mtime {
                     ops[winner].conflict = "replace";
                     let dst_len = dst_meta.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -1031,7 +1137,14 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
     }
 
     // Сводка.
-    let mut s = Summary { excluded, unreadable_dirs, skipped_links, truncated, depth_limited, ..Default::default() };
+    let mut s = Summary {
+        excluded,
+        unreadable_dirs,
+        skipped_links,
+        truncated,
+        depth_limited,
+        ..Default::default()
+    };
     s.total = ops.len() as u64;
     for op in &ops {
         match op.kind {
@@ -1060,19 +1173,30 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
         None => true,
     };
     if !s.enough_space {
-        s.notes.push("На диске назначения может не хватить места для копирования".into());
+        s.notes
+            .push("На диске назначения может не хватить места для копирования".into());
     }
     if s.truncated {
-        s.notes.push(format!("Достигнут предел в {} файлов: остальные не рассмотрены. Выберите меньше папок", profile.max_files));
+        s.notes.push(format!(
+            "Достигнут предел в {} файлов: остальные не рассмотрены. Выберите меньше папок",
+            profile.max_files
+        ));
     }
     if s.depth_limited {
-        s.notes.push(format!("Вложенные папки глубже {} уровней пропущены", profile.max_depth));
+        s.notes.push(format!(
+            "Вложенные папки глубже {} уровней пропущены",
+            profile.max_depth
+        ));
     }
     if s.unreadable_dirs > 0 {
-        s.notes.push(format!("Не удалось прочитать папок: {}", s.unreadable_dirs));
+        s.notes
+            .push(format!("Не удалось прочитать папок: {}", s.unreadable_dirs));
     }
     if s.skipped_links > 0 {
-        s.notes.push(format!("Ссылки и точки соединения пропущены: {}", s.skipped_links));
+        s.notes.push(format!(
+            "Ссылки и точки соединения пропущены: {}",
+            s.skipped_links
+        ));
     }
     if s.total == 0 {
         s.notes.push("Подходящих файлов не найдено".into());
@@ -1082,7 +1206,10 @@ pub fn compute(profile: &Profile, cx: &PlanCtx<'_>) -> Result<Plan, PlanError> {
         ops,
         summary: s,
         dest_root: dest.to_string_lossy().to_string(),
-        sources: scan_roots.iter().map(|p| p.to_string_lossy().to_string()).collect(),
+        sources: scan_roots
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
     })
 }
 
@@ -1188,7 +1315,10 @@ pub fn discard(db: &Mutex<Connection>, batch_id: &str) -> bool {
     let mut conn = db.lock().expect("db lock");
     let res = (|| -> rusqlite::Result<bool> {
         let tx = conn.transaction()?;
-        let n = tx.execute("DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'", [batch_id])?;
+        let n = tx.execute(
+            "DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'",
+            [batch_id],
+        )?;
         if n > 0 {
             tx.execute("DELETE FROM org_ops WHERE batch_id=?1", [batch_id])?;
         }
@@ -1207,11 +1337,21 @@ fn prune_planned(db: &Mutex<Connection>, current: &str) {
              ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?2",
         )
         .and_then(|mut st| {
-            st.query_map(params![current, KEEP_PLANNED_BATCHES - 1], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()
+            st.query_map(params![current, KEEP_PLANNED_BATCHES - 1], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()
         })
         .unwrap_or_default();
     for id in old {
-        if conn.execute("DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'", [&id]).unwrap_or(0) > 0 {
+        if conn
+            .execute(
+                "DELETE FROM org_batches WHERE batch_id=?1 AND state='planned'",
+                [&id],
+            )
+            .unwrap_or(0)
+            > 0
+        {
             let _ = conn.execute("DELETE FROM org_ops WHERE batch_id=?1", [&id]);
         }
     }
@@ -1231,11 +1371,19 @@ pub fn build_and_store(
     now: i64,
     cancel: &AtomicBool,
 ) -> Result<Preview, PlanError> {
-    let cx = PlanCtx { now, cancel, deadline: Some(Instant::now() + PREVIEW_TIMEOUT), data_dir: Some(&node.data_dir) };
+    let cx = PlanCtx {
+        now,
+        cancel,
+        deadline: Some(Instant::now() + PREVIEW_TIMEOUT),
+        data_dir: Some(&node.data_dir),
+    };
     let plan = compute(profile, &cx)?;
     check_stop(&cx)?;
     let batch_id = store(&node.db, profile, profile_id, &plan, now)?;
-    Ok(Preview { batch_id, summary: plan.summary.to_json() })
+    Ok(Preview {
+        batch_id,
+        summary: plan.summary.to_json(),
+    })
 }
 
 #[cfg(test)]
@@ -1243,7 +1391,10 @@ mod tests {
     use super::*;
 
     fn g(p: &str, t: &str) -> bool {
-        glob_match(&p.to_lowercase().chars().collect::<Vec<_>>(), &t.to_lowercase().chars().collect::<Vec<_>>())
+        glob_match(
+            &p.to_lowercase().chars().collect::<Vec<_>>(),
+            &t.to_lowercase().chars().collect::<Vec<_>>(),
+        )
     }
 
     #[test]
@@ -1270,7 +1421,11 @@ mod tests {
 
     #[test]
     fn profile_validation_messages() {
-        let mut p = Profile { name: "x".into(), template: "{год}".into(), ..Default::default() };
+        let mut p = Profile {
+            name: "x".into(),
+            template: "{год}".into(),
+            ..Default::default()
+        };
         assert!(p.validate(false).is_ok());
         assert!(p.validate(true).unwrap_err().contains("источник"));
         p.sources = vec!["C:\\a".into()];
@@ -1281,7 +1436,10 @@ mod tests {
         assert!(p.validate(true).unwrap_err().contains("Режим"));
         p.mode = "copy".into();
         p.template = "{foo}".into();
-        assert!(p.validate(true).unwrap_err().contains("неизвестная переменная"));
+        assert!(p
+            .validate(true)
+            .unwrap_err()
+            .contains("неизвестная переменная"));
         p.template = "{год}".into();
         p.types = vec!["zip".into()];
         assert!(p.validate(true).unwrap_err().contains("Неизвестный тип"));

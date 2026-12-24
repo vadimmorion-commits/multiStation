@@ -47,11 +47,19 @@ fn start_listener(node: Arc<Node>) -> std::io::Result<()> {
                     if device_id == node.identity().device_id || peer_url.is_empty() {
                         continue;
                     }
-                    let network_id = parsed.get("network_id").and_then(Value::as_str).unwrap_or("");
+                    let network_id = parsed
+                        .get("network_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let mut peers = node.discovered.lock().expect("discovery lock");
                     peers.insert(
                         device_id.to_string(),
-                        (name.to_string(), peer_url.to_string(), network_id.to_string(), crypto::now_unix()),
+                        (
+                            name.to_string(),
+                            peer_url.to_string(),
+                            network_id.to_string(),
+                            crypto::now_unix(),
+                        ),
                     );
                 }
                 Err(_) => continue,
@@ -93,7 +101,8 @@ pub fn spawn(node: Arc<Node>) {
             STATE_BIND_FAILED
         }
     };
-    node.discovery_state.store(state, std::sync::atomic::Ordering::Relaxed);
+    node.discovery_state
+        .store(state, std::sync::atomic::Ordering::Relaxed);
     start_announcer(node);
 }
 
@@ -102,7 +111,11 @@ pub fn local_ip() -> Option<String> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     let ip = socket.local_addr().ok()?.ip().to_string();
-    if ip == "0.0.0.0" || ip.is_empty() { None } else { Some(ip) }
+    if ip == "0.0.0.0" || ip.is_empty() {
+        None
+    } else {
+        Some(ip)
+    }
 }
 
 /// Убирает устаревшие записи; вызывается перед отдачей списка.
@@ -140,7 +153,10 @@ pub async fn probe(node: Arc<Node>, device_id: &str, address: &str) -> Result<Va
             _ => tokio::time::sleep(Duration::from_millis(200)).await,
         }
     };
-    let body: Value = response.json().await.map_err(|_| "неверный ответ узла".to_string())?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| "неверный ответ узла".to_string())?;
     if body.get("device_id").and_then(Value::as_str) != Some(device_id) {
         return Err("по этому адресу отвечает другое устройство".to_string());
     }

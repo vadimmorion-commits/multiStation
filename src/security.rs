@@ -25,7 +25,11 @@ const RECOVERY_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 fn get_setting(node: &Node, key: &str) -> AppResult<Option<String>> {
     let conn = node.db.lock().expect("db lock");
     Ok(conn
-        .query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            params![key],
+            |r| r.get(0),
+        )
         .optional()?)
 }
 
@@ -60,7 +64,11 @@ fn hash_password(password: &str, salt: &[u8]) -> [u8; 32] {
 fn encode_password_hash(password: &str) -> String {
     let salt = crypto::random_bytes(16);
     let hash = hash_password(password, &salt);
-    format!("pbkdf2-sha256${PBKDF2_ITERS}${}${}", crypto::b64_encode(&salt), crypto::b64_encode(&hash))
+    format!(
+        "pbkdf2-sha256${PBKDF2_ITERS}${}${}",
+        crypto::b64_encode(&salt),
+        crypto::b64_encode(&hash)
+    )
 }
 
 fn verify_password_hash(stored: &str, password: &str) -> bool {
@@ -68,7 +76,8 @@ fn verify_password_hash(stored: &str, password: &str) -> bool {
     if parts.len() != 4 || parts[0] != "pbkdf2-sha256" {
         return false;
     }
-    let (Ok(salt), Ok(expected)) = (crypto::b64_decode(parts[2]), crypto::b64_decode(parts[3])) else {
+    let (Ok(salt), Ok(expected)) = (crypto::b64_decode(parts[2]), crypto::b64_decode(parts[3]))
+    else {
         return false;
     };
     let actual = hash_password(password, &salt);
@@ -109,18 +118,30 @@ pub fn status(node: &Node) -> AppResult<Value> {
     }))
 }
 
-pub fn set_password(node: &Node, session_id: &str, current: Option<&str>, new_password: &str) -> AppResult<()> {
+pub fn set_password(
+    node: &Node,
+    session_id: &str,
+    current: Option<&str>,
+    new_password: &str,
+) -> AppResult<()> {
     if new_password.chars().count() < MIN_PASSWORD_LEN {
         return Err(AppError::bad_request(format!(
             "password must be at least {MIN_PASSWORD_LEN} characters"
         )));
     }
     require_password(node, current)?;
-    set_setting(node, PASSWORD_KEY, Some(&encode_password_hash(new_password)))?;
+    set_setting(
+        node,
+        PASSWORD_KEY,
+        Some(&encode_password_hash(new_password)),
+    )?;
     // Новый пароль запирает все прочие сессии; текущая остаётся открытой.
     let conn = node.db.lock().expect("db lock");
     conn.execute("UPDATE sessions SET unlocked=0", [])?;
-    conn.execute("UPDATE sessions SET unlocked=1 WHERE session_id=?1", params![session_id])?;
+    conn.execute(
+        "UPDATE sessions SET unlocked=1 WHERE session_id=?1",
+        params![session_id],
+    )?;
     Ok(())
 }
 
@@ -174,7 +195,10 @@ pub fn base32_decode(input: &str) -> AppResult<Vec<u8>> {
     let mut out = Vec::new();
     let mut buffer: u32 = 0;
     let mut bits = 0;
-    for ch in input.chars().filter(|c| *c != '=' && *c != ' ' && *c != '-') {
+    for ch in input
+        .chars()
+        .filter(|c| *c != '=' && *c != ' ' && *c != '-')
+    {
         let val = B32_ALPHABET
             .iter()
             .position(|&c| c as char == ch.to_ascii_uppercase())
@@ -212,7 +236,9 @@ pub fn totp_now_b32(secret_b32: &str) -> AppResult<String> {
 
 pub fn totp_setup(node: &Node, password: Option<&str>) -> AppResult<Value> {
     if totp_enabled(node)? {
-        return Err(AppError::conflict("two-factor authentication is already enabled"));
+        return Err(AppError::conflict(
+            "two-factor authentication is already enabled",
+        ));
     }
     require_password(node, password)?;
     let secret = crypto::random_bytes(20);
@@ -220,7 +246,8 @@ pub fn totp_setup(node: &Node, password: Option<&str>) -> AppResult<Value> {
     set_setting(node, TOTP_PENDING_KEY, Some(&secret_b32))?;
     let issuer = url_encode("DPP");
     let label = url_encode(&format!("DPP:{}", node.identity().name));
-    let uri = format!("otpauth://totp/{label}?secret={secret_b32}&issuer={issuer}&digits=6&period=30");
+    let uri =
+        format!("otpauth://totp/{label}?secret={secret_b32}&issuer={issuer}&digits=6&period=30");
     Ok(json!({ "secret": secret_b32, "otpauth_uri": uri }))
 }
 
@@ -262,7 +289,9 @@ fn generate_recovery_codes(node: &Node) -> AppResult<Vec<String>> {
 
 pub fn totp_enable(node: &Node, code: &str) -> AppResult<Value> {
     if totp_enabled(node)? {
-        return Err(AppError::conflict("two-factor authentication is already enabled"));
+        return Err(AppError::conflict(
+            "two-factor authentication is already enabled",
+        ));
     }
     let pending = get_setting(node, TOTP_PENDING_KEY)?
         .ok_or_else(|| AppError::bad_request("start two-factor setup first"))?;
@@ -279,7 +308,9 @@ pub fn totp_enable(node: &Node, code: &str) -> AppResult<Value> {
 
 pub fn totp_disable(node: &Node, password: Option<&str>) -> AppResult<()> {
     if !totp_enabled(node)? {
-        return Err(AppError::bad_request("two-factor authentication is not enabled"));
+        return Err(AppError::bad_request(
+            "two-factor authentication is not enabled",
+        ));
     }
     require_password(node, password)?;
     set_setting(node, TOTP_ENABLED_KEY, None)?;
@@ -292,7 +323,9 @@ pub fn totp_disable(node: &Node, password: Option<&str>) -> AppResult<()> {
 
 pub fn regenerate_recovery_codes(node: &Node, password: Option<&str>) -> AppResult<Value> {
     if !totp_enabled(node)? {
-        return Err(AppError::bad_request("two-factor authentication is not enabled"));
+        return Err(AppError::bad_request(
+            "two-factor authentication is not enabled",
+        ));
     }
     require_password(node, password)?;
     let codes = generate_recovery_codes(node)?;
@@ -310,7 +343,10 @@ fn uses_recovery_code(node: &Node, code: &str) -> AppResult<bool> {
     }
     let hash = crypto::sha256_hex(normalized.as_bytes());
     let conn = node.db.lock().expect("db lock");
-    let removed = conn.execute("DELETE FROM recovery_codes WHERE code_hash=?1", params![hash])?;
+    let removed = conn.execute(
+        "DELETE FROM recovery_codes WHERE code_hash=?1",
+        params![hash],
+    )?;
     Ok(removed == 1)
 }
 
@@ -378,7 +414,10 @@ fn log_attempt(node: &Node, session_id: &str, success: bool, reason: &str) {
 }
 
 pub fn login_attempts_log(node: &Node) -> AppResult<Vec<Value>> {
-    let conn = node.db.lock().map_err(|_| AppError::internal("db lock poisoned"))?;
+    let conn = node
+        .db
+        .lock()
+        .map_err(|_| AppError::internal("db lock poisoned"))?;
     let mut stmt = conn.prepare(
         "SELECT attempt_id, session_id, success, reason, created_at
          FROM login_attempts ORDER BY created_at DESC LIMIT 200",
@@ -460,7 +499,10 @@ pub fn unlock(
         return Err(e);
     }
     log_attempt(node, session_id, true, "ok");
-    node.login_failures.lock().expect("login lock").remove(session_id);
+    node.login_failures
+        .lock()
+        .expect("login lock")
+        .remove(session_id);
     {
         let conn = node.db.lock().expect("db lock");
         conn.execute(

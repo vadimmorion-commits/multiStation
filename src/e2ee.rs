@@ -16,9 +16,16 @@ const KEY_LEN: usize = 32;
 /// Сетевой ключ — общий секрет сети (строка приглашения/настройки сети).
 /// Хранится только в settings локального узла, в события и API не выдаётся.
 pub fn network_key(node: &Node) -> AppResult<Option<String>> {
-    let conn = node.db.lock().map_err(|_| AppError::internal("db lock poisoned"))?;
+    let conn = node
+        .db
+        .lock()
+        .map_err(|_| AppError::internal("db lock poisoned"))?;
     let key: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_key'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     Ok(key)
 }
@@ -29,9 +36,13 @@ pub fn ensure_network_key(node: &Node) -> AppResult<String> {
     }
     let rng = SystemRandom::new();
     let mut raw = [0u8; KEY_LEN];
-    rng.fill(&mut raw).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut raw)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let key = crypto::b64_encode(&raw);
-    let conn = node.db.lock().map_err(|_| AppError::internal("db lock poisoned"))?;
+    let conn = node
+        .db
+        .lock()
+        .map_err(|_| AppError::internal("db lock poisoned"))?;
     conn.execute(
         "INSERT INTO settings(key, value) VALUES('network_key', ?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -45,7 +56,10 @@ pub fn set_network_key(node: &Node, key: &str) -> AppResult<()> {
     if key.len() < 16 {
         return Err(AppError::bad_request("network key too short"));
     }
-    let conn = node.db.lock().map_err(|_| AppError::internal("db lock poisoned"))?;
+    let conn = node
+        .db
+        .lock()
+        .map_err(|_| AppError::internal("db lock poisoned"))?;
     conn.execute(
         "INSERT INTO settings(key, value) VALUES('network_key', ?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -70,16 +84,22 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> [u8; KEY_LEN] {
 pub fn seal_payload(plain: &Value, key_material: &str) -> AppResult<String> {
     let rng = SystemRandom::new();
     let mut salt = [0u8; SALT_LEN];
-    rng.fill(&mut salt).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut salt)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let mut nonce = [0u8; NONCE_LEN];
-    rng.fill(&mut nonce).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut nonce)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let key = derive_key(key_material, &salt);
     let key = LessSafeKey::new(
         UnboundKey::new(&AES_256_GCM, &key).map_err(|_| AppError::internal("invalid key"))?,
     );
     let mut in_out = serde_json::to_vec(plain).map_err(|e| AppError::internal(e.to_string()))?;
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(E2EE_MAGIC), &mut in_out)
-        .map_err(|_| AppError::internal("payload encryption failed"))?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(E2EE_MAGIC),
+        &mut in_out,
+    )
+    .map_err(|_| AppError::internal("payload encryption failed"))?;
     let mut out = Vec::with_capacity(4 + SALT_LEN + NONCE_LEN + in_out.len());
     out.extend_from_slice(E2EE_MAGIC);
     out.extend_from_slice(&salt);
@@ -106,9 +126,15 @@ pub fn open_payload(sealed: &str, key_material: &str) -> AppResult<Option<Value>
     );
     let mut in_out = raw[4 + SALT_LEN + NONCE_LEN..].to_vec();
     let plain = key
-        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(E2EE_MAGIC), &mut in_out)
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(E2EE_MAGIC),
+            &mut in_out,
+        )
         .map_err(|_| AppError::forbidden("cannot decrypt event payload: wrong network key"))?;
-    Ok(Some(serde_json::from_slice(plain).map_err(|e| AppError::internal(e.to_string()))?))
+    Ok(Some(
+        serde_json::from_slice(plain).map_err(|e| AppError::internal(e.to_string()))?,
+    ))
 }
 
 /// Магия зашифрованного файлового чанка (хранение на диске).
@@ -118,16 +144,22 @@ const CHUNK_MAGIC: &[u8; 4] = b"FEN1";
 pub fn seal_bytes(plain: &[u8], key_material: &str) -> AppResult<Vec<u8>> {
     let rng = SystemRandom::new();
     let mut salt = [0u8; SALT_LEN];
-    rng.fill(&mut salt).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut salt)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let mut nonce = [0u8; NONCE_LEN];
-    rng.fill(&mut nonce).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut nonce)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let key = derive_key(key_material, &salt);
     let key = LessSafeKey::new(
         UnboundKey::new(&AES_256_GCM, &key).map_err(|_| AppError::internal("invalid key"))?,
     );
     let mut in_out = plain.to_vec();
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(CHUNK_MAGIC), &mut in_out)
-        .map_err(|_| AppError::internal("chunk encryption failed"))?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(CHUNK_MAGIC),
+        &mut in_out,
+    )
+    .map_err(|_| AppError::internal("chunk encryption failed"))?;
     let mut out = Vec::with_capacity(4 + SALT_LEN + NONCE_LEN + in_out.len());
     out.extend_from_slice(CHUNK_MAGIC);
     out.extend_from_slice(&salt);
@@ -150,7 +182,11 @@ pub fn open_bytes(sealed: &[u8], key_material: &str) -> AppResult<Vec<u8>> {
     );
     let mut in_out = sealed[4 + SALT_LEN + NONCE_LEN..].to_vec();
     let plain = key
-        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(CHUNK_MAGIC), &mut in_out)
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(CHUNK_MAGIC),
+            &mut in_out,
+        )
         .map_err(|_| AppError::forbidden("cannot decrypt file chunk: wrong network key"))?;
     Ok(plain.to_vec())
 }
@@ -169,7 +205,9 @@ pub fn unprotect_payload(node: &Node, payload: &Value) -> AppResult<Value> {
         Some(sealed) => match network_key(node)? {
             Some(key) => open_payload(sealed, &key)?
                 .ok_or_else(|| AppError::internal("sealed payload without magic")),
-            None => Err(AppError::forbidden("event is sealed but this node has no network key")),
+            None => Err(AppError::forbidden(
+                "event is sealed but this node has no network key",
+            )),
         },
         None => Ok(payload.clone()),
     }

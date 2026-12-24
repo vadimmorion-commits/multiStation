@@ -28,12 +28,19 @@ pub async fn proxy_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> 
     Ok(Json(json!({ "proxy_url": url })))
 }
 
-pub async fn proxy_set(State(node): State<Arc<Node>>, Json(body): Json<ProxyRequest>) -> AppResult<Json<Value>> {
+pub async fn proxy_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<ProxyRequest>,
+) -> AppResult<Json<Value>> {
     let url = body.url.unwrap_or_default().trim().to_string();
     if !url.is_empty() {
-        let valid = ["socks5://", "socks5h://", "http://", "https://"].iter().any(|p| url.starts_with(p));
+        let valid = ["socks5://", "socks5h://", "http://", "https://"]
+            .iter()
+            .any(|p| url.starts_with(p));
         if !valid || url.len() > 300 {
-            return Err(AppError::bad_request("proxy url must start with socks5://, socks5h://, http:// or https://"));
+            return Err(AppError::bad_request(
+                "proxy url must start with socks5://, socks5h://, http:// or https://",
+            ));
         }
     }
     node.set_setting("proxy_url", &url)?;
@@ -43,11 +50,18 @@ pub async fn proxy_set(State(node): State<Arc<Node>>, Json(body): Json<ProxyRequ
 pub async fn bundle_export(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn(&node);
     // Вычищенные события (удалено у всех) идут с заглушкой вместо тела и `payload_hash`.
-    let mut stmt = conn.prepare(&format!("SELECT {} FROM events ORDER BY seq", crate::events::EVENT_COLUMNS))?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM events ORDER BY seq",
+        crate::events::EVENT_COLUMNS
+    ))?;
     let rows: Vec<Value> = stmt
-        .query_map([], |row| crate::events::event_from_row(row).map(|e| crate::events::json_event(&e)))?
+        .query_map([], |row| {
+            crate::events::event_from_row(row).map(|e| crate::events::json_event(&e))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(json!({ "format": "dpp-bundle-v1", "exported_at": now(), "events": rows })))
+    Ok(Json(
+        json!({ "format": "dpp-bundle-v1", "exported_at": now(), "events": rows }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -55,7 +69,10 @@ pub struct BundleImport {
     events: Vec<crate::events::Event>,
 }
 
-pub async fn bundle_import(State(node): State<Arc<Node>>, Json(body): Json<BundleImport>) -> AppResult<Json<Value>> {
+pub async fn bundle_import(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<BundleImport>,
+) -> AppResult<Json<Value>> {
     let mut accepted = 0u64;
     let mut duplicates = 0u64;
     let mut errors = Vec::new();
@@ -64,7 +81,11 @@ pub async fn bundle_import(State(node): State<Arc<Node>>, Json(body): Json<Bundl
         let mut conn = conn(&node);
         let tx = conn.transaction()?;
         let key: Option<String> = tx
-            .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM settings WHERE key='network_key'",
+                [],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap_or(None);
         match crate::events::apply_remote_event_tx(&tx, event, &local_device_id, key.as_deref()) {
@@ -82,7 +103,9 @@ pub async fn bundle_import(State(node): State<Arc<Node>>, Json(body): Json<Bundl
         }
     }
     crate::chat::flush_redactions(&node);
-    Ok(Json(json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors })))
+    Ok(Json(
+        json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors }),
+    ))
 }
 
 // ---------- chat search ----------
@@ -94,7 +117,10 @@ pub struct SearchQuery {
     conversation_id: Option<String>,
 }
 
-pub async fn chat_search(State(node): State<Arc<Node>>, Query(q): Query<SearchQuery>) -> AppResult<Json<Value>> {
+pub async fn chat_search(
+    State(node): State<Arc<Node>>,
+    Query(q): Query<SearchQuery>,
+) -> AppResult<Json<Value>> {
     let needle = q.q.trim();
     if needle.is_empty() {
         return Ok(Json(json!({ "messages": [] })));
@@ -131,12 +157,21 @@ pub struct PositionRequest {
     position: f64,
 }
 
-pub async fn media_position_get(State(node): State<Arc<Node>>, Path(media_id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn media_position_get(
+    State(node): State<Arc<Node>>,
+    Path(media_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let conn = conn(&node);
     let pos: Option<f64> = conn
-        .query_row("SELECT position FROM media_positions WHERE media_id=?1", params![media_id], |r| r.get(0))
+        .query_row(
+            "SELECT position FROM media_positions WHERE media_id=?1",
+            params![media_id],
+            |r| r.get(0),
+        )
         .optional()?;
-    Ok(Json(json!({ "media_id": media_id, "position": pos.unwrap_or(0.0) })))
+    Ok(Json(
+        json!({ "media_id": media_id, "position": pos.unwrap_or(0.0) }),
+    ))
 }
 
 pub async fn media_position_set(
@@ -145,7 +180,9 @@ pub async fn media_position_set(
     Json(body): Json<PositionRequest>,
 ) -> AppResult<Json<Value>> {
     if !body.position.is_finite() || body.position < 0.0 {
-        return Err(AppError::bad_request("position must be a non-negative number"));
+        return Err(AppError::bad_request(
+            "position must be a non-negative number",
+        ));
     }
     let conn = conn(&node);
     conn.execute(
@@ -153,7 +190,9 @@ pub async fn media_position_set(
          ON CONFLICT(media_id) DO UPDATE SET position=excluded.position, updated_at=excluded.updated_at",
         params![media_id, body.position, now()],
     )?;
-    Ok(Json(json!({ "media_id": media_id, "position": body.position })))
+    Ok(Json(
+        json!({ "media_id": media_id, "position": body.position }),
+    ))
 }
 
 pub async fn playlists_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -181,10 +220,15 @@ pub struct PlaylistCreate {
     name: String,
 }
 
-pub async fn playlist_create(State(node): State<Arc<Node>>, Json(body): Json<PlaylistCreate>) -> AppResult<Json<Value>> {
+pub async fn playlist_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<PlaylistCreate>,
+) -> AppResult<Json<Value>> {
     let name = body.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 120 {
-        return Err(AppError::bad_request("playlist name is required and must be short"));
+        return Err(AppError::bad_request(
+            "playlist name is required and must be short",
+        ));
     }
     let id = format!("pl_{}", crypto::random_token());
     let conn = conn(&node);
@@ -195,10 +239,17 @@ pub async fn playlist_create(State(node): State<Arc<Node>>, Json(body): Json<Pla
     Ok(Json(json!({ "playlist_id": id, "name": name })))
 }
 
-pub async fn playlist_get(State(node): State<Arc<Node>>, Path(playlist_id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn playlist_get(
+    State(node): State<Arc<Node>>,
+    Path(playlist_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let conn = conn(&node);
     let name: Option<String> = conn
-        .query_row("SELECT name FROM playlists WHERE playlist_id=?1", params![playlist_id], |r| r.get(0))
+        .query_row(
+            "SELECT name FROM playlists WHERE playlist_id=?1",
+            params![playlist_id],
+            |r| r.get(0),
+        )
         .optional()?;
     let Some(name) = name else {
         return Err(AppError::not_found("playlist not found"));
@@ -219,7 +270,9 @@ pub async fn playlist_get(State(node): State<Arc<Node>>, Path(playlist_id): Path
         })?;
         mapped.collect::<Result<Vec<_>, _>>()?
     };
-    Ok(Json(json!({ "playlist_id": playlist_id, "name": name, "items": rows })))
+    Ok(Json(
+        json!({ "playlist_id": playlist_id, "name": name, "items": rows }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -242,7 +295,9 @@ pub async fn playlist_add_item(
         "INSERT OR REPLACE INTO playlist_items(playlist_id, media_id, position) VALUES(?1, ?2, ?3)",
         params![playlist_id, body.media_id, next],
     )?;
-    Ok(Json(json!({ "playlist_id": playlist_id, "media_id": body.media_id, "position": next })))
+    Ok(Json(
+        json!({ "playlist_id": playlist_id, "media_id": body.media_id, "position": next }),
+    ))
 }
 
 pub async fn playlist_remove_item(
@@ -291,7 +346,10 @@ pub struct CalendarCreate {
     notes: Option<String>,
 }
 
-pub async fn calendar_create(State(node): State<Arc<Node>>, Json(body): Json<CalendarCreate>) -> AppResult<Json<Value>> {
+pub async fn calendar_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<CalendarCreate>,
+) -> AppResult<Json<Value>> {
     let title = body.title.trim().to_string();
     let starts_at = body.starts_at.trim().to_string();
     if title.is_empty() || starts_at.is_empty() {
@@ -323,26 +381,45 @@ pub async fn calendar_update(
 ) -> AppResult<Json<Value>> {
     let conn = conn(&node);
     let exists: Option<i64> = conn
-        .query_row("SELECT 1 FROM calendar_events WHERE event_id=?1", params![event_id], |r| r.get(0))
+        .query_row(
+            "SELECT 1 FROM calendar_events WHERE event_id=?1",
+            params![event_id],
+            |r| r.get(0),
+        )
         .optional()?;
     if exists.is_none() {
         return Err(AppError::not_found("event not found"));
     }
     if let Some(done) = body.done {
-        conn.execute("UPDATE calendar_events SET done=?1 WHERE event_id=?2", params![done as i64, event_id])?;
+        conn.execute(
+            "UPDATE calendar_events SET done=?1 WHERE event_id=?2",
+            params![done as i64, event_id],
+        )?;
     }
     if let Some(title) = body.title {
-        conn.execute("UPDATE calendar_events SET title=?1 WHERE event_id=?2", params![title.trim(), event_id])?;
+        conn.execute(
+            "UPDATE calendar_events SET title=?1 WHERE event_id=?2",
+            params![title.trim(), event_id],
+        )?;
     }
     if let Some(starts_at) = body.starts_at {
-        conn.execute("UPDATE calendar_events SET starts_at=?1 WHERE event_id=?2", params![starts_at.trim(), event_id])?;
+        conn.execute(
+            "UPDATE calendar_events SET starts_at=?1 WHERE event_id=?2",
+            params![starts_at.trim(), event_id],
+        )?;
     }
     Ok(Json(json!({ "event_id": event_id, "updated": true })))
 }
 
-pub async fn calendar_delete(State(node): State<Arc<Node>>, Path(event_id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn calendar_delete(
+    State(node): State<Arc<Node>>,
+    Path(event_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let conn = conn(&node);
-    conn.execute("DELETE FROM calendar_events WHERE event_id=?1", params![event_id])?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE event_id=?1",
+        params![event_id],
+    )?;
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -377,7 +454,10 @@ pub struct ProjectCreate {
     description: Option<String>,
 }
 
-pub async fn project_create(State(node): State<Arc<Node>>, Json(body): Json<ProjectCreate>) -> AppResult<Json<Value>> {
+pub async fn project_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<ProjectCreate>,
+) -> AppResult<Json<Value>> {
     let name = body.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request("project name is required"));
@@ -391,7 +471,10 @@ pub async fn project_create(State(node): State<Arc<Node>>, Json(body): Json<Proj
     Ok(Json(json!({ "project_id": id })))
 }
 
-pub async fn project_docs_list(State(node): State<Arc<Node>>, Path(project_id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn project_docs_list(
+    State(node): State<Arc<Node>>,
+    Path(project_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let conn = conn(&node);
     let rows: Vec<Value> = {
         let mut stmt = conn.prepare(
@@ -428,7 +511,11 @@ pub async fn project_doc_create(
     }
     let conn = conn(&node);
     let exists: Option<i64> = conn
-        .query_row("SELECT 1 FROM projects WHERE project_id=?1", params![project_id], |r| r.get(0))
+        .query_row(
+            "SELECT 1 FROM projects WHERE project_id=?1",
+            params![project_id],
+            |r| r.get(0),
+        )
         .optional()?;
     if exists.is_none() {
         return Err(AppError::not_found("project not found"));
@@ -460,7 +547,9 @@ pub async fn backup_schedule_set(
 ) -> AppResult<Json<Value>> {
     let hours = body.interval_hours.unwrap_or(0);
     if hours < 0 || hours > 24 * 30 {
-        return Err(AppError::bad_request("interval_hours must be between 0 and 720"));
+        return Err(AppError::bad_request(
+            "interval_hours must be between 0 and 720",
+        ));
     }
     node.set_setting("backup_interval_hours", &hours.to_string())?;
     Ok(Json(json!({ "interval_hours": hours })))

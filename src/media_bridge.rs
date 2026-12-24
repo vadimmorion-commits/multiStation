@@ -46,9 +46,21 @@ fn parse_items(list: Option<&Value>) -> Vec<StoreItem> {
                     }
                     Some(StoreItem {
                         uri: uri.to_string(),
-                        name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-                        bucket: v.get("bucket").and_then(Value::as_str).unwrap_or_default().to_string(),
-                        mime: v.get("mime").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        name: v
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        bucket: v
+                            .get("bucket")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        mime: v
+                            .get("mime")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
                         size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
                         mtime: v.get("mtime").and_then(Value::as_i64).unwrap_or(0),
                     })
@@ -162,9 +174,7 @@ pub fn exists(uri: &str) -> bool {
 
 /// Папка SAF для резервных копий и обмена (`content://…tree/…`).
 pub fn set_saf_folder(uri: Option<String>) {
-    let cleaned = uri
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let cleaned = uri.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if let Ok(mut slot) = SAF_FOLDER.lock() {
         *slot = cleaned;
     }
@@ -213,7 +223,10 @@ mod tests {
         set_snapshot_for_test(Some(snap));
 
         let buckets = image_buckets();
-        assert_eq!(buckets, vec![("Camera".to_string(), 2), ("Downloads".to_string(), 1)]);
+        assert_eq!(
+            buckets,
+            vec![("Camera".to_string(), 2), ("Downloads".to_string(), 1)]
+        );
 
         let cam = images_in(&[bucket_key("Camera")]);
         assert_eq!(cam.len(), 2);
@@ -231,7 +244,9 @@ mod tests {
 
     #[test]
     fn saf_folder_keeps_only_non_empty_uri() {
-        set_saf_folder(Some("content://com.android.externalstorage.documents/tree/primary%3ABackup".into()));
+        set_saf_folder(Some(
+            "content://com.android.externalstorage.documents/tree/primary%3ABackup".into(),
+        ));
         assert!(saf_folder().unwrap().ends_with("Backup"));
         set_saf_folder(Some("  ".into()));
         assert!(saf_folder().is_none());

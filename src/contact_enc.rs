@@ -36,11 +36,21 @@ pub const CONTACT_PREFIX: &str = "/api/peer/contact/";
 const TUNNEL_CONTACT_PREFIX: &str = "/api/peer/tunnel/contact/";
 
 /// Общий ключ двух семей. `my_private` — начальное значение (seed) ключа Ed25519 нашей семьи.
-pub fn shared_key(my_private_b64: &str, my_public_b64: &str, their_public_b64: &str) -> AppResult<[u8; 32]> {
+pub fn shared_key(
+    my_private_b64: &str,
+    my_public_b64: &str,
+    their_public_b64: &str,
+) -> AppResult<[u8; 32]> {
     let seed = crypto::b64_decode(my_private_b64)?;
-    let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| AppError::internal("bad contact key"))?;
+    let seed: [u8; 32] = seed
+        .as_slice()
+        .try_into()
+        .map_err(|_| AppError::internal("bad contact key"))?;
     let their = crypto::b64_decode(their_public_b64)?;
-    let their: [u8; 32] = their.as_slice().try_into().map_err(|_| AppError::bad_request("bad contact public key"))?;
+    let their: [u8; 32] = their
+        .as_slice()
+        .try_into()
+        .map_err(|_| AppError::bad_request("bad contact public key"))?;
     let point = CompressedEdwardsY(their)
         .decompress()
         .ok_or_else(|| AppError::bad_request("bad contact public key"))?
@@ -52,7 +62,11 @@ pub fn shared_key(my_private_b64: &str, my_public_b64: &str, their_public_b64: &
     if shared.0 == [0u8; 32] {
         return Err(AppError::bad_request("bad contact public key"));
     }
-    let (a, b) = if my_public_b64 <= their_public_b64 { (my_public_b64, their_public_b64) } else { (their_public_b64, my_public_b64) };
+    let (a, b) = if my_public_b64 <= their_public_b64 {
+        (my_public_b64, their_public_b64)
+    } else {
+        (their_public_b64, my_public_b64)
+    };
     let mut hasher = Sha256::new();
     hasher.update(b"dpp-contact-enc-v1");
     hasher.update(shared.0);
@@ -73,11 +87,19 @@ pub fn response_aad(path: &str, request_nonce: &[u8]) -> String {
 /// Шифрует: nonce (12 байт) || шифртекст с тегом.
 pub fn seal(key: &[u8; 32], aad: &str, plain: &[u8]) -> AppResult<Vec<u8>> {
     let mut nonce = [0u8; NONCE_LEN];
-    SystemRandom::new().fill(&mut nonce).map_err(|_| AppError::internal("rng failure"))?;
-    let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| AppError::internal("invalid key"))?);
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| AppError::internal("rng failure"))?;
+    let k = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, key).map_err(|_| AppError::internal("invalid key"))?,
+    );
     let mut buf = plain.to_vec();
-    k.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut buf)
-        .map_err(|_| AppError::internal("encryption failed"))?;
+    k.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad.as_bytes()),
+        &mut buf,
+    )
+    .map_err(|_| AppError::internal("encryption failed"))?;
     let mut out = Vec::with_capacity(NONCE_LEN + buf.len());
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&buf);
@@ -90,10 +112,16 @@ pub fn open(key: &[u8; 32], aad: &str, sealed: &[u8]) -> AppResult<Vec<u8>> {
     }
     let mut nonce = [0u8; NONCE_LEN];
     nonce.copy_from_slice(&sealed[..NONCE_LEN]);
-    let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| AppError::internal("invalid key"))?);
+    let k = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, key).map_err(|_| AppError::internal("invalid key"))?,
+    );
     let mut buf = sealed[NONCE_LEN..].to_vec();
     let plain = k
-        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut buf)
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad.as_bytes()),
+            &mut buf,
+        )
         .map_err(|_| AppError::bad_request("cannot decrypt the request"))?;
     Ok(plain.to_vec())
 }
@@ -114,7 +142,10 @@ pub fn mark_supported(node: &Node, peer_public: &str) {
 }
 
 fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 struct Pending {
@@ -133,7 +164,8 @@ pub async fn middleware(State(node): State<Arc<Node>>, req: Request, next: Next)
     let encrypted = header_str(req.headers(), HEADER_ENC).as_deref() == Some("1");
     if !encrypted {
         if !sender.is_empty() && peer_supports(&node, &sender) {
-            return AppError::bad_request("encryption is required for this contact").into_response();
+            return AppError::bad_request("encryption is required for this contact")
+                .into_response();
         }
         return next.run(req).await;
     }
@@ -157,7 +189,11 @@ pub async fn middleware(State(node): State<Arc<Node>>, req: Request, next: Next)
         Err(e) => return e.into_response(),
     };
     mark_supported(&node, &sender);
-    let pending = Pending { key, path, request_nonce: sealed[..NONCE_LEN].to_vec() };
+    let pending = Pending {
+        key,
+        path,
+        request_nonce: sealed[..NONCE_LEN].to_vec(),
+    };
     parts.headers.remove(HEADER_ENC);
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     let req = Request::from_parts(parts, Body::from(plain));
@@ -165,15 +201,26 @@ pub async fn middleware(State(node): State<Arc<Node>>, req: Request, next: Next)
     let (mut rparts, rbody) = res.into_parts();
     let bytes = match axum::body::to_bytes(rbody, MAX_BODY).await {
         Ok(b) => b,
-        Err(_) => return AppError::new(StatusCode::BAD_GATEWAY, "answer is too large").into_response(),
+        Err(_) => {
+            return AppError::new(StatusCode::BAD_GATEWAY, "answer is too large").into_response()
+        }
     };
-    let sealed_reply = match seal(&pending.key, &response_aad(&pending.path, &pending.request_nonce), &bytes) {
+    let sealed_reply = match seal(
+        &pending.key,
+        &response_aad(&pending.path, &pending.request_nonce),
+        &bytes,
+    ) {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
     rparts.headers.remove(axum::http::header::CONTENT_LENGTH);
-    rparts.headers.insert(axum::http::header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    rparts.headers.insert(HEADER_ENC, HeaderValue::from_static("1"));
+    rparts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    rparts
+        .headers
+        .insert(HEADER_ENC, HeaderValue::from_static("1"));
     Response::from_parts(rparts, Body::from(sealed_reply))
 }
 
@@ -183,7 +230,10 @@ mod tests {
 
     fn pair() -> (String, String) {
         let sk = crypto::generate_signing_key();
-        (crypto::b64_encode(&sk.to_bytes()), crypto::b64_encode(sk.verifying_key().as_bytes()))
+        (
+            crypto::b64_encode(&sk.to_bytes()),
+            crypto::b64_encode(sk.verifying_key().as_bytes()),
+        )
     }
 
     #[test]

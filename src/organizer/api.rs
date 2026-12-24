@@ -30,13 +30,16 @@ fn now_secs() -> i64 {
 
 fn require_adult(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("Раздел упорядочивания доступен только взрослому профилю"));
+        return Err(AppError::forbidden(
+            "Раздел упорядочивания доступен только взрослому профилю",
+        ));
     }
     Ok(())
 }
 
 fn profile_from(v: Value) -> AppResult<Profile> {
-    serde_json::from_value::<Profile>(v).map_err(|e| AppError::bad_request(format!("Профиль заполнен неверно: {e}")))
+    serde_json::from_value::<Profile>(v)
+        .map_err(|e| AppError::bad_request(format!("Профиль заполнен неверно: {e}")))
 }
 
 /// Поверх сохранённого профиля накладываются поля из запроса (верхний уровень целиком).
@@ -60,23 +63,35 @@ pub async fn profiles_list(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
     require_adult(&node)?;
     profiles::seed_builtin(&node.db, now_secs());
     let list = profiles::list(&node.db).map_err(db_err)?;
-    Ok(Json(json!({ "profiles": list.iter().map(|s| s.to_json()).collect::<Vec<_>>() })))
+    Ok(Json(
+        json!({ "profiles": list.iter().map(|s| s.to_json()).collect::<Vec<_>>() }),
+    ))
 }
 
 /// GET /api/organizer/profiles/{id}
-pub async fn profile_get(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn profile_get(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
-    let s = profiles::get(&node.db, &id).map_err(db_err)?.ok_or_else(|| AppError::not_found("Профиль не найден"))?;
+    let s = profiles::get(&node.db, &id)
+        .map_err(db_err)?
+        .ok_or_else(|| AppError::not_found("Профиль не найден"))?;
     Ok(Json(s.to_json()))
 }
 
 /// POST /api/organizer/profiles — создать профиль (тело — поля профиля).
-pub async fn profile_create(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn profile_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let p = profile_from(body)?;
     p.validate(false).map_err(AppError::bad_request)?;
     let id = profiles::create(&node.db, &p, now_secs()).map_err(db_err)?;
-    let s = profiles::get(&node.db, &id).map_err(db_err)?.ok_or_else(|| AppError::internal("Профиль не сохранился"))?;
+    let s = profiles::get(&node.db, &id)
+        .map_err(db_err)?
+        .ok_or_else(|| AppError::internal("Профиль не сохранился"))?;
     Ok(Json(s.to_json()))
 }
 
@@ -87,17 +102,27 @@ pub async fn profile_update(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     require_adult(&node)?;
-    let cur = profiles::get(&node.db, &id).map_err(db_err)?.ok_or_else(|| AppError::not_found("Профиль не найден"))?;
-    let merged = overlay(serde_json::to_value(&cur.profile).unwrap_or(Value::Null), &body);
+    let cur = profiles::get(&node.db, &id)
+        .map_err(db_err)?
+        .ok_or_else(|| AppError::not_found("Профиль не найден"))?;
+    let merged = overlay(
+        serde_json::to_value(&cur.profile).unwrap_or(Value::Null),
+        &body,
+    );
     let p = profile_from(merged)?;
     p.validate(false).map_err(AppError::bad_request)?;
     profiles::update(&node.db, &id, &p, cur.builtin, now_secs()).map_err(db_err)?;
-    let s = profiles::get(&node.db, &id).map_err(db_err)?.ok_or_else(|| AppError::not_found("Профиль не найден"))?;
+    let s = profiles::get(&node.db, &id)
+        .map_err(db_err)?
+        .ok_or_else(|| AppError::not_found("Профиль не найден"))?;
     Ok(Json(s.to_json()))
 }
 
 /// DELETE /api/organizer/profiles/{id}
-pub async fn profile_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn profile_delete(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     if !profiles::delete(&node.db, &id).map_err(db_err)? {
         return Err(AppError::not_found("Профиль не найден"));
@@ -165,13 +190,23 @@ fn begin_run(key: PathBuf, job: Job, batch: Option<&str>) -> Option<(RunGuard, A
         return None;
     }
     let flag = Arc::new(AtomicBool::new(false));
-    m.insert(key.clone(), RunEntry { job, batch: batch.map(str::to_string), flag: Arc::clone(&flag) });
+    m.insert(
+        key.clone(),
+        RunEntry {
+            job,
+            batch: batch.map(str::to_string),
+            flag: Arc::clone(&flag),
+        },
+    );
     Some((RunGuard { key }, flag))
 }
 
 /// Идёт ли на узле построение плана, применение, откат или работа с карантином.
 pub fn busy(data_dir: &std::path::Path) -> bool {
-    running().lock().map(|m| m.contains_key(data_dir)).unwrap_or(false)
+    running()
+        .lock()
+        .map(|m| m.contains_key(data_dir))
+        .unwrap_or(false)
 }
 
 /// Занять узел задачей `job` вне маршрутов упорядочивания (восстановление базы из копии). `None` — уже идёт
@@ -192,7 +227,10 @@ pub const TEST_HOOKS: bool = cfg!(any(debug_assertions, feature = "test-hooks"))
 
 /// Ставит (или снимает при `None`) тестовый хук применения для узла с каталогом `data_dir`.
 pub fn set_apply_hook(data_dir: &std::path::Path, hook: Option<ApplyHook>) {
-    let mut m = APPLY_HOOKS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|p| p.into_inner());
+    let mut m = APPLY_HOOKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     match hook {
         Some(h) => {
             m.insert(data_dir.to_path_buf(), h);
@@ -219,7 +257,9 @@ fn running_for(data_dir: &std::path::Path, batch_id: &str) -> Option<(Job, bool)
 
 /// Ставит флаг остановки задаче вида `job` (и пакета `batch_id`, если задан). Возвращает, нашлась ли такая задача.
 fn signal(data_dir: &std::path::Path, job: Job, batch_id: Option<&str>) -> bool {
-    let Ok(m) = running().lock() else { return false };
+    let Ok(m) = running().lock() else {
+        return false;
+    };
     match m.get(data_dir) {
         Some(e) if e.job == job && (batch_id.is_none() || e.batch.as_deref() == batch_id) => {
             e.flag.store(true, Ordering::Relaxed);
@@ -234,11 +274,19 @@ fn resolve_preview(node: &Arc<Node>, body: Value) -> AppResult<(Profile, Option<
         Some(p) if p.is_object() => p.clone(),
         _ => body.clone(),
     };
-    let pid = body["profile_id"].as_str().or_else(|| inner["profile_id"].as_str()).map(|s| s.to_string());
+    let pid = body["profile_id"]
+        .as_str()
+        .or_else(|| inner["profile_id"].as_str())
+        .map(|s| s.to_string());
     let value = match &pid {
         Some(id) => {
-            let s = profiles::get(&node.db, id).map_err(db_err)?.ok_or_else(|| AppError::not_found("Профиль не найден"))?;
-            overlay(serde_json::to_value(&s.profile).unwrap_or(Value::Null), &inner)
+            let s = profiles::get(&node.db, id)
+                .map_err(db_err)?
+                .ok_or_else(|| AppError::not_found("Профиль не найден"))?;
+            overlay(
+                serde_json::to_value(&s.profile).unwrap_or(Value::Null),
+                &inner,
+            )
         }
         None => inner,
     };
@@ -248,7 +296,10 @@ fn resolve_preview(node: &Arc<Node>, body: Value) -> AppResult<(Profile, Option<
 /// POST /api/organizer/preview — построить план. Тело: поля профиля (или `{profile_id, ...поля для замены}`).
 /// Ответ: `{batch_id, summary: {total, move, copy, skip, quarantine, conflicts, duplicates, warnings, bytes, ...}}`.
 /// Файлы не меняются.
-pub async fn preview(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn preview(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let (profile, pid) = resolve_preview(&node, body)?;
     profile.validate(true).map_err(AppError::bad_request)?;
@@ -263,7 +314,9 @@ pub async fn preview(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> 
     })
     .await
     .map_err(|_| AppError::internal("Построение плана прервано"))??;
-    Ok(Json(json!({ "batch_id": res.batch_id, "summary": res.summary })))
+    Ok(Json(
+        json!({ "batch_id": res.batch_id, "summary": res.summary }),
+    ))
 }
 
 /// POST /api/organizer/preview/cancel — остановить построение плана (применение и откат не затрагивает).
@@ -285,7 +338,10 @@ fn parse_json(s: &str) -> Value {
 /// `running` — для пакета сейчас выполняется задача (`job`: `apply` | `rollback`), `pause_requested` — пауза
 /// запрошена и наступит после текущей операции; `current_path` — файл, над которым идёт работа (может отставать
 /// на доли секунды); `error` — причина остановки (`interrupted` — обрыв процесса, `busy` — заняты файлы и т. п.).
-pub async fn batch_get(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn batch_get(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let (row, progress) = {
         let conn = node.db.lock().expect("db lock");
@@ -342,18 +398,29 @@ pub async fn batch_get(State(node): State<Arc<Node>>, Path(id): Path<String>) ->
 
 /// DELETE /api/organizer/batches/{id} — убрать неподтверждённый план. Проверка состояния и удаление — одна
 /// транзакция: если пакет успел начать применяться, ответ 409 и журнал цел.
-pub async fn batch_discard(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn batch_discard(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     if plan::discard(&node.db, &id) {
         return Ok(Json(json!({ "ok": true })));
     }
     let state: Option<String> = {
         let conn = node.db.lock().expect("db lock");
-        conn.query_row("SELECT state FROM org_batches WHERE batch_id=?1", [&id], |r| r.get(0)).optional().map_err(db_err)?
+        conn.query_row(
+            "SELECT state FROM org_batches WHERE batch_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
     };
     match state {
         None => Err(AppError::not_found("План не найден")),
-        Some(_) => Err(AppError::conflict("Этот пакет уже подтверждён или выполнялся, его нельзя удалить")),
+        Some(_) => Err(AppError::conflict(
+            "Этот пакет уже подтверждён или выполнялся, его нельзя удалить",
+        )),
     }
 }
 
@@ -371,7 +438,8 @@ fn run_body(bytes: &[u8]) -> AppResult<RunBody> {
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(RunBody::default());
     }
-    serde_json::from_slice::<RunBody>(bytes).map_err(|e| AppError::bad_request(format!("Тело запроса заполнено неверно: {e}")))
+    serde_json::from_slice::<RunBody>(bytes)
+        .map_err(|e| AppError::bad_request(format!("Тело запроса заполнено неверно: {e}")))
 }
 
 fn accepted(batch_id: &str, state: &str, job: Job, total: Option<i64>) -> Response {
@@ -387,7 +455,11 @@ fn accepted(batch_id: &str, state: &str, job: Job, total: Option<i64>) -> Respon
 /// Без `background`: ждёт конца, ответ 200 `{batch_id, state, total, done, skipped, busy, failed, pending,
 /// bytes_done, error, media}`. С `background: true`: ответ 202 `{batch_id, state: "applying", background: true,
 /// job: "apply", total}` сразу после проверки, прогресс и итог — `GET /api/organizer/batches/{id}`.
-pub async fn batch_apply(State(node): State<Arc<Node>>, Path(id): Path<String>, body: axum::body::Bytes) -> AppResult<Response> {
+pub async fn batch_apply(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> AppResult<Response> {
     require_adult(&node)?;
     let body = run_body(&body)?;
     let Some((guard, cancel)) = begin_run(node.data_dir.clone(), Job::Apply, Some(&id)) else {
@@ -418,11 +490,19 @@ pub async fn batch_apply(State(node): State<Arc<Node>>, Path(id): Path<String>, 
         };
         let res = super::apply::run_apply(&n2, &started, now, &cancel, &opts);
         if let Err(e) = &res {
-            crate::applog::important(&n2, "warn", "organizer", "Применение пакета прервано ошибкой", &e.message);
+            crate::applog::important(
+                &n2,
+                "warn",
+                "organizer",
+                "Применение пакета прервано ошибкой",
+                &e.message,
+            );
         }
         Some(res)
     });
-    let total = rx.await.map_err(|_| AppError::internal("Применение пакета прервано"))??;
+    let total = rx
+        .await
+        .map_err(|_| AppError::internal("Применение пакета прервано"))??;
     if body.background {
         return Ok(accepted(&id, "applying", Job::Apply, Some(total)));
     }
@@ -436,7 +516,10 @@ pub async fn batch_apply(State(node): State<Arc<Node>>, Path(id): Path<String>, 
 
 /// POST /api/organizer/batches/{id}/pause — остановить применение этого пакета после текущей операции.
 /// `{paused: false}`, если этот пакет сейчас не применяется (построение плана и другие пакеты не затрагиваются).
-pub async fn batch_pause(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn batch_pause(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let was = signal(&node.data_dir, Job::Apply, Some(&id));
     Ok(Json(json!({ "paused": was })))
@@ -444,7 +527,10 @@ pub async fn batch_pause(State(node): State<Arc<Node>>, Path(id): Path<String>) 
 
 /// POST /api/organizer/batches/{id}/cancel — отменить ещё не начатый план (условный переход `planned → cancelled`:
 /// если пакет успел начать применяться, ответ 409).
-pub async fn batch_cancel(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn batch_cancel(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let changed = {
         let conn = node.db.lock().expect("db lock");
@@ -457,13 +543,19 @@ pub async fn batch_cancel(State(node): State<Arc<Node>>, Path(id): Path<String>)
     if changed == 0 {
         let state: Option<String> = {
             let conn = node.db.lock().expect("db lock");
-            conn.query_row("SELECT state FROM org_batches WHERE batch_id=?1", [&id], |r| r.get(0))
-                .optional()
-                .map_err(db_err)?
+            conn.query_row(
+                "SELECT state FROM org_batches WHERE batch_id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
         };
         return match state.as_deref() {
             None => Err(AppError::not_found("План не найден")),
-            Some(s) => Err(AppError::conflict(format!("Отменить можно только ещё не начатый план (состояние: {s})"))),
+            Some(s) => Err(AppError::conflict(format!(
+                "Отменить можно только ещё не начатый план (состояние: {s})"
+            ))),
         };
     }
     Ok(Json(json!({ "ok": true, "state": "cancelled" })))
@@ -473,7 +565,11 @@ pub async fn batch_cancel(State(node): State<Arc<Node>>, Path(id): Path<String>)
 /// `rollback_partial`/`rollback_interrupted` пробует оставшееся). Тело (необязательно): `{background?: bool}`.
 /// Без `background`: ответ 200 `{batch_id, state, rolled_back, rollback_skipped, replaced_restored, skipped: [...],
 /// media}`; с `background: true` — 202 `{batch_id, state: "rolling_back", background: true, job: "rollback"}`.
-pub async fn batch_rollback(State(node): State<Arc<Node>>, Path(id): Path<String>, body: axum::body::Bytes) -> AppResult<Response> {
+pub async fn batch_rollback(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> AppResult<Response> {
     require_adult(&node)?;
     let body = run_body(&body)?;
     let Some((guard, _cancel)) = begin_run(node.data_dir.clone(), Job::Rollback, Some(&id)) else {
@@ -497,15 +593,26 @@ pub async fn batch_rollback(State(node): State<Arc<Node>>, Path(id): Path<String
         };
         let res = super::apply::run_rollback(&n2, &started, now);
         if let Err(e) = &res {
-            crate::applog::important(&n2, "warn", "organizer", "Откат пакета прерван ошибкой", &e.message);
+            crate::applog::important(
+                &n2,
+                "warn",
+                "organizer",
+                "Откат пакета прерван ошибкой",
+                &e.message,
+            );
         }
         Some(res)
     });
-    rx.await.map_err(|_| AppError::internal("Откат пакета прерван"))??;
+    rx.await
+        .map_err(|_| AppError::internal("Откат пакета прерван"))??;
     if body.background {
         return Ok(accepted(&id, "rolling_back", Job::Rollback, None));
     }
-    let res = task.await.ok().flatten().ok_or_else(|| AppError::internal("Откат пакета прерван"))??;
+    let res = task
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| AppError::internal("Откат пакета прерван"))??;
     Ok(Json(res).into_response())
 }
 
@@ -515,7 +622,10 @@ pub struct LimitQuery {
 }
 
 /// GET /api/organizer/journal?limit=100 — журнал пакетов: что применялось и что откачено.
-pub async fn journal(State(node): State<Arc<Node>>, Query(q): Query<LimitQuery>) -> AppResult<Json<Value>> {
+pub async fn journal(
+    State(node): State<Arc<Node>>,
+    Query(q): Query<LimitQuery>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let conn = node.db.lock().expect("db lock");
@@ -594,8 +704,13 @@ fn io_to_app(e: io::IoError) -> AppError {
         io::IoError::NotFound(p) if p.to_string_lossy().starts_with("quarantine #") => {
             AppError::not_found("Запись карантина не найдена")
         }
-        io::IoError::NotFound(p) => AppError::conflict(format!("Вернуть нельзя: нет файла или папки {}", p.display())),
-        io::IoError::NotAllowed { reason, .. } => AppError::conflict(format!("Вернуть нельзя: {reason}")),
+        io::IoError::NotFound(p) => AppError::conflict(format!(
+            "Вернуть нельзя: нет файла или папки {}",
+            p.display()
+        )),
+        io::IoError::NotAllowed { reason, .. } => {
+            AppError::conflict(format!("Вернуть нельзя: {reason}"))
+        }
         other => AppError::conflict(format!("Не удалось вернуть файл: {other}")),
     }
 }
@@ -624,29 +739,48 @@ pub async fn quarantine_purge(State(node): State<Arc<Node>>) -> AppResult<Json<V
         let _g = guard;
         io::quarantine_purge_expired(&node.db, now)
     })
-        .await
-        .map_err(|_| AppError::internal("Очистка карантина прервана"))?
-        .map_err(io_to_app)?;
-    let failed: Vec<Value> = rep.failed.iter().map(|(id, e)| json!({ "quarantine_id": id, "error": e })).collect();
-    Ok(Json(json!({ "purged": rep.purged, "bytes": rep.bytes, "failed": failed })))
+    .await
+    .map_err(|_| AppError::internal("Очистка карантина прервана"))?
+    .map_err(io_to_app)?;
+    let failed: Vec<Value> = rep
+        .failed
+        .iter()
+        .map(|(id, e)| json!({ "quarantine_id": id, "error": e }))
+        .collect();
+    Ok(Json(
+        json!({ "purged": rep.purged, "bytes": rep.bytes, "failed": failed }),
+    ))
 }
 
 /// POST /api/organizer/quarantine/{id}/restore — вернуть файл из карантина на прежнее место.
 /// 409, пока идёт применение, откат, очистка карантина или восстановление базы из копии.
-pub async fn quarantine_restore(State(node): State<Arc<Node>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+pub async fn quarantine_restore(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let guard = begin_quarantine(&node)?;
     let n2 = Arc::clone(&node);
     let now = now_secs();
     let restored = tokio::task::spawn_blocking(move || {
         let _g = guard;
-        io::quarantine_restore_with(&n2.db, id, now, io::RestoreOpts { data_dir: Some(&n2.data_dir), exact: false })
+        io::quarantine_restore_with(
+            &n2.db,
+            id,
+            now,
+            io::RestoreOpts {
+                data_dir: Some(&n2.data_dir),
+                exact: false,
+            },
+        )
     })
-        .await
-        .map_err(|_| AppError::internal("Возврат из карантина прерван"))?
-        .map_err(io_to_app)?;
+    .await
+    .map_err(|_| AppError::internal("Возврат из карантина прерван"))?
+    .map_err(io_to_app)?;
     let media = super::remap::after_batch(&node, &[], &parent_of(&restored));
-    Ok(Json(json!({ "restored_path": restored.to_string_lossy(), "media": media })))
+    Ok(Json(
+        json!({ "restored_path": restored.to_string_lossy(), "media": media }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -679,13 +813,23 @@ pub async fn batch_ops(
     let page = q.page.unwrap_or(1).max(1);
     let (state, total, rows) = {
         let conn = node.db.lock().expect("db lock");
-        let state: Option<String> =
-            conn.query_row("SELECT state FROM org_batches WHERE batch_id=?1", [&id], |r| r.get(0)).optional().map_err(db_err)?;
+        let state: Option<String> = conn
+            .query_row(
+                "SELECT state FROM org_batches WHERE batch_id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
         let Some(state) = state else {
             return Err(AppError::not_found("План не найден"));
         };
         let total: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM org_ops WHERE batch_id=?1 AND {cond}"), [&id], |r| r.get(0))
+            .query_row(
+                &format!("SELECT COUNT(*) FROM org_ops WHERE batch_id=?1 AND {cond}"),
+                [&id],
+                |r| r.get(0),
+            )
             .map_err(db_err)?;
         let mut st = conn
             .prepare(&format!(
@@ -694,21 +838,24 @@ pub async fn batch_ops(
             ))
             .map_err(db_err)?;
         let rows = st
-            .query_map(rusqlite::params![id, PAGE_SIZE, (page - 1) * PAGE_SIZE], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, Option<i64>>(10)?,
-                ))
-            })
+            .query_map(
+                rusqlite::params![id, PAGE_SIZE, (page - 1) * PAGE_SIZE],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                        r.get::<_, Option<i64>>(10)?,
+                    ))
+                },
+            )
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -716,33 +863,35 @@ pub async fn batch_ops(
     };
     let ops: Vec<Value> = rows
         .into_iter()
-        .map(|(seq, kind, src, dst, st, conflict, size, warnings, dup_of, meta, mtime)| {
-            let m = parse_json(&meta);
-            let reason = m["reason"].as_str().unwrap_or("").to_string();
-            let warns: Vec<Value> = warnings
-                .split(',')
-                .filter(|w| !w.is_empty())
-                .map(|w| json!({ "code": w, "text": plan::warning_text(w) }))
-                .collect();
-            json!({
-                "seq": seq,
-                "kind": kind,
-                "src": src,
-                "dst": dst,
-                "state": st,
-                "size": size,
-                "mtime": mtime,
-                "conflict": conflict,
-                "conflict_text": plan::conflict_text(&conflict),
-                "reason": reason,
-                "reason_text": plan::reason_text(&reason),
-                "dup_of": dup_of,
-                "warnings": warns,
-                "date": m["date"],
-                "date_source": m["date_source"],
-                "media": m["media"],
-            })
-        })
+        .map(
+            |(seq, kind, src, dst, st, conflict, size, warnings, dup_of, meta, mtime)| {
+                let m = parse_json(&meta);
+                let reason = m["reason"].as_str().unwrap_or("").to_string();
+                let warns: Vec<Value> = warnings
+                    .split(',')
+                    .filter(|w| !w.is_empty())
+                    .map(|w| json!({ "code": w, "text": plan::warning_text(w) }))
+                    .collect();
+                json!({
+                    "seq": seq,
+                    "kind": kind,
+                    "src": src,
+                    "dst": dst,
+                    "state": st,
+                    "size": size,
+                    "mtime": mtime,
+                    "conflict": conflict,
+                    "conflict_text": plan::conflict_text(&conflict),
+                    "reason": reason,
+                    "reason_text": plan::reason_text(&reason),
+                    "dup_of": dup_of,
+                    "warnings": warns,
+                    "date": m["date"],
+                    "date_source": m["date_source"],
+                    "media": m["media"],
+                })
+            },
+        )
         .collect();
     Ok(Json(json!({
         "batch_id": id,
@@ -764,7 +913,13 @@ pub struct ExamplesQuery {
 }
 
 fn sample_files() -> Vec<(&'static str, Kind, &'static str, FileCtx, &'static str)> {
-    let mk = |kind: Kind, d: (i32, u32, u32), artist: &str, album: &str, track: Option<u32>, name: &str, ext: &str| FileCtx {
+    let mk = |kind: Kind,
+              d: (i32, u32, u32),
+              artist: &str,
+              album: &str,
+              track: Option<u32>,
+              name: &str,
+              ext: &str| FileCtx {
         date: Ymd::new(d.0, d.1, d.2),
         artist: artist.into(),
         album: album.into(),
@@ -779,21 +934,45 @@ fn sample_files() -> Vec<(&'static str, Kind, &'static str, FileCtx, &'static st
             "music",
             Kind::Music,
             "Bohemian Rhapsody.mp3",
-            mk(Kind::Music, (1975, 10, 31), "Queen", "A Night at the Opera", Some(11), "Bohemian Rhapsody", "mp3"),
+            mk(
+                Kind::Music,
+                (1975, 10, 31),
+                "Queen",
+                "A Night at the Opera",
+                Some(11),
+                "Bohemian Rhapsody",
+                "mp3",
+            ),
             "Queen, альбом «A Night at the Opera», 1975-10-31",
         ),
         (
             "photo",
             Kind::Photo,
             "IMG_20240315_101500.jpg",
-            mk(Kind::Photo, (2024, 3, 15), "", "", None, "IMG_20240315_101500", "jpg"),
+            mk(
+                Kind::Photo,
+                (2024, 3, 15),
+                "",
+                "",
+                None,
+                "IMG_20240315_101500",
+                "jpg",
+            ),
             "Фото, снято 2024-03-15",
         ),
         (
             "video",
             Kind::Video,
             "VID_20230702_190000.mp4",
-            mk(Kind::Video, (2023, 7, 2), "", "", None, "VID_20230702_190000", "mp4"),
+            mk(
+                Kind::Video,
+                (2023, 7, 2),
+                "",
+                "",
+                None,
+                "VID_20230702_190000",
+                "mp4",
+            ),
             "Видео, снято 2023-07-02",
         ),
     ]
@@ -801,7 +980,10 @@ fn sample_files() -> Vec<(&'static str, Kind, &'static str, FileCtx, &'static st
 
 /// GET /api/organizer/templates/examples?template=... — живой пример шаблона на трёх файлах и список переменных.
 /// Ошибка в шаблоне не даёт ошибку запроса: `valid=false` и `error: {position, message}` (для подсказки в редакторе).
-pub async fn template_examples(State(node): State<Arc<Node>>, Query(q): Query<ExamplesQuery>) -> AppResult<Json<Value>> {
+pub async fn template_examples(
+    State(node): State<Arc<Node>>,
+    Query(q): Query<ExamplesQuery>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let src = q.template.unwrap_or_default();
     let variables: Vec<Value> = template::VARIABLES

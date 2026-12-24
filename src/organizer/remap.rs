@@ -52,8 +52,16 @@ pub fn remap_path(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<R
     if old == new {
         return Ok(rep);
     }
-    let old_row: Option<String> = conn.query_row("SELECT id FROM local_media WHERE path=?1", [old], |r| r.get(0)).ok();
-    let new_row: Option<String> = conn.query_row("SELECT id FROM local_media WHERE path=?1", [new], |r| r.get(0)).ok();
+    let old_row: Option<String> = conn
+        .query_row("SELECT id FROM local_media WHERE path=?1", [old], |r| {
+            r.get(0)
+        })
+        .ok();
+    let new_row: Option<String> = conn
+        .query_row("SELECT id FROM local_media WHERE path=?1", [new], |r| {
+            r.get(0)
+        })
+        .ok();
     let old_id = old_row.clone().unwrap_or_else(|| media_id_for_path(old));
     let new_id = new_row.clone().unwrap_or_else(|| media_id_for_path(new));
 
@@ -97,13 +105,28 @@ pub fn remap_path(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<R
         conn.execute("DELETE FROM playlist_items WHERE media_id=?1", [&old_id])?;
     }
 
-    let old_doc: Option<String> = conn.query_row("SELECT file_id FROM photo_documents WHERE path=?1", [old], |r| r.get(0)).ok();
+    let old_doc: Option<String> = conn
+        .query_row(
+            "SELECT file_id FROM photo_documents WHERE path=?1",
+            [old],
+            |r| r.get(0),
+        )
+        .ok();
     if old_doc.is_some() {
-        let new_doc: Option<String> = conn.query_row("SELECT file_id FROM photo_documents WHERE path=?1", [new], |r| r.get(0)).ok();
+        let new_doc: Option<String> = conn
+            .query_row(
+                "SELECT file_id FROM photo_documents WHERE path=?1",
+                [new],
+                |r| r.get(0),
+            )
+            .ok();
         rep.photo_documents = if new_doc.is_some() {
             conn.execute("DELETE FROM photo_documents WHERE path=?1", [old])?
         } else {
-            conn.execute("UPDATE photo_documents SET path=?2 WHERE path=?1", params![old, new])?
+            conn.execute(
+                "UPDATE photo_documents SET path=?2 WHERE path=?1",
+                params![old, new],
+            )?
         };
     }
     Ok(rep)
@@ -114,21 +137,31 @@ pub fn collect_dirs(dirs: &[String]) -> Vec<ScanFile> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let path = entry.path();
             let Ok(meta) = entry.metadata() else { continue };
             if !meta.is_file() {
                 continue;
             }
-            let Some(kind) = crate::photos::media_kind(&path, meta.len()) else { continue };
+            let Some(kind) = crate::photos::media_kind(&path, meta.len()) else {
+                continue;
+            };
             let path_str = path.to_string_lossy().to_string();
             if !seen.insert(path_str.clone()) {
                 continue;
             }
             let title = entry.file_name().to_string_lossy().to_string();
             let mtime = meta.modified().ok().map(io::unix_secs).unwrap_or(0);
-            out.push(ScanFile { path: path_str, title, kind, size: meta.len() as i64, mtime });
+            out.push(ScanFile {
+                path: path_str,
+                title,
+                kind,
+                size: meta.len() as i64,
+                mtime,
+            });
         }
     }
     out
@@ -136,7 +169,12 @@ pub fn collect_dirs(dirs: &[String]) -> Vec<ScanFile> {
 
 /// Обновляет `local_media` по найденным файлам и убирает из индекса записи `gone` (пары `id`, `path`, которые
 /// вызывающий уже проверил на диске без блокировки БД). Вызывается внутри транзакции вызывающего.
-pub fn apply_scan(conn: &Connection, files: &[ScanFile], gone: &[(String, String)], now: &str) -> rusqlite::Result<ScanReport> {
+pub fn apply_scan(
+    conn: &Connection,
+    files: &[ScanFile],
+    gone: &[(String, String)],
+    now: &str,
+) -> rusqlite::Result<ScanReport> {
     let mut rep = ScanReport::default();
     for f in files {
         let id = media_id_for_path(&f.path);
@@ -155,7 +193,10 @@ pub fn apply_scan(conn: &Connection, files: &[ScanFile], gone: &[(String, String
         }
     }
     for (id, path) in gone {
-        rep.removed += conn.execute("DELETE FROM local_media WHERE id=?1 AND path=?2", params![id, path])?;
+        rep.removed += conn.execute(
+            "DELETE FROM local_media WHERE id=?1 AND path=?2",
+            params![id, path],
+        )?;
     }
     Ok(rep)
 }
@@ -219,15 +260,23 @@ fn read_paths(conn: &Connection, dirs: &[String]) -> Vec<(String, String)> {
     let sql = if all {
         "SELECT id, path FROM local_media".to_string()
     } else {
-        let conds: Vec<String> = (1..=pats.len()).map(|i| format!("path LIKE ?{i} ESCAPE '!'")).collect();
-        format!("SELECT id, path FROM local_media WHERE {}", conds.join(" OR "))
+        let conds: Vec<String> = (1..=pats.len())
+            .map(|i| format!("path LIKE ?{i} ESCAPE '!'"))
+            .collect();
+        format!(
+            "SELECT id, path FROM local_media WHERE {}",
+            conds.join(" OR ")
+        )
     };
-    let Ok(mut st) = conn.prepare(&sql) else { return Vec::new() };
+    let Ok(mut st) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
     let map = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
     let rows = if all {
         st.query_map([], map).map(|rows| rows.flatten().collect())
     } else {
-        st.query_map(rusqlite::params_from_iter(pats.iter()), map).map(|rows| rows.flatten().collect())
+        st.query_map(rusqlite::params_from_iter(pats.iter()), map)
+            .map(|rows| rows.flatten().collect())
     };
     rows.unwrap_or_default()
 }
@@ -261,7 +310,10 @@ pub fn after_batch(node: &Node, moves: &[(String, String)], dirs: &[String]) -> 
     let candidates = under_dirs(rough, dirs);
     // Без блокировки: какие записи под папками исчезли с диска, какие записи — другое написание путей пакета.
     let roots: Vec<&Path> = dirs.iter().map(Path::new).collect();
-    let move_keys: std::collections::HashMap<String, &String> = moves.iter().map(|(old, new)| (path_key(old), new)).collect();
+    let move_keys: std::collections::HashMap<String, &String> = moves
+        .iter()
+        .map(|(old, new)| (path_key(old), new))
+        .collect();
     let mut all_moves: Vec<(String, String)> = moves.to_vec();
     let mut gone: Vec<(String, String)> = Vec::new();
     for (id, path) in &candidates {
@@ -325,14 +377,50 @@ mod tests {
     #[test]
     fn under_dirs_compares_by_component_and_ignores_case_on_windows() {
         let rows = vec![
-            ("1".to_string(), if cfg!(windows) { r"C:\m\фото\a.jpg" } else { "/m/Фото/a.jpg" }.to_string()),
-            ("2".to_string(), if cfg!(windows) { r"C:\m\Фото2\b.jpg" } else { "/m/Фото2/b.jpg" }.to_string()),
-            ("3".to_string(), if cfg!(windows) { "C:/M/ФОТО/c.jpg" } else { "/m/фото/c.jpg" }.to_string()),
+            (
+                "1".to_string(),
+                if cfg!(windows) {
+                    r"C:\m\фото\a.jpg"
+                } else {
+                    "/m/Фото/a.jpg"
+                }
+                .to_string(),
+            ),
+            (
+                "2".to_string(),
+                if cfg!(windows) {
+                    r"C:\m\Фото2\b.jpg"
+                } else {
+                    "/m/Фото2/b.jpg"
+                }
+                .to_string(),
+            ),
+            (
+                "3".to_string(),
+                if cfg!(windows) {
+                    "C:/M/ФОТО/c.jpg"
+                } else {
+                    "/m/фото/c.jpg"
+                }
+                .to_string(),
+            ),
         ];
-        let dir = if cfg!(windows) { r"C:\m\Фото" } else { "/m/Фото" }.to_string();
-        let ids: Vec<String> = under_dirs(rows, &[dir]).into_iter().map(|(id, _)| id).collect();
+        let dir = if cfg!(windows) {
+            r"C:\m\Фото"
+        } else {
+            "/m/Фото"
+        }
+        .to_string();
+        let ids: Vec<String> = under_dirs(rows, &[dir])
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         if cfg!(windows) {
-            assert_eq!(ids, vec!["1", "3"], "кириллица в другом регистре и прямые слэши — та же папка");
+            assert_eq!(
+                ids,
+                vec!["1", "3"],
+                "кириллица в другом регистре и прямые слэши — та же папка"
+            );
         } else {
             assert_eq!(ids, vec!["1"], "на Unix регистр различается");
         }

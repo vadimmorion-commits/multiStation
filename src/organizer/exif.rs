@@ -49,7 +49,11 @@ impl PhotoMeta {
         self.date_original
             .as_deref()
             .and_then(dates::parse_exif_datetime)
-            .or_else(|| self.create_date.as_deref().and_then(dates::parse_exif_datetime))
+            .or_else(|| {
+                self.create_date
+                    .as_deref()
+                    .and_then(dates::parse_exif_datetime)
+            })
     }
 }
 
@@ -98,26 +102,45 @@ impl<'a> Tiff<'a> {
 
     fn u16(&self, off: usize) -> Option<u16> {
         let b = self.d.get(off..off.checked_add(2)?)?;
-        Some(if self.le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
+        Some(if self.le {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        })
     }
 
     fn u32(&self, off: usize) -> Option<u32> {
         let b = self.d.get(off..off.checked_add(4)?)?;
         let a = [b[0], b[1], b[2], b[3]];
-        Some(if self.le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) })
+        Some(if self.le {
+            u32::from_le_bytes(a)
+        } else {
+            u32::from_be_bytes(a)
+        })
     }
 
     /// Записи IFD по смещению; число записей ограничено, обрезанная таблица читается до границы данных.
     fn entries(&self, ifd: usize) -> Vec<Entry> {
-        let Some(n) = self.u16(ifd) else { return Vec::new() };
+        let Some(n) = self.u16(ifd) else {
+            return Vec::new();
+        };
         let n = (n as usize).min(MAX_IFD_ENTRIES);
         let mut out = Vec::with_capacity(n.min(64));
         for i in 0..n {
-            let Some(base) = ifd.checked_add(2).and_then(|b| b.checked_add(i * 12)) else { break };
-            let (Some(tag), Some(typ), Some(count)) = (self.u16(base), self.u16(base + 2), self.u32(base + 4)) else {
+            let Some(base) = ifd.checked_add(2).and_then(|b| b.checked_add(i * 12)) else {
                 break;
             };
-            out.push(Entry { tag, typ, count, field: base + 8 });
+            let (Some(tag), Some(typ), Some(count)) =
+                (self.u16(base), self.u16(base + 2), self.u32(base + 4))
+            else {
+                break;
+            };
+            out.push(Entry {
+                tag,
+                typ,
+                count,
+                field: base + 8,
+            });
         }
         out
     }
@@ -129,7 +152,11 @@ impl<'a> Tiff<'a> {
         if size == 0 || size > max {
             return None;
         }
-        let off = if size <= 4 { e.field } else { self.u32(e.field)? as usize };
+        let off = if size <= 4 {
+            e.field
+        } else {
+            self.u32(e.field)? as usize
+        };
         let end = off.checked_add(size)?;
         if end > self.d.len() {
             return None;
@@ -182,15 +209,28 @@ impl<'a> Tiff<'a> {
         Some(out)
     }
 
-    fn gps_coord(&self, ifd: &[Entry], tag_ref: u16, tag_val: u16, neg: u8, limit: f64) -> Option<f64> {
+    fn gps_coord(
+        &self,
+        ifd: &[Entry],
+        tag_ref: u16,
+        tag_val: u16,
+        neg: u8,
+        limit: f64,
+    ) -> Option<f64> {
         let r = ifd.iter().find(|e| e.tag == tag_ref)?;
         let reference = self.ascii(r)?.to_ascii_uppercase();
         let v = self.rationals(ifd.iter().find(|e| e.tag == tag_val)?)?;
-        let deg = v.first().copied()? + v.get(1).copied().unwrap_or(0.0) / 60.0 + v.get(2).copied().unwrap_or(0.0) / 3600.0;
+        let deg = v.first().copied()?
+            + v.get(1).copied().unwrap_or(0.0) / 60.0
+            + v.get(2).copied().unwrap_or(0.0) / 3600.0;
         if !deg.is_finite() || deg > limit {
             return None;
         }
-        Some(if reference.as_bytes().first() == Some(&neg) { -deg } else { deg })
+        Some(if reference.as_bytes().first() == Some(&neg) {
+            -deg
+        } else {
+            deg
+        })
     }
 }
 
@@ -326,7 +366,9 @@ pub fn read_photo(path: &Path) -> Option<PhotoMeta> {
     }
     if &head == b"II*\0" || &head == b"MM\0*" {
         let mut buf = head.to_vec();
-        r.take((MAX_TIFF_BYTES - 4) as u64).read_to_end(&mut buf).ok()?;
+        r.take((MAX_TIFF_BYTES - 4) as u64)
+            .read_to_end(&mut buf)
+            .ok()?;
         return parse_tiff(&buf);
     }
     None
@@ -460,7 +502,10 @@ fn read_mvhd<R: Read + Seek>(r: &mut R, content: u64, end: u64) -> Option<VideoM
         }
         _ => return None,
     };
-    Some(VideoMeta { created_mac: created, created: dates::from_mac_epoch(created) })
+    Some(VideoMeta {
+        created_mac: created,
+        created: dates::from_mac_epoch(created),
+    })
 }
 
 /// Проходит атомы верхнего уровня до `moov`, внутри него ищет `mvhd`. Содержимое `mdat` не читается (только перемотка).
@@ -529,14 +574,29 @@ pub mod testdata {
     }
 
     fn p16(le: bool, x: u16) -> [u8; 2] {
-        if le { x.to_le_bytes() } else { x.to_be_bytes() }
+        if le {
+            x.to_le_bytes()
+        } else {
+            x.to_be_bytes()
+        }
     }
     fn p32(le: bool, x: u32) -> [u8; 4] {
-        if le { x.to_le_bytes() } else { x.to_be_bytes() }
+        if le {
+            x.to_le_bytes()
+        } else {
+            x.to_be_bytes()
+        }
     }
 
     /// TIFF с IFD0 (Make, Model, Exif IFD, GPS IFD), Exif IFD (DateTimeOriginal) и GPS IFD.
-    pub fn tiff(le: bool, date: &str, lat: (u32, u32, u32), lat_ref: &str, lon: (u32, u32, u32), lon_ref: &str) -> Vec<u8> {
+    pub fn tiff(
+        le: bool,
+        date: &str,
+        lat: (u32, u32, u32),
+        lat_ref: &str,
+        lon: (u32, u32, u32),
+        lon_ref: &str,
+    ) -> Vec<u8> {
         let mut d: Vec<u8> = Vec::new();
         d.extend_from_slice(if le { b"II" } else { b"MM" });
         d.extend_from_slice(&p16(le, 42));
@@ -572,13 +632,23 @@ pub mod testdata {
         }
         d.extend_from_slice(&p16(le, 4));
         d.extend(ascii_entry(le, 0x010F, make_off as u32, make.len() as u32));
-        d.extend(ascii_entry(le, 0x0110, model_off as u32, model.len() as u32));
+        d.extend(ascii_entry(
+            le,
+            0x0110,
+            model_off as u32,
+            model.len() as u32,
+        ));
         d.extend(entry(le, 0x8769, 4, 1, exif_off as u32));
         d.extend(entry(le, 0x8825, 4, 1, gps_off as u32));
         d.extend_from_slice(&p32(le, 0));
         // Exif IFD.
         d.extend_from_slice(&p16(le, 1));
-        d.extend(ascii_entry(le, 0x9003, date_off as u32, date_b.len() as u32));
+        d.extend(ascii_entry(
+            le,
+            0x9003,
+            date_off as u32,
+            date_b.len() as u32,
+        ));
         d.extend_from_slice(&p32(le, 0));
         // GPS IFD: LatRef (ASCII, значение прямо в записи), Lat, LonRef, Lon.
         d.extend_from_slice(&p16(le, 4));
@@ -650,32 +720,61 @@ mod tests {
     use std::io::Cursor;
 
     fn lcg(seed: &mut u64) -> u8 {
-        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (*seed >> 33) as u8
     }
 
     #[test]
     fn tiff_both_byte_orders() {
         for le in [true, false] {
-            let t = tiff(le, "2024:03:15 10:15:00", (55, 45, 3000), "N", (37, 37, 1500), "E");
+            let t = tiff(
+                le,
+                "2024:03:15 10:15:00",
+                (55, 45, 3000),
+                "N",
+                (37, 37, 1500),
+                "E",
+            );
             let m = parse_tiff(&t).unwrap_or_else(|| panic!("le={le}"));
             assert_eq!(m.date_original.as_deref(), Some("2024:03:15 10:15:00"));
             assert_eq!(m.make.as_deref(), Some("TestCam"));
             assert_eq!(m.model.as_deref(), Some("X100"));
             let (lat, lon) = m.gps.unwrap();
-            assert!((lat - (55.0 + 45.0 / 60.0 + 30.0 / 3600.0)).abs() < 1e-9, "{lat}");
-            assert!((lon - (37.0 + 37.0 / 60.0 + 15.0 / 3600.0)).abs() < 1e-9, "{lon}");
+            assert!(
+                (lat - (55.0 + 45.0 / 60.0 + 30.0 / 3600.0)).abs() < 1e-9,
+                "{lat}"
+            );
+            assert!(
+                (lon - (37.0 + 37.0 / 60.0 + 15.0 / 3600.0)).abs() < 1e-9,
+                "{lon}"
+            );
             assert_eq!(m.taken(), Ymd::new(2024, 3, 15));
         }
     }
 
     #[test]
     fn gps_south_and_west_are_negative_and_bad_values_dropped() {
-        let t = tiff(true, "2020:01:02 03:04:05", (33, 52, 0), "S", (151, 12, 0), "W");
+        let t = tiff(
+            true,
+            "2020:01:02 03:04:05",
+            (33, 52, 0),
+            "S",
+            (151, 12, 0),
+            "W",
+        );
         let (lat, lon) = parse_tiff(&t).unwrap().gps.unwrap();
         assert!(lat < 0.0 && lon < 0.0);
         // Широта 95 градусов невозможна: координаты отбрасываются, остальное остаётся.
-        let t = tiff(true, "2020:01:02 03:04:05", (95, 0, 0), "N", (10, 0, 0), "E");
+        let t = tiff(
+            true,
+            "2020:01:02 03:04:05",
+            (95, 0, 0),
+            "N",
+            (10, 0, 0),
+            "E",
+        );
         let m = parse_tiff(&t).unwrap();
         assert!(m.gps.is_none());
         assert!(m.date_original.is_some());
@@ -686,7 +785,14 @@ mod tests {
 
     #[test]
     fn jpeg_with_app1() {
-        let t = tiff(false, "2019:12:31 23:59:59", (10, 0, 0), "N", (20, 0, 0), "E");
+        let t = tiff(
+            false,
+            "2019:12:31 23:59:59",
+            (10, 0, 0),
+            "N",
+            (20, 0, 0),
+            "E",
+        );
         let j = jpeg_with_exif(&t);
         let m = parse_image(&j).unwrap();
         assert_eq!(m.taken(), Ymd::new(2019, 12, 31));
@@ -704,7 +810,14 @@ mod tests {
 
     #[test]
     fn truncated_jpeg_never_panics() {
-        let t = tiff(true, "2024:03:15 10:15:00", (55, 45, 3000), "N", (37, 37, 1500), "E");
+        let t = tiff(
+            true,
+            "2024:03:15 10:15:00",
+            (55, 45, 3000),
+            "N",
+            (37, 37, 1500),
+            "E",
+        );
         let j = jpeg_with_exif(&t);
         for n in 0..j.len() {
             let _ = parse_image(&j[..n]);
@@ -714,7 +827,14 @@ mod tests {
 
     #[test]
     fn corrupted_data_never_panics() {
-        let t = tiff(true, "2024:03:15 10:15:00", (55, 45, 3000), "N", (37, 37, 1500), "E");
+        let t = tiff(
+            true,
+            "2024:03:15 10:15:00",
+            (55, 45, 3000),
+            "N",
+            (37, 37, 1500),
+            "E",
+        );
         let j = jpeg_with_exif(&t);
         let mut seed = 42u64;
         for _ in 0..3000 {

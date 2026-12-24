@@ -85,7 +85,8 @@ fn le32(b: &[u8]) -> u32 {
 }
 
 fn clean(s: &str) -> String {
-    s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()
+    s.trim_matches(|c: char| c == '\0' || c.is_whitespace())
+        .to_string()
 }
 
 fn parse_year(s: &str) -> Option<u32> {
@@ -105,7 +106,13 @@ fn parse_track(s: &str) -> Option<u32> {
 fn utf16(bytes: &[u8], big_endian: bool) -> String {
     let units: Vec<u16> = bytes
         .chunks_exact(2)
-        .map(|c| if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
+        .map(|c| {
+            if big_endian {
+                u16::from_be_bytes([c[0], c[1]])
+            } else {
+                u16::from_le_bytes([c[0], c[1]])
+            }
+        })
         .collect();
     String::from_utf16_lossy(&units)
 }
@@ -158,7 +165,10 @@ fn read_at(f: &mut File, pos: u64, n: usize) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------- MP3
 
 fn syncsafe(b: &[u8]) -> u32 {
-    ((b[0] as u32 & 0x7F) << 21) | ((b[1] as u32 & 0x7F) << 14) | ((b[2] as u32 & 0x7F) << 7) | (b[3] as u32 & 0x7F)
+    ((b[0] as u32 & 0x7F) << 21)
+        | ((b[1] as u32 & 0x7F) << 14)
+        | ((b[2] as u32 & 0x7F) << 7)
+        | (b[3] as u32 & 0x7F)
 }
 
 fn read_mp3(f: &mut File, len: u64, want_cover: bool) -> Option<Tags> {
@@ -219,7 +229,11 @@ fn parse_id3_frames(tags: &mut Tags, body: &[u8], ver: u8, flags: u8, want_cover
     let mut pos = 0usize;
     if flags & 0x40 != 0 && body.len() >= 4 {
         // Расширенный заголовок пропускается.
-        let ext = if ver == 4 { syncsafe(&body[..4]) as usize } else { be32(body) as usize + 4 };
+        let ext = if ver == 4 {
+            syncsafe(&body[..4]) as usize
+        } else {
+            be32(body) as usize + 4
+        };
         pos = ext.min(body.len());
     }
     let (id_len, hdr_len) = if ver == 2 { (3, 6) } else { (4, 10) };
@@ -229,7 +243,11 @@ fn parse_id3_frames(tags: &mut Tags, body: &[u8], ver: u8, flags: u8, want_cover
             break;
         }
         let size = match ver {
-            2 => ((body[pos + 3] as usize) << 16) | ((body[pos + 4] as usize) << 8) | body[pos + 5] as usize,
+            2 => {
+                ((body[pos + 3] as usize) << 16)
+                    | ((body[pos + 4] as usize) << 8)
+                    | body[pos + 5] as usize
+            }
             4 => syncsafe(&body[pos + 4..pos + 8]) as usize,
             _ => be32(&body[pos + 4..pos + 8]) as usize,
         };
@@ -286,7 +304,11 @@ fn parse_apic(d: &[u8], v22: bool) -> Option<Cover> {
     } else {
         let end = d[1..].iter().position(|&c| c == 0)? + 1;
         let m = latin1(&d[1..end]).to_lowercase();
-        let m = if m.is_empty() || m == "image/jpg" { "image/jpeg".to_string() } else { m };
+        let m = if m.is_empty() || m == "image/jpg" {
+            "image/jpeg".to_string()
+        } else {
+            m
+        };
         (m, end + 1)
     };
     p += 1; // тип картинки
@@ -298,7 +320,10 @@ fn parse_apic(d: &[u8], v22: bool) -> Option<Cover> {
     if data.is_empty() {
         return None;
     }
-    Some(Cover { mime: sniff_image(data).unwrap_or(mime), data: data.to_vec() })
+    Some(Cover {
+        mime: sniff_image(data).unwrap_or(mime),
+        data: data.to_vec(),
+    })
 }
 
 fn sniff_image(d: &[u8]) -> Option<String> {
@@ -318,7 +343,11 @@ fn sniff_image(d: &[u8]) -> Option<String> {
 /// Длительность MP3: по заголовку Xing/Info, иначе по размеру и битрейту первого кадра.
 fn mp3_duration(f: &mut File, audio_start: u64, len: u64) -> Option<f64> {
     // Ищем первый кадр в ближайших 64 КБ после тега.
-    let buf = read_at(f, audio_start, 65536.min((len.saturating_sub(audio_start)) as usize))?;
+    let buf = read_at(
+        f,
+        audio_start,
+        65536.min((len.saturating_sub(audio_start)) as usize),
+    )?;
     let mut i = 0;
     while i + 4 <= buf.len() {
         if buf[i] == 0xFF && (buf[i + 1] & 0xE0) == 0xE0 {
@@ -336,10 +365,18 @@ fn mp3_duration(f: &mut File, audio_start: u64, len: u64) -> Option<f64> {
                 };
                 let sr = sr_table[sr_idx] as f64;
                 let kbps = match (mpeg1, layer) {
-                    (true, 3) => [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
-                    (true, 2) => [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
-                    (true, _) => [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
-                    (false, 3) => [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+                    (true, 3) => [
+                        0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
+                    ],
+                    (true, 2) => [
+                        0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
+                    ],
+                    (true, _) => [
+                        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+                    ],
+                    (false, 3) => [
+                        0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
+                    ],
                     (false, _) => [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
                 }[br_idx] as f64;
                 let samples_per_frame = match (layer, mpeg1) {
@@ -472,7 +509,10 @@ fn parse_flac_picture(d: &[u8]) -> Option<Cover> {
     let n = be32(d.get(p..p + 4)?) as usize;
     p += 4;
     let data = d.get(p..p + n)?;
-    Some(Cover { mime: sniff_image(data).unwrap_or(mime), data: data.to_vec() })
+    Some(Cover {
+        mime: sniff_image(data).unwrap_or(mime),
+        data: data.to_vec(),
+    })
 }
 
 // ---------------------------------------------------------------- Ogg
@@ -598,7 +638,10 @@ fn walk_mp4(b: &[u8], tags: &mut Tags, want_cover: bool) {
             b"mvhd" => {
                 if let Some(&ver) = body.first() {
                     let (ts, dur) = if ver == 1 && body.len() >= 32 {
-                        (be32(&body[20..24]) as f64, u64::from_be_bytes(body[24..32].try_into().unwrap()) as f64)
+                        (
+                            be32(&body[20..24]) as f64,
+                            u64::from_be_bytes(body[24..32].try_into().unwrap()) as f64,
+                        )
                     } else if body.len() >= 20 {
                         (be32(&body[12..16]) as f64, be32(&body[16..20]) as f64)
                     } else {
@@ -642,13 +685,18 @@ fn parse_ilst(b: &[u8], tags: &mut Tags, want_cover: bool) {
                     }
                     [0xA9, b'a', b'l', b'b'] => tags.album = text(),
                     [0xA9, b'd', b'a', b'y'] => tags.year = parse_year(&text()),
-                    b"trkn" if payload.len() >= 4 => tags.track = Some(u16::from_be_bytes([payload[2], payload[3]]) as u32),
+                    b"trkn" if payload.len() >= 4 => {
+                        tags.track = Some(u16::from_be_bytes([payload[2], payload[3]]) as u32)
+                    }
                     b"covr" if want_cover && tags.cover.is_none() && !payload.is_empty() => {
                         let mime = match flags {
                             14 => "image/png",
                             _ => "image/jpeg",
                         };
-                        tags.cover = Some(Cover { mime: sniff_image(payload).unwrap_or_else(|| mime.into()), data: payload.to_vec() });
+                        tags.cover = Some(Cover {
+                            mime: sniff_image(payload).unwrap_or_else(|| mime.into()),
+                            data: payload.to_vec(),
+                        });
                     }
                     _ => {}
                 }
@@ -709,7 +757,10 @@ pub fn spawn_backfill(node: Arc<Node>) {
                         );
                     }
                     None => {
-                        let _ = conn.execute("UPDATE local_media SET tags_done=1 WHERE id=?1", params![id]);
+                        let _ = conn.execute(
+                            "UPDATE local_media SET tags_done=1 WHERE id=?1",
+                            params![id],
+                        );
                     }
                 }
             }
@@ -728,7 +779,12 @@ mod tests {
     use super::*;
 
     fn syncsafe_bytes(n: u32) -> [u8; 4] {
-        [((n >> 21) & 0x7F) as u8, ((n >> 14) & 0x7F) as u8, ((n >> 7) & 0x7F) as u8, (n & 0x7F) as u8]
+        [
+            ((n >> 21) & 0x7F) as u8,
+            ((n >> 14) & 0x7F) as u8,
+            ((n >> 7) & 0x7F) as u8,
+            (n & 0x7F) as u8,
+        ]
     }
 
     fn id3_frame(id: &str, payload: &[u8]) -> Vec<u8> {
@@ -746,7 +802,8 @@ mod tests {
     }
 
     fn temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("dpp-tags-{}-{name}", crate::crypto::random_token()));
+        let p =
+            std::env::temp_dir().join(format!("dpp-tags-{}-{name}", crate::crypto::random_token()));
         std::fs::write(&p, bytes).unwrap();
         p
     }
@@ -813,7 +870,15 @@ mod tests {
         let p = temp("b.mp3", &file);
         let t = read(&p, false).expect("tags");
         std::fs::remove_file(&p).ok();
-        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str(), t.year), ("Old Song", "Old Band", "Old Album", Some(1999)));
+        assert_eq!(
+            (
+                t.title.as_str(),
+                t.artist.as_str(),
+                t.album.as_str(),
+                t.year
+            ),
+            ("Old Song", "Old Band", "Old Album", Some(1999))
+        );
         // Файл без тегов и неизвестный формат дают «нет данных», а не панику.
         let junk = temp("c.bin", &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(read(&junk, true).is_none());
@@ -825,7 +890,13 @@ mod tests {
         let mut vc = Vec::new();
         vc.extend_from_slice(&4u32.to_le_bytes());
         vc.extend_from_slice(b"test");
-        let items = ["TITLE=Утро", "ARTIST=Группа", "ALBUM=Chill", "DATE=2019", "TRACKNUMBER=7"];
+        let items = [
+            "TITLE=Утро",
+            "ARTIST=Группа",
+            "ALBUM=Chill",
+            "DATE=2019",
+            "TRACKNUMBER=7",
+        ];
         vc.extend_from_slice(&(items.len() as u32).to_le_bytes());
         for i in items {
             vc.extend_from_slice(&(i.len() as u32).to_le_bytes());
@@ -845,12 +916,19 @@ mod tests {
         file.extend_from_slice(&[0, 0, 34]);
         file.extend(si);
         file.push(0x80 | 4);
-        file.extend_from_slice(&[(vc.len() >> 16) as u8, (vc.len() >> 8) as u8, vc.len() as u8]);
+        file.extend_from_slice(&[
+            (vc.len() >> 16) as u8,
+            (vc.len() >> 8) as u8,
+            vc.len() as u8,
+        ]);
         file.extend(vc);
         let p = temp("d.flac", &file);
         let t = read(&p, true).expect("tags");
         std::fs::remove_file(&p).ok();
-        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Утро", "Группа", "Chill"));
+        assert_eq!(
+            (t.title.as_str(), t.artist.as_str(), t.album.as_str()),
+            ("Утро", "Группа", "Chill")
+        );
         assert_eq!((t.year, t.track), (Some(2019), Some(7)));
         assert!((t.duration_sec.unwrap() - 10.0).abs() < 0.001);
     }
@@ -871,10 +949,16 @@ mod tests {
         }
         let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
         let mut ilst = Vec::new();
-        ilst.extend(atom(&[0xA9, b'n', b'a', b'm'], &data_atom(1, "Вечер".as_bytes())));
+        ilst.extend(atom(
+            &[0xA9, b'n', b'a', b'm'],
+            &data_atom(1, "Вечер".as_bytes()),
+        ));
         ilst.extend(atom(&[0xA9, b'A', b'R', b'T'], &data_atom(1, b"Band")));
         ilst.extend(atom(&[0xA9, b'a', b'l', b'b'], &data_atom(1, b"Album")));
-        ilst.extend(atom(&[0xA9, b'd', b'a', b'y'], &data_atom(1, b"2020-01-01")));
+        ilst.extend(atom(
+            &[0xA9, b'd', b'a', b'y'],
+            &data_atom(1, b"2020-01-01"),
+        ));
         ilst.extend(atom(b"trkn", &data_atom(0, &[0, 0, 0, 5, 0, 12, 0, 0])));
         ilst.extend(atom(b"covr", &data_atom(13, &jpeg)));
         let mut meta_body = vec![0u8; 4];
@@ -891,7 +975,10 @@ mod tests {
         let p = temp("e.m4a", &file);
         let t = read(&p, true).expect("tags");
         std::fs::remove_file(&p).ok();
-        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Вечер", "Band", "Album"));
+        assert_eq!(
+            (t.title.as_str(), t.artist.as_str(), t.album.as_str()),
+            ("Вечер", "Band", "Album")
+        );
         assert_eq!((t.year, t.track), (Some(2020), Some(5)));
         assert_eq!(t.cover.unwrap().mime, "image/jpeg");
         assert!((t.duration_sec.unwrap() - 65.0).abs() < 0.001);
@@ -937,7 +1024,10 @@ mod tests {
         let p = temp("f.ogg", &file);
         let t = read(&p, false).expect("tags");
         std::fs::remove_file(&p).ok();
-        assert_eq!((t.title.as_str(), t.artist.as_str()), ("Ogg песня", "Ogg Band"));
+        assert_eq!(
+            (t.title.as_str(), t.artist.as_str()),
+            ("Ogg песня", "Ogg Band")
+        );
         assert!((t.duration_sec.unwrap() - 2.0).abs() < 0.001);
     }
 }

@@ -13,17 +13,31 @@ impl SystemOps for NotWindows {
     fn is_elevated(&self) -> bool {
         false
     }
-    fn read_registry(&self, _: &str, _: &str, _: &str) -> Result<Option<syshelp::RegValue>, String> {
+    fn read_registry(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<syshelp::RegValue>, String> {
         Err("registry is available only on Windows".to_string())
     }
-    fn write_registry(&self, _: &str, _: &str, _: &str, _: Option<&syshelp::RegValue>) -> Result<(), String> {
+    fn write_registry(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&syshelp::RegValue>,
+    ) -> Result<(), String> {
         Err("registry is available only on Windows".to_string())
     }
     fn run_command(&self, _: &[&str]) -> Result<(), String> {
         Err("not supported".to_string())
     }
     fn battery(&self) -> PowerReading {
-        PowerReading { source: "unknown".to_string(), ..Default::default() }
+        PowerReading {
+            source: "unknown".to_string(),
+            ..Default::default()
+        }
     }
     fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String> {
         Err("drivers are available only on Windows".to_string())

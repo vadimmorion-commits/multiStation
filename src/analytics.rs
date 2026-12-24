@@ -69,7 +69,11 @@ fn secret_setting(node: &Arc<Node>, key: &str) -> AppResult<String> {
             return Ok(v);
         }
     }
-    let seed = format!("{}{}", crate::crypto::random_token(), crate::crypto::random_token());
+    let seed = format!(
+        "{}{}",
+        crate::crypto::random_token(),
+        crate::crypto::random_token()
+    );
     node.set_setting(key, &seed)?;
     Ok(seed)
 }
@@ -93,7 +97,11 @@ pub fn enabled(node: &Arc<Node>) -> bool {
 }
 
 pub fn notice_seen(node: &Arc<Node>) -> bool {
-    node.get_setting(NOTICE_SETTING).ok().flatten().map(|v| v == "1").unwrap_or(false)
+    node.get_setting(NOTICE_SETTING)
+        .ok()
+        .flatten()
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 /// Подсказка страны из региональных настроек (LANG/LC_ALL), без сети и без
@@ -148,7 +156,8 @@ pub fn mark_notice_seen(node: &Arc<Node>) -> AppResult<Value> {
 pub fn set_endpoint(node: &Arc<Node>, endpoint: &str) -> AppResult<Value> {
     let e = endpoint.trim();
     if !e.is_empty() {
-        let url = reqwest::Url::parse(e).map_err(|_| AppError::bad_request("invalid endpoint URL"))?;
+        let url =
+            reqwest::Url::parse(e).map_err(|_| AppError::bad_request("invalid endpoint URL"))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(AppError::bad_request("endpoint must be http or https"));
         }
@@ -163,9 +172,15 @@ pub fn build_payload(node: &Arc<Node>, now: i64) -> AppResult<Value> {
     let (devices, members) = {
         let conn = node.db.lock().expect("db lock");
         let devices: i64 = conn
-            .query_row("SELECT COUNT(*) FROM devices WHERE status != 'revoked'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM devices WHERE status != 'revoked'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap_or(0);
-        let members: i64 = conn.query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0)).unwrap_or(0);
+        let members: i64 = conn
+            .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+            .unwrap_or(0);
         (devices.max(1), members.max(1))
     };
     Ok(json!({
@@ -186,7 +201,11 @@ pub fn should_send(node: &Arc<Node>, now: i64) -> bool {
         return false;
     }
     let month = current_month(now);
-    node.get_setting(LAST_SENT_SETTING).ok().flatten().as_deref() != Some(month.as_str())
+    node.get_setting(LAST_SENT_SETTING)
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some(month.as_str())
 }
 
 /// Отправляет пакет на сервер админки. Без настроенного адреса ничего не
@@ -201,7 +220,11 @@ pub async fn send_monthly(node: &Arc<Node>, force: bool) -> AppResult<Value> {
     if !force && last.as_deref() == Some(month.as_str()) {
         return Ok(json!({ "sent": false, "reason": "already_sent_this_month", "month": month }));
     }
-    let endpoint = node.get_setting(ENDPOINT_SETTING).ok().flatten().unwrap_or_default();
+    let endpoint = node
+        .get_setting(ENDPOINT_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let endpoint = endpoint.trim().to_string();
     if endpoint.is_empty() {
         return Ok(json!({ "sent": false, "reason": "no_endpoint", "month": month }));
@@ -219,8 +242,12 @@ pub async fn send_monthly(node: &Arc<Node>, force: bool) -> AppResult<Value> {
             node.set_setting(LAST_SENT_SETTING, &month)?;
             Ok(json!({ "sent": true, "month": month }))
         }
-        Ok(r) => Ok(json!({ "sent": false, "reason": format!("server status {}", r.status().as_u16()), "month": month })),
-        Err(e) => Ok(json!({ "sent": false, "reason": format!("network error: {e}"), "month": month })),
+        Ok(r) => Ok(
+            json!({ "sent": false, "reason": format!("server status {}", r.status().as_u16()), "month": month }),
+        ),
+        Err(e) => {
+            Ok(json!({ "sent": false, "reason": format!("network error: {e}"), "month": month }))
+        }
     }
 }
 
@@ -229,7 +256,12 @@ fn valid_id(v: &str) -> bool {
 }
 
 fn clean(s: &str, max: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn country_code(s: &str) -> String {
@@ -245,7 +277,13 @@ fn country_code(s: &str) -> String {
 /// не сохраняется: страна/регион по IP передаются вызывающим кодом из
 /// заголовков обратного прокси, если он есть; иначе используется подсказка
 /// клиента из региональных настроек.
-pub fn ingest_monthly(node: &Arc<Node>, body: &Value, geo_country: Option<&str>, geo_region: Option<&str>, now: i64) -> AppResult<Value> {
+pub fn ingest_monthly(
+    node: &Arc<Node>,
+    body: &Value,
+    geo_country: Option<&str>,
+    geo_region: Option<&str>,
+    now: i64,
+) -> AppResult<Value> {
     let month = body.get("month").and_then(Value::as_str).unwrap_or("");
     let expected = current_month(now);
     if month != expected {
@@ -254,23 +292,38 @@ pub fn ingest_monthly(node: &Arc<Node>, body: &Value, geo_country: Option<&str>,
     let install_id = body.get("install_id").and_then(Value::as_str).unwrap_or("");
     let family_id = body.get("family_id").and_then(Value::as_str).unwrap_or("");
     if !valid_id(install_id) || !valid_id(family_id) {
-        return Err(AppError::bad_request("install_id and family_id must be hex ids"));
+        return Err(AppError::bad_request(
+            "install_id and family_id must be hex ids",
+        ));
     }
     let devices = body.get("devices").and_then(Value::as_i64).unwrap_or(0);
     let members = body.get("members").and_then(Value::as_i64).unwrap_or(0);
     if !(1..=10_000).contains(&devices) || !(0..=10_000).contains(&members) {
-        return Err(AppError::bad_request("devices and members are out of range"));
+        return Err(AppError::bad_request(
+            "devices and members are out of range",
+        ));
     }
-    let version = clean(body.get("version").and_then(Value::as_str).unwrap_or(""), 32);
+    let version = clean(
+        body.get("version").and_then(Value::as_str).unwrap_or(""),
+        32,
+    );
     let os = clean(body.get("os").and_then(Value::as_str).unwrap_or(""), 32);
     if version.is_empty() || os.is_empty() {
         return Err(AppError::bad_request("version and os are required"));
     }
     let server_country = geo_country.map(country_code).unwrap_or_default();
     let (country, region, source) = if !server_country.is_empty() {
-        (server_country, clean(geo_region.unwrap_or(""), 64), "server")
+        (
+            server_country,
+            clean(geo_region.unwrap_or(""), 64),
+            "server",
+        )
     } else {
-        (country_code(body.get("country").and_then(Value::as_str).unwrap_or("")), String::new(), "client")
+        (
+            country_code(body.get("country").and_then(Value::as_str).unwrap_or("")),
+            String::new(),
+            "client",
+        )
     };
     let conn = node.db.lock().expect("db lock");
     conn.execute(
@@ -293,10 +346,18 @@ pub fn monthly_summary(node: &Arc<Node>, now: i64) -> Value {
     let month = current_month(now);
     let conn = node.db.lock().expect("db lock");
     let installations: i64 = conn
-        .query_row("SELECT COUNT(DISTINCT install_hash) FROM analytics_monthly WHERE month = ?1", rusqlite::params![month], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(DISTINCT install_hash) FROM analytics_monthly WHERE month = ?1",
+            rusqlite::params![month],
+            |r| r.get(0),
+        )
         .unwrap_or(0);
     let families: i64 = conn
-        .query_row("SELECT COUNT(DISTINCT family_hash) FROM analytics_monthly WHERE month = ?1", rusqlite::params![month], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(DISTINCT family_hash) FROM analytics_monthly WHERE month = ?1",
+            rusqlite::params![month],
+            |r| r.get(0),
+        )
         .unwrap_or(0);
     let (devices, members): (i64, i64) = conn
         .query_row("SELECT COALESCE(SUM(devices), 0), COALESCE(SUM(members), 0) FROM analytics_monthly WHERE month = ?1", rusqlite::params![month], |r| Ok((r.get(0)?, r.get(1)?)))
