@@ -55,6 +55,7 @@ export type IconName =
   | 'check'
   | 'check-double'
   | 'x'
+  | 'power'
   | 'chevron-right'
   | 'chevron-left'
   | 'chevron-down'
@@ -519,6 +520,13 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) =
       return (
         <svg {...common}>
           <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      );
+    case 'power':
+      return (
+        <svg {...common}>
+          <path d="M12 3v8" />
+          <path d="M7.2 6.6a7.5 7.5 0 1 0 9.6 0" />
         </svg>
       );
     case 'chevron-right':

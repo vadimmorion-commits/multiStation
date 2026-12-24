@@ -52,6 +52,7 @@ import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
 import { BuildWarning } from './components/AppLogPanel';
 import { CloseGuard } from './components/AppControls';
+import { DesktopHeaderActions } from './components/DesktopHeaderActions';
 import { HelpSection } from './components/HelpSection';
 import { CommandPalette, PaletteItem } from './components/CommandPalette';
 import { SmartOrganizerModal } from './components/SmartOrganizerModal';
@@ -1488,7 +1489,11 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div
+        className={`flex-1 min-w-0 flex flex-col${mobileMenuOpen ? ' invisible' : ''}`}
+        inert={mobileMenuOpen}
+        aria-hidden={mobileMenuOpen || undefined}
+      >
         {/* Clean Top Header Bar */}
         <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-4">
           {/* Zone 1: Mobile menu button + Section breadcrumb */}
@@ -1502,6 +1507,7 @@ export default function App() {
               <Icon name="menu" size={18} />
             </button>
             <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+              <span className="lg:hidden">MultiStation · </span>
               {tr(settings.lang, `nav_${section}`)}
             </span>
           </div>
@@ -1529,6 +1535,8 @@ export default function App() {
             >
               <Icon name="search" size={17} />
             </button>
+
+            <DesktopHeaderActions lang={settings.lang} />
 
             <PresenceMenu
               lang={settings.lang}

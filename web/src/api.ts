@@ -712,6 +712,32 @@ export async function quitApp(): Promise<void> {
   await fetchJson('/api/app/quit', 'POST', {});
 }
 
+/** Значок узла в трее (Windows): поддерживается ли он и открыт ли в этой сессии. */
+export interface TrayInfo {
+  supported: boolean;
+  in_tray: boolean;
+  keep_running_on_close: boolean;
+}
+
+export async function fetchTrayInfo(): Promise<TrayInfo> {
+  const r = await fetchJson('/api/app/tray');
+  return {
+    supported: !!r?.supported,
+    in_tray: !!r?.in_tray,
+    keep_running_on_close: !!r?.keep_running_on_close,
+  };
+}
+
+/** Закрыть окно и оставить узел работать со значком в трее (на эту сессию, настройка не меняется). */
+export async function minimizeToTray(): Promise<void> {
+  await fetchJson('/api/app/minimize-to-tray', 'POST', {});
+}
+
+/** Выключить узел полностью: серверы останавливаются, окно можно закрыть. */
+export async function shutdownNode(): Promise<void> {
+  await fetchJson('/api/app/shutdown', 'POST', {});
+}
+
 export async function deleteLocalMedia(id: string): Promise<void> {
   await fetchJson(`/api/media/local/${id}`, 'DELETE');
 }

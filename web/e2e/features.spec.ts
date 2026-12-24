@@ -259,15 +259,16 @@ test('выход из приложения требует подтвержден
   await expect(box.getByTestId('app-quit-confirm')).toHaveCount(0);
   // узел жив
   expect((await api(page, '/api/release/status')).status).toBe(200);
-  // работа в фоне: по умолчанию включена, переключатель сохраняется
+  // работа в фоне: по умолчанию выключена, переключатель сохраняется и возвращается обратно
   const bg = box.getByRole('switch', { name: /Продолжать работу в фоне/ });
-  await expect(bg).toHaveAttribute('aria-checked', 'true');
-  await bg.click();
   await expect(bg).toHaveAttribute('aria-checked', 'false');
-  await expect.poll(async () => (await api(page, '/api/app/keep-running')).json.keep_running_on_close).toBe(false);
+  expect((await api(page, '/api/app/keep-running')).json.keep_running_on_close).toBe(false);
   await bg.click();
   await expect(bg).toHaveAttribute('aria-checked', 'true');
   await expect.poll(async () => (await api(page, '/api/app/keep-running')).json.keep_running_on_close).toBe(true);
+  await bg.click();
+  await expect(bg).toHaveAttribute('aria-checked', 'false');
+  await expect.poll(async () => (await api(page, '/api/app/keep-running')).json.keep_running_on_close).toBe(false);
 });
 
 /** Небольшой MP3 с тегами ID3v2.3 и обложкой: хватает для разбора на узле и для воспроизведения в браузере. */
