@@ -389,6 +389,8 @@ fn save_trusted(dir: &std::path::Path, manifest: &[u8], signatures: &Value) -> A
 /// POST /api/update/apply — скачать новую версию и установить: установленной в Program Files программе — через
 /// подписанный установщик (окно UAC, потом перезапуск), остальным — подменой файла и перезапуском.
 pub async fn apply_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    // Установка новой версии — действие взрослого, как и обновление из файла и через семью (до скачивания).
+    require_adult_for_update(&node)?;
     let installed = installed_mode();
     let rel = download_verified(installed, false).await?;
     crate::status::check_not_revoked(&node, &rel.version)?;

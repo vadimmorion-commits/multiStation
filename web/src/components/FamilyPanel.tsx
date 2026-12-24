@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { nodeApi, Lang } from '../api';
+import { useDeviceRole } from '../lib/deviceRole';
 import { errorText } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
 import { copyText } from '../lib/clipboard';
@@ -99,6 +100,10 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
 }) => {
   const ru = lang === 'ru';
   const { network, isOwner, devices } = family;
+  // Детский профиль: создать, вступить и отключить может только взрослый; приглашать и подтверждать — с разрешения.
+  const role = useDeviceRole();
+  const childProfile = role.child;
+  const mayAddDevices = role.restrictions.allowNewDevices;
 
   const [familyName, setFamilyName] = useState('');
   const [creating, setCreating] = useState(false);
@@ -146,8 +151,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const networkId = network?.id;
   useEffect(() => {
     setInvite(null);
-    if (networkId && isOwner) void loadInvite();
-  }, [networkId, isOwner, loadInvite]);
+    if (networkId && isOwner && mayAddDevices) void loadInvite();
+  }, [networkId, isOwner, mayAddDevices, loadInvite]);
 
   // Android-обёртка: кнопка сканера и приём распознанного приглашения (событие dpp:scan, __dppOnScan, __dppLastScan).
   useEffect(() => {
@@ -377,6 +382,14 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   }
 
   // ---------- Сети ещё нет ----------
+  if (family.loaded && !network && childProfile) {
+    return (
+      <div className="ms-card p-6 text-center text-xs text-[var(--text-secondary)]" data-testid="family-empty-child">
+        {ru ? 'Семья ещё не создана. Это может сделать взрослый.' : 'There is no family yet. An adult can create one.'}
+      </div>
+    );
+  }
+
   if (family.loaded && !network) {
     return (
       <div className="space-y-5" data-testid="family-empty">
@@ -543,7 +556,11 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
               : 'On the new device open “Network” → “Join an existing family” and paste the code. The device then appears below in “Waiting to connect”.'
           }
         />
-        {!isOwner ? (
+        {!mayAddDevices ? (
+          <p className="text-xs text-[var(--text-secondary)]">
+            {ru ? 'Пригласить новое устройство может взрослый.' : 'An adult can invite a new device.'}
+          </p>
+        ) : !isOwner ? (
           <p className="text-xs text-[var(--text-secondary)]">
             {ru ? 'Приглашать новые устройства может владелец семьи.' : 'Only the family owner can invite new devices.'}
           </p>
@@ -644,7 +661,9 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                     {showTechDetails ? ` · ID ${d.id.slice(0, 11)}` : ''}
                   </div>
                 </div>
-                {isOwner ? (
+                {!mayAddDevices ? (
+                  <span className="text-xs text-[var(--text-muted)]">{ru ? 'Подтвердить может взрослый' : 'An adult can confirm'}</span>
+                ) : isOwner ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -704,7 +723,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
             const editing = editingId === d.id;
             const confirming = confirmRevokeId === d.id;
             const p = probe[d.id];
-            const canRevoke = isOwner && !d.isMe && !d.isOwner;
+            const canRevoke = isOwner && !childProfile && !d.isMe && !d.isOwner;
             const statusText =
               d.reach === 'self'
                 ? ru ? 'Это устройство' : 'This device'

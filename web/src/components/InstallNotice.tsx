@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, fetchInstallInfo, fetchInstallerRun, InstallInfo, InstallerRun, installApp, installNoticeSeen, Lang } from '../api';
 import { errorText, techDetailsOn } from '../lib/humanError';
 import { SoftNotice } from './SoftNotice';
+import { useDeviceRole } from '../lib/deviceRole';
 
 /** Режим установки (блок 28): установлена в Program Files, прежняя установка 0.2.x или запуск без установки. */
 function useInstallInfo() {
@@ -117,6 +118,8 @@ export const InstallNotice: React.FC<{ lang: Lang }> = ({ lang }) => {
   const ru = lang === 'ru';
   const { info, setInfo } = useInstallInfo();
   const { run, busy, error, start } = useInstallAction(ru);
+  /** Установить программу может только взрослый. */
+  const childProfile = useDeviceRole().child;
   if (!info || !info.notice) return null;
   const dismiss = () => {
     installNoticeSeen()
@@ -135,7 +138,7 @@ export const InstallNotice: React.FC<{ lang: Lang }> = ({ lang }) => {
       {runText && <SoftNotice kind="info">{runText}</SoftNotice>}
       {error && <SoftNotice>{error}</SoftNotice>}
       <div className="flex flex-wrap gap-2">
-        {info.can_install && (
+        {info.can_install && !childProfile && (
           <button type="button" className="ms-btn-primary" disabled={busy} onClick={start} data-testid="install-notice-install">
             {ru ? 'Установить (рекомендуется)' : 'Install (recommended)'}
           </button>
@@ -155,6 +158,7 @@ export const InstallStatus: React.FC<{ lang: Lang }> = ({ lang }) => {
   const ru = lang === 'ru';
   const { info } = useInstallInfo();
   const { run, busy, error, start } = useInstallAction(ru);
+  const childProfile = useDeviceRole().child;
   if (!info || !info.windows || info.mode === 'other') return null;
   const title: Record<string, [string, string]> = {
     installed: ['Установлена для всех пользователей (Program Files)', 'Installed for all users (Program Files)'],
@@ -183,7 +187,7 @@ export const InstallStatus: React.FC<{ lang: Lang }> = ({ lang }) => {
       </div>
       {runText && <SoftNotice kind="info">{runText}</SoftNotice>}
       {error && <SoftNotice>{error}</SoftNotice>}
-      {info.can_install && (
+      {info.can_install && !childProfile && (
         <button type="button" className="ms-btn-primary text-xs" disabled={busy} onClick={start} data-testid="install-status-install">
           {ru ? 'Установить программу' : 'Install the program'}
         </button>

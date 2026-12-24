@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useDeviceRole } from '../lib/deviceRole';
 import { nodeApi, Lang } from '../api';
 import { errorText } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
@@ -33,6 +34,8 @@ function useAnalytics() {
 export const AnalyticsNotice: React.FC<{ lang: Lang }> = ({ lang }) => {
   const { status, reload } = useAnalytics();
   const [busy, setBusy] = useState(false);
+  /** Отправку выключает только взрослый: ребёнку кнопку не предлагаем. */
+  const childProfile = useDeviceRole().child;
   if (!status || !status.notice_required) return null;
   const done = (turnOff: boolean) => {
     setBusy(true);
@@ -56,9 +59,11 @@ export const AnalyticsNotice: React.FC<{ lang: Lang }> = ({ lang }) => {
         <button type="button" className="ms-btn-primary" disabled={busy} onClick={() => done(false)}>
           {lang === 'ru' ? 'Понятно' : 'Got it'}
         </button>
-        <button type="button" className="ms-btn-secondary" disabled={busy} onClick={() => done(true)}>
-          {lang === 'ru' ? 'Отключить отправку' : 'Turn off'}
-        </button>
+        {!childProfile && (
+          <button type="button" className="ms-btn-secondary" disabled={busy} onClick={() => done(true)}>
+            {lang === 'ru' ? 'Отключить отправку' : 'Turn off'}
+          </button>
+        )}
       </div>
     </div>
   );

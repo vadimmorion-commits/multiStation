@@ -24,19 +24,21 @@
         Playwright 420 px.
 - [x] **Блок 2. Сеть: движок диагностики** (`src/netdiag.rs`, `GET /api/network/diagnose`, коды
   `ok|warn|fail|unknown`, `condition` из проверок; S–M).
-- [ ] **Блок 3. Сеть: автопомощь и карта сети** (`GET /api/network/topology`, `READY_TRANSPORTS` без
+- [x] **Блок 3. Сеть: автопомощь и карта сети** (`GET /api/network/topology`, `READY_TRANSPORTS` без
   `proxy_tunnel`, правило брандмауэра через UAC-помощник блока 5, `refresh_advertise` при смене сети; M).
   - [x] Ядро: `GET /api/network/topology` (`src/topology.rs`), без адресов/ключей/полных id, без сетевых проб.
   - [x] Ядро: список транспортов без `proxy_tunnel` (в ядре его и не было), поле `ready` в `/api/transport/settings`.
   - [x] Ядро: `reach::refresh_advertise` при смене сети (фоновая задача 30 с, ручной `advertise_url` не трогается).
-  - [ ] Веб: карта по `/api/network/topology` вместо статических `TRANSPORT_SPECS`, Playwright 420 px (следующий заход).
-  - [ ] **Отложено до блока 5:** правило брандмауэра через UAC-помощник (`dpp.exe syshelp-helper` ещё нет); пока —
-        копируемые команды из «Помощь по локальной сети».
+  - [x] Веб: карта по `/api/network/topology` вместо статических `TRANSPORT_SPECS`, Playwright (390 px) — сделано в
+        коммите веб-карты (`NetworkTopologyMap.tsx` + `e2e/network-diag.spec.ts`), карта строится по данным узла.
+  - [x] Правило брандмауэра через UAC-помощник (2026-12-24): операции помощника `firewall_lan`/`firewall_external`,
+        `POST /api/network/firewall/helper`, кнопки в «Помощь по локальной сети» — см. «Блок 3 — правило брандмауэра
+        через помощника»; копируемые команды остались.
 - [x] **Блок 4. «Мой ПК»: deny-list** (`PROTECTED_REG_PATHS`, `PROTECTED_SERVICES`, проверка в
   `preview_tweak`/`apply_step`, ошибка `protected_target`; S).
 - [x] **Блок 5. «Мой ПК»: UAC-помощник и страховка реестра** (`dpp.exe syshelp-helper`, named pipe + nonce,
-  фиксированные op, экспорт `.reg`; M). Ядро и API; веб — отдельно (контракт в отчёте). Не сделано: операция
-  брандмауэра для блока 3 (отложенный пункт выше остаётся открытым), настоящий запуск через UAC вручную не проверен.
+  фиксированные op, экспорт `.reg`; M). Ядро и API; веб — отдельно (контракт в отчёте). Операция брандмауэра для
+  блока 3 сделана 2026-12-24 (отчёт в блоке 3). Настоящий запуск через UAC вручную не проверен.
   Исправлен по двум независимым ревью 2026-12-24 (allow-list внутри помощника, запуск только из защищённой установки —
   в установке для одного пользователя помощник отключён до блока 28; см. отчёт).
 - [ ] **Блок 6. «Мой ПК»: безопасная очистка** (`cleanup_scan`/`cleanup_run`, белый список каталогов,
@@ -497,7 +499,8 @@
 прокси тестом не покрыта (смена `HTTP_PROXY` мешала бы параллельным тестам); Linux/macOS/Android — только по коду.
 
 ### Блок 3 — Сеть: автопомощь и карта сети, ядро (2026-12-23)
-Веб-часть (карта по данным, Playwright) — следующий заход; UAC-правило брандмауэра отложено до блока 5.
+Веб-часть (карта по данным, Playwright) — следующий заход; UAC-правило брандмауэра отложено до блока 5 (сделано
+2026-12-24, см. «Блок 3 — правило брандмауэра через UAC-помощника»).
 
 **1. `GET /api/network/topology`** (`src/topology.rs`, локальный роутер рядом с `/api/network/diagnose`, за `local_auth`).
 Маршрут синхронный (ни одного `await`), сетевых проб нет: данные из `devices`+`peer_sync` (адрес, которым идёт
@@ -637,6 +640,55 @@ IPv4/IPv6 — интернет да; автоадрес — нет; посред
 `ip_nonlocal_bind=1` всегда истинна (адрес тогда не сменится, пока маршрут не вернётся — безопасная сторона); UPnP после
 смены адреса — подменным действием, не на роутере; Android — только по коду. Входящие признаки в памяти: после
 перезапуска узла карта до первого входящего запроса показывает только свои попытки.
+
+#### Блок 3 — правило брандмауэра через UAC-помощника (2026-12-24)
+
+Отложенный пункт блока 3, закрыт после появления помощника (блок 5). Кнопки в «Помощь по локальной сети»
+(`web/src/components/LanSetupAssistant.tsx`): «Применить через помощника (UAC)» — правила своей сети (TCP peer-порт и
+UDP-обнаружение), «Открыть/Убрать через помощника (UAC)» — доступ снаружи; копируемые команды остались.
+- `src/syshelp/helper.rs` — операции `firewall_lan {peer_port, discovery_port}` и `firewall_external {peer_port, enabled}`
+  (`deny_unknown_fields`, порты `u16` и не 0). Имя правила, протокол, порт, охват, профили и программу собирает сам
+  помощник (`FirewallRule::lan_tcp/lan_udp/external_tcp`); программа — путь самого помощника (`current_exe`), строк
+  из запроса в правило не попадает. Имена — как у копируемых команд (`MultiStation LAN TCP …`, `MultiStation Discovery
+  UDP …`, `MultiStation external TCP …`), поэтому помогают и ручные команды отмены. Снимок перед изменением: цель
+  `firewall` (`lan` / `external`), до/после `firewall:lan:off|partial|on`, `firewall:external:off|on`; `restore_snapshot`
+  такие снимки не откатывает (как службы и гибернацию). `firewall_external enabled:false` при отсутствии правила —
+  `changed:false` и без снимка; если после удаления правило ещё видно (`firewall_exists`) — ошибка.
+- `src/syshelp/helper/win.rs` — `netsh.exe` из System32 (`run_netsh`: очищенное окружение `SystemRoot/windir`, `PATH` =
+  System32, `current_dir` = System32, `CREATE_NO_WINDOW`, срок 30 с): `add rule` с `dir=in action=allow protocol=TCP|UDP
+  localport=… remoteip=localsubnet|any profile=private,domain|any program=…` (значения — отдельными аргументами без
+  встроенных кавычек: `name=MultiStation LAN TCP 4000`; проверено на `show rule name=…` и `add rule` — netsh получает
+  имя с пробелами целиком); перед `add` — `delete rule` с тем же
+  именем (неудача удаления не ошибка); `show rule name=…` — код 0 есть, 1 нет, иное ошибка; `firewall_remove` — коды
+  0/1 успех. Это сознательное расширение границы «помощник запускает только powercfg»: аргументы фиксированы кодом,
+  программа — сам помощник; `command_protected` (запрет netsh для твиков) остаётся для команд узла.
+- `installer/multistation.iss` — `[UninstallRun]`: при удалении программы `netsh advfirewall firewall delete rule
+  name=all program="{app}\dpp.exe"` (правила помощника ограничены этой программой; добавлено по независимому ревью
+  2026-12-24, настоящим удалением не проверено). Убрать правило своей сети из программы нельзя (только командой или
+  удалением программы).
+- `src/api.rs` — `POST /api/network/firewall/helper {rule: "lan"|"external", enabled?}`: взрослый
+  (`syshelp_require_adult`, ребёнку 403), тело `deny_unknown_fields` (лишнее поле — 422), неизвестное правило — 400;
+  порты свои (`node.peer_port`, `discovery::DISCOVERY_PORT`). Помощник не запущен — маршрут запускает его
+  (`helper::start` — одно окно UAC по нажатию кнопки); ошибка запуска или помощника — 400 с текстом.
+- `web/src/api.ts` — `applyFirewallRuleViaHelper`; `web/src/components/LanSetupAssistant.tsx` — кнопки
+  `lan-firewall-helper`, `lan-external-helper-open`, `lan-external-helper-close` (высота ≥ 44 px; после успеха `load()`
+  и уведомление).
+- Тесты: `syshelp::helper::tests::firewall_rules_through_helper_ops` (правила и их параметры, повтор, порт 0 и лишнее
+  поле без изменений и снимка, внешнее вкл/выкл, отсутствие — `changed:false`, сбой записи, отказ отката снимка);
+  `tests/mvp1.rs::network_firewall_helper_rejects_unknown_rule_and_child` (400, 422, 403 ребёнку);
+  `web/e2e/wave3.spec.ts` — «помощь по сети (390 px): правило брандмауэра применяется через помощника (UAC)».
+- Прогоны: `cargo test --offline --lib syshelp::helper::` — 80 passed (повторно после правки аргументов netsh);
+  `cargo test --offline --test mvp1 network_firewall_helper_rejects_unknown_rule_and_child -- --test-threads=1` — 1 passed;
+  `npm run build` и `npm run lint` в `web/` — ок; `cargo build --offline --release --features dev-unofficial` — собрано
+  (`target/release/dpp.exe`); `npx playwright test e2e/wave3.spec.ts -g "помощь по сети"` — 6 passed (10.3 s), включая
+  новый тест про помощника.
+- Живая проверка в Chromium на 390 px (настоящий `dpp.exe`, `/api/network/lan-info` подменён): кнопки
+  `lan-firewall-helper`, `lan-external-helper-open`, `lan-external-copy`, `lan-external-remove-copy` видны целиком,
+  высота 44 px, переполнения по ширине нет. Повторный прогон после всех правок: `cargo test --offline --lib
+  syshelp::helper::` — 80 passed; `tests/mvp1.rs::network_firewall_helper_rejects_unknown_rule_and_child` — 1 passed;
+  `npm run build` и `npm run lint` — ок; `npx playwright test e2e/wave3.spec.ts -g "помощь по сети"` — 6 passed.
+- Не проверено: настоящее создание/удаление правила `netsh` с повышением прав (нужен UAC; в тестах — `MockBackend`),
+  запуск помощника из браузера и само окно UAC; живой `show rule` до/после на реальном брандмауэре.
 
 ### Блок 4 — «Мой ПК»: deny-list (2026-12-23)
 Каталог твиков задан в коде, произвольных путей API не принимает, поэтому список — вторая линия обороны: для будущих
@@ -1184,7 +1236,8 @@ UAC, процесс помощника, папка страховки `WinStore`
 - **Настоящие изменения** HKLM, служб и `powercfg /h` через помощника — по условию задачи не делались; запись шла
   только во временный раздел HKCU.
 - Помощник, когда папка данных — на FAT или сетевом диске (handoff на FAT не создаётся, это проверено только по коду).
-- **Операция брандмауэра** для блока 3 не сделана — отложенный пункт блока 3 остаётся.
+- **Операция брандмауэра** для блока 3 в блоке 5 не делалась; сделана 2026-12-24 (см. «Блок 3 — правило
+  брандмауэра через UAC-помощника»), настоящий `netsh` с UAC не проверен.
 - Веб-интерфейс.
 
 #### Блок 5 — исправления по двум независимым ревью (2026-12-24)

@@ -3,6 +3,8 @@ import { AppSettings, BackupSnapshot } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { RecoveryPanel } from './RecoveryPanel';
+import { ChildModeNotice } from './ChildModeNotice';
+import { useDeviceRole } from '../lib/deviceRole';
 
 interface BackupsSectionProps {
   settings: AppSettings;
@@ -21,6 +23,8 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
 }) => {
   const { lang } = settings;
   const [passphrase, setPassphrase] = useState('');
+  /** Копии создаёт и восстанавливает только взрослый: ребёнку виден лишь список. */
+  const childProfile = useDeviceRole().child;
 
   return (
     <div className="space-y-5">
@@ -33,8 +37,11 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
         </p>
       </div>
 
+      <ChildModeNotice lang={lang} place="backups" />
+
       <RecoveryPanel lang={lang} onNotify={onNotify} />
 
+      {!childProfile && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <section className="lg:col-span-7 ms-card p-6 space-y-4">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -127,6 +134,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
           </div>
         </aside>
       </div>
+      )}
 
       {/* Existing Snapshots List */}
       <section className="ms-card divide-y divide-[var(--border-hairline)]">
@@ -154,7 +162,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
               <span className="text-xs font-medium text-[var(--status-ok)]">
                 {lang === 'ru' ? 'Проверен' : 'Verified'}
               </span>
-              <button
+              {!childProfile && <button
                 type="button"
                 onClick={() =>
                   onNotify(
@@ -166,7 +174,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
                 className="ms-btn-secondary text-xs py-1.5 px-3"
               >
                 {lang === 'ru' ? 'Восстановить' : 'Restore'}
-              </button>
+              </button>}
             </div>
           </div>
         ))}

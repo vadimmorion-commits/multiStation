@@ -82,7 +82,7 @@ function titleForStatus(status: number, lang: Lang): string {
 }
 
 /** Текст сервера можно показать только если он короткий, русский и не похож на технический. */
-function safeServerHint(text: string, lang: Lang): string | undefined {
+export function safeServerHint(text: string, lang: Lang): string | undefined {
   const t = (text || '').trim();
   if (!t || t.length > 140 || lang !== 'ru') return undefined;
   if (!/[а-яё]/i.test(t)) return undefined;
@@ -168,11 +168,16 @@ export function humanizeError(err: unknown, context?: ErrorContext, langOverride
     out = { title: tr(lang, 'msg_protected_target'), kind: 'warn', retryable: false };
   } else if (CHAT_ERROR_CODES[codeOf(err)]) {
     const code = codeOf(err);
+    // «Можно удалить только у себя» уместно лишь при удалении в чате: код child_forbidden приходит и от
+    // настроек, копий, сети и файлов.
+    const chatDelete = context === 'delete' && /^\/api\/(chats|messages)\//.test(String((err as any)?.path || ''));
     out = {
       title: tr(lang, `chat_err_${code}`),
       // «Для чужого сообщения доступно «Удалить у меня»» уместно только при ошибке удаления, но не правки.
       hint:
-        tr(lang, `chat_err_${code}_hint`) === `chat_err_${code}_hint` || (code === 'not_author' && context !== 'delete')
+        tr(lang, `chat_err_${code}_hint`) === `chat_err_${code}_hint` ||
+        (code === 'not_author' && context !== 'delete') ||
+        (code === 'child_forbidden' && !chatDelete)
           ? undefined
           : tr(lang, `chat_err_${code}_hint`),
       kind: CHAT_ERROR_CODES[code].kind,

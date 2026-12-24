@@ -89,7 +89,20 @@ impl IntoResponse for AppError {
             Some(code) => json!({ "error": self.message, "code": code }),
             None => json!({ "error": self.message }),
         };
-        (self.status, Json(body)).into_response()
+        let mut res = (self.status, Json(body)).into_response();
+        mark_child_refusal(self.code, &mut res);
+        res
+    }
+}
+
+/// Метка ответа «закрыто в детском профиле»: такой отказ получает законный пользователь, это не ошибка входа.
+#[derive(Clone, Copy)]
+pub struct ChildRefusal;
+
+/// Ставит метку [`ChildRefusal`] на ответ с кодом `child_forbidden`.
+pub fn mark_child_refusal(code: Option<&str>, res: &mut Response) {
+    if code == Some("child_forbidden") {
+        res.extensions_mut().insert(ChildRefusal);
     }
 }
 

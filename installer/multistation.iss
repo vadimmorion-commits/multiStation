@@ -120,6 +120,12 @@ Filename: "{sys}\reg.exe"; Parameters: "add ""HKCU\Software\Microsoft\Windows\Cu
 Filename: "{app}\dpp.exe"; Parameters: "relaunch --args-hex {code:RelaunchHex}"; Flags: runasoriginaluser nowait; Check: HasRelaunch
 Filename: "{app}\dpp.exe"; Parameters: "ui"; Description: "{cm:LaunchProgram,MultiStation}"; Flags: runasoriginaluser nowait postinstall skipifsilent; Check: not HasRelaunch
 
+[UninstallRun]
+; Правила брандмауэра, которые создал помощник «Мой ПК» (POST /api/network/firewall/helper: своя сеть и доступ снаружи),
+; ограничены программой {app}\dpp.exe: вместе с программой удаляются все правила для неё (и разрешения, которые Windows
+; создала по запросу брандмауэра). Правил нет — netsh завершается с ошибкой, удаление программы это не останавливает.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\dpp.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRules"
+
 [Code]
 const
   EVENT_MODIFY_STATE = $0002;

@@ -696,6 +696,13 @@ pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
     for dir in &dirs {
         collect_images(dir, &mut found, 0);
     }
+    // Детский профиль не видит фото из запрещённых родителем папок.
+    if let Some(policy) = crate::child_mode::child_policy(&node) {
+        let blocked = crate::roles::BlockedPaths::from_policy(&policy);
+        if !blocked.is_empty() {
+            found.retain(|p| blocked.allows(&p.to_string_lossy()));
+        }
+    }
     found.sort();
     found.truncate(2000);
     let photos: Vec<Value> = found

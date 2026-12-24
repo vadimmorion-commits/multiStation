@@ -66,7 +66,9 @@ pub(crate) struct MockBackend {
     regs: Mutex<HashMap<RegKey, RegValue>>,
     services: Mutex<HashMap<String, ServiceState>>,
     hibernate: AtomicBool,
-    /// Изменения системы по порядку (запись, удаление, службы, гибернация).
+    /// Правила брандмауэра в памяти по имени.
+    firewall: Mutex<HashMap<String, FirewallRule>>,
+    /// Изменения системы по порядку (запись, удаление, службы, гибернация, брандмауэр).
     changes: Mutex<Vec<String>>,
     /// Изменения завершаются ошибкой.
     pub(crate) fail_writes: AtomicBool,
@@ -224,6 +226,26 @@ impl Backend for MockBackend {
     fn set_hibernation(&self, on: bool) -> Result<(), String> {
         self.change(format!("hibernation {on}"))?;
         self.set_hibernate(on);
+        Ok(())
+    }
+
+    fn self_exe(&self) -> Result<String, String> {
+        Ok(r"C:\Program Files\MultiStation\dpp.exe".to_string())
+    }
+
+    fn firewall_set(&self, rule: &FirewallRule) -> Result<(), String> {
+        self.change(format!("firewall_set {}", rule.name))?;
+        lock(&self.firewall).insert(rule.name.clone(), rule.clone());
+        Ok(())
+    }
+
+    fn firewall_exists(&self, name: &str) -> Result<bool, String> {
+        Ok(lock(&self.firewall).contains_key(name))
+    }
+
+    fn firewall_remove(&self, name: &str) -> Result<(), String> {
+        self.change(format!("firewall_remove {name}"))?;
+        lock(&self.firewall).remove(name);
         Ok(())
     }
 }
@@ -2643,6 +2665,205 @@ fn services_and_hibernation_through_helper_ops() {
         (Some(false), Some("hibernate:off"))
     );
     assert_eq!(b.changes().len(), 3);
+}
+
+#[test]
+fn firewall_rules_through_helper_ops() {
+    let b = MockBackend::default();
+    let s = MemStore::default();
+    let mut c = new_ctx(&b, &s);
+    let r = c
+        .dispatch(
+            "firewall_lan",
+            obj(json!({"peer_port": 4000, "discovery_port": 43100})),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            r["before"].as_str(),
+            r["after"].as_str(),
+            r["changed"].as_bool()
+        ),
+        (
+            Some("firewall:lan:off"),
+            Some("firewall:lan:on"),
+            Some(true)
+        )
+    );
+    assert_eq!(
+        r["rules"],
+        json!([
+            "MultiStation LAN TCP 4000",
+            "MultiStation Discovery UDP 43100"
+        ])
+    );
+    assert_eq!(
+        s.snapshot(&snap_of(&r).0).target,
+        SnapTarget::firewall("lan")
+    );
+    {
+        let rules = lock(&b.firewall);
+        let tcp = rules.get("MultiStation LAN TCP 4000").expect("TCP-правило");
+        assert_eq!(
+            (
+                tcp.protocol,
+                tcp.port,
+                tcp.remote,
+                tcp.profiles,
+                tcp.program.as_deref()
+            ),
+            (
+                FirewallProtocol::Tcp,
+                4000,
+                FirewallRemote::LocalSubnet,
+                FirewallProfiles::PrivateDomain,
+                Some(r"C:\Program Files\MultiStation\dpp.exe")
+            )
+        );
+        let udp = rules
+            .get("MultiStation Discovery UDP 43100")
+            .expect("UDP-правило");
+        assert_eq!(
+            (udp.protocol, udp.port, udp.remote, udp.profiles),
+            (
+                FirewallProtocol::Udp,
+                43100,
+                FirewallRemote::LocalSubnet,
+                FirewallProfiles::PrivateDomain
+            )
+        );
+    }
+    // Повтор: правила уже есть — «до» это видит, правила те же.
+    let again = c
+        .dispatch(
+            "firewall_lan",
+            obj(json!({"peer_port": 4000, "discovery_port": 43100})),
+        )
+        .unwrap();
+    assert_eq!(again["before"].as_str(), Some("firewall:lan:on"));
+    assert_eq!(b.firewall.lock().unwrap().len(), 2);
+    // Порт 0 и лишнее поле — отказ до любых изменений и снимка.
+    let before_changes = b.changes().len();
+    let snapshots_before = s.names().len();
+    assert_eq!(
+        err_code(c.dispatch(
+            "firewall_lan",
+            obj(json!({"peer_port": 0, "discovery_port": 43100}))
+        )),
+        CODE_INVALID
+    );
+    assert_eq!(
+        err_code(c.dispatch(
+            "firewall_external",
+            obj(json!({"peer_port": 4000, "enabled": true, "program": "C:\\evil.exe"}))
+        )),
+        CODE_INVALID
+    );
+    assert_eq!(b.changes().len(), before_changes);
+    assert_eq!(s.names().len(), snapshots_before);
+    // Доступ снаружи: включить — правило для любого адреса и всех профилей; выключить — удалить.
+    let e = c
+        .dispatch(
+            "firewall_external",
+            obj(json!({"peer_port": 4000, "enabled": true})),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            e["before"].as_str(),
+            e["after"].as_str(),
+            e["changed"].as_bool()
+        ),
+        (
+            Some("firewall:external:off"),
+            Some("firewall:external:on"),
+            Some(true)
+        )
+    );
+    assert_eq!(
+        s.snapshot(&snap_of(&e).0).target,
+        SnapTarget::firewall("external")
+    );
+    {
+        let rules = lock(&b.firewall);
+        let ext = rules
+            .get("MultiStation external TCP 4000")
+            .expect("внешнее правило");
+        assert_eq!(
+            (ext.protocol, ext.port, ext.remote, ext.profiles),
+            (
+                FirewallProtocol::Tcp,
+                4000,
+                FirewallRemote::Any,
+                FirewallProfiles::All
+            )
+        );
+    }
+    let off = c
+        .dispatch(
+            "firewall_external",
+            obj(json!({"peer_port": 4000, "enabled": false})),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            off["before"].as_str(),
+            off["after"].as_str(),
+            off["changed"].as_bool()
+        ),
+        (
+            Some("firewall:external:on"),
+            Some("firewall:external:off"),
+            Some(true)
+        )
+    );
+    assert!(!b
+        .firewall
+        .lock()
+        .unwrap()
+        .contains_key("MultiStation external TCP 4000"));
+    // Правила нет — выключение ничего не меняет и снимок не пишется.
+    let snapshots = s.names().len();
+    let gone = c
+        .dispatch(
+            "firewall_external",
+            obj(json!({"peer_port": 4000, "enabled": false})),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            gone["changed"].as_bool(),
+            gone["snapshot"].is_null(),
+            gone["before"].as_str()
+        ),
+        (Some(false), true, Some("firewall:external:off"))
+    );
+    assert_eq!(s.names().len(), snapshots);
+    // Сбой записи: правило не создано, ответ — ошибка (снимок до изменения уже есть).
+    b.fail_writes.store(true, Ordering::SeqCst);
+    assert_eq!(
+        err_code(c.dispatch(
+            "firewall_lan",
+            obj(json!({"peer_port": 4000, "discovery_port": 43100}))
+        )),
+        CODE_FAILED
+    );
+    b.fail_writes.store(false, Ordering::SeqCst);
+    // Снимок брандмауэра не откатывается как реестр.
+    let r = c
+        .dispatch(
+            "firewall_lan",
+            obj(json!({"peer_port": 4000, "discovery_port": 43100})),
+        )
+        .unwrap();
+    let (file, sha) = snap_of(&r);
+    assert_eq!(
+        err_code(c.dispatch(
+            "restore_snapshot",
+            obj(json!({"file": file, "sha256": sha}))
+        )),
+        CODE_INVALID
+    );
 }
 
 #[test]

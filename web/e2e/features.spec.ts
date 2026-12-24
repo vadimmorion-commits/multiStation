@@ -100,6 +100,9 @@ test('родительский режим: пароль, роль «ребёно
   await panel.getByRole('button', { name: 'Задать пароль' }).click();
   await expect(panel.getByText('вы вошли как родитель')).toBeVisible();
   await panel.getByLabel('Роль устройства').selectOption('child');
+  // до «Применить роль» действующая роль на экране не меняется
+  await expect(panel.getByText('взрослый', { exact: true })).toBeVisible();
+  await panel.getByLabel('Закрытые папки').fill('D:\\Work');
   await panel.getByRole('button', { name: 'Применить роль' }).click();
   await expect(panel.getByText('ребёнок', { exact: true })).toBeVisible();
   await panel.getByRole('button', { name: 'Выйти из режима родителя' }).click();
@@ -116,6 +119,9 @@ test('родительский режим: пароль, роль «ребёно
   await panel.getByLabel('Роль устройства').selectOption('adult');
   await panel.getByRole('button', { name: 'Применить роль' }).click();
   await expect(panel.getByText('взрослый', { exact: true })).toBeVisible();
+  // список закрытых папок не теряется после временного переключения на взрослого
+  await panel.getByLabel('Роль устройства').selectOption('child');
+  await expect(panel.getByLabel('Закрытые папки')).toHaveValue('D:\\Work');
 });
 
 test('резервные копии: диагностика показывает здоровую базу, мастер переноса выдаёт шаги', async ({ page }) => {
@@ -174,7 +180,8 @@ test('контакты: панель на экране «Сеть», код вы
 
 test('обновление из файла: настоящий подписанный релиз проверяется, но та же версия не ставится; чужие файлы отклоняются', async ({ page }) => {
   const dist = path.resolve(process.cwd(), '../dist');
-  test.skip(!fs.existsSync(path.join(dist, 'release-manifest.sig.json')), 'нет собранного релиза в dist');
+  const release = ['dpp-windows-x64.exe', 'release-manifest.json', 'release-manifest.sig.json'];
+  test.skip(!release.every((f) => fs.existsSync(path.join(dist, f))), 'нет собранного релиза в dist');
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: /О программе|About/ }).first().click();

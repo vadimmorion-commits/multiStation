@@ -36,6 +36,9 @@ fn now() -> i64 {
     crypto::now_unix()
 }
 
+/// Текст уведомления о контакте на детском устройстве: без имени и текста постороннего.
+const CHILD_CONTACT_NOTICE: &str = "Открыть его может взрослый";
+
 fn require_adult(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
         return Err(AppError::forbidden(
@@ -1689,13 +1692,13 @@ pub async fn peer_request(
         },
     )?;
     crate::applog::important(&node, "info", "contacts", "Запрос на контакт", &name);
-    let _ = crate::notifications::emit(
-        &node,
-        "security",
-        "Запрос на контакт",
-        &format!("{name}: {intro}"),
-        Some(&id),
-    );
+    // На детском устройстве имя и текст постороннего не показываются: запрос разбирает взрослый.
+    let preview = if crate::child_mode::is_child(&node) {
+        CHILD_CONTACT_NOTICE.to_string()
+    } else {
+        format!("{name}: {intro}")
+    };
+    let _ = crate::notifications::emit(&node, "security", "Запрос на контакт", &preview, Some(&id));
     Ok(Json(
         json!({ "status": "guest", "name": family_name(&node) }),
     ))
@@ -1777,7 +1780,17 @@ pub async fn peer_message(
         }
     }
     record_incoming(&node, &message_id, &c.id, &text)?;
-    let _ = crate::notifications::emit(&node, "messages", &c.name, &text, Some(&c.id));
+    if crate::child_mode::is_child(&node) {
+        let _ = crate::notifications::emit(
+            &node,
+            "messages",
+            "Сообщение контакту семьи",
+            CHILD_CONTACT_NOTICE,
+            Some(&c.id),
+        );
+    } else {
+        let _ = crate::notifications::emit(&node, "messages", &c.name, &text, Some(&c.id));
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

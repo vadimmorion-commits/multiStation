@@ -42,6 +42,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/network/invite", post(network_invite))
         .route("/api/network/join", post(network_join))
         .route("/api/network/lan-info", get(network_lan_info))
+        .route(
+            "/api/network/firewall/helper",
+            post(network_firewall_helper),
+        )
         .route("/api/network/diagnose", get(crate::netdiag::diagnose_route))
         .route(
             "/api/network/topology",
@@ -598,6 +602,11 @@ pub fn local_router(node: Arc<Node>) -> Router {
             post(security_recovery_regenerate),
         )
         .fallback(web_static)
+        // Детский профиль: закрытые маршруты и запрещённые папки (после проверки входа).
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            crate::child_mode::middleware,
+        ))
         .layer(cors)
         .layer(axum::middleware::from_fn(security_headers))
         .layer(axum::middleware::from_fn_with_state(
@@ -645,7 +654,8 @@ async fn dos_guard_impl(
         }
         return AppError::forbidden("external access is disabled on this device").into_response();
     }
-    // Чёрный список «стуков» действует на входе peer API; локальные адреса не блокируются.
+    // Чёрный список «стуков» действует на входе peer API; не блокируется только loopback (свой компьютер), адреса
+    // своей сети — блокируются, но автоматическая блокировка снимается сама через сутки (`knocks::AUTO_BLOCK_SECS`).
     let knock_source = (peer && !crate::knocks::is_exempt(&ip)).then(|| ip.to_string());
     if let Some(src) = &knock_source {
         if !crate::knocks::allow_request(node, src) {
@@ -675,10 +685,19 @@ async fn dos_guard_impl(
             }
         }
     };
-    if matches!(
-        res.status(),
-        axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN
-    ) {
+    // Отказы детскому профилю на этом компьютере не считаются: страницы сами запрашивают закрытые разделы,
+    // и блокировка на 5 минут заперла бы весь интерфейс, включая вход родителя.
+    let child_refusal = !peer
+        && res
+            .extensions()
+            .get::<crate::error::ChildRefusal>()
+            .is_some();
+    if !child_refusal
+        && matches!(
+            res.status(),
+            axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN
+        )
+    {
         node.dos.record_auth_failure(ip, peer);
         if let Some(src) = &knock_source {
             let _ = crate::knocks::record_knock(node, src, "auth_failure");
@@ -1185,6 +1204,64 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     })))
 }
 
+fn default_firewall_enabled() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirewallHelperRequest {
+    /// `lan` — правила своей сети (TCP peer-порт и UDP-обнаружение), `external` — доступ снаружи (TCP peer-порт).
+    rule: String,
+    /// Только для `external`: `true` — открыть, `false` — закрыть.
+    #[serde(default = "default_firewall_enabled")]
+    enabled: bool,
+}
+
+/// Правило брандмауэра через UAC-помощника (волна 5, блок 3): порты — свои (`node.peer_port` и UDP-обнаружение),
+/// помощник сам собирает правило и ограничивает его своей программой. Взрослый владелец, на Windows; если помощник
+/// ещё не запущен — одно окно UAC (запуск здесь — явное действие владельца по нажатию кнопки).
+async fn network_firewall_helper(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<FirewallHelperRequest>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let (op, args) = match body.rule.as_str() {
+        "lan" => (
+            "firewall_lan",
+            json!({
+                "peer_port": node.peer_port,
+                "discovery_port": crate::discovery::DISCOVERY_PORT,
+            }),
+        ),
+        "external" => (
+            "firewall_external",
+            json!({ "peer_port": node.peer_port, "enabled": body.enabled }),
+        ),
+        _ => return Err(AppError::bad_request("rule must be lan or external")),
+    };
+    let result = blocking(move || -> AppResult<Value> {
+        let client = match node.syshelp_helper.current() {
+            Some(c) => c,
+            None => {
+                let started = crate::syshelp::helper::start(&node, crate::syshelp::real_ops())?;
+                node.syshelp_helper.current().ok_or_else(|| {
+                    let message = started
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("the administrator helper was not started");
+                    AppError::bad_request(message)
+                })?
+            }
+        };
+        client
+            .call(op, args)
+            .map_err(|e| AppError::bad_request(crate::syshelp::helper::call_error_text(&e)))
+    })
+    .await?;
+    Ok(Json(result))
+}
+
 /// Символы, которые PowerShell считает одинарной кавычкой: `'` и типографские U+2018–U+201B.
 const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
 
@@ -1600,6 +1677,15 @@ async fn roles_policy_put(
         &format!("Роль устройства: {role}"),
         "",
     );
+    // Семья узнаёт роль из журнала: закрепление и модерацию от детского устройства она не применяет.
+    if let Err(e) = crate::child_mode::publish_role(&node) {
+        crate::applog::temp(
+            &node,
+            "security",
+            "Роль не записана в журнал семьи",
+            &e.message,
+        );
+    }
     let parsed: Value = serde_json::from_str(&canonical).unwrap_or_else(|_| json!({}));
     Ok(Json(json!({
         "configured": true,
@@ -1631,11 +1717,8 @@ async fn roles_block_add(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let actor = body
-        .get("actor")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    // Кто действовал, решает узел по своей роли, а не поле `actor` запроса: запись нельзя выдать за чужую.
+    let actor = crate::roles::effective_role(&node);
     let action = body
         .get("action")
         .and_then(|v| v.as_str())
@@ -1922,6 +2005,33 @@ async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     let items = rows.collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
     drop(conn);
+    // Детский профиль не видит файлы из запрещённых родителем папок (полный путь — только в базе).
+    let items = match crate::child_mode::child_policy(&node) {
+        None => items,
+        Some(policy) => {
+            let blocked = crate::roles::BlockedPaths::from_policy(&policy);
+            let conn = conn_lock(&node);
+            items
+                .into_iter()
+                .filter(|item| {
+                    if blocked.is_empty() {
+                        return true;
+                    }
+                    let path: Option<String> = conn
+                        .query_row(
+                            "SELECT path FROM local_media WHERE id=?1",
+                            params![item["id"].as_str().unwrap_or_default()],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    // Файлы Android (content://) путей папок не имеют: правило по папкам к ним не применяется.
+                    path.is_some_and(|p| p.starts_with("content:") || blocked.allows(&p))
+                })
+                .collect()
+        }
+    };
     // Теги новых файлов разбираются в фоне; клиент обновляет список, пока `tags_pending` > 0.
     let pending = crate::media_tags::pending(&node);
     if pending > 0 {
@@ -4281,7 +4391,7 @@ async fn peer_pull(
             params![auth.device_id, request.listen_url],
         )?;
     }
-    let (events, more, have, peers) = {
+    let (events, more, have, peers, full) = {
         let conn = conn_lock(&node);
         let redacted_ok = request
             .caps
@@ -4308,15 +4418,25 @@ async fn peer_pull(
             })
         })?;
         let peers = peer_rows.collect::<Result<Vec<_>, _>>()?;
-        (events, more, have, peers)
+        drop(stmt);
+        // Исходные события вместо заглушек, которые запрашивающий не может подтвердить (см. events.rs).
+        let full = crate::events::originals_for(&conn, &auth.network_id, &request.want)?;
+        (events, more, have, peers, full)
     };
-    Ok(Json(json!({
+    let mut out = json!({
         "events": events.iter().map(crate::events::json_event).collect::<Vec<_>>(),
         "more": more,
         "have": have,
         "peers": peers,
         "caps": [crate::events::CAP_REDACTED],
-    })))
+    });
+    if !full.is_empty() {
+        out["full"] = json!(full
+            .iter()
+            .map(crate::events::json_event)
+            .collect::<Vec<_>>());
+    }
+    Ok(Json(out))
 }
 
 async fn peer_push(

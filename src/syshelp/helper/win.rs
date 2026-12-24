@@ -10,9 +10,10 @@ use super::{
     check_account, check_handoff_path, exit_error, install_chain, install_object_protected,
     new_session_name, prepare_level, raw_to_reg_value, reg_export_text, reg_value_raw, serve,
     session_name_ok, store_object_trusted, store_rel_ok, tech, AceKind, AceView, Backend, Conn,
-    Handoff, HelperClient, HelperCtx, Hive, InstallRole, IoFail, LaunchError, LevelState, PeerInfo,
-    ProcessWatch, RegSection, ServeEnd, ServerConfig, ServiceState, SnapshotStore, StoreFail,
-    StoreLevel, CONNECT_TIMEOUT, EXIT_BAD_HANDOFF, EXIT_INSTALL_NOT_PROTECTED, EXIT_NOT_ELEVATED,
+    FirewallProfiles, FirewallProtocol, FirewallRemote, FirewallRule, Handoff, HelperClient,
+    HelperCtx, Hive, InstallRole, IoFail, LaunchError, LevelState, PeerInfo, ProcessWatch,
+    RegSection, ServeEnd, ServerConfig, ServiceState, SnapshotStore, StoreFail, StoreLevel,
+    CONNECT_TIMEOUT, EXIT_BAD_HANDOFF, EXIT_INSTALL_NOT_PROTECTED, EXIT_NOT_ELEVATED,
     EXIT_NO_CLIENT, EXIT_PIPE, FRAME_TIMEOUT, HANDSHAKE_TIMEOUT, HELPER_SUBCOMMAND, IDLE_SECS,
     MAX_EXPORT_BYTES, MAX_HANDOFF_BYTES, MAX_SESSION_SECS, PROTOCOL_VERSION, REG_LINK_T,
     UAC_TIMEOUT, UNAVAILABLE_INSTALL,
@@ -2692,6 +2693,148 @@ impl Backend for WinBackend {
             ))
         }
     }
+
+    fn self_exe(&self) -> Result<String, String> {
+        let path = std::env::current_exe().map_err(|e| format!("путь помощника: {e}"))?;
+        let raw = path.to_string_lossy();
+        let text = strip_verbatim(&raw).to_string();
+        if text.contains('"') {
+            return Err("путь помощника содержит кавычку".to_string());
+        }
+        Ok(text)
+    }
+
+    fn firewall_set(&self, rule: &FirewallRule) -> Result<(), String> {
+        // Прежнее правило с тем же именем заменяется (как Remove-NetFirewallRule + New-NetFirewallRule).
+        // Неудача удаления не ошибка: правила могло не быть; итог проверяет firewall_exists.
+        let _ = run_netsh(&firewall_rule_args("delete", rule, false));
+        let (code, text) = run_netsh(&firewall_rule_args("add", rule, true))?;
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "netsh не создал правило «{}» (код {code}): {text}",
+                rule.name
+            ))
+        }
+    }
+
+    fn firewall_exists(&self, name: &str) -> Result<bool, String> {
+        let argv = vec![
+            "advfirewall".to_string(),
+            "firewall".to_string(),
+            "show".to_string(),
+            "rule".to_string(),
+            format!("name={name}"),
+        ];
+        let (code, text) = run_netsh(&argv)?;
+        match code {
+            0 => Ok(true),
+            1 => Ok(false),
+            _ => Err(format!(
+                "netsh не проверил правило «{name}» (код {code}): {text}"
+            )),
+        }
+    }
+
+    fn firewall_remove(&self, name: &str) -> Result<(), String> {
+        let argv = vec![
+            "advfirewall".to_string(),
+            "firewall".to_string(),
+            "delete".to_string(),
+            "rule".to_string(),
+            format!("name={name}"),
+        ];
+        // Правила нет (код 1 — «нет правил») — не ошибка; остальное — ошибка запуска или netsh.
+        match run_netsh(&argv)? {
+            (0 | 1, _) => Ok(()),
+            (code, text) => Err(format!(
+                "netsh не удалил правило «{name}» (код {code}): {text}"
+            )),
+        }
+    }
+}
+
+/// Аргументы netsh для правила: имя, протокол, порт, охват, профили и программа — только из [`FirewallRule`],
+/// то есть числа портов и путь самого помощника; строк из запроса здесь нет. Значения передаются отдельными
+/// аргументами без встроенных кавычек: CreateProcess сам берёт в кавычки аргумент с пробелами, и netsh (проверено
+/// на `show rule name=…` и `add rule`) понимает `name=MultiStation LAN TCP 4000` и `program=C:\Program Files\…`.
+fn firewall_rule_args(verb: &str, rule: &FirewallRule, full: bool) -> Vec<String> {
+    let mut a = vec![
+        "advfirewall".to_string(),
+        "firewall".to_string(),
+        verb.to_string(),
+        "rule".to_string(),
+        format!("name={}", rule.name),
+    ];
+    if full {
+        a.push("dir=in".to_string());
+        a.push("action=allow".to_string());
+        a.push(format!(
+            "protocol={}",
+            match rule.protocol {
+                FirewallProtocol::Tcp => "TCP",
+                FirewallProtocol::Udp => "UDP",
+            }
+        ));
+        a.push(format!("localport={}", rule.port));
+        a.push(format!(
+            "remoteip={}",
+            match rule.remote {
+                FirewallRemote::LocalSubnet => "localsubnet",
+                FirewallRemote::Any => "any",
+            }
+        ));
+        a.push(format!(
+            "profile={}",
+            match rule.profiles {
+                FirewallProfiles::PrivateDomain => "private,domain",
+                FirewallProfiles::All => "any",
+            }
+        ));
+        if let Some(p) = &rule.program {
+            a.push(format!("program={p}"));
+        }
+    }
+    a
+}
+
+/// netsh.exe из System32 с очищенным окружением (как у powercfg); возвращает код выхода и текст вывода.
+fn run_netsh(args: &[String]) -> Result<(i32, String), String> {
+    let dir = system_dir()?;
+    let windows = windows_dir()?;
+    let mut cmd = std::process::Command::new(dir.join("netsh.exe"));
+    cmd.args(args)
+        .env_clear()
+        .env("SystemRoot", &windows)
+        .env("windir", &windows)
+        .env("PATH", &dir)
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| format!("netsh не запущен: {e}"))?;
+    let deadline = Instant::now() + POWERCFG_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("netsh не завершился за 30 с".to_string());
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok((out.status.code().unwrap_or(-1), text.trim().to_string()))
 }
 
 #[cfg(test)]

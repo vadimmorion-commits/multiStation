@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDeviceRole } from '../lib/deviceRole';
 import { fetchFramePhotos, fetchPhotoFolders, fetchScanSuggestions, photoRawUrl, savePhotoFolders } from '../api';
 import { Icon } from './Icons';
 import { errorText } from '../lib/humanError';
@@ -133,6 +134,9 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
     return photos[order[pos % order.length]] || null;
   }, [order, pos, photos]);
 
+  /** Детский профиль: папки меняет и ищет только взрослый, узел ответил бы отказом. */
+  const childProfile = useDeviceRole().child;
+
   const applyFolders = () => {
     const folders = foldersText.split('\n').map((s) => s.trim()).filter(Boolean);
     savePhotoFolders(folders)
@@ -177,21 +181,25 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
             <>
               <Icon name="photo" size={40} />
               <p className="text-white/80 text-base font-medium">
-                {ru ? 'Фоторамка: добавьте папки с фотографиями' : 'Photo frame: add photo folders'}
+                {childProfile
+                  ? ru ? 'Фоторамка: фотографий пока нет' : 'Photo frame: no photos yet'
+                  : ru ? 'Фоторамка: добавьте папки с фотографиями' : 'Photo frame: add photo folders'}
               </p>
               <p className="text-white/50 text-xs max-w-md">
-                {ru
+                {childProfile
+                  ? ru ? 'Это детский профиль. Папки с фотографиями выбирает взрослый.' : 'This is a child profile. Photo folders are chosen by an adult.'
+                  : ru
                   ? 'Укажите пути к папкам на этом компьютере — приложение будет показывать снимки по кругу в полноэкранном режиме.'
                   : 'Set folder paths on this computer — the app will cycle through photos full-screen.'}
               </p>
               {error && <p className="text-[var(--status-warn)] text-xs">{error}</p>}
-              <button
+              {!childProfile && <button
                 type="button"
                 onClick={() => setShowSettings(true)}
                 className="ms-btn-primary text-sm mt-2"
               >
                 {ru ? 'Настроить папки' : 'Configure folders'}
-              </button>
+              </button>}
             </>
           )}
         </div>
@@ -226,6 +234,11 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
 
       {showSettings && (
         <div className="pf-controls absolute top-16 right-4 w-80 max-h-[calc(100vh-5rem)] overflow-y-auto max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 space-y-3 shadow-xl text-[var(--text-primary)]">
+          {childProfile ? (
+            <p className="text-xs text-[var(--text-secondary)]" data-testid="child-notice-frame">
+              {ru ? 'Это детский профиль. Папки с фотографиями выбирает взрослый.' : 'This is a child profile. Photo folders are chosen by an adult.'}
+            </p>
+          ) : (
           <div className="space-y-1">
             <label className="text-xs font-medium">
               {ru ? 'Папки с фото (по одной в строке)' : 'Photo folders (one per line)'}
@@ -286,6 +299,7 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
               </div>
             )}
           </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs font-medium">{ru ? 'Смена, сек' : 'Interval, sec'}</label>

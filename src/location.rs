@@ -92,44 +92,7 @@ pub fn validate_point(lat: f64, lon: f64, accuracy_m: Option<f64>) -> AppResult<
 /// Действующая роль узла по подписанной политике; неподтверждённая политика
 /// считается детской (безопасное ограничение).
 pub fn current_role(node: &Arc<Node>) -> String {
-    let key = node.identity().private_key_b64;
-    let stored: Option<(String, String)> = {
-        let conn = node.db.lock().expect("db lock");
-        let mut stmt = match conn.prepare("SELECT policy, signature FROM role_policy WHERE id = 1")
-        {
-            Ok(s) => s,
-            Err(_) => return "child".to_string(),
-        };
-        let mut rows =
-            match stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                Ok(rows) => rows,
-                Err(_) => return "child".to_string(),
-            };
-        match rows.next() {
-            Some(Ok(row)) => Some(row),
-            _ => None,
-        }
-    };
-    match stored {
-        None => crate::roles::unconfigured_policy()
-            .get("role")
-            .and_then(|v| v.as_str())
-            .unwrap_or("adult")
-            .to_string(),
-        Some((policy, signature)) => {
-            if !crate::roles::verify_policy(&key, &policy, &signature) {
-                return crate::roles::default_policy()
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("child")
-                    .to_string();
-            }
-            serde_json::from_str::<Value>(&policy)
-                .ok()
-                .and_then(|v| v.get("role").and_then(|r| r.as_str()).map(str::to_string))
-                .unwrap_or_else(|| "child".to_string())
-        }
-    }
+    crate::roles::effective_role(node)
 }
 
 fn require_adult(node: &Arc<Node>) -> AppResult<()> {
@@ -195,10 +158,12 @@ pub fn set_share(
     let role = current_role(node);
     let consent_by = if enabled {
         let consent_by = if role == "child" {
-            if !guardian_consent {
+            // Согласие родителя — не флажок в запросе: родитель должен войти паролем на этом устройстве.
+            if !guardian_consent || crate::vault::require_parent(node).is_err() {
                 return Err(AppError::forbidden(
-                    "a child device needs a parent's consent",
-                ));
+                    "a child device needs a parent's consent: the parent signs in first",
+                )
+                .with_code("child_forbidden"));
             }
             "guardian"
         } else {
