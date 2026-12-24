@@ -70,17 +70,15 @@ pub(crate) fn is_cargo_test_exe(exe: &Path) -> bool {
     let Some(dir) = exe.parent() else {
         return false;
     };
-    if !dir
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("deps"))
-    {
+    let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
+    // Старая раскладка cargo — `target/<профиль>/deps/`, новая (Rust 1.100) — `…/build/<пакет>/<хеш>/out/`.
+    let new_layout =
+        named(dir, "out") && dir.ancestors().skip(1).take(3).any(|a| named(a, "build"));
+    if !named(dir, "deps") && !new_layout {
         return false;
     }
     std::env::var_os("CARGO_MANIFEST_DIR").is_some()
-        || dir.ancestors().skip(1).take(3).any(|a| {
-            a.file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("target"))
-        })
+        || dir.ancestors().skip(1).take(5).any(|a| named(a, "target"))
 }
 
 // ---------------------------------------------------------------------------
@@ -723,6 +721,9 @@ mod tests {
         )));
         assert!(is_cargo_test_exe(Path::new(
             r"C:/w/proj/target/x86_64-pc-windows-msvc/debug/deps/dpp-1.exe"
+        )));
+        assert!(is_cargo_test_exe(Path::new(
+            r"C:/w/proj/target/debug/build/dpp/0123abcd/out/mvp1-0123abcd.exe"
         )));
         // Установленная программа — не тест, даже если её папка называется странно.
         let installed = Path::new(r"C:/Users/u/AppData/Local/MultiStation/dpp.exe");
