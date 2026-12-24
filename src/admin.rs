@@ -49,14 +49,20 @@ fn flag(node: &Node, key: &str) -> bool {
 
 pub async fn overview(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let devices = count(&node, "SELECT COUNT(*) FROM devices");
-    let active_devices = count(&node, "SELECT COUNT(*) FROM devices WHERE status != 'revoked'");
+    let active_devices = count(
+        &node,
+        "SELECT COUNT(*) FROM devices WHERE status != 'revoked'",
+    );
     let accounts = count(&node, "SELECT COUNT(*) FROM accounts");
     let groups = count(&node, "SELECT COUNT(*) FROM groups");
     let chats = count(&node, "SELECT COUNT(*) FROM conversations");
     let messages = count(&node, "SELECT COUNT(*) FROM messages");
     let files = count(&node, "SELECT COUNT(*) FROM files");
     let feedback_new = count(&node, "SELECT COUNT(*) FROM feedback WHERE status='new'");
-    let exempt = count(&node, "SELECT COUNT(*) FROM entitlements WHERE kind='ads_disabled'");
+    let exempt = count(
+        &node,
+        "SELECT COUNT(*) FROM entitlements WHERE kind='ads_disabled'",
+    );
     let ops = count(
         &node,
         "SELECT COALESCE(SUM(count), 0) FROM analytics_events",
@@ -367,7 +373,10 @@ pub async fn analytics_ingest(
             let module = ev.get("module").and_then(Value::as_str).unwrap_or("");
             let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("open");
             // Только обезличенные имена модулей из фиксированного списка.
-            if !["chats", "files", "media", "projects", "calendar", "calls", "sync"].contains(&module)
+            if ![
+                "chats", "files", "media", "projects", "calendar", "calls", "sync",
+            ]
+            .contains(&module)
             {
                 continue;
             }
@@ -417,7 +426,11 @@ pub async fn analytics_summary(State(node): State<Arc<Node>>) -> AppResult<Json<
     // Порог приватности: не показываем срезы меньше 10 установок.
     let active = count(&node, "SELECT COUNT(*) FROM devices");
     let suppressed = active < 10;
-    let regions = if suppressed { Vec::new() } else { region_stats(&node) };
+    let regions = if suppressed {
+        Vec::new()
+    } else {
+        region_stats(&node)
+    };
     let families = family_stats(&node);
     let ads = ad_stats(&node);
     Ok(Json(json!({
@@ -478,7 +491,11 @@ fn family_stats(node: &Node) -> Value {
         }
     }
     let devices = conn
-        .query_row("SELECT COUNT(*) FROM devices WHERE status != 'revoked'", [], |r| r.get::<_, i64>(0))
+        .query_row(
+            "SELECT COUNT(*) FROM devices WHERE status != 'revoked'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
         .unwrap_or(0);
     let in_groups = conn
         .query_row(
@@ -511,7 +528,11 @@ fn ad_stats(node: &Node) -> Value {
         if let Ok(rows) = stmt.query_map([], |r| {
             let impressions: i64 = r.get(1)?;
             let clicks: i64 = r.get(2)?;
-            let ctr = if impressions > 0 { clicks as f64 / impressions as f64 } else { 0.0 };
+            let ctr = if impressions > 0 {
+                clicks as f64 / impressions as f64
+            } else {
+                0.0
+            };
             Ok(json!({
                 "campaign_id": r.get::<_, String>(0)?,
                 "impressions": impressions,
@@ -546,10 +567,22 @@ pub async fn region_set(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let country = body.get("country").and_then(Value::as_str).unwrap_or("").trim().to_uppercase();
-    let region = body.get("region").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let country = body
+        .get("country")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    let region = body
+        .get("region")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if country.chars().count() > 2 && !country.chars().all(|c| c.is_ascii_alphabetic()) {
-        return Err(AppError::bad_request("country: двухбуквенный код ISO 3166-1"));
+        return Err(AppError::bad_request(
+            "country: двухбуквенный код ISO 3166-1",
+        ));
     }
     if country.len() > 2 || region.chars().count() > 64 {
         return Err(AppError::bad_request("слишком длинное значение"));
@@ -563,14 +596,20 @@ pub async fn region_set(
             rusqlite::params![device_id, country, region],
         )?;
     }
-    Ok(Json(json!({"device_id": device_id, "country": country, "region": region})))
+    Ok(Json(
+        json!({"device_id": device_id, "country": country, "region": region}),
+    ))
 }
 
 pub async fn ad_event(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let campaign_id = body.get("campaign_id").and_then(Value::as_str).unwrap_or("").to_string();
+    let campaign_id = body
+        .get("campaign_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let kind = body.get("kind").and_then(Value::as_str).unwrap_or("");
     if campaign_id.is_empty() || campaign_id.len() > 64 {
         return Err(AppError::bad_request("нужно поле campaign_id"));
@@ -637,7 +676,9 @@ pub async fn settings_set(
     if let Some(v) = body.get("allowed_origin").and_then(Value::as_str) {
         let v = v.trim();
         if !v.is_empty() && !v.starts_with("http://") && !v.starts_with("https://") {
-            return Err(AppError::bad_request("allowed_origin должен начинаться с http:// или https://"));
+            return Err(AppError::bad_request(
+                "allowed_origin должен начинаться с http:// или https://",
+            ));
         }
         node.set_setting("admin.allowed_origin", v)?;
     }

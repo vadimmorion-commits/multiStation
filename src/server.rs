@@ -70,7 +70,10 @@ impl RunningNode {
                 task.abort();
             }
             crate::desktop::remove_session(&self.node.data_dir);
-            let _ = tokio::task::spawn_blocking(|| crate::tray::hide_and_wait(std::time::Duration::from_secs(2))).await;
+            let _ = tokio::task::spawn_blocking(|| {
+                crate::tray::hide_and_wait(std::time::Duration::from_secs(2))
+            })
+            .await;
         } else {
             for task in self.tasks.drain(..) {
                 let _ = task.await;
@@ -101,7 +104,11 @@ pub struct PeerListener {
 /// тоже не сможет встать на этот порт поверх узла. Повторная привязка после перезапуска с соединениями в TIME_WAIT
 /// не мешает (проверено на Windows 11).
 fn bind_dual_stack(peer_port: u16) -> std::io::Result<TcpListener> {
-    let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
     socket.set_only_v6(false)?;
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
@@ -119,22 +126,37 @@ fn bind_dual_stack(peer_port: u16) -> std::io::Result<TcpListener> {
 /// обычный `0.0.0.0`; причина отката возвращается для журнала.
 pub async fn bind_peer_listener(peer_port: u16) -> AppResult<PeerListener> {
     let reason = match bind_dual_stack(peer_port) {
-        Ok(listener) => return Ok(PeerListener { listener, dual_stack: true, fallback_reason: None }),
+        Ok(listener) => {
+            return Ok(PeerListener {
+                listener,
+                dual_stack: true,
+                fallback_reason: None,
+            })
+        }
         Err(e) => e.to_string(),
     };
     let listener = TcpListener::bind(("0.0.0.0", peer_port))
         .await
         .map_err(|e| AppError::internal(format!("cannot bind peer port {peer_port}: {e}")))?;
-    Ok(PeerListener { listener, dual_stack: false, fallback_reason: Some(reason) })
+    Ok(PeerListener {
+        listener,
+        dual_stack: false,
+        fallback_reason: Some(reason),
+    })
 }
 
 /// Записывает в узел результат привязки peer-порта: флаг dual-stack и одну строку журнала об откате на IPv4.
 pub fn record_peer_bind(node: &Node, dual_stack: bool, fallback_reason: Option<&str>) {
-    node.peer_dual_stack.store(dual_stack, std::sync::atomic::Ordering::Relaxed);
-    node.peer_listening.store(true, std::sync::atomic::Ordering::Relaxed);
+    node.peer_dual_stack
+        .store(dual_stack, std::sync::atomic::Ordering::Relaxed);
+    node.peer_listening
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     *node.peer_bind_fallback.lock().expect("peer bind lock") = fallback_reason.map(str::to_string);
     if let Some(reason) = fallback_reason {
-        let line = format!("порт {}: IPv6 [::] недоступен ({reason}), только IPv4 0.0.0.0", node.peer_port);
+        let line = format!(
+            "порт {}: IPv6 [::] недоступен ({reason}), только IPv4 0.0.0.0",
+            node.peer_port
+        );
         eprintln!("peer listener: {line}");
         crate::applog::temp(node, "network", "Peer-порт слушает только IPv4", &line);
     }
@@ -156,9 +178,12 @@ pub async fn serve_tls_until(
 ) {
     use axum::serve::ListenerExt;
     let listener = listener.tap_io(|_io| {});
-    let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(shutdown)
-        .await;
+    let _ = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await;
 }
 
 /// Ждёт запрос остановки узла (`Node::request_shutdown`).
@@ -182,7 +207,11 @@ pub fn detect_lan_ip() -> String {
 /// Объявленный адрес при запуске и признак «определён узлом сам». Адрес, заданный владельцем (`--advertise-url`),
 /// берётся как есть и при смене сети не меняется; без него — `http://<адрес в сети>:<peer_port>`, который
 /// `reach::refresh_advertise_to` пересчитывает при смене сети.
-pub fn initial_advertise(advertise_url: Option<String>, peer_port: u16, lan_ip: &str) -> (String, bool) {
+pub fn initial_advertise(
+    advertise_url: Option<String>,
+    peer_port: u16,
+    lan_ip: &str,
+) -> (String, bool) {
     match advertise_url.filter(|u| !u.trim().is_empty()) {
         Some(manual) => (manual, false),
         None => (format!("http://{lan_ip}:{peer_port}"), true),
@@ -204,17 +233,28 @@ pub fn default_device_name(data_dir: &Path) -> String {
 /// Поднять узел: занять порты, открыть базу, запустить обнаружение,
 /// HTTP-серверы и фоновые задачи. Возвращает управление после старта.
 pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
-    let ServeOptions { data_dir, port, peer_port, name, advertise_url, open_window } = opts;
+    let ServeOptions {
+        data_dir,
+        port,
+        peer_port,
+        name,
+        advertise_url,
+        open_window,
+    } = opts;
     let local_listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| AppError::internal(format!("cannot bind local port {port}: {e}")))?;
-    let PeerListener { listener: peer_listener, dual_stack: peer_dual_stack, fallback_reason } =
-        bind_peer_listener(peer_port).await?;
+    let PeerListener {
+        listener: peer_listener,
+        dual_stack: peer_dual_stack,
+        fallback_reason,
+    } = bind_peer_listener(peer_port).await?;
     let local_addr = local_listener.local_addr()?;
     let peer_addr = peer_listener.local_addr()?;
     let actual_peer_port = peer_addr.port();
     let device_name = name.unwrap_or_else(|| default_device_name(&data_dir));
-    let (advertise_url, advertise_auto) = initial_advertise(advertise_url, actual_peer_port, &detect_lan_ip());
+    let (advertise_url, advertise_auto) =
+        initial_advertise(advertise_url, actual_peer_port, &detect_lan_ip());
     let node = Node::open(NodeConfig {
         data_dir: data_dir.clone(),
         node_name: device_name,
@@ -222,14 +262,19 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         peer_port: actual_peer_port,
         advertise_url: Some(advertise_url),
     })?;
-    node.advertise_auto.store(advertise_auto, std::sync::atomic::Ordering::Relaxed);
+    node.advertise_auto
+        .store(advertise_auto, std::sync::atomic::Ordering::Relaxed);
     crate::applog::log_startup(&node);
     record_peer_bind(&node, peer_dual_stack, fallback_reason.as_deref());
     crate::desktop::write_session(&data_dir, local_addr.port(), &node.local_token);
     crate::autostart::refresh_on_start(&node);
     let identity = node.identity();
     println!("DPP node '{}' ({})", identity.name, identity.device_id);
-    let local_url = format!("http://127.0.0.1:{}/?t={}", local_addr.port(), node.local_token);
+    let local_url = format!(
+        "http://127.0.0.1:{}/?t={}",
+        local_addr.port(),
+        node.local_token
+    );
     println!("  Web UI / local API: {local_url}");
     println!(
         "  Peer API (network): http://{}:{} (advertised as {})",
@@ -309,12 +354,29 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             crate::tunnel::maintenance(&backup_node).await;
             crate::status::refresh_if_due(&backup_node).await;
             match crate::extras::maybe_scheduled_backup(&backup_node) {
-                Ok(true) => crate::applog::temp(&backup_node, "backup", "Плановая резервная копия создана", ""),
+                Ok(true) => crate::applog::temp(
+                    &backup_node,
+                    "backup",
+                    "Плановая резервная копия создана",
+                    "",
+                ),
                 Ok(false) => {}
                 Err(e) => {
                     eprintln!("scheduled backup failed: {}", e.message);
-                    crate::applog::important(&backup_node, "error", "backup", "Плановая резервная копия не удалась", &e.message);
-                    let _ = crate::notifications::emit(&backup_node, "backups", "Резервная копия не создана", &e.message, None);
+                    crate::applog::important(
+                        &backup_node,
+                        "error",
+                        "backup",
+                        "Плановая резервная копия не удалась",
+                        &e.message,
+                    );
+                    let _ = crate::notifications::emit(
+                        &backup_node,
+                        "backups",
+                        "Резервная копия не создана",
+                        &e.message,
+                        None,
+                    );
                 }
             }
         }
@@ -397,11 +459,20 @@ pub async fn run_serve(
 mod tests {
     use super::*;
 
-    async fn accept_from(listener: &TcpListener, connect_to: std::net::SocketAddr) -> std::net::SocketAddr {
-        let (client, accepted) = tokio::join!(tokio::net::TcpStream::connect(connect_to), listener.accept());
+    async fn accept_from(
+        listener: &TcpListener,
+        connect_to: std::net::SocketAddr,
+    ) -> std::net::SocketAddr {
+        let (client, accepted) = tokio::join!(
+            tokio::net::TcpStream::connect(connect_to),
+            listener.accept()
+        );
         let client = client.expect("connect");
         let (_stream, peer) = accepted.expect("accept");
-        assert_eq!(peer.ip().to_canonical(), client.local_addr().expect("local").ip().to_canonical());
+        assert_eq!(
+            peer.ip().to_canonical(),
+            client.local_addr().expect("local").ip().to_canonical()
+        );
         peer
     }
 
@@ -415,29 +486,51 @@ mod tests {
         let port = bound.listener.local_addr().expect("addr").port();
         // IPv4 работает при любом исходе привязки.
         let v4 = accept_from(&bound.listener, ([127, 0, 0, 1], port).into()).await;
-        assert_eq!(v4.ip().to_canonical(), std::net::IpAddr::from([127, 0, 0, 1]));
+        assert_eq!(
+            v4.ip().to_canonical(),
+            std::net::IpAddr::from([127, 0, 0, 1])
+        );
         if !ipv6_loopback_available() {
             eprintln!("SKIP: IPv6 loopback недоступен в этой среде; проверен только IPv4 (dual_stack = {})", bound.dual_stack);
             return;
         }
-        assert!(bound.dual_stack, "IPv6 есть, а слушатель не dual-stack: {:?}", bound.fallback_reason);
+        assert!(
+            bound.dual_stack,
+            "IPv6 есть, а слушатель не dual-stack: {:?}",
+            bound.fallback_reason
+        );
         assert!(bound.fallback_reason.is_none());
         assert!(bound.listener.local_addr().expect("addr").is_ipv6());
         // IPv4-клиент приходит через dual-stack сокет как `::ffff:127.0.0.1`.
         assert!(v4.is_ipv6(), "{v4}");
-        let v6 = accept_from(&bound.listener, (std::net::Ipv6Addr::LOCALHOST, port).into()).await;
+        let v6 = accept_from(
+            &bound.listener,
+            (std::net::Ipv6Addr::LOCALHOST, port).into(),
+        )
+        .await;
         assert_eq!(v6.ip(), std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
     }
 
     /// Занимает IPv6-часть порта обычным чужим сокетом: `addr` в режиме v6only (IPv4 `0.0.0.0` того же порта
     /// остаётся свободным), без SO_REUSEADDR и без эксклюзивности, слушает. Возвращает сокет и порт.
     fn occupy_ipv6_only(addr: std::net::Ipv6Addr) -> (socket2::Socket, u16) {
-        let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, Some(socket2::Protocol::TCP))
-            .expect("IPv6 socket");
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV6,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .expect("IPv6 socket");
         socket.set_only_v6(true).expect("v6only");
-        socket.bind(&std::net::SocketAddr::from((addr, 0)).into()).expect("bind v6only");
+        socket
+            .bind(&std::net::SocketAddr::from((addr, 0)).into())
+            .expect("bind v6only");
         socket.listen(16).expect("listen");
-        let port = socket.local_addr().expect("addr").as_socket().expect("inet").port();
+        let port = socket
+            .local_addr()
+            .expect("addr")
+            .as_socket()
+            .expect("inet")
+            .port();
         (socket, port)
     }
 
@@ -453,7 +546,10 @@ mod tests {
         let (occupier, port) = occupy_ipv6_only(std::net::Ipv6Addr::UNSPECIFIED);
         // Сначала сама предпосылка: dual-stack `[::]:port` действительно не занимается.
         let direct = bind_dual_stack(port);
-        assert!(direct.is_err(), "dual-stack привязка рядом с занятым [::]:{port} должна падать");
+        assert!(
+            direct.is_err(),
+            "dual-stack привязка рядом с занятым [::]:{port} должна падать"
+        );
         drop(direct);
         let bound = bind_peer_listener(port).await.expect("откат на 0.0.0.0");
         assert!(!bound.dual_stack);
@@ -467,13 +563,22 @@ mod tests {
         // Узел получает флаг false и одну строку журнала с той же причиной.
         let dir = tempfile::tempdir().unwrap();
         let node = open_node(dir.path());
-        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
+        node.peer_dual_stack
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         record_peer_bind(&node, bound.dual_stack, bound.fallback_reason.as_deref());
-        assert!(!node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!node
+            .peer_dual_stack
+            .load(std::sync::atomic::Ordering::Relaxed));
         let log = crate::applog::list(&node, 50, false, None, Some("network")).unwrap();
         let entries = log["entries"].as_array().cloned().unwrap_or_default();
         assert_eq!(entries.len(), 1);
-        assert!(entries[0]["details"].as_str().unwrap_or_default().contains(&reason), "{entries:?}");
+        assert!(
+            entries[0]["details"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&reason),
+            "{entries:?}"
+        );
         drop(occupier);
     }
 
@@ -506,7 +611,10 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let first = bind_dual_stack(0).expect("bind");
         let port = first.local_addr().expect("addr").port();
-        let (client, accepted) = tokio::join!(tokio::net::TcpStream::connect(("127.0.0.1", port)), first.accept());
+        let (client, accepted) = tokio::join!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+            first.accept()
+        );
         let mut client = client.expect("connect");
         let (mut server_side, _) = accepted.expect("accept");
         // Сервер закрывает первым: TIME_WAIT остаётся на стороне peer-порта.
@@ -517,7 +625,11 @@ mod tests {
         drop(client);
         drop(first);
         let again = bind_dual_stack(port);
-        assert!(again.is_ok(), "повторная привязка {port}: {:?}", again.err());
+        assert!(
+            again.is_ok(),
+            "повторная привязка {port}: {:?}",
+            again.err()
+        );
     }
 
     fn open_node(dir: &Path) -> Arc<Node> {
@@ -536,14 +648,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let node = open_node(dir.path());
         record_peer_bind(&node, true, None);
-        assert!(node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(node
+            .peer_dual_stack
+            .load(std::sync::atomic::Ordering::Relaxed));
         let count = || {
             let v = crate::applog::list(&node, 50, false, None, Some("network")).unwrap();
             v["entries"].as_array().map(|a| a.len()).unwrap_or(0)
         };
         assert_eq!(count(), 0, "без отката журнал молчит");
         record_peer_bind(&node, false, Some("address in use"));
-        assert!(!node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!node
+            .peer_dual_stack
+            .load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(count(), 1);
     }
 
@@ -558,27 +674,42 @@ mod tests {
         // Маршрут отдаёт ConnectInfo: без него экстрактор отвечает 500.
         let router = axum::Router::new().route(
             "/ip",
-            axum::routing::get(|axum::extract::ConnectInfo(a): axum::extract::ConnectInfo<std::net::SocketAddr>| async move {
-                a.to_string()
-            }),
+            axum::routing::get(
+                |axum::extract::ConnectInfo(a): axum::extract::ConnectInfo<
+                    std::net::SocketAddr,
+                >| async move { a.to_string() },
+            ),
         );
         let server = tokio::spawn(serve_tls(crate::tls::TlsListener::new(tcp, config), router));
         // Молчащий клиент (без ClientHello) не мешает следующему рукопожатию.
-        let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("silent");
-        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
-        let client_addr = stream.local_addr().expect("local");
-        let connector = tokio_rustls::TlsConnector::from(crate::tls::client_config().expect("client"));
-        let name = rustls::pki_types::ServerName::try_from("localhost").expect("name");
-        let mut tls = tokio::time::timeout(std::time::Duration::from_secs(5), connector.connect(name, stream))
+        let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
-            .expect("рукопожатие не ждёт молчащего клиента")
-            .expect("handshake");
-        tls.write_all(b"GET /ip HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.expect("write");
+            .expect("silent");
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        let client_addr = stream.local_addr().expect("local");
+        let connector =
+            tokio_rustls::TlsConnector::from(crate::tls::client_config().expect("client"));
+        let name = rustls::pki_types::ServerName::try_from("localhost").expect("name");
+        let mut tls = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            connector.connect(name, stream),
+        )
+        .await
+        .expect("рукопожатие не ждёт молчащего клиента")
+        .expect("handshake");
+        tls.write_all(b"GET /ip HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write");
         let mut resp = Vec::new();
         let _ = tls.read_to_end(&mut resp).await;
         let resp = String::from_utf8_lossy(&resp);
         assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
-        assert!(resp.ends_with(&client_addr.to_string()), "адрес клиента {client_addr} в ответе: {resp}");
+        assert!(
+            resp.ends_with(&client_addr.to_string()),
+            "адрес клиента {client_addr} в ответе: {resp}"
+        );
         server.abort();
     }
 }

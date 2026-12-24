@@ -32,14 +32,12 @@ fn normalize_role(value: &Value) -> AppResult<String> {
 
 /// Каноническое представление политики: фиксированный порядок полей.
 fn canonical_policy(role: &str, input: &Value) -> String {
-    let r = input.get("restrictions").cloned().unwrap_or_else(|| json!({}));
+    let r = input
+        .get("restrictions")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let get_bool = |k: &str, d: bool| r.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
-    let get_str = |k: &str, d: &str| {
-        r.get(k)
-            .and_then(|v| v.as_str())
-            .unwrap_or(d)
-            .to_string()
-    };
+    let get_str = |k: &str, d: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
     serde_json::to_string(&json!({
         "role": role,
         "restrictions": {
@@ -58,7 +56,12 @@ fn canonical_policy(role: &str, input: &Value) -> String {
 pub fn path_allowed(policy: &Value, path: &str) -> bool {
     let blocked: Vec<String> = policy["restrictions"]["blocked_paths"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.to_string())
+                .collect()
+        })
         .unwrap_or_default();
     if blocked.is_empty() {
         return true;
@@ -106,10 +109,17 @@ mod tests {
     #[test]
     fn policy_signature_roundtrip_and_tamper() {
         let key = "node-secret";
-        let canonical = build_policy(ROLE_CHILD, &json!({"restrictions": {"allow_settings": false}}));
+        let canonical = build_policy(
+            ROLE_CHILD,
+            &json!({"restrictions": {"allow_settings": false}}),
+        );
         let sig = sign_policy(key, &canonical);
         assert!(verify_policy(key, &canonical, &sig));
-        assert!(!verify_policy(key, &canonical.replace("child", "adult"), &sig));
+        assert!(!verify_policy(
+            key,
+            &canonical.replace("child", "adult"),
+            &sig
+        ));
         assert!(!verify_policy("other", &canonical, &sig));
     }
 

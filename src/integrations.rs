@@ -133,10 +133,7 @@ pub async fn integrations_set(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
-    let flag = body
-        .get("flag")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let flag = body.get("flag").and_then(Value::as_str).unwrap_or_default();
     let enabled = body
         .get("enabled")
         .and_then(Value::as_bool)
@@ -163,7 +160,10 @@ pub async fn entitlements_post(
         .unwrap_or_default();
     let kind = body.get("kind").and_then(Value::as_str).unwrap_or_default();
     if subject.is_empty() || kind.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!("subject and kind required"))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!("subject and kind required")),
+        ));
     }
     set_entitlement(&node, subject, kind, "local").map_err(|e| {
         (

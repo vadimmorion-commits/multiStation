@@ -6,7 +6,11 @@ use dpp::{AppResult, Node, NodeConfig};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "dpp", version, about = "Distributed Personal Platform — MVP1 node")]
+#[command(
+    name = "dpp",
+    version,
+    about = "Distributed Personal Platform — MVP1 node"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -126,9 +130,11 @@ fn run_info(data_dir: &std::path::Path) -> AppResult<()> {
     let conn = node.db.lock().expect("db lock");
     let events: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
     let network: Option<(String, String, String)> = conn
-        .query_row("SELECT network_id, name, owner_device_id FROM networks LIMIT 1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            "SELECT network_id, name, owner_device_id FROM networks LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .ok();
     println!("Device: {} ({})", identity.name, identity.device_id);
     match network {
@@ -146,10 +152,13 @@ fn main() {
     if let Some(code) = dpp::syshelp::helper::early_helper_entry() {
         std::process::exit(code);
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap_or_else(|e| {
-        eprintln!("error: tokio runtime: {e}");
-        std::process::exit(1);
-    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| {
+            eprintln!("error: tokio runtime: {e}");
+            std::process::exit(1);
+        });
     runtime.block_on(async_main());
     // Гарантированный выход после остановки узла: блокирующие задачи (`spawn_blocking` — упорядочивание файлов,
     // ожидание ответа в окне UAC) не держат процесс. Упорядочивание устойчиво к обрыву (разбор при следующем запуске),
@@ -173,13 +182,28 @@ async fn async_main() {
         return;
     };
     let result = match command {
-        Commands::Serve { data_dir, port, peer_port, name, advertise_url, demo } => {
+        Commands::Serve {
+            data_dir,
+            port,
+            peer_port,
+            name,
+            advertise_url,
+            demo,
+        } => {
             if demo {
                 std::env::set_var("DPP_DEMO", "1");
             }
             dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false).await
         }
-        Commands::Ui { data_dir, port, peer_port, name, advertise_url, no_window, demo } => {
+        Commands::Ui {
+            data_dir,
+            port,
+            peer_port,
+            name,
+            advertise_url,
+            no_window,
+            demo,
+        } => {
             if demo {
                 std::env::set_var("DPP_DEMO", "1");
             }
@@ -188,20 +212,37 @@ async fn async_main() {
         Commands::Info { data_dir } => run_info(&data_dir),
         Commands::ReleaseKeygen { out } => dpp::release::keygen(&out).map(|pk| {
             println!("public key (put into OFFICIAL_PUBLIC_KEYS): {pk}");
-            println!("private key written to {}: keep it OUT of the repository and back it up", out.display());
+            println!(
+                "private key written to {}: keep it OUT of the repository and back it up",
+                out.display()
+            );
         }),
-        Commands::ReleaseStatus { key, latest, revoked, valid_days, message, out_dir } => {
-            let list: Vec<String> = revoked.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        Commands::ReleaseStatus {
+            key,
+            latest,
+            revoked,
+            valid_days,
+            message,
+            out_dir,
+        } => {
+            let list: Vec<String> = revoked
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
             dpp::status::sign_status(&latest, &list, valid_days, &message, &key, &out_dir)
                 .map(|_| println!("release status written to {}", out_dir.display()))
         }
-        Commands::ReleaseCosign { key, file, sig } => {
-            dpp::release::cosign(&file, &sig, &key).map(|pk| println!("signature added for key {pk}"))
-        }
-        Commands::ReleaseSign { key, version, out_dir, files } => {
-            dpp::release::sign_release(&version, &files, &key, &out_dir)
-                .map(|_| println!("manifest and signature written to {}", out_dir.display()))
-        }
+        Commands::ReleaseCosign { key, file, sig } => dpp::release::cosign(&file, &sig, &key)
+            .map(|pk| println!("signature added for key {pk}")),
+        Commands::ReleaseSign {
+            key,
+            version,
+            out_dir,
+            files,
+        } => dpp::release::sign_release(&version, &files, &key, &out_dir)
+            .map(|_| println!("manifest and signature written to {}", out_dir.display())),
     };
     if let Err(e) = result {
         eprintln!("error: {}", e.message);

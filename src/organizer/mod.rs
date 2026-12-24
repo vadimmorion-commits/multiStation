@@ -21,29 +21,44 @@ use rusqlite::{Connection, OptionalExtension};
 /// Состояния пакета (`org_batches.state`). Ограничений CHECK в схеме нет, чтобы новые состояния не требовали
 /// пересборки таблицы; допустимые значения перечислены здесь.
 pub const BATCH_STATES: &[&str] = &[
-    "planned",       // план построен, на диске ничего не менялось
-    "confirmed",     // резерв: сервер это состояние не выставляет, подтверждение пишется в `confirmed_at` при старте
-    "applying",      // выполняется
-    "paused",        // остановлен пользователем, занятыми файлами или сбоем процесса (`error='interrupted'`), можно продолжить
-    "applied",       // все операции завершены (часть могла быть пропущена)
-    "failed",        // остановлен ошибкой, можно продолжить или откатить
-    "cancelled",     // отменён до начала
-    "rolling_back",  // идёт откат
-    "rolled_back",   // откат завершён полностью
+    "planned",              // план построен, на диске ничего не менялось
+    "confirmed", // резерв: сервер это состояние не выставляет, подтверждение пишется в `confirmed_at` при старте
+    "applying",  // выполняется
+    "paused", // остановлен пользователем, занятыми файлами или сбоем процесса (`error='interrupted'`), можно продолжить
+    "applied", // все операции завершены (часть могла быть пропущена)
+    "failed", // остановлен ошибкой, можно продолжить или откатить
+    "cancelled", // отменён до начала
+    "rolling_back", // идёт откат
+    "rolled_back", // откат завершён полностью
     "rollback_partial", // откат завершён, но часть файлов изменилась после пакета и не тронута
     "rollback_interrupted", // откат прерван сбоем процесса; повторный откат продолжает его
 ];
 
 /// Состояния операции (`org_ops.state`).
 pub const OP_STATES: &[&str] = &[
-    "pending", "in_progress", "done", "skipped", "busy", "failed", "rolled_back", "rollback_skipped",
+    "pending",
+    "in_progress",
+    "done",
+    "skipped",
+    "busy",
+    "failed",
+    "rolled_back",
+    "rollback_skipped",
 ];
 
 /// Состояния записи карантина (`org_quarantine.state`).
 /// `cancelled` — перенос в карантин прерван сбоем процесса и не состоялся ([`io::quarantine_recover`]).
 /// `restoring` и `purging` — запись захвачена возвратом или очисткой по сроку (условный переход из `held`,
 /// чтобы они не мешали друг другу); после обрыва процесса доводятся по факту на диске.
-pub const QUARANTINE_STATES: &[&str] = &["moving", "held", "restoring", "restored", "purging", "purged", "cancelled"];
+pub const QUARANTINE_STATES: &[&str] = &[
+    "moving",
+    "held",
+    "restoring",
+    "restored",
+    "purging",
+    "purged",
+    "cancelled",
+];
 
 /// Таблицы организатора и серверного избранного. Время в таблицах `org_*` хранится в секундах Unix
 /// (как в `syshelp_journal`), чтобы сроки карантина считались без разбора строк.
@@ -202,11 +217,15 @@ pub const QUARANTINE_DAYS_DEFAULT: i64 = 30;
 
 /// Срок хранения карантина: настройка `organizer.quarantine_days`, по умолчанию 30 дней, допустимо 1..=365.
 pub fn quarantine_days(conn: &Connection) -> i64 {
-    conn.query_row("SELECT value FROM settings WHERE key=?1", [QUARANTINE_DAYS_KEY], |r| r.get::<_, String>(0))
-        .optional()
-        .ok()
-        .flatten()
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .map(|d| d.clamp(1, 365))
-        .unwrap_or(QUARANTINE_DAYS_DEFAULT)
+    conn.query_row(
+        "SELECT value FROM settings WHERE key=?1",
+        [QUARANTINE_DAYS_KEY],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|v| v.trim().parse::<i64>().ok())
+    .map(|d| d.clamp(1, 365))
+    .unwrap_or(QUARANTINE_DAYS_DEFAULT)
 }

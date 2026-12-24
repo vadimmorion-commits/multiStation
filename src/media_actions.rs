@@ -15,8 +15,12 @@ const MAX_SHARE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn path_of(node: &Node, id: &str) -> AppResult<(String, String)> {
     let conn = node.db.lock().expect("db lock");
-    conn.query_row("SELECT path, title FROM local_media WHERE id=?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|_| AppError::not_found("media entry not found"))
+    conn.query_row(
+        "SELECT path, title FROM local_media WHERE id=?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .map_err(|_| AppError::not_found("media entry not found"))
 }
 
 /// Отправляет файлы в корзину. Для тестов и нестандартных систем `DPP_TRASH_DIR` переносит файлы в указанную папку.
@@ -27,9 +31,14 @@ fn move_to_trash(paths: &[String]) -> AppResult<()> {
     if let Ok(dir) = std::env::var("DPP_TRASH_DIR") {
         std::fs::create_dir_all(&dir)?;
         for p in paths {
-            let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
-            let target = std::path::Path::new(&dir).join(format!("{}-{name}", crate::crypto::random_token()));
-            std::fs::rename(p, &target).or_else(|_| std::fs::copy(p, &target).and_then(|_| std::fs::remove_file(p)))?;
+            let name = std::path::Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".into());
+            let target = std::path::Path::new(&dir)
+                .join(format!("{}-{name}", crate::crypto::random_token()));
+            std::fs::rename(p, &target)
+                .or_else(|_| std::fs::copy(p, &target).and_then(|_| std::fs::remove_file(p)))?;
         }
         return Ok(());
     }
@@ -37,7 +46,8 @@ fn move_to_trash(paths: &[String]) -> AppResult<()> {
     {
         // Список путей передаётся файлом в UTF-8: так не мешают кавычки, пробелы и русские имена.
         use std::os::windows::process::CommandExt;
-        let list = std::env::temp_dir().join(format!("dpp-trash-{}.txt", crate::crypto::random_token()));
+        let list =
+            std::env::temp_dir().join(format!("dpp-trash-{}.txt", crate::crypto::random_token()));
         std::fs::write(&list, paths.join("\n"))?;
         let script = format!(
             "Add-Type -AssemblyName Microsoft.VisualBasic; \
@@ -46,7 +56,13 @@ fn move_to_trash(paths: &[String]) -> AppResult<()> {
             list.display().to_string().replace('\'', "''")
         );
         let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
             .creation_flags(0x0800_0000)
             .status();
         let _ = std::fs::remove_file(&list);
@@ -56,9 +72,15 @@ fn move_to_trash(paths: &[String]) -> AppResult<()> {
     #[cfg(not(windows))]
     {
         for p in paths {
-            let ok = std::process::Command::new("gio").args(["trash", p]).status().map(|s| s.success()).unwrap_or(false);
+            let ok = std::process::Command::new("gio")
+                .args(["trash", p])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
             if !ok {
-                return Err(AppError::internal("cannot move to trash: `gio trash` is not available"));
+                return Err(AppError::internal(
+                    "cannot move to trash: `gio trash` is not available",
+                ));
             }
         }
         Ok(())
@@ -66,9 +88,18 @@ fn move_to_trash(paths: &[String]) -> AppResult<()> {
 }
 
 /// POST /api/media/local/trash {ids} — переместить файлы в корзину и убрать их из библиотеки.
-pub async fn trash(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn trash(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
-    let ids: Vec<String> = body["ids"].as_array().ok_or_else(|| AppError::bad_request("ids must be a list"))?.iter().filter_map(|v| v.as_str()).map(String::from).collect();
+    let ids: Vec<String> = body["ids"]
+        .as_array()
+        .ok_or_else(|| AppError::bad_request("ids must be a list"))?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(String::from)
+        .collect();
     if ids.is_empty() || ids.len() > MAX_IDS {
         return Err(AppError::bad_request("ids must contain 1..1000 entries"));
     }
@@ -78,7 +109,11 @@ pub async fn trash(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> Ap
             entries.push((id.clone(), path));
         }
     }
-    let content: Vec<&String> = entries.iter().filter(|(_, p)| p.starts_with("content:")).map(|(id, _)| id).collect();
+    let content: Vec<&String> = entries
+        .iter()
+        .filter(|(_, p)| p.starts_with("content:"))
+        .map(|(id, _)| id)
+        .collect();
     let mut existing: Vec<String> = Vec::new();
     for (_, p) in &entries {
         if !p.starts_with("content:") && std::path::Path::new(p).is_file() {
@@ -86,7 +121,9 @@ pub async fn trash(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> Ap
         }
     }
     let to_trash = existing.clone();
-    tokio::task::spawn_blocking(move || move_to_trash(&to_trash)).await.map_err(|e| AppError::internal(format!("trash task: {e}")))??;
+    tokio::task::spawn_blocking(move || move_to_trash(&to_trash))
+        .await
+        .map_err(|e| AppError::internal(format!("trash task: {e}")))??;
     let mut results = Vec::new();
     let mut removed = 0;
     for (id, path) in &entries {
@@ -104,14 +141,29 @@ pub async fn trash(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> Ap
             results.push(json!({ "id": id, "status": "failed" }));
         }
     }
-    crate::applog::important(&node, "info", "media", "Файлы перемещены в корзину", &format!("{removed} из {}", ids.len()));
+    crate::applog::important(
+        &node,
+        "info",
+        "media",
+        "Файлы перемещены в корзину",
+        &format!("{removed} из {}", ids.len()),
+    );
     Ok(Json(json!({ "results": results, "trashed": removed })))
 }
 
 /// POST /api/photos/trash {paths} — фото из папок фоторамки в корзину. Чужие пути не принимаются.
-pub async fn trash_photos(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn trash_photos(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
-    let paths: Vec<String> = body["paths"].as_array().ok_or_else(|| AppError::bad_request("paths must be a list"))?.iter().filter_map(|v| v.as_str()).map(String::from).collect();
+    let paths: Vec<String> = body["paths"]
+        .as_array()
+        .ok_or_else(|| AppError::bad_request("paths must be a list"))?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(String::from)
+        .collect();
     if paths.is_empty() || paths.len() > MAX_IDS {
         return Err(AppError::bad_request("paths must contain 1..1000 entries"));
     }
@@ -119,12 +171,20 @@ pub async fn trash_photos(State(node): State<Arc<Node>>, Json(body): Json<Value>
     let mut results = Vec::new();
     for p in &paths {
         match crate::photos::allowed_photo_path(&node, p) {
-            Some(canon) => allowed.push((p.clone(), canon.to_string_lossy().trim_start_matches(r"\\?\").to_string())),
+            Some(canon) => allowed.push((
+                p.clone(),
+                canon
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .to_string(),
+            )),
             None => results.push(json!({ "id": p, "status": "failed" })),
         }
     }
     let to_trash: Vec<String> = allowed.iter().map(|(_, c)| c.clone()).collect();
-    tokio::task::spawn_blocking(move || move_to_trash(&to_trash)).await.map_err(|e| AppError::internal(format!("trash task: {e}")))??;
+    tokio::task::spawn_blocking(move || move_to_trash(&to_trash))
+        .await
+        .map_err(|e| AppError::internal(format!("trash task: {e}")))??;
     let mut trashed = 0;
     for (orig, canon) in &allowed {
         if std::path::Path::new(canon).exists() {
@@ -134,25 +194,48 @@ pub async fn trash_photos(State(node): State<Arc<Node>>, Json(body): Json<Value>
             results.push(json!({ "id": orig, "status": "trashed" }));
         }
     }
-    crate::applog::important(&node, "info", "media", "Фото перемещены в корзину", &format!("{trashed} из {}", paths.len()));
+    crate::applog::important(
+        &node,
+        "info",
+        "media",
+        "Фото перемещены в корзину",
+        &format!("{trashed} из {}", paths.len()),
+    );
     Ok(Json(json!({ "results": results, "trashed": trashed })))
 }
 
 /// POST /api/photos/import {path, share} — положить фото в хранилище файлов узла (для «Поделиться»).
-pub async fn import_photo(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn import_photo(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
     let share = body["share"].as_bool().unwrap_or(false);
-    let path = body["path"].as_str().ok_or_else(|| AppError::bad_request("path is required"))?;
-    let canon = crate::photos::allowed_photo_path(&node, path).ok_or_else(|| AppError::not_found("photo not found in the photo folders"))?;
-    let meta = std::fs::metadata(&canon).map_err(|_| AppError::not_found("photo is no longer on disk"))?;
+    let path = body["path"]
+        .as_str()
+        .ok_or_else(|| AppError::bad_request("path is required"))?;
+    let canon = crate::photos::allowed_photo_path(&node, path)
+        .ok_or_else(|| AppError::not_found("photo not found in the photo folders"))?;
+    let meta =
+        std::fs::metadata(&canon).map_err(|_| AppError::not_found("photo is no longer on disk"))?;
     if meta.len() > MAX_SHARE_BYTES {
-        return Err(AppError::bad_request("file is too large to share (limit 256 MB)"));
+        return Err(AppError::bad_request(
+            "file is too large to share (limit 256 MB)",
+        ));
     }
-    let name = canon.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "photo".into());
+    let name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "photo".into());
     let n = Arc::clone(&node);
     let uploaded = tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&canon)?;
-        let mime = match canon.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
+        let mime = match canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .as_deref()
+        {
             Some("png") => "image/png",
             Some("webp") => "image/webp",
             Some("gif") => "image/gif",
@@ -169,7 +252,12 @@ pub async fn import_photo(State(node): State<Arc<Node>>, Json(body): Json<Value>
 const DOCUMENT_TAG: &str = "document";
 
 fn tags_with(tags: Option<String>, add: bool) -> String {
-    let mut list: Vec<String> = tags.unwrap_or_default().split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && t != DOCUMENT_TAG).collect();
+    let mut list: Vec<String> = tags
+        .unwrap_or_default()
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t != DOCUMENT_TAG)
+        .collect();
     if add {
         list.push(DOCUMENT_TAG.to_string());
     }
@@ -178,25 +266,48 @@ fn tags_with(tags: Option<String>, add: bool) -> String {
 
 fn set_document_tag(node: &Node, file_id: &str, add: bool) -> AppResult<()> {
     let conn = node.db.lock().expect("db lock");
-    let current: Option<String> = conn.query_row("SELECT tags FROM files WHERE file_id=?1", params![file_id], |r| r.get(0)).ok().flatten();
-    conn.execute("UPDATE files SET tags=?1 WHERE file_id=?2", params![tags_with(current, add), file_id])?;
+    let current: Option<String> = conn
+        .query_row(
+            "SELECT tags FROM files WHERE file_id=?1",
+            params![file_id],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    conn.execute(
+        "UPDATE files SET tags=?1 WHERE file_id=?2",
+        params![tags_with(current, add), file_id],
+    )?;
     Ok(())
 }
 
 /// Пути фото, помеченных как документы (для списка фото).
 pub fn document_paths(node: &Node) -> std::collections::HashSet<String> {
     let conn = node.db.lock().expect("db lock");
-    let Ok(mut stmt) = conn.prepare("SELECT path FROM photo_documents") else { return Default::default() };
-    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else { return Default::default() };
+    let Ok(mut stmt) = conn.prepare("SELECT path FROM photo_documents") else {
+        return Default::default();
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return Default::default();
+    };
     rows.flatten().collect()
 }
 
 /// POST /api/photos/documents {paths, on} — отправить фото в «Документы» (копия в файлы с меткой) или убрать метку.
 /// Оригинал остаётся на месте; убрать фото с диска можно через корзину.
-pub async fn photos_documents(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn photos_documents(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
     let on = body["on"].as_bool().unwrap_or(true);
-    let paths: Vec<String> = body["paths"].as_array().ok_or_else(|| AppError::bad_request("paths must be a list"))?.iter().filter_map(|v| v.as_str()).map(String::from).collect();
+    let paths: Vec<String> = body["paths"]
+        .as_array()
+        .ok_or_else(|| AppError::bad_request("paths must be a list"))?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(String::from)
+        .collect();
     if paths.is_empty() || paths.len() > MAX_IDS {
         return Err(AppError::bad_request("paths must contain 1..1000 entries"));
     }
@@ -205,12 +316,20 @@ pub async fn photos_documents(State(node): State<Arc<Node>>, Json(body): Json<Va
     for p in paths {
         let existing: Option<String> = {
             let conn = node.db.lock().expect("db lock");
-            conn.query_row("SELECT file_id FROM photo_documents WHERE path=?1", params![p], |r| r.get(0)).ok()
+            conn.query_row(
+                "SELECT file_id FROM photo_documents WHERE path=?1",
+                params![p],
+                |r| r.get(0),
+            )
+            .ok()
         };
         if !on {
             if let Some(file_id) = existing {
                 set_document_tag(&node, &file_id, false)?;
-                node.db.lock().expect("db lock").execute("DELETE FROM photo_documents WHERE path=?1", params![p])?;
+                node.db
+                    .lock()
+                    .expect("db lock")
+                    .execute("DELETE FROM photo_documents WHERE path=?1", params![p])?;
             }
             done += 1;
             continue;
@@ -228,11 +347,19 @@ pub async fn photos_documents(State(node): State<Arc<Node>>, Json(body): Json<Va
             failed.push(json!({ "path": p, "error": "file is empty or too large (limit 256 MB)" }));
             continue;
         }
-        let name = canon.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "scan".into());
+        let name = canon
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "scan".into());
         let n = Arc::clone(&node);
         let stored = tokio::task::spawn_blocking(move || {
             let bytes = std::fs::read(&canon)?;
-            let mime = match canon.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
+            let mime = match canon
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .as_deref()
+            {
                 Some("png") => "image/png",
                 Some("webp") => "image/webp",
                 Some("gif") => "image/gif",
@@ -259,7 +386,12 @@ pub async fn photos_documents(State(node): State<Arc<Node>>, Json(body): Json<Va
 }
 
 fn mime_for(name: &str) -> &'static str {
-    match std::path::Path::new(name).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref() {
+    match std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .as_deref()
+    {
         Some("mp4" | "m4v") => "video/mp4",
         Some("mkv") => "video/x-matroska",
         Some("webm") => "video/webm",
@@ -275,21 +407,34 @@ fn mime_for(name: &str) -> &'static str {
 }
 
 /// POST /api/media/local/{id}/import {share} — положить файл в хранилище файлов узла (для отправки в чат или контакту).
-pub async fn import_file(State(node): State<Arc<Node>>, Path(id): Path<String>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn import_file(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
     let share = body["share"].as_bool().unwrap_or(false);
     let (path, title) = path_of(&node, &id)?;
     if path.starts_with("content:") {
-        return Err(AppError::bad_request("this file cannot be shared from this device yet"));
+        return Err(AppError::bad_request(
+            "this file cannot be shared from this device yet",
+        ));
     }
-    let meta = std::fs::metadata(&path).map_err(|_| AppError::not_found("media file is no longer on disk"))?;
+    let meta = std::fs::metadata(&path)
+        .map_err(|_| AppError::not_found("media file is no longer on disk"))?;
     if meta.len() > MAX_SHARE_BYTES {
-        return Err(AppError::bad_request("file is too large to share (limit 256 MB)"));
+        return Err(AppError::bad_request(
+            "file is too large to share (limit 256 MB)",
+        ));
     }
     let n = Arc::clone(&node);
     let uploaded = tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&path)?;
-        let name = if title.is_empty() { "file".to_string() } else { title };
+        let name = if title.is_empty() {
+            "file".to_string()
+        } else {
+            title
+        };
         crate::files::store_file(&n, &name, mime_for(&name), &bytes, share)
     })
     .await

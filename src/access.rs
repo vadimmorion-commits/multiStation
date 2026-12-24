@@ -44,15 +44,11 @@ pub fn check_grant(
                  AND (grantee_device = ?3 OR grantee_group IN \
                       (SELECT group_id FROM group_members WHERE device_id = ?3 AND status = 'active'))";
     let stmt_perms = conn
-        .query_row(
-            sql,
-            params![network_id, scope, grantee_device],
-            |row| {
-                let perms: String = row.get(0)?;
-                let expires: Option<String> = row.get(1)?;
-                Ok((perms, expires))
-            },
-        )
+        .query_row(sql, params![network_id, scope, grantee_device], |row| {
+            let perms: String = row.get(0)?;
+            let expires: Option<String> = row.get(1)?;
+            Ok((perms, expires))
+        })
         .ok();
     match stmt_perms {
         Some((perms, expires_at)) => {
@@ -61,7 +57,9 @@ pub fn check_grant(
                     return false;
                 }
             }
-            perms.split(',').any(|p| p.trim() == action || p.trim() == "admin")
+            perms
+                .split(',')
+                .any(|p| p.trim() == action || p.trim() == "admin")
         }
         None => false,
     }

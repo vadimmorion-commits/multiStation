@@ -52,7 +52,11 @@ impl Ymd {
     /// Только год (теги аудио): месяц и день неизвестны.
     pub fn year_only(year: i32) -> Option<Ymd> {
         if (MIN_YEAR..=MAX_YEAR).contains(&year) {
-            Some(Ymd { year, month: 0, day: 0 })
+            Some(Ymd {
+                year,
+                month: 0,
+                day: 0,
+            })
         } else {
             None
         }
@@ -169,7 +173,9 @@ pub fn from_file_name(name: &str) -> Option<Ymd> {
     let mut i = 0;
     while i + 10 <= n {
         if !is_digit_at(&c, i.wrapping_sub(1)) || i == 0 {
-            if let (Some(y), Some(m), Some(d)) = (digits(&c, i, 4), digits(&c, i + 5, 2), digits(&c, i + 8, 2)) {
+            if let (Some(y), Some(m), Some(d)) =
+                (digits(&c, i, 4), digits(&c, i + 5, 2), digits(&c, i + 8, 2))
+            {
                 let s1 = c[i + 4];
                 if is_sep(s1) && c[i + 7] == s1 && !is_digit_at(&c, i + 10) {
                     if let Some(v) = Ymd::new(y as i32, m, d) {
@@ -191,7 +197,11 @@ pub fn from_file_name(name: &str) -> Option<Ymd> {
             }
             let len = i - start;
             if matches!(len, 8 | 14 | 17) {
-                if let (Some(y), Some(m), Some(d)) = (digits(&c, start, 4), digits(&c, start + 4, 2), digits(&c, start + 6, 2)) {
+                if let (Some(y), Some(m), Some(d)) = (
+                    digits(&c, start, 4),
+                    digits(&c, start + 4, 2),
+                    digits(&c, start + 6, 2),
+                ) {
                     if let Some(v) = Ymd::new(y as i32, m, d) {
                         return Some(v);
                     }
@@ -206,7 +216,9 @@ pub fn from_file_name(name: &str) -> Option<Ymd> {
     let mut i = 0;
     while i + 10 <= n {
         if i == 0 || !is_digit_at(&c, i - 1) {
-            if let (Some(d), Some(m), Some(y)) = (digits(&c, i, 2), digits(&c, i + 3, 2), digits(&c, i + 6, 4)) {
+            if let (Some(d), Some(m), Some(y)) =
+                (digits(&c, i, 2), digits(&c, i + 3, 2), digits(&c, i + 6, 4))
+            {
                 let s1 = c[i + 2];
                 if is_sep(s1) && c[i + 5] == s1 && !is_digit_at(&c, i + 10) {
                     if let Some(v) = Ymd::new(y as i32, m, d) {
@@ -221,7 +233,11 @@ pub fn from_file_name(name: &str) -> Option<Ymd> {
 }
 
 /// Выбирает дату по приоритету: метаданные → имя → время изменения. `None`, если ничего подходящего нет.
-pub fn choose(meta: Option<(Ymd, DateSource)>, name: Option<Ymd>, mtime: i64) -> Option<(Ymd, DateSource)> {
+pub fn choose(
+    meta: Option<(Ymd, DateSource)>,
+    name: Option<Ymd>,
+    mtime: i64,
+) -> Option<(Ymd, DateSource)> {
     if let Some(m) = meta {
         return Some(m);
     }
@@ -241,17 +257,30 @@ mod tests {
     use super::*;
 
     fn ymd(y: i32, m: u32, d: u32) -> Option<Ymd> {
-        Some(Ymd { year: y, month: m, day: d })
+        Some(Ymd {
+            year: y,
+            month: m,
+            day: d,
+        })
     }
 
     #[test]
     fn names_with_dates() {
         assert_eq!(from_file_name("IMG_20240315_101500.jpg"), ymd(2024, 3, 15));
         assert_eq!(from_file_name("VID-20240315-WA0001.mp4"), ymd(2024, 3, 15));
-        assert_eq!(from_file_name("PXL_20240315_101500123.jpg"), ymd(2024, 3, 15));
+        assert_eq!(
+            from_file_name("PXL_20240315_101500123.jpg"),
+            ymd(2024, 3, 15)
+        );
         assert_eq!(from_file_name("20240315_101500.jpg"), ymd(2024, 3, 15));
-        assert_eq!(from_file_name("Screenshot_2024-03-15-10-15-00.png"), ymd(2024, 3, 15));
-        assert_eq!(from_file_name("Screenshot_2024-03-15.png"), ymd(2024, 3, 15));
+        assert_eq!(
+            from_file_name("Screenshot_2024-03-15-10-15-00.png"),
+            ymd(2024, 3, 15)
+        );
+        assert_eq!(
+            from_file_name("Screenshot_2024-03-15.png"),
+            ymd(2024, 3, 15)
+        );
         assert_eq!(from_file_name("2024-03-15 отпуск.jpg"), ymd(2024, 3, 15));
         assert_eq!(from_file_name("Фото 2024.03.15 море.jpg"), ymd(2024, 3, 15));
         assert_eq!(from_file_name("скан 15.03.2024.pdf"), ymd(2024, 3, 15));
@@ -263,12 +292,12 @@ mod tests {
     fn names_without_valid_dates() {
         for n in [
             "IMG_0001.jpg",
-            "IMG_20241315_101500.jpg",   // месяц 13
-            "2024-02-30.jpg",            // нет такого дня
-            "19600101.jpg",              // год вне диапазона
+            "IMG_20241315_101500.jpg", // месяц 13
+            "2024-02-30.jpg",          // нет такого дня
+            "19600101.jpg",            // год вне диапазона
             "21010101.jpg",
-            "20230229.jpg",              // не високосный
-            "123456789012.jpg",          // длинная серия не той длины
+            "20230229.jpg",     // не високосный
+            "123456789012.jpg", // длинная серия не той длины
             "photo.jpg",
             "",
             "2024-3-5.jpg",
@@ -296,7 +325,10 @@ mod tests {
         assert_eq!(from_unix(-86_400), None);
         assert_eq!(from_unix(i64::MAX), None);
         assert_eq!(from_mac_epoch(0), None);
-        assert_eq!(from_mac_epoch(1_710_497_700 + MAC_EPOCH_OFFSET as u64), ymd(2024, 3, 15));
+        assert_eq!(
+            from_mac_epoch(1_710_497_700 + MAC_EPOCH_OFFSET as u64),
+            ymd(2024, 3, 15)
+        );
         assert_eq!(from_mac_epoch(100), None); // 1904 год
         assert_eq!(from_mac_epoch(u64::MAX), None);
     }

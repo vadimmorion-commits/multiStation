@@ -53,7 +53,13 @@ struct Entry {
 
 impl Entry {
     fn new(now: f64, burst: f64) -> Self {
-        Entry { tokens: burst, last: now, failures: 0, window_start: now, blocked_until: 0.0 }
+        Entry {
+            tokens: burst,
+            last: now,
+            failures: 0,
+            window_start: now,
+            blocked_until: 0.0,
+        }
     }
 }
 
@@ -65,12 +71,17 @@ struct Table {
 
 impl Table {
     fn new(max_entries: usize) -> Self {
-        Table { map: HashMap::new(), last_sweep: 0.0, max_entries: max_entries.max(1) }
+        Table {
+            map: HashMap::new(),
+            last_sweep: 0.0,
+            max_entries: max_entries.max(1),
+        }
     }
 
     /// Чистка по времени: остаются недавно активные и ещё заблокированные записи.
     fn sweep(&mut self, now: f64) {
-        self.map.retain(|_, e| now - e.last < IDLE_SECS || e.blocked_until > now);
+        self.map
+            .retain(|_, e| now - e.last < IDLE_SECS || e.blocked_until > now);
         self.last_sweep = now;
     }
 
@@ -88,14 +99,20 @@ impl Table {
                 self.evict_one(now);
             }
         }
-        self.map.entry(key).or_insert_with(|| Entry::new(now, burst))
+        self.map
+            .entry(key)
+            .or_insert_with(|| Entry::new(now, burst))
     }
 
     fn evict_one(&mut self, now: f64) {
         let mut victim: Option<(IpAddr, f64)> = None;
         let mut fallback: Option<(IpAddr, f64)> = None;
         for (k, e) in self.map.iter().take(EVICT_SAMPLE) {
-            let slot = if e.blocked_until > now { &mut fallback } else { &mut victim };
+            let slot = if e.blocked_until > now {
+                &mut fallback
+            } else {
+                &mut victim
+            };
             if slot.map(|(_, last)| e.last < last).unwrap_or(true) {
                 *slot = Some((*k, e.last));
             }
@@ -113,7 +130,9 @@ impl Table {
 /// один счётчик).
 pub fn rate_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
-        IpAddr::V6(v6) if !crate::reach::is_local_source(&IpAddr::V6(v6)) => IpAddr::V6(v6_prefix64(&v6)),
+        IpAddr::V6(v6) if !crate::reach::is_local_source(&IpAddr::V6(v6)) => {
+            IpAddr::V6(v6_prefix64(&v6))
+        }
         other => other,
     }
 }
@@ -150,7 +169,11 @@ fn now_secs() -> f64 {
 }
 
 fn limits_for(peer: bool) -> Limits {
-    if peer { PEER_LIMITS } else { LOCAL_LIMITS }
+    if peer {
+        PEER_LIMITS
+    } else {
+        LOCAL_LIMITS
+    }
 }
 
 impl DosGuard {
@@ -172,7 +195,11 @@ impl DosGuard {
     }
 
     fn table(&self, peer: bool) -> &Mutex<Table> {
-        if peer { &self.peer } else { &self.local }
+        if peer {
+            &self.peer
+        } else {
+            &self.local
+        }
     }
 
     /// Таймаут обработки запроса этим узлом (маршруты без таймаута — см. `api::is_long_local_route`).
@@ -182,7 +209,10 @@ impl DosGuard {
 
     /// Меняет таймаут обработки запроса (тесты: проверить, что долгие маршруты его не получают).
     pub fn set_request_timeout(&self, t: Duration) {
-        self.request_timeout_ms.store(t.as_millis().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+        self.request_timeout_ms.store(
+            t.as_millis().min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
     }
 
     /// Проверяет, не заблокирован ли IP (для IPv6 — его /64) и есть ли у него токен. Возвращает Err(()) при отказе.
@@ -209,8 +239,14 @@ impl DosGuard {
 
     pub fn is_blocked(&self, ip: IpAddr, peer: bool) -> bool {
         let now = now_secs();
-        let Ok(table) = self.table(peer).lock() else { return false };
-        table.map.get(&rate_key(ip)).map(|e| e.blocked_until > now).unwrap_or(false)
+        let Ok(table) = self.table(peer).lock() else {
+            return false;
+        };
+        table
+            .map
+            .get(&rate_key(ip))
+            .map(|e| e.blocked_until > now)
+            .unwrap_or(false)
     }
 
     /// Учитывает ошибку авторизации; после серии ошибок блокирует IP (для IPv6 — /64) на время.
@@ -220,7 +256,9 @@ impl DosGuard {
 
     pub fn record_auth_failure_at(&self, ip: IpAddr, peer: bool, now: f64) {
         let limits = limits_for(peer);
-        let Ok(mut table) = self.table(peer).lock() else { return };
+        let Ok(mut table) = self.table(peer).lock() else {
+            return;
+        };
         let entry = table.entry(rate_key(ip), now, limits.burst);
         if now - entry.window_start > limits.failure_window_secs {
             entry.window_start = now;
@@ -243,7 +281,8 @@ impl DosGuard {
     /// пора записать в журнал (не чаще раза в [`EXTERNAL_LOG_EVERY_SECS`]); иначе `None`.
     pub fn note_external_rejected(&self, now: i64) -> Option<u64> {
         self.external_rejected_total.fetch_add(1, Ordering::Relaxed);
-        self.external_rejected_pending.fetch_add(1, Ordering::Relaxed);
+        self.external_rejected_pending
+            .fetch_add(1, Ordering::Relaxed);
         let last = self.external_logged_at.load(Ordering::Relaxed);
         if last != i64::MIN && now.saturating_sub(last) < EXTERNAL_LOG_EVERY_SECS {
             return None;
@@ -283,7 +322,10 @@ mod tests {
     #[test]
     fn ipv6_is_keyed_by_64_but_ipv4_and_local_v6_by_address() {
         assert_eq!(rate_key(ip("2001:db8:1:2::5")), ip("2001:db8:1:2::"));
-        assert_eq!(rate_key(ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd")), ip("2001:db8:1:2::"));
+        assert_eq!(
+            rate_key(ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd")),
+            ip("2001:db8:1:2::")
+        );
         assert_eq!(rate_key(ip("203.0.113.9")), ip("203.0.113.9"));
         assert_eq!(rate_key(ip("::ffff:203.0.113.9")), ip("203.0.113.9"));
         assert_eq!(rate_key(ip("fe80::1")), ip("fe80::1"));
@@ -296,15 +338,25 @@ mod tests {
         let now = 1_000_000.0;
         // Бюджет peer-листенера (burst 100) расходуется общим на всю /64.
         for i in 0..PEER_LIMITS.burst as u32 {
-            assert!(g.allow_at(ip(&format!("2001:db8:1:2::{:x}", i + 1)), true, now).is_ok());
+            assert!(g
+                .allow_at(ip(&format!("2001:db8:1:2::{:x}", i + 1)), true, now)
+                .is_ok());
         }
-        assert!(g.allow_at(ip("2001:db8:1:2::ffff"), true, now).is_err(), "новый адрес в той же /64 не даёт новых токенов");
-        assert!(g.allow_at(ip("2001:db8:1:3::1"), true, now).is_ok(), "соседняя /64 — свой счётчик");
+        assert!(
+            g.allow_at(ip("2001:db8:1:2::ffff"), true, now).is_err(),
+            "новый адрес в той же /64 не даёт новых токенов"
+        );
+        assert!(
+            g.allow_at(ip("2001:db8:1:3::1"), true, now).is_ok(),
+            "соседняя /64 — свой счётчик"
+        );
         // Авто-блокировка после серии ошибок действует на всю /64.
         for i in 0..PEER_LIMITS.max_auth_failures {
             g.record_auth_failure_at(ip(&format!("2001:db8:9:9::{:x}", i + 1)), true, now);
         }
-        assert!(g.allow_at(ip("2001:db8:9:9::abcd"), true, now + 1.0).is_err());
+        assert!(g
+            .allow_at(ip("2001:db8:9:9::abcd"), true, now + 1.0)
+            .is_err());
         assert_eq!(g.tracked(true), 3);
     }
 
@@ -319,10 +371,21 @@ mod tests {
             let a = IpAddr::V4(std::net::Ipv4Addr::from(0xCB00_0000u32 + i));
             let _ = g.allow_at(a, true, now + 0.5);
         }
-        assert!(g.tracked(true) <= 64, "таблица не растёт сверх предела: {}", g.tracked(true));
-        assert!(g.allow_at(ip("198.51.100.66"), true, now + 0.5).is_err(), "заблокированный источник не вытеснен");
+        assert!(
+            g.tracked(true) <= 64,
+            "таблица не растёт сверх предела: {}",
+            g.tracked(true)
+        );
+        assert!(
+            g.allow_at(ip("198.51.100.66"), true, now + 0.5).is_err(),
+            "заблокированный источник не вытеснен"
+        );
         // Чистка по времени: после простоя и окончания блока остаётся только свежая запись.
-        let _ = g.allow_at(ip("192.0.2.1"), true, now + PEER_LIMITS.block_secs + IDLE_SECS + 1.0);
+        let _ = g.allow_at(
+            ip("192.0.2.1"),
+            true,
+            now + PEER_LIMITS.block_secs + IDLE_SECS + 1.0,
+        );
         assert_eq!(g.tracked(true), 1);
     }
 
@@ -333,7 +396,11 @@ mod tests {
         for t in 101..150 {
             assert_eq!(g.note_external_rejected(t), None);
         }
-        assert_eq!(g.note_external_rejected(160), Some(50), "через минуту — с числом накопленных");
+        assert_eq!(
+            g.note_external_rejected(160),
+            Some(50),
+            "через минуту — с числом накопленных"
+        );
         assert_eq!(g.note_external_rejected(161), None);
         assert_eq!(g.external_rejected_total(), 52);
     }

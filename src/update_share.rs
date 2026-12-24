@@ -26,12 +26,18 @@ static EXTRA_TRUSTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec:
 /// Только для тестов и отладочных сборок: дополнительный доверенный ключ (в релизной сборке недоступен).
 #[cfg(debug_assertions)]
 pub fn add_test_trusted_key(public_key: &str) {
-    EXTRA_TRUSTED.lock().expect("trusted lock").push(public_key.to_string());
+    EXTRA_TRUSTED
+        .lock()
+        .expect("trusted lock")
+        .push(public_key.to_string());
 }
 
 /// Ключи, которым доверяет проверка релиза: официальные (и тестовые в отладочной сборке).
 pub fn trusted_keys() -> Vec<String> {
-    let mut keys: Vec<String> = crate::release::OFFICIAL_PUBLIC_KEYS.iter().map(|k| k.to_string()).collect();
+    let mut keys: Vec<String> = crate::release::OFFICIAL_PUBLIC_KEYS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
     #[cfg(debug_assertions)]
     keys.extend(EXTRA_TRUSTED.lock().expect("trusted lock").iter().cloned());
     keys
@@ -40,7 +46,12 @@ pub fn trusted_keys() -> Vec<String> {
 fn verify_staged_trusted(dir: &std::path::Path) -> AppResult<crate::update::StagedRelease> {
     let keys = trusted_keys();
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-    verify_staged_with(dir, CURRENT_VERSION, &refs, crate::release::REQUIRED_SIGNATURES)
+    verify_staged_with(
+        dir,
+        CURRENT_VERSION,
+        &refs,
+        crate::release::REQUIRED_SIGNATURES,
+    )
 }
 
 fn setting_on(node: &Node, key: &str) -> bool {
@@ -97,16 +108,29 @@ fn installed_bundle(node: &Node) -> Option<Bundle> {
     let exe = PathBuf::from(crate::android::apk_path()?);
     #[cfg(not(target_os = "android"))]
     let exe = std::env::current_exe().ok()?;
-    let mut dirs: Vec<PathBuf> = exe.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = exe
+        .parent()
+        .map(|p| vec![p.to_path_buf()])
+        .unwrap_or_default();
     dirs.push(node.data_dir.join("update").join("trusted"));
     let keys = trusted_keys();
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     for d in dirs {
-        let (Ok(manifest), Ok(sig_raw)) = (std::fs::read(d.join(crate::release::MANIFEST_FILE)), std::fs::read(d.join(crate::release::SIGNATURE_FILE))) else {
+        let (Ok(manifest), Ok(sig_raw)) = (
+            std::fs::read(d.join(crate::release::MANIFEST_FILE)),
+            std::fs::read(d.join(crate::release::SIGNATURE_FILE)),
+        ) else {
             continue;
         };
-        let Ok(sigs) = serde_json::from_slice::<Value>(&sig_raw) else { continue };
-        if !crate::release::verify_manifest(&manifest, &sigs, &refs, crate::release::REQUIRED_SIGNATURES) {
+        let Ok(sigs) = serde_json::from_slice::<Value>(&sig_raw) else {
+            continue;
+        };
+        if !crate::release::verify_manifest(
+            &manifest,
+            &sigs,
+            &refs,
+            crate::release::REQUIRED_SIGNATURES,
+        ) {
             continue;
         }
         let parsed: Value = serde_json::from_slice(&manifest).ok()?;
@@ -116,7 +140,13 @@ fn installed_bundle(node: &Node) -> Option<Bundle> {
         if !expected.eq_ignore_ascii_case(&crate::crypto::sha256_hex(&asset)) {
             return None;
         }
-        return Some(Bundle { version: parsed["version"].as_str()?.to_string(), asset_name, asset, manifest, signature: sig_raw });
+        return Some(Bundle {
+            version: parsed["version"].as_str()?.to_string(),
+            asset_name,
+            asset,
+            manifest,
+            signature: sig_raw,
+        });
     }
     None
 }
@@ -127,22 +157,47 @@ fn offer_json(b: &Bundle) -> Value {
 
 // ---------- Отдача: устройствам семьи ----------
 
-pub async fn peer_offer(State(node): State<Arc<Node>>, headers: HeaderMap) -> AppResult<Json<Value>> {
+pub async fn peer_offer(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
     crate::sync::verify_peer_request(&node, &headers, "GET", "/api/peer/update/offer", &[])?;
     if !family_enabled(&node) {
         return Err(AppError::forbidden("this device does not share updates"));
     }
-    Ok(Json(available_bundle(&node).map(|b| offer_json(&b)).unwrap_or_else(|| json!({ "available": false }))))
+    Ok(Json(
+        available_bundle(&node)
+            .map(|b| offer_json(&b))
+            .unwrap_or_else(|| json!({ "available": false })),
+    ))
 }
 
-pub async fn peer_file(State(node): State<Arc<Node>>, Path(kind): Path<String>, headers: HeaderMap) -> AppResult<Response> {
-    crate::sync::verify_peer_request(&node, &headers, "GET", &format!("/api/peer/update/file/{kind}"), &[])?;
+pub async fn peer_file(
+    State(node): State<Arc<Node>>,
+    Path(kind): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    crate::sync::verify_peer_request(
+        &node,
+        &headers,
+        "GET",
+        &format!("/api/peer/update/file/{kind}"),
+        &[],
+    )?;
     if !family_enabled(&node) {
         return Err(AppError::forbidden("this device does not share updates"));
     }
-    let bundle = available_bundle(&node).ok_or_else(|| AppError::not_found("no verified release to share"))?;
-    let bytes = bundle.part(&kind).ok_or_else(|| AppError::bad_request("unknown file kind"))?.clone();
-    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    let bundle = available_bundle(&node)
+        .ok_or_else(|| AppError::not_found("no verified release to share"))?;
+    let bytes = bundle
+        .part(&kind)
+        .ok_or_else(|| AppError::bad_request("unknown file kind"))?
+        .clone();
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response())
 }
 
 // ---------- Поиск и получение ----------
@@ -161,29 +216,62 @@ fn family_sources(node: &Node) -> Vec<(Source, String)> {
     let Ok(mut stmt) = conn.prepare("SELECT device_id, name, address FROM devices WHERE status='active' AND address IS NOT NULL AND address<>'' AND device_id<>?1") else {
         return Vec::new();
     };
-    let rows = stmt.query_map(params![me], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)));
+    let rows = stmt.query_map(params![me], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    });
     let out: Vec<(Source, String)> = match rows {
-        Ok(r) => r.flatten().map(|(id, name, addr)| (Source { kind: "device", id, name }, addr)).collect(),
+        Ok(r) => r
+            .flatten()
+            .map(|(id, name, addr)| {
+                (
+                    Source {
+                        kind: "device",
+                        id,
+                        name,
+                    },
+                    addr,
+                )
+            })
+            .collect(),
         Err(_) => Vec::new(),
     };
     out
 }
 
-pub(crate) async fn device_get(node: &Arc<Node>, addr: &str, path: &str) -> AppResult<reqwest::Response> {
+pub(crate) async fn device_get(
+    node: &Arc<Node>,
+    addr: &str,
+    path: &str,
+) -> AppResult<reqwest::Response> {
     let url = format!("{}{}", addr.trim_end_matches('/'), path);
     let fut = crate::sync::signed_get(node, &url);
     let resp = tokio::time::timeout(std::time::Duration::from_secs(PEER_TIMEOUT_SECS), fut)
         .await
-        .map_err(|_| AppError::new(axum::http::StatusCode::GATEWAY_TIMEOUT, "device did not answer"))??;
+        .map_err(|_| {
+            AppError::new(
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                "device did not answer",
+            )
+        })??;
     if !resp.status().is_success() {
-        return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "device refused the request"));
+        return Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "device refused the request",
+        ));
     }
     Ok(resp)
 }
 
 /// Адреса активных устройств семьи (без этого): (адрес, имя).
 pub(crate) fn family_addresses(node: &Node) -> Vec<(String, String)> {
-    family_sources(node).into_iter().map(|(s, addr)| (addr, s.name)).collect()
+    family_sources(node)
+        .into_iter()
+        .map(|(s, addr)| (addr, s.name))
+        .collect()
 }
 
 fn newer(version: &str) -> bool {
@@ -207,7 +295,9 @@ pub async fn peers_check(State(node): State<Arc<Node>>) -> AppResult<Json<Value>
             offers.push(o);
         }
     }
-    Ok(Json(json!({ "current": CURRENT_VERSION, "offers": offers })))
+    Ok(Json(
+        json!({ "current": CURRENT_VERSION, "offers": offers }),
+    ))
 }
 
 async fn fetch_part(node: &Arc<Node>, kind: &str, id: &str, part: &str) -> AppResult<Vec<u8>> {
@@ -220,17 +310,26 @@ async fn fetch_part(node: &Arc<Node>, kind: &str, id: &str, part: &str) -> AppRe
             .map_err(|_| AppError::not_found("device not found"))?
     };
     let resp = device_get(node, &addr, &format!("/api/peer/update/file/{part}")).await?;
-    Ok(resp.bytes().await.map_err(|e| AppError::internal(format!("download failed: {e}")))?.to_vec())
+    Ok(resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::internal(format!("download failed: {e}")))?
+        .to_vec())
 }
 
 /// POST /api/update/peers/fetch {kind, id} — скачать релиз у выбранного источника и проверить подпись.
 /// Установка остаётся отдельным шагом (`/api/update/install-staged`).
-pub async fn peers_fetch(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn peers_fetch(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
     let kind = body["kind"].as_str().unwrap_or("");
     let id = body["id"].as_str().unwrap_or("");
     if !matches!(kind, "device" | "contact") || id.is_empty() {
-        return Err(AppError::bad_request("kind must be device or contact, id is required"));
+        return Err(AppError::bad_request(
+            "kind must be device or contact, id is required",
+        ));
     }
     let dir = staged_dir(&node);
     let _ = std::fs::remove_dir_all(&dir);
@@ -238,19 +337,34 @@ pub async fn peers_fetch(State(node): State<Arc<Node>>, Json(body): Json<Value>)
     let result = async {
         for part in KINDS {
             let bytes = fetch_part(&node, kind, id, part).await?;
-            std::fs::write(dir.join(part), bytes).map_err(|e| AppError::internal(format!("stage file: {e}")))?;
+            std::fs::write(dir.join(part), bytes)
+                .map_err(|e| AppError::internal(format!("stage file: {e}")))?;
         }
         verify_staged_trusted(&dir)
     }
     .await;
     match result {
         Ok(rel) => {
-            crate::applog::important(&node, "info", "update", "Обновление получено от другого узла и проверено", &rel.version);
-            Ok(Json(json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION })))
+            crate::applog::important(
+                &node,
+                "info",
+                "update",
+                "Обновление получено от другого узла и проверено",
+                &rel.version,
+            );
+            Ok(Json(
+                json!({ "ok": true, "version": rel.version, "current": CURRENT_VERSION }),
+            ))
         }
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
-            crate::applog::important(&node, "warn", "update", "Обновление от другого узла отклонено", &e.message);
+            crate::applog::important(
+                &node,
+                "warn",
+                "update",
+                "Обновление от другого узла отклонено",
+                &e.message,
+            );
             Err(e)
         }
     }
@@ -262,12 +376,20 @@ pub async fn share_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(json!({ "family": family_enabled(&node), "contacts": contacts_enabled(&node) }))
 }
 
-pub async fn share_settings_put(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn share_settings_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     crate::update::require_adult_for_update(&node)?;
-    for (field, key) in [("family", SHARE_FAMILY_SETTING), ("contacts", SHARE_CONTACTS_SETTING)] {
+    for (field, key) in [
+        ("family", SHARE_FAMILY_SETTING),
+        ("contacts", SHARE_CONTACTS_SETTING),
+    ] {
         if let Some(v) = body[field].as_bool() {
             node.set_setting(key, if v { "true" } else { "false" })?;
         }
     }
-    Ok(Json(json!({ "family": family_enabled(&node), "contacts": contacts_enabled(&node) })))
+    Ok(Json(
+        json!({ "family": family_enabled(&node), "contacts": contacts_enabled(&node) }),
+    ))
 }

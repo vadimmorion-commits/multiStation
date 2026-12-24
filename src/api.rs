@@ -3,14 +3,12 @@ use crate::backup;
 use crate::crypto;
 use crate::db::{state_vector, Node};
 use crate::error::{AppError, AppResult};
-use std::net::IpAddr;
 use crate::events::{create_local_event, event_from_row, EVENT_COLUMNS};
 use crate::files;
 use crate::security;
 use crate::sync::{
-    self, create_invite, create_network, encode_invite, missing_events_for_pull,
-    sync_all, sync_peer, verify_peer_request, InvitePayload, PeerInfo, PullRequest,
-    PushRequest,
+    self, create_invite, create_network, encode_invite, missing_events_for_pull, sync_all,
+    sync_peer, verify_peer_request, InvitePayload, PeerInfo, PullRequest, PushRequest,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query as QueryExtractor, State};
@@ -21,6 +19,7 @@ use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 const DEFAULT_EVENT_LIMIT: i64 = 100;
@@ -44,10 +43,23 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/network/join", post(network_join))
         .route("/api/network/lan-info", get(network_lan_info))
         .route("/api/network/diagnose", get(crate::netdiag::diagnose_route))
-        .route("/api/network/topology", get(crate::topology::topology_route))
+        .route(
+            "/api/network/topology",
+            get(crate::topology::topology_route),
+        )
         .route("/api/sync/run", post(sync_run))
-        .route("/api/sync/settings", get(sync::sync_settings_get).post(sync::sync_settings_put).put(sync::sync_settings_put))
-        .route("/api/autostart", get(crate::autostart::get).post(crate::autostart::set).put(crate::autostart::set))
+        .route(
+            "/api/sync/settings",
+            get(sync::sync_settings_get)
+                .post(sync::sync_settings_put)
+                .put(sync::sync_settings_put),
+        )
+        .route(
+            "/api/autostart",
+            get(crate::autostart::get)
+                .post(crate::autostart::set)
+                .put(crate::autostart::set),
+        )
         .route("/api/devices", get(devices))
         .route("/api/devices/{id}/approve", post(device_approve))
         .route("/api/devices/{id}/reject", post(device_reject))
@@ -60,31 +72,73 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/calls/signals", get(call_signals))
         .route("/api/admin/overview", get(crate::admin::overview))
         .route("/api/admin/users", get(crate::admin::users))
-        .route("/api/admin/groups", get(crate::admin::groups).post(crate::admin::create_group))
+        .route(
+            "/api/admin/groups",
+            get(crate::admin::groups).post(crate::admin::create_group),
+        )
         .route("/api/admin/ads/global", post(crate::admin::ads_global))
         .route("/api/admin/ads/exempt", post(crate::admin::ads_exempt))
-        .route("/api/admin/feedback", get(crate::admin::feedback_list).post(crate::admin::feedback_update))
+        .route(
+            "/api/admin/feedback",
+            get(crate::admin::feedback_list).post(crate::admin::feedback_update),
+        )
         .route("/api/feedback", post(crate::admin::feedback_create))
         .route("/api/admin/analytics", get(crate::admin::analytics_summary))
-        .route("/api/analytics/events", post(crate::admin::analytics_ingest))
-        .route("/api/analytics/region", get(crate::admin::region_get).post(crate::admin::region_set))
-        .route("/api/analytics/telemetry", get(analytics_telemetry_get).post(analytics_telemetry_set))
-        .route("/api/analytics/telemetry/notice", post(analytics_telemetry_notice))
-        .route("/api/analytics/telemetry/endpoint", post(analytics_telemetry_endpoint))
-        .route("/api/analytics/telemetry/send", post(analytics_telemetry_send))
+        .route(
+            "/api/analytics/events",
+            post(crate::admin::analytics_ingest),
+        )
+        .route(
+            "/api/analytics/region",
+            get(crate::admin::region_get).post(crate::admin::region_set),
+        )
+        .route(
+            "/api/analytics/telemetry",
+            get(analytics_telemetry_get).post(analytics_telemetry_set),
+        )
+        .route(
+            "/api/analytics/telemetry/notice",
+            post(analytics_telemetry_notice),
+        )
+        .route(
+            "/api/analytics/telemetry/endpoint",
+            post(analytics_telemetry_endpoint),
+        )
+        .route(
+            "/api/analytics/telemetry/send",
+            post(analytics_telemetry_send),
+        )
         .route("/api/analytics/monthly", post(analytics_monthly_ingest))
         .route("/api/ads/events", post(crate::admin::ad_event))
         .route("/api/admin/audit", get(crate::admin::audit_list))
-        .route("/api/admin/settings", get(crate::admin::settings_get).post(crate::admin::settings_set))
+        .route(
+            "/api/admin/settings",
+            get(crate::admin::settings_get).post(crate::admin::settings_set),
+        )
         .route("/api/plugins", get(crate::plugins::plugins_list))
-        .route("/api/plugins/install", post(crate::plugins::plugins_install))
+        .route(
+            "/api/plugins/install",
+            post(crate::plugins::plugins_install),
+        )
         .route("/api/plugins/resolve", get(crate::plugins::plugins_resolve))
         .route("/api/plugins/{id}", delete(crate::plugins::plugins_remove))
-        .route("/api/plugins/{id}/toggle", post(crate::plugins::plugins_toggle))
-        .route("/api/integrations", get(crate::integrations::integrations_get).post(crate::integrations::integrations_set))
-        .route("/api/entitlements", get(crate::integrations::entitlements_get).post(crate::integrations::entitlements_post))
+        .route(
+            "/api/plugins/{id}/toggle",
+            post(crate::plugins::plugins_toggle),
+        )
+        .route(
+            "/api/integrations",
+            get(crate::integrations::integrations_get).post(crate::integrations::integrations_set),
+        )
+        .route(
+            "/api/entitlements",
+            get(crate::integrations::entitlements_get).post(crate::integrations::entitlements_post),
+        )
         .route("/api/transport/plan", get(crate::transport_api::plan_route))
-        .route("/api/transport/probe", get(crate::transport_api::probe_route))
+        .route(
+            "/api/transport/probe",
+            get(crate::transport_api::probe_route),
+        )
         .route(
             "/api/photos/folders",
             get(crate::photos::get_folders).post(crate::photos::set_folders),
@@ -95,28 +149,68 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/update/check", get(crate::update::check_update))
         .route("/api/update/apply", post(crate::update::apply_update))
         .route("/api/update/stage", post(crate::update::stage_file))
-        .route("/api/update/verify-staged", post(crate::update::verify_staged))
-        .route("/api/update/install-staged", post(crate::update::install_staged))
-        .route("/api/update/staged", axum::routing::delete(crate::update::clear_staged))
+        .route(
+            "/api/update/verify-staged",
+            post(crate::update::verify_staged),
+        )
+        .route(
+            "/api/update/install-staged",
+            post(crate::update::install_staged),
+        )
+        .route(
+            "/api/update/staged",
+            axum::routing::delete(crate::update::clear_staged),
+        )
         .route("/api/update/status", get(crate::status::status_get))
-        .route("/api/update/status/refresh", post(crate::status::status_refresh))
-        .route("/api/update/mirrors", get(crate::mirrors::mirrors_get).put(crate::mirrors::mirrors_put))
-        .route("/api/update/mirrors/check", post(crate::mirrors::mirrors_check))
-        .route("/api/update/mirrors/fetch", post(crate::mirrors::mirrors_fetch))
-        .route("/api/update/peers/check", post(crate::update_share::peers_check))
-        .route("/api/update/peers/fetch", post(crate::update_share::peers_fetch))
-        .route("/api/update/share-settings", get(crate::update_share::share_settings_get).put(crate::update_share::share_settings_put))
+        .route(
+            "/api/update/status/refresh",
+            post(crate::status::status_refresh),
+        )
+        .route(
+            "/api/update/mirrors",
+            get(crate::mirrors::mirrors_get).put(crate::mirrors::mirrors_put),
+        )
+        .route(
+            "/api/update/mirrors/check",
+            post(crate::mirrors::mirrors_check),
+        )
+        .route(
+            "/api/update/mirrors/fetch",
+            post(crate::mirrors::mirrors_fetch),
+        )
+        .route(
+            "/api/update/peers/check",
+            post(crate::update_share::peers_check),
+        )
+        .route(
+            "/api/update/peers/fetch",
+            post(crate::update_share::peers_fetch),
+        )
+        .route(
+            "/api/update/share-settings",
+            get(crate::update_share::share_settings_get)
+                .put(crate::update_share::share_settings_put),
+        )
         .route(
             "/api/transport/settings",
             get(crate::transport_api::transport_settings)
                 .post(crate::transport_api::set_transport_settings),
         )
-        .route("/api/proxy", get(crate::extras::proxy_get).post(crate::extras::proxy_set))
+        .route(
+            "/api/proxy",
+            get(crate::extras::proxy_get).post(crate::extras::proxy_set),
+        )
         .route("/api/bundle/export", get(crate::extras::bundle_export))
         .route("/api/bundle/import", post(crate::extras::bundle_import))
         .route("/api/chats/search", get(crate::extras::chat_search))
-        .route("/api/media/{id}/position", get(crate::extras::media_position_get).post(crate::extras::media_position_set))
-        .route("/api/media/favorites", get(crate::organizer::favorites::list).put(crate::organizer::favorites::replace))
+        .route(
+            "/api/media/{id}/position",
+            get(crate::extras::media_position_get).post(crate::extras::media_position_set),
+        )
+        .route(
+            "/api/media/favorites",
+            get(crate::organizer::favorites::list).put(crate::organizer::favorites::replace),
+        )
         .route(
             "/api/media/favorites/{id}",
             post(crate::organizer::favorites::add).delete(crate::organizer::favorites::remove),
@@ -131,62 +225,158 @@ pub fn local_router(node: Arc<Node>) -> Router {
                 .put(crate::organizer::api::profile_update)
                 .delete(crate::organizer::api::profile_delete),
         )
-        .route("/api/organizer/preview", post(crate::organizer::api::preview))
-        .route("/api/organizer/preview/cancel", post(crate::organizer::api::preview_cancel))
+        .route(
+            "/api/organizer/preview",
+            post(crate::organizer::api::preview),
+        )
+        .route(
+            "/api/organizer/preview/cancel",
+            post(crate::organizer::api::preview_cancel),
+        )
         .route(
             "/api/organizer/batches/{id}",
             get(crate::organizer::api::batch_get).delete(crate::organizer::api::batch_discard),
         )
-        .route("/api/organizer/batches/{id}/ops", get(crate::organizer::api::batch_ops))
-        .route("/api/organizer/batches/{id}/apply", post(crate::organizer::api::batch_apply))
-        .route("/api/organizer/batches/{id}/resume", post(crate::organizer::api::batch_apply))
-        .route("/api/organizer/batches/{id}/pause", post(crate::organizer::api::batch_pause))
-        .route("/api/organizer/batches/{id}/cancel", post(crate::organizer::api::batch_cancel))
-        .route("/api/organizer/batches/{id}/rollback", post(crate::organizer::api::batch_rollback))
-        .route("/api/organizer/journal", get(crate::organizer::api::journal))
-        .route("/api/organizer/quarantine", get(crate::organizer::api::quarantine_list))
-        .route("/api/organizer/quarantine/purge", post(crate::organizer::api::quarantine_purge))
-        .route("/api/organizer/quarantine/{id}/restore", post(crate::organizer::api::quarantine_restore))
-        .route("/api/organizer/templates/examples", get(crate::organizer::api::template_examples))
-        .route("/api/playlists", get(crate::extras::playlists_list).post(crate::extras::playlist_create))
+        .route(
+            "/api/organizer/batches/{id}/ops",
+            get(crate::organizer::api::batch_ops),
+        )
+        .route(
+            "/api/organizer/batches/{id}/apply",
+            post(crate::organizer::api::batch_apply),
+        )
+        .route(
+            "/api/organizer/batches/{id}/resume",
+            post(crate::organizer::api::batch_apply),
+        )
+        .route(
+            "/api/organizer/batches/{id}/pause",
+            post(crate::organizer::api::batch_pause),
+        )
+        .route(
+            "/api/organizer/batches/{id}/cancel",
+            post(crate::organizer::api::batch_cancel),
+        )
+        .route(
+            "/api/organizer/batches/{id}/rollback",
+            post(crate::organizer::api::batch_rollback),
+        )
+        .route(
+            "/api/organizer/journal",
+            get(crate::organizer::api::journal),
+        )
+        .route(
+            "/api/organizer/quarantine",
+            get(crate::organizer::api::quarantine_list),
+        )
+        .route(
+            "/api/organizer/quarantine/purge",
+            post(crate::organizer::api::quarantine_purge),
+        )
+        .route(
+            "/api/organizer/quarantine/{id}/restore",
+            post(crate::organizer::api::quarantine_restore),
+        )
+        .route(
+            "/api/organizer/templates/examples",
+            get(crate::organizer::api::template_examples),
+        )
+        .route(
+            "/api/playlists",
+            get(crate::extras::playlists_list).post(crate::extras::playlist_create),
+        )
         .route("/api/playlists/{id}", get(crate::extras::playlist_get))
-        .route("/api/playlists/{id}/items", post(crate::extras::playlist_add_item))
-        .route("/api/playlists/{pid}/items/{mid}", delete(crate::extras::playlist_remove_item))
-        .route("/api/calendar", get(crate::extras::calendar_list).post(crate::extras::calendar_create))
-        .route("/api/calendar/{id}", axum::routing::patch(crate::extras::calendar_update).delete(crate::extras::calendar_delete))
-        .route("/api/projects", get(crate::extras::projects_list).post(crate::extras::project_create))
-        .route("/api/projects/{id}/docs", get(crate::extras::project_docs_list).post(crate::extras::project_doc_create))
-        .route("/api/backups/schedule", get(crate::extras::backup_schedule_get).post(crate::extras::backup_schedule_set))
+        .route(
+            "/api/playlists/{id}/items",
+            post(crate::extras::playlist_add_item),
+        )
+        .route(
+            "/api/playlists/{pid}/items/{mid}",
+            delete(crate::extras::playlist_remove_item),
+        )
+        .route(
+            "/api/calendar",
+            get(crate::extras::calendar_list).post(crate::extras::calendar_create),
+        )
+        .route(
+            "/api/calendar/{id}",
+            axum::routing::patch(crate::extras::calendar_update)
+                .delete(crate::extras::calendar_delete),
+        )
+        .route(
+            "/api/projects",
+            get(crate::extras::projects_list).post(crate::extras::project_create),
+        )
+        .route(
+            "/api/projects/{id}/docs",
+            get(crate::extras::project_docs_list).post(crate::extras::project_doc_create),
+        )
+        .route(
+            "/api/backups/schedule",
+            get(crate::extras::backup_schedule_get).post(crate::extras::backup_schedule_set),
+        )
         .route("/api/discovery", get(discovery_list))
         .route("/api/platform", get(platform_info))
         .route("/api/release/status", get(release_status))
         .route("/api/app/quit", post(crate::desktop::quit))
-        .route("/api/app/window-closed", post(crate::desktop::window_closed))
+        .route(
+            "/api/app/window-closed",
+            post(crate::desktop::window_closed),
+        )
         .route("/api/app/tray", get(crate::desktop::tray_info))
-        .route("/api/app/minimize-to-tray", post(crate::desktop::minimize_to_tray))
+        .route(
+            "/api/app/minimize-to-tray",
+            post(crate::desktop::minimize_to_tray),
+        )
         .route("/api/app/shutdown", post(crate::desktop::shutdown))
-        .route("/api/app/background", get(crate::desktop::background_get).put(crate::desktop::background_put))
+        .route(
+            "/api/app/background",
+            get(crate::desktop::background_get).put(crate::desktop::background_put),
+        )
         .route(
             "/api/app/keep-running",
-            get(crate::desktop::background_get).post(crate::desktop::background_put).put(crate::desktop::background_put),
+            get(crate::desktop::background_get)
+                .post(crate::desktop::background_put)
+                .put(crate::desktop::background_put),
         )
         .route("/api/media/local/{id}/reveal", post(local_media_reveal))
         .route("/api/media/local/trash", post(crate::media_actions::trash))
-        .route("/api/media/local/{id}/import", post(crate::media_actions::import_file))
-        .route("/api/photos/trash", post(crate::media_actions::trash_photos))
-        .route("/api/photos/import", post(crate::media_actions::import_photo))
-        .route("/api/photos/documents", post(crate::media_actions::photos_documents))
+        .route(
+            "/api/media/local/{id}/import",
+            post(crate::media_actions::import_file),
+        )
+        .route(
+            "/api/photos/trash",
+            post(crate::media_actions::trash_photos),
+        )
+        .route(
+            "/api/photos/import",
+            post(crate::media_actions::import_photo),
+        )
+        .route(
+            "/api/photos/documents",
+            post(crate::media_actions::photos_documents),
+        )
         .route("/api/parent", get(parent_status))
         .route("/api/parent/password", post(parent_password))
         .route("/api/parent/unlock", post(parent_unlock))
         .route("/api/parent/lock", post(parent_lock))
-        .route("/api/roles/policy", get(roles_policy_get).put(roles_policy_put))
-        .route("/api/roles/blocks", get(roles_blocks_list).post(roles_block_add))
+        .route(
+            "/api/roles/policy",
+            get(roles_policy_get).put(roles_policy_put),
+        )
+        .route(
+            "/api/roles/blocks",
+            get(roles_blocks_list).post(roles_block_add),
+        )
         .route("/api/media", get(media_list).post(media_add))
         .route("/api/media/local", get(local_media_list))
         .route("/api/media/local/scan", post(local_media_scan))
         .route("/api/media/local/scan/status", get(local_media_scan_status))
-        .route("/api/media/local/scan/cancel", post(local_media_scan_cancel))
+        .route(
+            "/api/media/local/scan/cancel",
+            post(local_media_scan_cancel),
+        )
         .route("/api/media/local/cleanup", post(local_media_cleanup))
         .route("/api/media/local/{id}", delete(local_media_delete))
         .route("/api/media/local/{id}/stream", get(local_media_stream))
@@ -194,23 +384,57 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/media/local/{id}/download", get(local_media_download))
         .route("/api/media/{id}", delete(media_delete))
         .route("/api/notes", get(notes_list).post(notes_create))
-        .route("/api/notes/{id}", axum::routing::patch(note_update).delete(note_delete))
+        .route(
+            "/api/notes/{id}",
+            axum::routing::patch(note_update).delete(note_delete),
+        )
         .route("/api/note-conflicts", get(note_conflicts))
         .route("/api/tasks", get(tasks_list).post(task_create))
-        .route("/api/tasks/{id}", axum::routing::patch(task_update).delete(task_delete))
+        .route(
+            "/api/tasks/{id}",
+            axum::routing::patch(task_update).delete(task_delete),
+        )
         .route("/api/library", get(library_list).post(library_create))
-        .route("/api/library/{id}", axum::routing::patch(library_update).delete(library_delete))
-        .route("/api/chats", get(crate::chat::chats_list).post(crate::chat::chat_create))
+        .route(
+            "/api/library/{id}",
+            axum::routing::patch(library_update).delete(library_delete),
+        )
+        .route(
+            "/api/chats",
+            get(crate::chat::chats_list).post(crate::chat::chat_create),
+        )
         .route("/api/chats/{id}", delete(crate::chat::chat_delete))
-        .route("/api/chats/{id}/messages", get(crate::chat::chat_messages).post(crate::chat::chat_message_create))
+        .route(
+            "/api/chats/{id}/messages",
+            get(crate::chat::chat_messages).post(crate::chat::chat_message_create),
+        )
         .route("/api/chats/{id}/read", post(crate::chat::chat_mark_read))
         .route("/api/chats/{id}/clear", post(crate::chat::chat_clear))
-        .route("/api/chats/{id}/pin", axum::routing::put(crate::chat::chat_pin))
-        .route("/api/chats/{id}/mute", axum::routing::put(crate::chat::chat_mute))
-        .route("/api/messages/{id}", axum::routing::patch(crate::chat::message_edit_handler).delete(crate::chat::message_delete_handler))
-        .route("/api/messages/{id}/reactions", post(crate::chat::message_reaction_add))
-        .route("/api/messages/{id}/reaction", axum::routing::put(crate::chat::message_reaction_set))
-        .route("/api/messages/{id}/star", axum::routing::put(crate::chat::message_star))
+        .route(
+            "/api/chats/{id}/pin",
+            axum::routing::put(crate::chat::chat_pin),
+        )
+        .route(
+            "/api/chats/{id}/mute",
+            axum::routing::put(crate::chat::chat_mute),
+        )
+        .route(
+            "/api/messages/{id}",
+            axum::routing::patch(crate::chat::message_edit_handler)
+                .delete(crate::chat::message_delete_handler),
+        )
+        .route(
+            "/api/messages/{id}/reactions",
+            post(crate::chat::message_reaction_add),
+        )
+        .route(
+            "/api/messages/{id}/reaction",
+            axum::routing::put(crate::chat::message_reaction_set),
+        )
+        .route(
+            "/api/messages/{id}/star",
+            axum::routing::put(crate::chat::message_star),
+        )
         .route("/api/starred", get(crate::chat::starred_list))
         .route("/api/files", get(files_list).post(file_upload))
         .route("/api/files/{id}/download", get(file_download))
@@ -220,49 +444,106 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/files/{id}/swarm", post(file_swarm_pull))
         .route("/api/files/{id}/meta", post(file_meta_set))
         .route("/api/files/{id}/policy", post(file_policy_set))
-        .route("/api/transfer/settings", get(transfer_settings_get).post(transfer_settings_set))
+        .route(
+            "/api/transfer/settings",
+            get(transfer_settings_get).post(transfer_settings_set),
+        )
         .route("/api/notifications", get(notifications_list))
-        .route("/api/security/blacklist", get(blacklist_list).post(blacklist_add))
+        .route(
+            "/api/security/blacklist",
+            get(blacklist_list).post(blacklist_add),
+        )
         .route("/api/security/blacklist/{source}", delete(blacklist_remove))
         .route("/api/security/knocks", get(knocks_list).post(knock_record))
-        .route("/api/security/knock-limit", get(knock_limit_get).put(knock_limit_put))
+        .route(
+            "/api/security/knock-limit",
+            get(knock_limit_get).put(knock_limit_put),
+        )
         .route("/api/security/tls", get(tls_status).post(tls_set))
         .route("/api/location", get(location_latest))
-        .route("/api/location/share", get(location_share_get).post(location_share_set))
+        .route(
+            "/api/location/share",
+            get(location_share_get).post(location_share_set),
+        )
         .route("/api/location/report", post(location_report))
         .route("/api/location/history", get(location_history))
         .route("/api/location/places", get(location_places))
         .route("/api/location/find", post(location_find))
-        .route("/api/location/settings", get(location_settings_get).put(location_settings_put))
+        .route(
+            "/api/location/settings",
+            get(location_settings_get).put(location_settings_put),
+        )
         .route("/api/reach", get(reach_get).post(reach_set))
         .route("/api/tunnel", get(tunnel_get).post(tunnel_set))
         .route("/api/syshelp/status", get(syshelp_status))
         .route("/api/syshelp/catalog", get(syshelp_catalog))
         .route("/api/contacts", get(crate::contacts::list))
         .route("/api/contacts/code", get(crate::contacts::code_get))
-        .route("/api/contacts/code/rotate", post(crate::contacts::code_rotate))
-        .route("/api/contacts/settings", get(crate::contacts::settings_get).put(crate::contacts::settings_put))
+        .route(
+            "/api/contacts/code/rotate",
+            post(crate::contacts::code_rotate),
+        )
+        .route(
+            "/api/contacts/settings",
+            get(crate::contacts::settings_get).put(crate::contacts::settings_put),
+        )
         .route("/api/contacts/request", post(crate::contacts::request_send))
         .route("/api/contacts/{id}/accept", post(crate::contacts::accept))
         .route("/api/contacts/{id}/promote", post(crate::contacts::promote))
         .route("/api/contacts/{id}/reject", post(crate::contacts::reject))
         .route("/api/contacts/{id}/refresh", post(crate::contacts::refresh))
-        .route("/api/contacts/{id}/messages", get(crate::contacts::messages_list).post(crate::contacts::message_send))
-        .route("/api/contacts/{id}/messages/{message_id}/retry", post(crate::contacts::message_retry))
-        .route("/api/contacts/{id}/messages/{message_id}", delete(crate::contacts::message_hide))
-        .route("/api/contacts/{id}/clear", post(crate::contacts::messages_clear))
-        .route("/api/contacts/{id}/shares", get(crate::contacts::shares_list).post(crate::contacts::share_add))
-        .route("/api/contacts/{id}/shares/{file_id}", axum::routing::delete(crate::contacts::share_remove))
-        .route("/api/contacts/{id}/shared", get(crate::contacts::remote_shared))
-        .route("/api/contacts/{id}/shared/{file_id}/download", get(crate::contacts::remote_download))
+        .route(
+            "/api/contacts/{id}/messages",
+            get(crate::contacts::messages_list).post(crate::contacts::message_send),
+        )
+        .route(
+            "/api/contacts/{id}/messages/{message_id}/retry",
+            post(crate::contacts::message_retry),
+        )
+        .route(
+            "/api/contacts/{id}/messages/{message_id}",
+            delete(crate::contacts::message_hide),
+        )
+        .route(
+            "/api/contacts/{id}/clear",
+            post(crate::contacts::messages_clear),
+        )
+        .route(
+            "/api/contacts/{id}/shares",
+            get(crate::contacts::shares_list).post(crate::contacts::share_add),
+        )
+        .route(
+            "/api/contacts/{id}/shares/{file_id}",
+            axum::routing::delete(crate::contacts::share_remove),
+        )
+        .route(
+            "/api/contacts/{id}/shared",
+            get(crate::contacts::remote_shared),
+        )
+        .route(
+            "/api/contacts/{id}/shared/{file_id}/download",
+            get(crate::contacts::remote_download),
+        )
         .route("/api/applog", get(applog_list))
-        .route("/api/applog/settings", get(applog_settings_get).put(applog_settings_put))
+        .route(
+            "/api/applog/settings",
+            get(applog_settings_get).put(applog_settings_put),
+        )
         .route("/api/syshelp/journal", get(syshelp_journal))
-        .route("/api/syshelp/settings", get(syshelp_settings_get).put(syshelp_settings_put))
+        .route(
+            "/api/syshelp/settings",
+            get(syshelp_settings_get).put(syshelp_settings_put),
+        )
         .route("/api/syshelp/tweaks/apply", post(syshelp_tweak_apply))
         .route("/api/syshelp/tweaks/rollback", post(syshelp_tweak_rollback))
-        .route("/api/syshelp/tweaks/package/apply", post(syshelp_package_apply))
-        .route("/api/syshelp/tweaks/session/rollback", post(syshelp_session_rollback))
+        .route(
+            "/api/syshelp/tweaks/package/apply",
+            post(syshelp_package_apply),
+        )
+        .route(
+            "/api/syshelp/tweaks/session/rollback",
+            post(syshelp_session_rollback),
+        )
         .route("/api/syshelp/disk/scan", post(syshelp_disk_scan))
         .route("/api/syshelp/disk/snapshot", post(syshelp_disk_snapshot))
         .route("/api/syshelp/disk/changes", get(syshelp_disk_changes))
@@ -270,9 +551,15 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/syshelp/helper/start", post(syshelp_helper_start))
         .route("/api/syshelp/helper/status", get(syshelp_helper_status))
         .route("/api/syshelp/helper/stop", post(syshelp_helper_stop))
-        .route("/api/notifications/rules", get(notifications_rules_get).put(notifications_rules_put))
+        .route(
+            "/api/notifications/rules",
+            get(notifications_rules_get).put(notifications_rules_put),
+        )
         .route("/api/notifications/emit", post(notifications_emit))
-        .route("/api/dashboard/layouts", get(dashboard_layouts_get).put(dashboard_layouts_put))
+        .route(
+            "/api/dashboard/layouts",
+            get(dashboard_layouts_get).put(dashboard_layouts_put),
+        )
         .route("/api/notifications/read-all", post(notifications_read_all))
         .route("/api/notifications/{id}/read", post(notification_read))
         .route("/api/search", get(search))
@@ -287,22 +574,39 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/security/unlock", post(security_unlock))
         .route("/api/security/attempts", get(security_attempts))
         .route("/api/security/password", post(security_set_password))
-        .route("/api/security/password/disable", post(security_disable_password))
+        .route(
+            "/api/security/password/disable",
+            post(security_disable_password),
+        )
         .route("/api/security/totp/setup", post(security_totp_setup))
         .route("/api/security/totp/enable", post(security_totp_enable))
         .route("/api/security/totp/disable", post(security_totp_disable))
-        .route("/api/security/recovery/regenerate", post(security_recovery_regenerate))
+        .route(
+            "/api/security/recovery/regenerate",
+            post(security_recovery_regenerate),
+        )
         .fallback(web_static)
         .layer(cors)
         .layer(axum::middleware::from_fn(security_headers))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), local_auth))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            local_auth,
+        ))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), local_dos))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            local_dos,
+        ))
         .with_state(node)
 }
 
 /// Ограничитель запросов и авто-блокировка IP; таймаут обработки 300 с (`DosGuard::request_timeout`).
-async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn dos_guard_impl(
+    node: &Arc<Node>,
+    peer: bool,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     let ip = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -321,7 +625,10 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
                 node,
                 "security",
                 "Отклонены запросы из интернета: «Доступ снаружи» выключен",
-                &format!("{n} с прошлой записи, последний источник {}", crate::knocks::source_key(ip)),
+                &format!(
+                    "{n} с прошлой записи, последний источник {}",
+                    crate::knocks::source_key(ip)
+                ),
             );
         }
         return AppError::forbidden("external access is disabled on this device").into_response();
@@ -334,8 +641,13 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
         }
     }
     if node.dos.allow(ip, peer).is_err() {
-        let mut res = AppError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many requests, slow down").into_response();
-        res.headers_mut().insert("retry-after", "5".parse().expect("header"));
+        let mut res = AppError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too many requests, slow down",
+        )
+        .into_response();
+        res.headers_mut()
+            .insert("retry-after", "5".parse().expect("header"));
         return res;
     }
     // Применение и откат пакета упорядочивания могут идти дольше 300 с и продолжаются после обрыва запроса:
@@ -345,10 +657,16 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
     } else {
         match tokio::time::timeout(node.dos.request_timeout(), next.run(req)).await {
             Ok(r) => r,
-            Err(_) => return AppError::new(axum::http::StatusCode::GATEWAY_TIMEOUT, "request timed out").into_response(),
+            Err(_) => {
+                return AppError::new(axum::http::StatusCode::GATEWAY_TIMEOUT, "request timed out")
+                    .into_response()
+            }
         }
     };
-    if matches!(res.status(), axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN) {
+    if matches!(
+        res.status(),
+        axum::http::StatusCode::UNAUTHORIZED | axum::http::StatusCode::FORBIDDEN
+    ) {
         node.dos.record_auth_failure(ip, peer);
         if let Some(src) = &knock_source {
             let _ = crate::knocks::record_knock(node, src, "auth_failure");
@@ -361,15 +679,25 @@ async fn dos_guard_impl(node: &Arc<Node>, peer: bool, req: axum::extract::Reques
 pub fn is_long_local_route(path: &str) -> bool {
     path.strip_prefix("/api/organizer/batches/")
         .and_then(|rest| rest.split_once('/'))
-        .map(|(id, action)| !id.is_empty() && !id.contains('/') && matches!(action, "apply" | "resume" | "rollback"))
+        .map(|(id, action)| {
+            !id.is_empty() && !id.contains('/') && matches!(action, "apply" | "resume" | "rollback")
+        })
         .unwrap_or(false)
 }
 
-async fn local_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn local_dos(
+    State(node): State<Arc<Node>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     dos_guard_impl(&node, false, req, next).await
 }
 
-async fn peer_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn peer_dos(
+    State(node): State<Arc<Node>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     dos_guard_impl(&node, true, req, next).await
 }
 
@@ -379,7 +707,10 @@ async fn peer_dos(State(node): State<Arc<Node>>, req: axum::extract::Request, ne
 async fn peer_network_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     #[cfg(target_os = "android")]
     if !crate::android::peer_allowed() {
-        return AppError::forbidden("peer api is disabled on metered networks (enable it in settings)").into_response();
+        return AppError::forbidden(
+            "peer api is disabled on metered networks (enable it in settings)",
+        )
+        .into_response();
     }
     next.run(req).await
 }
@@ -390,7 +721,12 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     h.insert("x-content-type-options", "nosniff".parse().expect("header"));
     h.insert("x-frame-options", "DENY".parse().expect("header"));
     h.insert("referrer-policy", "no-referrer".parse().expect("header"));
-    h.insert("permissions-policy", "camera=(), microphone=(), geolocation=()".parse().expect("header"));
+    h.insert(
+        "permissions-policy",
+        "camera=(), microphone=(), geolocation=()"
+            .parse()
+            .expect("header"),
+    );
     h.insert(
         "content-security-policy",
         "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: https:; \
@@ -412,7 +748,11 @@ async fn local_auth(
         return next.run(req).await;
     }
     if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-        let host = req.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let host = req
+            .headers()
+            .get("host")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
         let allowed = node
             .get_setting("admin.allowed_origin")
             .ok()
@@ -477,31 +817,79 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/health", get(peer_health))
         .route("/api/analytics/monthly", post(analytics_monthly_ingest))
         .route("/api/peer/join", post(peer_join))
-        .route("/api/peer/contact/request", post(crate::contacts::peer_request))
-        .route("/api/peer/contact/rotate", post(crate::contacts::peer_rotate))
-        .route("/api/peer/contact/update/offer", post(crate::contacts::peer_update_offer))
-        .route("/api/peer/contact/update/file", post(crate::contacts::peer_update_file))
+        .route(
+            "/api/peer/contact/request",
+            post(crate::contacts::peer_request),
+        )
+        .route(
+            "/api/peer/contact/rotate",
+            post(crate::contacts::peer_rotate),
+        )
+        .route(
+            "/api/peer/contact/update/offer",
+            post(crate::contacts::peer_update_offer),
+        )
+        .route(
+            "/api/peer/contact/update/file",
+            post(crate::contacts::peer_update_file),
+        )
         .route("/api/peer/update/status", get(crate::status::peer_status))
-        .route("/api/peer/contact/update/status", post(crate::contacts::peer_update_status))
-        .route("/api/peer/update/offer", get(crate::update_share::peer_offer))
-        .route("/api/peer/update/file/{kind}", get(crate::update_share::peer_file))
-        .route("/api/peer/contact/status", post(crate::contacts::peer_status))
-        .route("/api/peer/contact/decision", post(crate::contacts::peer_decision))
-        .route("/api/peer/contact/message", post(crate::contacts::peer_message))
-        .route("/api/peer/contact/shares", post(crate::contacts::peer_shares))
+        .route(
+            "/api/peer/contact/update/status",
+            post(crate::contacts::peer_update_status),
+        )
+        .route(
+            "/api/peer/update/offer",
+            get(crate::update_share::peer_offer),
+        )
+        .route(
+            "/api/peer/update/file/{kind}",
+            get(crate::update_share::peer_file),
+        )
+        .route(
+            "/api/peer/contact/status",
+            post(crate::contacts::peer_status),
+        )
+        .route(
+            "/api/peer/contact/decision",
+            post(crate::contacts::peer_decision),
+        )
+        .route(
+            "/api/peer/contact/message",
+            post(crate::contacts::peer_message),
+        )
+        .route(
+            "/api/peer/contact/shares",
+            post(crate::contacts::peer_shares),
+        )
         .route("/api/peer/contact/file", post(crate::contacts::peer_file))
         .route("/api/peer/tunnel/poll", post(crate::tunnel::peer_poll))
         .route("/api/peer/tunnel/reply", post(crate::tunnel::peer_reply))
-        .route("/api/peer/tunnel/contact/poll", post(crate::tunnel::contact_poll))
-        .route("/api/peer/tunnel/contact/reply", post(crate::tunnel::contact_reply))
-        .route("/t/{device_id}/{*rest}", axum::routing::any(crate::tunnel::forward))
+        .route(
+            "/api/peer/tunnel/contact/poll",
+            post(crate::tunnel::contact_poll),
+        )
+        .route(
+            "/api/peer/tunnel/contact/reply",
+            post(crate::tunnel::contact_reply),
+        )
+        .route(
+            "/t/{device_id}/{*rest}",
+            axum::routing::any(crate::tunnel::forward),
+        )
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), crate::contact_enc::middleware))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            crate::contact_enc::middleware,
+        ))
         .layer(axum::middleware::from_fn(security_headers))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), peer_dos))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            peer_dos,
+        ))
         .layer(axum::middleware::from_fn(peer_network_guard))
         .with_state(node)
 }
@@ -511,14 +899,22 @@ include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 fn web_index() -> Response {
     match web_asset("index.html") {
         Some((body, mime)) => ([(axum::http::header::CONTENT_TYPE, mime)], body).into_response(),
-        None => (axum::http::StatusCode::SERVICE_UNAVAILABLE, "frontend is not built").into_response(),
+        None => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "frontend is not built",
+        )
+            .into_response(),
     }
 }
 
 async fn web_static(uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path.starts_with("api/") {
-        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({ "error": "not found" })),
+        )
+            .into_response();
     }
     if let Some((body, mime)) = web_asset(path) {
         return ([(axum::http::header::CONTENT_TYPE, mime)], body).into_response();
@@ -540,9 +936,7 @@ async fn index(
                 Ok(id) => id,
                 Err(e) => return e.into_response(),
             };
-            let cookie = format!(
-                "dpp_session={session_id}; HttpOnly; SameSite=Strict; Path=/"
-            );
+            let cookie = format!("dpp_session={session_id}; HttpOnly; SameSite=Strict; Path=/");
             return (
                 axum::http::StatusCode::SEE_OTHER,
                 [
@@ -557,7 +951,10 @@ async fn index(
     web_index()
 }
 async fn favicon() -> impl IntoResponse {
-    ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG)
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        FAVICON_SVG,
+    )
 }
 
 async fn peer_health(State(node): State<Arc<Node>>) -> Json<Value> {
@@ -689,11 +1086,18 @@ async fn network_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
                 |r| r.get(0),
             )?
         };
-        encode_invite(&sync::build_invite(&node, network_id.clone(), name.clone(), secret)?)
+        encode_invite(&sync::build_invite(
+            &node,
+            network_id.clone(),
+            name.clone(),
+            secret,
+        )?)
     } else {
         String::new()
     };
-    Ok(Json(json!({ "network_id": network_id, "name": name, "owner_device_id": owner_device_id, "invite_code": invite })))
+    Ok(Json(
+        json!({ "network_id": network_id, "name": name, "owner_device_id": owner_device_id, "invite_code": invite }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -705,7 +1109,10 @@ fn default_network_name() -> String {
     "Personal network".to_string()
 }
 
-async fn network_create(State(node): State<Arc<Node>>, Json(body): Json<NetworkCreateRequest>) -> AppResult<Json<Value>> {
+async fn network_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<NetworkCreateRequest>,
+) -> AppResult<Json<Value>> {
     let result = create_network(&node, body.name.trim())?;
     Ok(Json(result))
 }
@@ -720,9 +1127,16 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .next()
         .unwrap_or("");
     let adv_host = if adv_host.starts_with('[') {
-        adv_host.split(']').next().unwrap_or(adv_host).trim_start_matches('[')
+        adv_host
+            .split(']')
+            .next()
+            .unwrap_or(adv_host)
+            .trim_start_matches('[')
     } else {
-        adv_host.rsplit_once(':').map(|(h, _)| h).unwrap_or(adv_host)
+        adv_host
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(adv_host)
     };
     let advertised_on_lan = is_private_host(adv_host);
     let port = node.peer_port;
@@ -733,12 +1147,17 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     // peer-порту, только когда узел сам принимает интернет (`reach::external_allowed`: «Доступ снаружи»,
     // публичный advertise_url, посредник); `firewall_command_remove_external` — вернуть как было, всегда.
     let exe = is_windows
-        .then(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()))
+        .then(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        })
         .flatten();
     let firewall_command = is_windows.then(|| lan_firewall_command(port, dport, exe.as_deref()));
     let firewall_command_external = (is_windows && crate::reach::external_allowed(&node))
         .then(|| external_firewall_command(port, exe.as_deref()));
-    let firewall_command_remove_external = is_windows.then(|| remove_external_firewall_command(port));
+    let firewall_command_remove_external =
+        is_windows.then(|| remove_external_firewall_command(port));
     Ok(Json(json!({
         "lan_ip": lan_ip,
         "advertise_url": advertise_url,
@@ -775,14 +1194,33 @@ pub(crate) fn ps_single_quoted(s: &str) -> String {
 /// Команда PowerShell для правил брандмауэра Windows (только текст для копирования владельцем):
 /// прежние правила с теми же именами удаляются, новые разрешают вход только из локальной подсети
 /// (`-RemoteAddress LocalSubnet`) в частных и доменных сетях; при известном пути — только этой программе.
-pub(crate) fn lan_firewall_command(peer_port: u16, discovery_port: u16, exe: Option<&str>) -> String {
+pub(crate) fn lan_firewall_command(
+    peer_port: u16,
+    discovery_port: u16,
+    exe: Option<&str>,
+) -> String {
     let rule = |name: String, proto: &str, port: u16| {
-        firewall_rule(&name, proto, port, " -RemoteAddress LocalSubnet", "Private,Domain", exe)
+        firewall_rule(
+            &name,
+            proto,
+            port,
+            " -RemoteAddress LocalSubnet",
+            "Private,Domain",
+            exe,
+        )
     };
     format!(
         "{}; {}",
-        rule(format!("MultiStation LAN TCP {peer_port}"), "TCP", peer_port),
-        rule(format!("MultiStation Discovery UDP {discovery_port}"), "UDP", discovery_port)
+        rule(
+            format!("MultiStation LAN TCP {peer_port}"),
+            "TCP",
+            peer_port
+        ),
+        rule(
+            format!("MultiStation Discovery UDP {discovery_port}"),
+            "UDP",
+            discovery_port
+        )
     )
 }
 
@@ -815,7 +1253,14 @@ pub(crate) fn remove_external_firewall_command(peer_port: u16) -> String {
 
 /// Одно входящее правило: прежнее с тем же именем удаляется, затем создаётся новое; путь программы — в
 /// одинарных кавычках PowerShell (`ps_single_quoted`).
-fn firewall_rule(name: &str, proto: &str, port: u16, remote: &str, profiles: &str, exe: Option<&str>) -> String {
+fn firewall_rule(
+    name: &str,
+    proto: &str,
+    port: u16,
+    remote: &str,
+    profiles: &str,
+    exe: Option<&str>,
+) -> String {
     let exe_part = exe
         .filter(|e| !e.is_empty())
         .map(|e| format!(" -Program {}", ps_single_quoted(e)))
@@ -836,7 +1281,10 @@ struct JoinRequest {
     invite_code: String,
 }
 
-async fn network_join(State(node): State<Arc<Node>>, Json(body): Json<JoinRequest>) -> AppResult<Json<Value>> {
+async fn network_join(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<JoinRequest>,
+) -> AppResult<Json<Value>> {
     let result = sync::join_network(Arc::clone(&node), &body.invite_code).await?;
     if result.get("pending").and_then(Value::as_bool) == Some(true) {
         return Ok(Json(json!({ "join": result, "sync": json!([]) })));
@@ -854,7 +1302,10 @@ struct SyncRunRequest {
     peer_id: Option<String>,
 }
 
-async fn sync_run(State(node): State<Arc<Node>>, body: Option<Json<SyncRunRequest>>) -> AppResult<Json<Value>> {
+async fn sync_run(
+    State(node): State<Arc<Node>>,
+    body: Option<Json<SyncRunRequest>>,
+) -> AppResult<Json<Value>> {
     let (network_id, _, _) = require_network(&node)?;
     // Ручной запуск занимает ту же метку, что и фоновый проход: параллельно они не идут.
     let _guard = sync::BgSyncGuard::acquire_or_share(&node.bg_sync);
@@ -890,7 +1341,9 @@ async fn device_revoke(
     let (network_id, _, owner_device_id) = require_network(&node)?;
     let identity = node.identity();
     if identity.device_id != owner_device_id {
-        return Err(AppError::forbidden("only the network owner can revoke devices"));
+        return Err(AppError::forbidden(
+            "only the network owner can revoke devices",
+        ));
     }
     if device_id == owner_device_id {
         return Err(AppError::forbidden("the owner device cannot be revoked"));
@@ -919,7 +1372,13 @@ async fn device_revoke(
             "reason": "revoked by owner",
         }),
     )?;
-    crate::applog::important(&node, "warn", "devices", "Устройство отключено владельцем сети", &device_id);
+    crate::applog::important(
+        &node,
+        "warn",
+        "devices",
+        "Устройство отключено владельцем сети",
+        &device_id,
+    );
     // Отключённое устройство знало ключ контактов семьи: заменяем его и уведомляем контакты.
     crate::contacts::rotate_after_revoke(&node).await;
     Ok(Json(json!({ "revoked": true, "event_id": event.event_id })))
@@ -931,9 +1390,17 @@ async fn device_approve(
 ) -> AppResult<Json<Value>> {
     let (network_id, _, owner_device_id) = require_network(&node)?;
     if node.identity().device_id != owner_device_id {
-        return Err(AppError::forbidden("only the network owner can approve devices"));
+        return Err(AppError::forbidden(
+            "only the network owner can approve devices",
+        ));
     }
-    let (name, public_key, address, transport, lan_ip): (String, String, Option<String>, String, Option<String>) = {
+    let (name, public_key, address, transport, lan_ip): (
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+    ) = {
         let conn = conn_lock(&node);
         conn.query_row(
             "SELECT name, public_key, address, transport, lan_ip FROM devices WHERE device_id=?1 AND network_id=?2 AND status='pending'",
@@ -973,7 +1440,13 @@ async fn device_approve(
         }
         tx.commit()?;
     }
-    crate::applog::important(&node, "info", "devices", "Устройство подключено к сети", &name);
+    crate::applog::important(
+        &node,
+        "info",
+        "devices",
+        "Устройство подключено к сети",
+        &name,
+    );
     Ok(Json(json!({ "approved": true, "device_id": device_id })))
 }
 
@@ -983,7 +1456,9 @@ async fn device_reject(
 ) -> AppResult<Json<Value>> {
     let (network_id, _, owner_device_id) = require_network(&node)?;
     if node.identity().device_id != owner_device_id {
-        return Err(AppError::forbidden("only the network owner can reject join requests"));
+        return Err(AppError::forbidden(
+            "only the network owner can reject join requests",
+        ));
     }
     let conn = conn_lock(&node);
     let removed = conn.execute(
@@ -994,7 +1469,13 @@ async fn device_reject(
         return Err(AppError::not_found("pending device not found"));
     }
     drop(conn);
-    crate::applog::important(&node, "info", "devices", "Запрос на подключение отклонён", &device_id);
+    crate::applog::important(
+        &node,
+        "info",
+        "devices",
+        "Запрос на подключение отклонён",
+        &device_id,
+    );
     Ok(Json(json!({ "rejected": true, "device_id": device_id })))
 }
 
@@ -1010,7 +1491,10 @@ async fn parent_status(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(crate::vault::status(&node))
 }
 
-async fn parent_password(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn parent_password(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let new = body
         .get("password")
         .and_then(|v| v.as_str())
@@ -1019,7 +1503,10 @@ async fn parent_password(State(node): State<Arc<Node>>, Json(body): Json<Value>)
     Ok(Json(crate::vault::set_password(&node, new, old)?))
 }
 
-async fn parent_unlock(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn parent_unlock(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let password = body
         .get("password")
         .and_then(|v| v.as_str())
@@ -1036,7 +1523,8 @@ async fn roles_policy_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     let stored: Option<(String, String)> = {
         let conn = conn_lock(&node);
         let mut stmt = conn.prepare("SELECT policy, signature FROM role_policy WHERE id = 1")?;
-        let mut rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut rows =
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         match rows.next() {
             Some(row) => Some(row?),
             None => None,
@@ -1077,7 +1565,9 @@ async fn roles_policy_put(
         crate::release::require_official_for_restricted(&node.data_dir)?;
     }
     if role != crate::roles::ROLE_ADULT && !crate::vault::has_password(&node) {
-        return Err(AppError::bad_request("set a parent password before assigning a restricted role"));
+        return Err(AppError::bad_request(
+            "set a parent password before assigning a restricted role",
+        ));
     }
     let canonical = crate::roles::build_policy(&role, &body);
     let key = node.identity().private_key_b64;
@@ -1091,7 +1581,13 @@ async fn roles_policy_put(
             params![canonical, signature, now],
         )?;
     }
-    crate::applog::important(&node, "info", "security", &format!("Роль устройства: {role}"), "");
+    crate::applog::important(
+        &node,
+        "info",
+        "security",
+        &format!("Роль устройства: {role}"),
+        "",
+    );
     let parsed: Value = serde_json::from_str(&canonical).unwrap_or_else(|_| json!({}));
     Ok(Json(json!({
         "configured": true,
@@ -1123,15 +1619,27 @@ async fn roles_block_add(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let actor = body.get("actor").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let actor = body
+        .get("actor")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
     let action = body
         .get("action")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::bad_request("action is required"))?
         .to_string();
-    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let target = body
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let now = now_str();
     let conn = conn_lock(&node);
     conn.execute(
@@ -1205,7 +1713,9 @@ async fn device_set_address(
         .ok_or_else(|| AppError::bad_request("address must start with http:// or https://"))?;
     let my_id = node.identity().device_id;
     if device_id == my_id {
-        return Err(AppError::bad_request("cannot change the address of this node"));
+        return Err(AppError::bad_request(
+            "cannot change the address of this node",
+        ));
     }
     {
         let conn = conn_lock(&node);
@@ -1232,7 +1742,11 @@ async fn device_set_address(
         Some("remote") => "remote",
         _ => classify_host(&host),
     };
-    let lan_ip = if transport == "lan" { Some(host.clone()) } else { None };
+    let lan_ip = if transport == "lan" {
+        Some(host.clone())
+    } else {
+        None
+    };
     let (device_name, public_key): (String, String) = {
         let conn = conn_lock(&node);
         conn.query_row(
@@ -1312,7 +1826,9 @@ async fn media_add(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json
         .map(|u| u.trim().to_string())
         .unwrap_or_default();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(AppError::bad_request("stream URL must start with http:// or https://"));
+        return Err(AppError::bad_request(
+            "stream URL must start with http:// or https://",
+        ));
     }
     let parsed_url = reqwest::Url::parse(&url).map_err(|_| AppError::bad_request("invalid URL"))?;
     let derived_title = parsed_url
@@ -1344,7 +1860,10 @@ async fn media_add(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json
     })))
 }
 
-async fn media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+async fn media_delete(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     let removed = conn.execute("DELETE FROM media_sources WHERE source_id=?1", params![id])?;
     if removed == 0 {
@@ -1400,14 +1919,23 @@ async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 }
 
 /// Показывает файл в проводнике (Windows) или открывает его папку: копировать файл «себе» не нужно, он уже на этом компьютере.
-async fn local_media_reveal(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+async fn local_media_reveal(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     let path: String = {
         let conn = conn_lock(&node);
-        conn.query_row("SELECT path FROM local_media WHERE id=?1", params![id], |r| r.get(0))
-            .map_err(|_| AppError::not_found("media entry not found"))?
+        conn.query_row(
+            "SELECT path FROM local_media WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|_| AppError::not_found("media entry not found"))?
     };
     if path.starts_with("content:") {
-        return Err(AppError::bad_request("this file has no folder on this device"));
+        return Err(AppError::bad_request(
+            "this file has no folder on this device",
+        ));
     }
     let p = std::path::Path::new(&path);
     if !p.exists() {
@@ -1416,12 +1944,21 @@ async fn local_media_reveal(State(node): State<Arc<Node>>, Path(id): Path<String
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.replace('/', "\\"))).spawn();
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.replace('/', "\\")))
+            .spawn();
     }
     #[cfg(not(windows))]
     {
-        let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| p.to_path_buf());
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let dir = p
+            .parent()
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| p.to_path_buf());
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         let _ = std::process::Command::new(opener).arg(dir).spawn();
     }
     Ok(Json(json!({ "ok": true })))
@@ -1442,7 +1979,11 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
             let result = (|| -> AppResult<()> {
                 let conn = conn_lock(&worker);
                 for item in &items {
-                    if worker.media_scan.cancel_flag().load(std::sync::atomic::Ordering::Relaxed) {
+                    if worker
+                        .media_scan
+                        .cancel_flag()
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
                         break;
                     }
                     let id = format!("lm-{}", &crypto::sha256_hex(item.uri.as_bytes())[..16]);
@@ -1481,9 +2022,13 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         let scan_node = Arc::clone(&worker);
         let progress_node = Arc::clone(&scan_node);
         let scan = tokio::task::spawn_blocking(move || {
-            crate::photos::collect_media_files_with(200_000, scan_node.media_scan.cancel_flag(), |n| {
-                progress_node.media_scan.set_found(n);
-            })
+            crate::photos::collect_media_files_with(
+                200_000,
+                scan_node.media_scan.cancel_flag(),
+                |n| {
+                    progress_node.media_scan.set_found(n);
+                },
+            )
         })
         .await;
         let scan = match scan {
@@ -1502,7 +2047,11 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         let result = (|| -> AppResult<()> {
             let conn = conn_lock(&worker);
             for (path, kind) in &scan.files {
-                if worker.media_scan.cancel_flag().load(std::sync::atomic::Ordering::Relaxed) {
+                if worker
+                    .media_scan
+                    .cancel_flag()
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
                     break;
                 }
                 let Ok(meta) = std::fs::metadata(path) else {
@@ -1556,13 +2105,15 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 }
 
 async fn local_media_scan_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let total: i64 = conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
+    let total: i64 =
+        conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
     Ok(Json(node.media_scan.status(total)))
 }
 
 async fn local_media_scan_cancel(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     node.media_scan.request_cancel();
-    let total: i64 = conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
+    let total: i64 =
+        conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
     Ok(Json(node.media_scan.status(total)))
 }
 
@@ -1586,10 +2137,15 @@ async fn local_media_cleanup(State(node): State<Arc<Node>>) -> AppResult<Json<Va
             removed += conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
         }
     }
-    Ok(Json(json!({ "checked": entries.len(), "removed": removed })))
+    Ok(Json(
+        json!({ "checked": entries.len(), "removed": removed }),
+    ))
 }
 
-async fn local_media_delete(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+async fn local_media_delete(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     let removed = conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
     if removed == 0 {
@@ -1610,18 +2166,26 @@ fn local_media_lookup(node: &Node, id: &str) -> AppResult<(String, String)> {
 }
 
 /// Обложка из тегов файла (картинка читается из самого файла, на диске отдельно не хранится).
-async fn local_media_cover(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Response> {
+async fn local_media_cover(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
     let (_, path) = local_media_lookup(&node, &id)?;
     if crate::media_bridge::is_content_uri(&path) {
         return Err(AppError::not_found("no cover"));
     }
-    let cover = tokio::task::spawn_blocking(move || crate::media_tags::read(std::path::Path::new(&path), true).and_then(|t| t.cover))
-        .await
-        .map_err(|e| AppError::internal(format!("cover task: {e}")))?
-        .ok_or_else(|| AppError::not_found("no cover"))?;
+    let cover = tokio::task::spawn_blocking(move || {
+        crate::media_tags::read(std::path::Path::new(&path), true).and_then(|t| t.cover)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("cover task: {e}")))?
+    .ok_or_else(|| AppError::not_found("no cover"))?;
     let mut out = HeaderMap::new();
     out.insert(axum::http::header::CONTENT_TYPE, header_value(&cover.mime)?);
-    out.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("private, max-age=3600"));
+    out.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, max-age=3600"),
+    );
     Ok((out, cover.data).into_response())
 }
 
@@ -1648,7 +2212,8 @@ fn header_value(text: &str) -> AppResult<axum::http::HeaderValue> {
 }
 
 fn header_value_or(text: &str, fallback: &'static str) -> axum::http::HeaderValue {
-    axum::http::HeaderValue::from_str(text).unwrap_or_else(|_| axum::http::HeaderValue::from_static(fallback))
+    axum::http::HeaderValue::from_str(text)
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static(fallback))
 }
 
 async fn serve_local_media(
@@ -1688,9 +2253,19 @@ async fn serve_local_media(
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
     let mut out_headers = HeaderMap::new();
-    let mime = if inline { guess_mime(&name) } else { "application/octet-stream".to_string() };
-    out_headers.insert(axum::http::header::ACCEPT_RANGES, axum::http::HeaderValue::from_static("bytes"));
-    out_headers.insert(axum::http::header::CONTENT_TYPE, header_value_or(&mime, "application/octet-stream"));
+    let mime = if inline {
+        guess_mime(&name)
+    } else {
+        "application/octet-stream".to_string()
+    };
+    out_headers.insert(
+        axum::http::header::ACCEPT_RANGES,
+        axum::http::HeaderValue::from_static("bytes"),
+    );
+    out_headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        header_value_or(&mime, "application/octet-stream"),
+    );
     out_headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
         header_value(&content_disposition(&name, inline))?,
@@ -1709,11 +2284,19 @@ async fn serve_local_media(
                 axum::http::header::CONTENT_RANGE,
                 header_value(&format!("bytes */{total}"))?,
             );
-            return Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, out_headers, Vec::new()).into_response());
+            return Ok((
+                axum::http::StatusCode::RANGE_NOT_SATISFIABLE,
+                out_headers,
+                Vec::new(),
+            )
+                .into_response());
         }
     };
     let len = if total == 0 { 0 } else { end - start + 1 };
-    out_headers.insert(axum::http::header::CONTENT_LENGTH, header_value(&len.to_string())?);
+    out_headers.insert(
+        axum::http::header::CONTENT_LENGTH,
+        header_value(&len.to_string())?,
+    );
     if len == 0 {
         return Ok((status, out_headers, Vec::new()).into_response());
     }
@@ -1721,23 +2304,24 @@ async fn serve_local_media(
         .seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(|e| AppError::internal(format!("seek media: {e}")))?;
-    let stream = futures_util::stream::unfold((media_file, len), |(mut file, remaining)| async move {
-        if remaining == 0 {
-            return None;
-        }
-        let mut buf = vec![0u8; remaining.min(64 * 1024) as usize];
-        match file.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((
-                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
-                    (file, remaining - n as u64),
-                ))
+    let stream =
+        futures_util::stream::unfold((media_file, len), |(mut file, remaining)| async move {
+            if remaining == 0 {
+                return None;
             }
-            Err(e) => Some((Err(e), (file, 0))),
-        }
-    });
+            let mut buf = vec![0u8; remaining.min(64 * 1024) as usize];
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
+                        (file, remaining - n as u64),
+                    ))
+                }
+                Err(e) => Some((Err(e), (file, 0))),
+            }
+        });
     Ok((status, out_headers, axum::body::Body::from_stream(stream)).into_response())
 }
 
@@ -1764,7 +2348,9 @@ async fn notes_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "last_seq": r.get::<_, i64>(6)?,
         }))
     })?;
-    Ok(Json(json!({ "notes": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "notes": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1774,7 +2360,10 @@ struct NoteWriteRequest {
     body: String,
 }
 
-async fn notes_create(State(node): State<Arc<Node>>, Json(body): Json<NoteWriteRequest>) -> AppResult<Json<Value>> {
+async fn notes_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<NoteWriteRequest>,
+) -> AppResult<Json<Value>> {
     let note_id = uuid::Uuid::new_v4().to_string();
     let identity = node.identity();
     let event = create_local_event(
@@ -1790,7 +2379,9 @@ async fn notes_create(State(node): State<Arc<Node>>, Json(body): Json<NoteWriteR
             "updated_by": identity.name,
         }),
     )?;
-    Ok(Json(json!({ "note_id": note_id, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "note_id": note_id, "event_id": event.event_id }),
+    ))
 }
 
 async fn note_update(
@@ -1812,10 +2403,15 @@ async fn note_update(
             "updated_by": identity.name,
         }),
     )?;
-    Ok(Json(json!({ "note_id": note_id, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "note_id": note_id, "event_id": event.event_id }),
+    ))
 }
 
-async fn note_delete(State(node): State<Arc<Node>>, Path(note_id): Path<String>) -> AppResult<Json<Value>> {
+async fn note_delete(
+    State(node): State<Arc<Node>>,
+    Path(note_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let event = create_local_event(&node, "note", "delete", &note_id, json!({}))?;
     Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
 }
@@ -1844,7 +2440,9 @@ async fn note_conflicts(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
             "detected_at": r.get::<_, String>(11)?,
         }))
     })?;
-    Ok(Json(json!({ "conflicts": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "conflicts": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
 // Tasks
@@ -1889,15 +2487,22 @@ async fn tasks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "updated_by": r.get::<_, String>(6)?,
         }))
     })?;
-    Ok(Json(json!({ "tasks": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "tasks": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
-async fn task_create(State(node): State<Arc<Node>>, Json(body): Json<TaskWriteRequest>) -> AppResult<Json<Value>> {
+async fn task_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<TaskWriteRequest>,
+) -> AppResult<Json<Value>> {
     let task_id = uuid::Uuid::new_v4().to_string();
     let identity = node.identity();
     let payload = task_payload(&task_id, &body, &identity.name);
     let event = create_local_event(&node, "task", "upsert", &task_id, payload)?;
-    Ok(Json(json!({ "task_id": task_id, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "task_id": task_id, "event_id": event.event_id }),
+    ))
 }
 
 async fn task_update(
@@ -1908,10 +2513,15 @@ async fn task_update(
     let identity = node.identity();
     let payload = task_payload(&task_id, &body, &identity.name);
     let event = create_local_event(&node, "task", "upsert", &task_id, payload)?;
-    Ok(Json(json!({ "task_id": task_id, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "task_id": task_id, "event_id": event.event_id }),
+    ))
 }
 
-async fn task_delete(State(node): State<Arc<Node>>, Path(task_id): Path<String>) -> AppResult<Json<Value>> {
+async fn task_delete(
+    State(node): State<Arc<Node>>,
+    Path(task_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let event = create_local_event(&node, "task", "delete", &task_id, json!({}))?;
     Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
 }
@@ -1934,9 +2544,15 @@ struct LibraryWriteRequest {
     #[serde(default)]
     cover_url: Option<String>,
 }
-fn default_library_kind() -> String { "book".to_string() }
-fn default_library_status() -> String { "wishlist".to_string() }
-fn default_library_priority() -> String { "normal".to_string() }
+fn default_library_kind() -> String {
+    "book".to_string()
+}
+fn default_library_status() -> String {
+    "wishlist".to_string()
+}
+fn default_library_priority() -> String {
+    "normal".to_string()
+}
 
 fn library_payload(item_id: &str, body: &LibraryWriteRequest, updated_by: &str) -> Value {
     json!({
@@ -1973,15 +2589,22 @@ async fn library_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "updated_by": r.get::<_, String>(9)?,
         }))
     })?;
-    Ok(Json(json!({ "items": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "items": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
-async fn library_create(State(node): State<Arc<Node>>, Json(body): Json<LibraryWriteRequest>) -> AppResult<Json<Value>> {
+async fn library_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<LibraryWriteRequest>,
+) -> AppResult<Json<Value>> {
     let item_id = uuid::Uuid::new_v4().to_string();
     let identity = node.identity();
     let payload = library_payload(&item_id, &body, &identity.name);
     let event = create_local_event(&node, "library", "upsert", &item_id, payload)?;
-    Ok(Json(json!({ "item_id": item_id, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "item_id": item_id, "event_id": event.event_id }),
+    ))
 }
 
 async fn library_update(
@@ -1992,10 +2615,15 @@ async fn library_update(
     let identity = node.identity();
     let payload = library_payload(&item_id, &body, &identity.name);
     let event = create_local_event(&node, "library", "upsert", &item_id, payload)?;
-    Ok(Json(json!({ "item_id": item_id, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "item_id": item_id, "event_id": event.event_id }),
+    ))
 }
 
-async fn library_delete(State(node): State<Arc<Node>>, Path(item_id): Path<String>) -> AppResult<Json<Value>> {
+async fn library_delete(
+    State(node): State<Arc<Node>>,
+    Path(item_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let event = create_local_event(&node, "library", "delete", &item_id, json!({}))?;
     Ok(Json(json!({ "deleted": true, "event_id": event.event_id })))
 }
@@ -2018,10 +2646,12 @@ async fn file_upload(
     QueryExtractor(query): QueryExtractor<FileUploadQuery>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let _slot = node
-        .dos
-        .try_upload_slot()
-        .ok_or_else(|| AppError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "too many concurrent uploads, try again later"))?;
+    let _slot = node.dos.try_upload_slot().ok_or_else(|| {
+        AppError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "too many concurrent uploads, try again later",
+        )
+    })?;
     let result = files::store_file(
         &node,
         query.name.trim(),
@@ -2180,23 +2810,41 @@ fn guess_mime(name: &str) -> String {
     mime.to_string()
 }
 
-async fn serve_file(node: &Node, file_id: &str, inline: bool, headers: &HeaderMap) -> AppResult<Response> {
+async fn serve_file(
+    node: &Node,
+    file_id: &str,
+    inline: bool,
+    headers: &HeaderMap,
+) -> AppResult<Response> {
     let (bytes, name, _hash) = files::read_file_bytes(node, file_id)?;
     let total = bytes.len() as u64;
     let range_header = headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
     let mut out_headers = HeaderMap::new();
-    let mime = if inline { guess_mime(&name) } else { "application/octet-stream".to_string() };
-    out_headers.insert(axum::http::header::ACCEPT_RANGES, axum::http::HeaderValue::from_static("bytes"));
-    out_headers.insert(axum::http::header::CONTENT_TYPE, header_value_or(&mime, "application/octet-stream"));
+    let mime = if inline {
+        guess_mime(&name)
+    } else {
+        "application/octet-stream".to_string()
+    };
+    out_headers.insert(
+        axum::http::header::ACCEPT_RANGES,
+        axum::http::HeaderValue::from_static("bytes"),
+    );
+    out_headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        header_value_or(&mime, "application/octet-stream"),
+    );
     out_headers.insert(
         axum::http::header::CONTENT_DISPOSITION,
         header_value(&content_disposition(&name, inline))?,
     );
     match parse_range(range_header, total) {
         RangeResult::Full => {
-            out_headers.insert(axum::http::header::CONTENT_LENGTH, header_value(&total.to_string())?);
+            out_headers.insert(
+                axum::http::header::CONTENT_LENGTH,
+                header_value(&total.to_string())?,
+            );
             Ok((axum::http::StatusCode::OK, out_headers, bytes).into_response())
         }
         RangeResult::Partial(start, end) => {
@@ -2205,7 +2853,10 @@ async fn serve_file(node: &Node, file_id: &str, inline: bool, headers: &HeaderMa
                 axum::http::header::CONTENT_RANGE,
                 header_value(&format!("bytes {start}-{end}/{total}"))?,
             );
-            out_headers.insert(axum::http::header::CONTENT_LENGTH, header_value(&part.len().to_string())?);
+            out_headers.insert(
+                axum::http::header::CONTENT_LENGTH,
+                header_value(&part.len().to_string())?,
+            );
             Ok((axum::http::StatusCode::PARTIAL_CONTENT, out_headers, part).into_response())
         }
         RangeResult::Unsatisfiable => {
@@ -2213,7 +2864,12 @@ async fn serve_file(node: &Node, file_id: &str, inline: bool, headers: &HeaderMa
                 axum::http::header::CONTENT_RANGE,
                 header_value(&format!("bytes */{total}"))?,
             );
-            Ok((axum::http::StatusCode::RANGE_NOT_SATISFIABLE, out_headers, Vec::new()).into_response())
+            Ok((
+                axum::http::StatusCode::RANGE_NOT_SATISFIABLE,
+                out_headers,
+                Vec::new(),
+            )
+                .into_response())
         }
     }
 }
@@ -2221,7 +2877,13 @@ async fn serve_file(node: &Node, file_id: &str, inline: bool, headers: &HeaderMa
 fn content_disposition(name: &str, inline: bool) -> String {
     let ascii: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || ".-_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let mut encoded = String::new();
     for byte in name.as_bytes() {
@@ -2263,7 +2925,9 @@ async fn files_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "locations": r.get::<_, Option<String>>(14)?,
         }))
     })?;
-    Ok(Json(json!({ "files": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "files": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2312,12 +2976,19 @@ async fn file_policy_set(
     let hash: String = {
         let conn = conn_lock(&node);
         let hash: Option<String> = conn
-            .query_row("SELECT hash FROM files WHERE file_id=?1", params![file_id], |r| r.get(0))
+            .query_row(
+                "SELECT hash FROM files WHERE file_id=?1",
+                params![file_id],
+                |r| r.get(0),
+            )
             .optional()?;
         let Some(hash) = hash else {
             return Err(AppError::not_found("file not found"));
         };
-        conn.execute("UPDATE files SET storage=?1 WHERE file_id=?2", params![body.storage, file_id])?;
+        conn.execute(
+            "UPDATE files SET storage=?1 WHERE file_id=?2",
+            params![body.storage, file_id],
+        )?;
         hash
     };
     let mut dropped = 0u64;
@@ -2330,7 +3001,9 @@ async fn file_policy_set(
             params![hash, identity.device_id],
         );
     }
-    Ok(Json(json!({ "file_id": file_id, "storage": body.storage, "dropped_chunks": dropped })))
+    Ok(Json(
+        json!({ "file_id": file_id, "storage": body.storage, "dropped_chunks": dropped }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2341,7 +3014,11 @@ struct TransferSettingsRequest {
 async fn transfer_settings_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     let kbps: u64 = conn
-        .query_row("SELECT value FROM settings WHERE key='rate_limit_kbps'", [], |r| r.get::<_, String>(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='rate_limit_kbps'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
         .optional()?
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
@@ -2368,10 +3045,7 @@ async fn tls_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     Ok(Json(crate::tls::status(&node)?))
 }
 
-async fn tls_set(
-    State(node): State<Arc<Node>>,
-    Json(body): Json<Value>,
-) -> AppResult<Json<Value>> {
+async fn tls_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
     let enabled = body
         .get("enabled")
         .and_then(|v| v.as_bool())
@@ -2396,9 +3070,20 @@ async fn location_share_set(
         .get("enabled")
         .and_then(|v| v.as_bool())
         .ok_or_else(|| AppError::bad_request("enabled must be true or false"))?;
-    let consent = body.get("consent").and_then(|v| v.as_bool()).unwrap_or(false);
-    let guardian_consent = body.get("guardian_consent").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Json(crate::location::set_share(&node, enabled, consent, guardian_consent)?))
+    let consent = body
+        .get("consent")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let guardian_consent = body
+        .get("guardian_consent")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Ok(Json(crate::location::set_share(
+        &node,
+        enabled,
+        consent,
+        guardian_consent,
+    )?))
 }
 
 async fn location_report(
@@ -2415,7 +3100,13 @@ async fn location_report(
         .ok_or_else(|| AppError::bad_request("lon is required"))?;
     let accuracy_m = body.get("accuracy_m").and_then(|v| v.as_f64());
     let recorded_at = body.get("recorded_at").and_then(|v| v.as_i64());
-    Ok(Json(crate::location::report(&node, lat, lon, accuracy_m, recorded_at)?))
+    Ok(Json(crate::location::report(
+        &node,
+        lat,
+        lon,
+        accuracy_m,
+        recorded_at,
+    )?))
 }
 
 async fn location_history(
@@ -2423,7 +3114,10 @@ async fn location_history(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let device_id = params.get("device_id").cloned().unwrap_or_default();
-    let limit = params.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(200);
+    let limit = params
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(200);
     Ok(Json(crate::location::history(&node, &device_id, limit)?))
 }
 
@@ -2450,7 +3144,10 @@ async fn reach_get(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(crate::reach::status(&node))
 }
 
-async fn reach_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn reach_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
     let Some(on) = body["enabled"].as_bool() else {
         return Err(AppError::bad_request("enabled (boolean) is required"));
@@ -2462,13 +3159,24 @@ async fn tunnel_get(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(crate::tunnel::status(&node))
 }
 
-async fn tunnel_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn tunnel_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    let (hub, client, hub_contacts) = (body["hub"].as_bool(), body["client"].as_bool(), body["hub_contacts"].as_bool());
+    let (hub, client, hub_contacts) = (
+        body["hub"].as_bool(),
+        body["client"].as_bool(),
+        body["hub_contacts"].as_bool(),
+    );
     if hub.is_none() && client.is_none() && hub_contacts.is_none() {
-        return Err(AppError::bad_request("hub, client or hub_contacts is required"));
+        return Err(AppError::bad_request(
+            "hub, client or hub_contacts is required",
+        ));
     }
-    Ok(Json(crate::tunnel::set_enabled(&node, hub, hub_contacts, client).await?))
+    Ok(Json(
+        crate::tunnel::set_enabled(&node, hub, hub_contacts, client).await?,
+    ))
 }
 
 async fn location_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
@@ -2482,16 +3190,23 @@ async fn location_settings_put(
     let history = body.get("history").and_then(|v| v.as_str());
     let retention = body.get("retention_hours").and_then(|v| v.as_i64());
     if history.is_none() && retention.is_none() {
-        return Err(AppError::bad_request("history or retention_hours is required"));
+        return Err(AppError::bad_request(
+            "history or retention_hours is required",
+        ));
     }
-    Ok(Json(crate::location::set_settings(&node, history, retention)?))
+    Ok(Json(crate::location::set_settings(
+        &node, history, retention,
+    )?))
 }
 
 async fn analytics_telemetry_get(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     Ok(Json(crate::analytics::status(&node)?))
 }
 
-async fn analytics_telemetry_set(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn analytics_telemetry_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let on = body
         .get("enabled")
         .and_then(|v| v.as_bool())
@@ -2503,7 +3218,10 @@ async fn analytics_telemetry_notice(State(node): State<Arc<Node>>) -> AppResult<
     Ok(Json(crate::analytics::mark_notice_seen(&node)?))
 }
 
-async fn analytics_telemetry_endpoint(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn analytics_telemetry_endpoint(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let endpoint = body
         .get("endpoint")
         .and_then(|v| v.as_str())
@@ -2543,28 +3261,43 @@ async fn analytics_monthly_ingest(
 
 fn syshelp_require_adult(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("section is closed in the child profile"));
+        return Err(AppError::forbidden(
+            "section is closed in the child profile",
+        ));
     }
     Ok(())
 }
 
 /// reg.exe, sc.exe, powershell и обход диска блокируют поток на секунды: такие вызовы идут в пуле
 /// блокирующих задач, а не в рабочих потоках tokio.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| AppError::internal(format!("background task failed: {e}")))?
 }
 
 async fn syshelp_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    Ok(Json(blocking(move || crate::syshelp::computer_status(&node, crate::syshelp::real_ops())).await?))
+    Ok(Json(
+        blocking(move || crate::syshelp::computer_status(&node, crate::syshelp::real_ops()))
+            .await?,
+    ))
 }
 
 async fn syshelp_catalog(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    let tweaks: Vec<Value> = crate::syshelp::catalog().iter().map(crate::syshelp::tweak_json).collect();
+    let tweaks: Vec<Value> = crate::syshelp::catalog()
+        .iter()
+        .map(crate::syshelp::tweak_json)
+        .collect();
     // Первое определение прав запускает whoami.exe.
-    let elevated = blocking(|| Ok(crate::syshelp::SystemOps::is_elevated(crate::syshelp::real_ops()))).await?;
+    let elevated = blocking(|| {
+        Ok(crate::syshelp::SystemOps::is_elevated(
+            crate::syshelp::real_ops(),
+        ))
+    })
+    .await?;
     Ok(Json(json!({
         "is_windows": cfg!(windows),
         "system_changes_available": cfg!(windows),
@@ -2580,13 +3313,18 @@ async fn applog_list(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let limit = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(200);
-    let important = q.get("important").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let important = q
+        .get("important")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     Ok(Json(crate::applog::list(
         &node,
         limit,
         important,
         q.get("level").map(String::as_str).filter(|v| !v.is_empty()),
-        q.get("category").map(String::as_str).filter(|v| !v.is_empty()),
+        q.get("category")
+            .map(String::as_str)
+            .filter(|v| !v.is_empty()),
     )?))
 }
 
@@ -2594,7 +3332,10 @@ async fn applog_settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(crate::applog::settings(&node))
 }
 
-async fn applog_settings_put(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn applog_settings_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     Ok(Json(crate::applog::set_settings(&node, &body)?))
 }
 
@@ -2606,7 +3347,10 @@ async fn syshelp_settings_get(State(node): State<Arc<Node>>) -> AppResult<Json<V
     Ok(Json(crate::syshelp::settings(&node)?))
 }
 
-async fn syshelp_settings_put(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn syshelp_settings_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let threshold = body.get("battery_threshold").and_then(|v| v.as_i64());
     if threshold.is_none() {
         return Err(AppError::bad_request("battery_threshold is required"));
@@ -2614,57 +3358,122 @@ async fn syshelp_settings_put(State(node): State<Arc<Node>>, Json(body): Json<Va
     Ok(Json(crate::syshelp::set_settings(&node, threshold)?))
 }
 
-async fn syshelp_tweak_apply(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn syshelp_tweak_apply(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let id = body
         .get("id")
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?
         .to_string();
-    if body.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if body
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         // Предпросмотр: «было → станет», права, риск; ничего не пишет.
-        return Ok(Json(blocking(move || crate::syshelp::preview_tweak(&node, crate::syshelp::real_ops(), &id)).await?));
+        return Ok(Json(
+            blocking(move || crate::syshelp::preview_tweak(&node, crate::syshelp::real_ops(), &id))
+                .await?,
+        ));
     }
-    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    let session = body.get("session_id").and_then(|v| v.as_str()).map(str::to_string);
+    let confirm = body
+        .get("confirm_battery")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let session = body
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     Ok(Json(
-        blocking(move || crate::syshelp::apply_tweak(&node, crate::syshelp::real_ops(), &id, confirm, session.as_deref())).await?,
+        blocking(move || {
+            crate::syshelp::apply_tweak(
+                &node,
+                crate::syshelp::real_ops(),
+                &id,
+                confirm,
+                session.as_deref(),
+            )
+        })
+        .await?,
     ))
 }
 
-async fn syshelp_tweak_rollback(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn syshelp_tweak_rollback(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let id = body
         .get("id")
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::bad_request("id must be a tweak id from the catalog"))?
         .to_string();
-    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Json(blocking(move || crate::syshelp::rollback_tweak(&node, crate::syshelp::real_ops(), &id, confirm)).await?))
+    let confirm = body
+        .get("confirm_battery")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Ok(Json(
+        blocking(move || {
+            crate::syshelp::rollback_tweak(&node, crate::syshelp::real_ops(), &id, confirm)
+        })
+        .await?,
+    ))
 }
 
-async fn syshelp_package_apply(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
-    if body.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
-        return Ok(Json(blocking(move || crate::syshelp::preview_package(&node, crate::syshelp::real_ops())).await?));
+async fn syshelp_package_apply(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    if body
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return Ok(Json(
+            blocking(move || crate::syshelp::preview_package(&node, crate::syshelp::real_ops()))
+                .await?,
+        ));
     }
-    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
-    Ok(Json(blocking(move || crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm)).await?))
+    let confirm = body
+        .get("confirm_battery")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Ok(Json(
+        blocking(move || crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm))
+            .await?,
+    ))
 }
 
-async fn syshelp_session_rollback(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn syshelp_session_rollback(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let session = body
         .get("session_id")
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::bad_request("session_id is required"))?
         .to_string();
-    let confirm = body.get("confirm_battery").and_then(|v| v.as_bool()).unwrap_or(false);
+    let confirm = body
+        .get("confirm_battery")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Ok(Json(
-        blocking(move || crate::syshelp::rollback_session(&node, crate::syshelp::real_ops(), &session, confirm)).await?,
+        blocking(move || {
+            crate::syshelp::rollback_session(&node, crate::syshelp::real_ops(), &session, confirm)
+        })
+        .await?,
     ))
 }
 
-async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn syshelp_disk_scan(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-    let reading = blocking(|| Ok(crate::syshelp::current_power(crate::syshelp::real_ops()))).await?;
+    let reading =
+        blocking(|| Ok(crate::syshelp::current_power(crate::syshelp::real_ops()))).await?;
     let threshold = crate::syshelp::battery_threshold(&node);
     if !force && !crate::syshelp::background_allowed(&reading, threshold) {
         return Err(AppError::conflict(format!(
@@ -2673,8 +3482,13 @@ async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value
     }
     let root = crate::syshelp::resolve_root(body.get("root").and_then(|v| v.as_str()));
     let scan_root = root.clone();
-    let entries = blocking(move || crate::syshelp::scan_disk(&scan_root, crate::syshelp::MAX_SCAN_ENTRIES)).await?;
-    let min_size = body.get("min_size").and_then(|v| v.as_u64()).unwrap_or(10 * 1024 * 1024);
+    let entries =
+        blocking(move || crate::syshelp::scan_disk(&scan_root, crate::syshelp::MAX_SCAN_ENTRIES))
+            .await?;
+    let min_size = body
+        .get("min_size")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10 * 1024 * 1024);
     let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
     Ok(Json(json!({
         "root": root.to_string_lossy(),
@@ -2686,11 +3500,22 @@ async fn syshelp_disk_scan(State(node): State<Arc<Node>>, Json(body): Json<Value
     })))
 }
 
-async fn syshelp_disk_snapshot(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+async fn syshelp_disk_snapshot(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let root = crate::syshelp::resolve_root(body.get("root").and_then(|v| v.as_str()));
     Ok(Json(
-        blocking(move || crate::syshelp::snapshot_with_battery_check(&node, crate::syshelp::real_ops(), &root, force)).await?,
+        blocking(move || {
+            crate::syshelp::snapshot_with_battery_check(
+                &node,
+                crate::syshelp::real_ops(),
+                &root,
+                force,
+            )
+        })
+        .await?,
     ))
 }
 
@@ -2705,29 +3530,39 @@ async fn syshelp_disk_changes(
 
 async fn syshelp_drivers(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    Ok(Json(blocking(|| crate::syshelp::driver_recommendations(crate::syshelp::real_ops())).await?))
+    Ok(Json(
+        blocking(|| crate::syshelp::driver_recommendations(crate::syshelp::real_ops())).await?,
+    ))
 }
 
 /// Помощник с правами администратора (волна 5, блок 5): запуск — только по явному действию взрослого (окно UAC,
 /// ожидание ответа до минуты), состояние, остановка. В детском профиле — 403.
 async fn syshelp_helper_start(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    Ok(Json(blocking(move || crate::syshelp::helper::start(&node, crate::syshelp::real_ops())).await?))
+    Ok(Json(
+        blocking(move || crate::syshelp::helper::start(&node, crate::syshelp::real_ops())).await?,
+    ))
 }
 
 async fn syshelp_helper_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    Ok(Json(blocking(move || crate::syshelp::helper::status(&node, crate::syshelp::real_ops())).await?))
+    Ok(Json(
+        blocking(move || crate::syshelp::helper::status(&node, crate::syshelp::real_ops())).await?,
+    ))
 }
 
 async fn syshelp_helper_stop(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    Ok(Json(blocking(move || crate::syshelp::helper::stop(&node)).await?))
+    Ok(Json(
+        blocking(move || crate::syshelp::helper::stop(&node)).await?,
+    ))
 }
 
 async fn blacklist_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let items = crate::knocks::list_blacklist(&node)?;
-    Ok(Json(json!({ "items": items, "max_knock_attempts": crate::knocks::max_attempts(&node) })))
+    Ok(Json(
+        json!({ "items": items, "max_knock_attempts": crate::knocks::max_attempts(&node) }),
+    ))
 }
 
 async fn blacklist_add(
@@ -2738,9 +3573,14 @@ async fn blacklist_add(
         .get("source")
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::bad_request("source is required"))?;
-    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("manual");
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("manual");
     crate::knocks::blacklist(&node, source, reason)?;
-    Ok(Json(json!({ "blocked": true, "source": source, "reason": reason })))
+    Ok(Json(
+        json!({ "blocked": true, "source": source, "reason": reason }),
+    ))
 }
 
 async fn blacklist_remove(
@@ -2765,7 +3605,10 @@ async fn knock_record(
         .get("source")
         .and_then(|v| v.as_str())
         .ok_or_else(|| AppError::bad_request("source is required"))?;
-    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("connect");
+    let action = body
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("connect");
     Ok(Json(crate::knocks::record_knock(&node, source, action)?))
 }
 
@@ -2800,7 +3643,10 @@ async fn notifications_emit(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
-    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("messages");
+    let kind = body
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("messages");
     let title = body
         .get("title")
         .and_then(|v| v.as_str())
@@ -2843,7 +3689,11 @@ async fn notifications_list(State(node): State<Arc<Node>>) -> AppResult<Json<Val
         }))
     })?;
     let items = rows.collect::<Result<Vec<_>, _>>()?;
-    let unread: i64 = conn.query_row("SELECT COUNT(*) FROM notifications WHERE read_at IS NULL AND silent=0", [], |r| r.get(0))?;
+    let unread: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM notifications WHERE read_at IS NULL AND silent=0",
+        [],
+        |r| r.get(0),
+    )?;
     Ok(Json(json!({ "notifications": items, "unread": unread })))
 }
 
@@ -2856,16 +3706,24 @@ async fn notification_read(
         "UPDATE notifications SET read_at=?1 WHERE notification_id=?2 AND read_at IS NULL",
         params![now_str(), notification_id],
     )?;
-    Ok(Json(json!({ "notification_id": notification_id, "marked": changed })))
+    Ok(Json(
+        json!({ "notification_id": notification_id, "marked": changed }),
+    ))
 }
 
 async fn notifications_read_all(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
-    let changed = conn.execute("UPDATE notifications SET read_at=?1 WHERE read_at IS NULL", params![now_str()])?;
+    let changed = conn.execute(
+        "UPDATE notifications SET read_at=?1 WHERE read_at IS NULL",
+        params![now_str()],
+    )?;
     Ok(Json(json!({ "marked": changed })))
 }
 
-async fn search(State(node): State<Arc<Node>>, QueryExtractor(q): QueryExtractor<SearchQuery>) -> AppResult<Json<Value>> {
+async fn search(
+    State(node): State<Arc<Node>>,
+    QueryExtractor(q): QueryExtractor<SearchQuery>,
+) -> AppResult<Json<Value>> {
     let query_text = q.q.trim().to_string();
     if query_text.is_empty() {
         return Ok(Json(json!({ "results": [] })));
@@ -2899,7 +3757,9 @@ async fn search(State(node): State<Arc<Node>>, QueryExtractor(q): QueryExtractor
             "snippet": r.get::<_, String>(3)?,
         }))
     })?;
-    Ok(Json(json!({ "results": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "results": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2917,7 +3777,9 @@ async fn events_list(
         "SELECT {EVENT_COLUMNS} FROM events ORDER BY rowid DESC LIMIT ?1"
     ))?;
     let rows = stmt.query_map(params![limit], event_to_json)?;
-    Ok(Json(json!({ "events": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "events": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2947,7 +3809,9 @@ async fn backups_diagnostics(State(node): State<Arc<Node>>) -> AppResult<Json<Va
 /// Восстановление и перенос запускает только взрослый (решение владельца).
 fn require_adult_for_recovery(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("recovery can be started only by an adult"));
+        return Err(AppError::forbidden(
+            "recovery can be started only by an adult",
+        ));
     }
     Ok(())
 }
@@ -2956,10 +3820,20 @@ async fn backups_repair(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
     require_adult_for_recovery(&node)?;
     let result = backup::repair(&node);
     match &result {
-        Ok(v) if v["repaired"] == true => {
-            crate::applog::important(&node, "warn", "backup", "База восстановлена из резервной копии", v["restored_from"].as_str().unwrap_or(""))
-        }
-        Err(e) => crate::applog::important(&node, "error", "backup", "Восстановление не удалось", &e.message),
+        Ok(v) if v["repaired"] == true => crate::applog::important(
+            &node,
+            "warn",
+            "backup",
+            "База восстановлена из резервной копии",
+            v["restored_from"].as_str().unwrap_or(""),
+        ),
+        Err(e) => crate::applog::important(
+            &node,
+            "error",
+            "backup",
+            "Восстановление не удалось",
+            &e.message,
+        ),
         _ => {}
     }
     Ok(Json(result?))
@@ -2972,7 +3846,11 @@ async fn transfer_guide(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
 
 async fn backups_create(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
     let passphrase = body_passphrase(&body);
-    Ok(Json(backup::create_backup(&node, "manual", passphrase.as_deref())?))
+    Ok(Json(backup::create_backup(
+        &node,
+        "manual",
+        passphrase.as_deref(),
+    )?))
 }
 
 async fn backups_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -2985,7 +3863,11 @@ async fn backup_verify(
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let passphrase = body_passphrase(&body);
-    Ok(Json(backup::verify_backup(&node, &backup_id, passphrase.as_deref())?))
+    Ok(Json(backup::verify_backup(
+        &node,
+        &backup_id,
+        passphrase.as_deref(),
+    )?))
 }
 
 async fn backup_restore(
@@ -2994,7 +3876,11 @@ async fn backup_restore(
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let passphrase = body_passphrase(&body);
-    Ok(Json(backup::restore_backup(&node, &backup_id, passphrase.as_deref())?))
+    Ok(Json(backup::restore_backup(
+        &node,
+        &backup_id,
+        passphrase.as_deref(),
+    )?))
 }
 
 // Security: password, optional TOTP two-factor authentication, recovery codes
@@ -3021,7 +3907,9 @@ async fn security_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>
 }
 
 async fn security_attempts(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    Ok(Json(json!({ "attempts": security::login_attempts_log(&node)? })))
+    Ok(Json(
+        json!({ "attempts": security::login_attempts_log(&node)? }),
+    ))
 }
 
 async fn security_unlock(
@@ -3065,10 +3953,7 @@ async fn security_disable_password(
     Ok(Json(security::status(&node)?))
 }
 
-async fn security_totp_setup(
-    State(node): State<Arc<Node>>,
-    body: Bytes,
-) -> AppResult<Json<Value>> {
+async fn security_totp_setup(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
     let parsed = body_json(&body);
     Ok(Json(security::totp_setup(
         &node,
@@ -3101,7 +3986,8 @@ async fn security_recovery_regenerate(
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let parsed = body_json(&body);
-    let mut res = security::regenerate_recovery_codes(&node, body_str(&parsed, "password").as_deref())?;
+    let mut res =
+        security::regenerate_recovery_codes(&node, body_str(&parsed, "password").as_deref())?;
     if let Some(obj) = res.as_object_mut() {
         if let Ok(status) = security::status(&node) {
             if let Some(s) = status.as_object() {
@@ -3163,7 +4049,9 @@ async fn peer_join(
         .ok_or_else(|| AppError::unauthorized("missing signature header"))?;
     let now = crypto::now_unix();
     if (now - timestamp).abs() > 300 {
-        return Err(AppError::unauthorized("join timestamp is outside the allowed window"));
+        return Err(AppError::unauthorized(
+            "join timestamp is outside the allowed window",
+        ));
     }
     sync::consume_nonce(&node, &nonce, now)?;
     let signing_input =
@@ -3176,13 +4064,20 @@ async fn peer_join(
     if node.network_id().is_none() {
         return Err(AppError::conflict("this node has no network yet"));
     }
-    let (existing_network_id, network_name, invite_secret_expected, owner_device_id, owner_pk): (String, String, String, String, Option<String>) = {
+    let (existing_network_id, network_name, invite_secret_expected, owner_device_id, owner_pk): (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = {
         let conn = conn_lock(&node);
-        let (network_id_db, name_db, secret_db, owner_db): (String, String, String, String) = conn.query_row(
-            "SELECT network_id, name, invite_secret, owner_device_id FROM networks LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (network_id_db, name_db, secret_db, owner_db): (String, String, String, String) = conn
+            .query_row(
+                "SELECT network_id, name, invite_secret, owner_device_id FROM networks LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
         let owner_pk = conn
             .query_row(
                 "SELECT public_key FROM devices WHERE device_id=?1 AND network_id=?2 AND status='active'",
@@ -3197,8 +4092,15 @@ async fn peer_join(
     {
         return Err(AppError::forbidden("invalid network or invite secret"));
     }
-    let expires_at = parsed.get("expires_at").and_then(Value::as_i64).unwrap_or(0);
-    let invite_url = parsed.get("invite_url").and_then(Value::as_str).unwrap_or("").to_string();
+    let expires_at = parsed
+        .get("expires_at")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let invite_url = parsed
+        .get("invite_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let invite_signature = parsed
         .get("invite_signature")
         .and_then(Value::as_str)
@@ -3235,10 +4137,14 @@ async fn peer_join(
             .optional()?;
         if let Some((existing_key, status)) = existing {
             if existing_key != public_key {
-                return Err(AppError::forbidden("device id is already used with another key"));
+                return Err(AppError::forbidden(
+                    "device id is already used with another key",
+                ));
             }
             if status == "revoked" {
-                return Err(AppError::forbidden("device was revoked by the network owner"));
+                return Err(AppError::forbidden(
+                    "device was revoked by the network owner",
+                ));
             }
             if status == "pending" {
                 tx.execute(
@@ -3268,8 +4174,20 @@ async fn peer_join(
             let n = Arc::clone(&node);
             let dn = device_name.clone();
             tokio::spawn(async move {
-                crate::applog::important(&n, "info", "devices", "Новое устройство просит подключиться", &dn);
-                let _ = crate::notifications::emit(&n, "devices", "Запрос на подключение устройства", &dn, None);
+                crate::applog::important(
+                    &n,
+                    "info",
+                    "devices",
+                    "Новое устройство просит подключиться",
+                    &dn,
+                );
+                let _ = crate::notifications::emit(
+                    &n,
+                    "devices",
+                    "Запрос на подключение устройства",
+                    &dn,
+                    None,
+                );
             });
             return Ok(Json(json!({
                 "status": "pending",
@@ -3326,7 +4244,10 @@ async fn peer_join(
 }
 
 fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 async fn peer_pull(
@@ -3350,9 +4271,17 @@ async fn peer_pull(
     }
     let (events, more, have, peers) = {
         let conn = conn_lock(&node);
-        let redacted_ok = request.caps.iter().any(|c| c == crate::events::CAP_REDACTED);
-        let (events, more) =
-            missing_events_for_pull(&conn, &auth.network_id, &request.have, request.limit.clamp(1, 1000), redacted_ok)?;
+        let redacted_ok = request
+            .caps
+            .iter()
+            .any(|c| c == crate::events::CAP_REDACTED);
+        let (events, more) = missing_events_for_pull(
+            &conn,
+            &auth.network_id,
+            &request.have,
+            request.limit.clamp(1, 1000),
+            redacted_ok,
+        )?;
         let have = state_vector(&conn)?;
         let mut stmt = conn.prepare(
             "SELECT device_id, name, public_key, COALESCE(address, '') FROM devices
@@ -3394,11 +4323,17 @@ async fn peer_push(
     let mut errors = Vec::new();
     for event in &request.events {
         if event.device_id != auth.device_id {
-            errors.push(format!("event {} origin does not match caller", event.event_id));
+            errors.push(format!(
+                "event {} origin does not match caller",
+                event.event_id
+            ));
             break;
         }
         if event.network_id != auth.network_id {
-            errors.push(format!("event {} belongs to another network", event.event_id));
+            errors.push(format!(
+                "event {} belongs to another network",
+                event.event_id
+            ));
             break;
         }
         let mut conn = node.db.lock().expect("db lock");
@@ -3411,7 +4346,11 @@ async fn peer_push(
         };
         let local_device_id = node.identity().device_id;
         let key: Option<String> = tx
-            .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM settings WHERE key='network_key'",
+                [],
+                |r| r.get(0),
+            )
             .optional()
             .unwrap_or(None);
         match crate::events::apply_remote_event_tx(&tx, event, &local_device_id, key.as_deref()) {
@@ -3433,7 +4372,9 @@ async fn peer_push(
         }
     }
     crate::chat::flush_redactions(&node);
-    Ok(Json(json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors })))
+    Ok(Json(
+        json!({ "accepted": accepted, "duplicates": duplicates, "errors": errors }),
+    ))
 }
 
 async fn peer_file_chunk(
@@ -3441,7 +4382,13 @@ async fn peer_file_chunk(
     Path((file_id, idx)): Path<(String, u64)>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let auth = verify_peer_request(&node, &headers, "GET", &format!("/api/peer/files/{file_id}/chunks/{idx}"), &[])?;
+    let auth = verify_peer_request(
+        &node,
+        &headers,
+        "GET",
+        &format!("/api/peer/files/{file_id}/chunks/{idx}"),
+        &[],
+    )?;
     let hash = {
         let conn = conn_lock(&node);
         let row: Option<(String, String)> = conn
@@ -3470,7 +4417,10 @@ async fn peer_file_chunk(
     }
     let bytes = files::local_chunk(&node, &hash, idx)?;
     Ok((
-        [(axum::http::header::CONTENT_TYPE, "application/octet-stream".to_string())],
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/octet-stream".to_string(),
+        )],
         bytes,
     )
         .into_response())
@@ -3494,7 +4444,10 @@ async fn aliases_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     Ok(Json(json!({ "aliases": items })))
 }
 
-async fn alias_set(State(node): State<Arc<Node>>, Json(body): Json<AliasRequest>) -> AppResult<Json<Value>> {
+async fn alias_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<AliasRequest>,
+) -> AppResult<Json<Value>> {
     let identity = node.identity();
     let alias = body.alias.trim().to_string();
     if alias.chars().count() > 80 {
@@ -3529,10 +4482,15 @@ fn default_perms(scope: &str) -> &'static str {
 async fn grants_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let (network_id, _, _) = require_network(&node)?;
     let conn = conn_lock(&node);
-    Ok(Json(json!({ "grants": access::list_grants(&conn, &network_id)? })))
+    Ok(Json(
+        json!({ "grants": access::list_grants(&conn, &network_id)? }),
+    ))
 }
 
-async fn grant_create_route(State(node): State<Arc<Node>>, Json(body): Json<GrantRequest>) -> AppResult<Json<Value>> {
+async fn grant_create_route(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<GrantRequest>,
+) -> AppResult<Json<Value>> {
     let (network_id, _, owner_device_id) = require_network(&node)?;
     let identity = node.identity();
     if identity.device_id != owner_device_id {
@@ -3559,7 +4517,10 @@ async fn grant_create_route(State(node): State<Arc<Node>>, Json(body): Json<Gran
     Ok(Json(created))
 }
 
-async fn grant_revoke_route(State(node): State<Arc<Node>>, Path(grant_id): Path<String>) -> AppResult<Json<Value>> {
+async fn grant_revoke_route(
+    State(node): State<Arc<Node>>,
+    Path(grant_id): Path<String>,
+) -> AppResult<Json<Value>> {
     let identity = node.identity();
     let conn = conn_lock(&node);
     access::revoke_grant(&conn, &grant_id, &identity.device_id)?;
@@ -3579,10 +4540,16 @@ struct CallSignalRequest {
 }
 
 fn valid_call_kind(kind: &str) -> bool {
-    matches!(kind, "ring" | "offer" | "answer" | "ice" | "hangup" | "decline" | "busy")
+    matches!(
+        kind,
+        "ring" | "offer" | "answer" | "ice" | "hangup" | "decline" | "busy"
+    )
 }
 
-async fn call_signal(State(node): State<Arc<Node>>, Json(body): Json<CallSignalRequest>) -> AppResult<Json<Value>> {
+async fn call_signal(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<CallSignalRequest>,
+) -> AppResult<Json<Value>> {
     if !valid_call_kind(&body.kind) {
         return Err(AppError::bad_request("unknown call signal kind"));
     }
@@ -3600,7 +4567,9 @@ async fn call_signal(State(node): State<Arc<Node>>, Json(body): Json<CallSignalR
             )
             .optional()?;
         if known.is_none() {
-            return Err(AppError::not_found("target device is not an active member of the group"));
+            return Err(AppError::not_found(
+                "target device is not an active member of the group",
+            ));
         }
     }
     let call_id = body
@@ -3660,26 +4629,45 @@ mod transport_tests {
 
     #[test]
     fn capabilities_for_narrow_transports_exclude_streaming() {
-        assert_eq!(device_capabilities("ygg", false), json!(["messaging", "file_transfer"]));
-        assert_eq!(device_capabilities("onion", false), json!(["messaging", "file_transfer"]));
-        assert_eq!(device_capabilities("lan", true).as_array().unwrap().len(), 4);
+        assert_eq!(
+            device_capabilities("ygg", false),
+            json!(["messaging", "file_transfer"])
+        );
+        assert_eq!(
+            device_capabilities("onion", false),
+            json!(["messaging", "file_transfer"])
+        );
+        assert_eq!(
+            device_capabilities("lan", true).as_array().unwrap().len(),
+            4
+        );
     }
 
     #[test]
     fn firewall_command_is_powershell_and_escapes_path() {
-        let cmd = lan_firewall_command(4000, 43100, Some(r"C:\Program Files\MultiStation\it's.exe"));
+        let cmd =
+            lan_firewall_command(4000, 43100, Some(r"C:\Program Files\MultiStation\it's.exe"));
         assert!(cmd.contains("New-NetFirewallRule"), "{cmd}");
         assert!(cmd.contains("-LocalPort 4000"), "{cmd}");
         assert!(cmd.contains("-LocalPort 43100"), "{cmd}");
         assert!(cmd.contains("-Profile Private,Domain"), "{cmd}");
-        assert!(cmd.contains("-Program 'C:\\Program Files\\MultiStation\\it''s.exe'"), "{cmd}");
+        assert!(
+            cmd.contains("-Program 'C:\\Program Files\\MultiStation\\it''s.exe'"),
+            "{cmd}"
+        );
         assert!(!cmd.contains(" & "), "{cmd}");
         assert!(!cmd.contains("netsh"), "{cmd}");
         // Оба правила: только локальная подсеть, прежние правила с тем же именем удаляются перед созданием.
-        assert_eq!(cmd.matches("-RemoteAddress LocalSubnet").count(), 2, "{cmd}");
+        assert_eq!(
+            cmd.matches("-RemoteAddress LocalSubnet").count(),
+            2,
+            "{cmd}"
+        );
         assert!(cmd.contains("Remove-NetFirewallRule -DisplayName 'MultiStation LAN TCP 4000' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'MultiStation LAN TCP 4000'"), "{cmd}");
         assert!(cmd.contains("Remove-NetFirewallRule -DisplayName 'MultiStation Discovery UDP 43100' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'MultiStation Discovery UDP 43100'"), "{cmd}");
-        assert!(cmd.find("Remove-NetFirewallRule").unwrap() < cmd.find("New-NetFirewallRule").unwrap());
+        assert!(
+            cmd.find("Remove-NetFirewallRule").unwrap() < cmd.find("New-NetFirewallRule").unwrap()
+        );
     }
 
     /// Разбор строки в одинарных кавычках так, как это делает токенизатор PowerShell: кавычкой считается любой
@@ -3719,12 +4707,25 @@ mod transport_tests {
             let quoted = ps_single_quoted(path);
             let (back, rest) = ps_unquote(&quoted).expect("строка закрыта");
             assert_eq!(back, path, "{quoted}");
-            assert!(rest.is_empty(), "кавычка в пути не закрывает строку раньше: {quoted}");
+            assert!(
+                rest.is_empty(),
+                "кавычка в пути не закрывает строку раньше: {quoted}"
+            );
             let cmd = lan_firewall_command(4000, 43100, Some(path));
-            assert_eq!(cmd.matches(&format!("-Program {quoted}")).count(), 2, "{cmd}");
+            assert_eq!(
+                cmd.matches(&format!("-Program {quoted}")).count(),
+                2,
+                "{cmd}"
+            );
         }
-        assert_eq!(ps_single_quoted(r"C:\Users\O’Brien\dpp.exe"), r"'C:\Users\O’’Brien\dpp.exe'");
-        assert_eq!(ps_single_quoted(r"C:\Users\O'Brien\dpp.exe"), r"'C:\Users\O''Brien\dpp.exe'");
+        assert_eq!(
+            ps_single_quoted(r"C:\Users\O’Brien\dpp.exe"),
+            r"'C:\Users\O’’Brien\dpp.exe'"
+        );
+        assert_eq!(
+            ps_single_quoted(r"C:\Users\O'Brien\dpp.exe"),
+            r"'C:\Users\O''Brien\dpp.exe'"
+        );
     }
 
     /// Вырезает из команды комментарий `<# … #>` (PowerShell его не исполняет) и возвращает исполняемую часть.
@@ -3744,27 +4745,52 @@ mod transport_tests {
     fn external_firewall_command_opens_only_peer_tcp_to_any_address() {
         let path = r"C:\Program Files\MultiStation\it’s.exe";
         let cmd = external_firewall_command(4000, Some(path));
-        assert!(cmd.trim_start().starts_with("<#"), "команда начинается с пояснения: {cmd}");
+        assert!(
+            cmd.trim_start().starts_with("<#"),
+            "команда начинается с пояснения: {cmd}"
+        );
         let code = ps_strip_block_comments(&cmd);
-        assert!(!code.contains('#'), "в исполняемой части нет комментариев: {code}");
+        assert!(
+            !code.contains('#'),
+            "в исполняемой части нет комментариев: {code}"
+        );
         // Одно правило: прежнее удаляется перед созданием, только TCP peer-порт, без LocalSubnet, с Public.
         assert_eq!(code.matches("New-NetFirewallRule").count(), 1, "{code}");
         assert!(code.contains("Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"), "{code}");
-        assert!(code.find("Remove-NetFirewallRule").unwrap() < code.find("New-NetFirewallRule").unwrap());
-        assert!(code.contains("-Protocol TCP -LocalPort 4000 -Profile Private,Domain,Public"), "{code}");
+        assert!(
+            code.find("Remove-NetFirewallRule").unwrap()
+                < code.find("New-NetFirewallRule").unwrap()
+        );
+        assert!(
+            code.contains("-Protocol TCP -LocalPort 4000 -Profile Private,Domain,Public"),
+            "{code}"
+        );
         assert!(!code.contains("RemoteAddress"), "{code}");
-        assert!(!code.contains("UDP") && !code.contains("43100"), "обнаружение наружу не открывается: {code}");
-        assert!(!code.contains("MultiStation LAN"), "правила своей сети не трогаются: {code}");
+        assert!(
+            !code.contains("UDP") && !code.contains("43100"),
+            "обнаружение наружу не открывается: {code}"
+        );
+        assert!(
+            !code.contains("MultiStation LAN"),
+            "правила своей сети не трогаются: {code}"
+        );
         // Путь программы экранирован так же, как в правилах своей сети, и разбирается обратно целиком.
         let quoted = ps_single_quoted(path);
         let at = code.find("-Program ").expect("-Program") + "-Program ".len();
         let (back, rest) = ps_unquote(&code[at..]).expect("строка закрыта");
         assert_eq!(back, path);
         assert!(rest.is_empty(), "{code}");
-        assert_eq!(code.matches(&format!("-Program {quoted}")).count(), 1, "{code}");
+        assert_eq!(
+            code.matches(&format!("-Program {quoted}")).count(),
+            1,
+            "{code}"
+        );
         // Без известного пути правило не привязано к программе.
         let bare = external_firewall_command(4100, None);
-        assert!(!bare.contains("-Program") && bare.contains("-LocalPort 4100"), "{bare}");
+        assert!(
+            !bare.contains("-Program") && bare.contains("-LocalPort 4100"),
+            "{bare}"
+        );
     }
 
     #[test]
@@ -3774,7 +4800,8 @@ mod transport_tests {
         let code = ps_strip_block_comments(&cmd);
         assert_eq!(code.trim(), "Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000' -ErrorAction SilentlyContinue");
         // Имя совпадает с тем, что создаёт команда «Доступ снаружи» на этом же порту.
-        assert!(external_firewall_command(4000, None).contains("New-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"));
+        assert!(external_firewall_command(4000, None)
+            .contains("New-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"));
     }
 
     #[test]
@@ -3783,7 +4810,11 @@ mod transport_tests {
         assert!(!cmd.contains("-Program"), "{cmd}");
         assert!(cmd.contains("-LocalPort 4001"), "{cmd}");
         assert!(cmd.contains("-Profile Private,Domain"), "{cmd}");
-        assert_eq!(cmd.matches("-RemoteAddress LocalSubnet").count(), 2, "{cmd}");
+        assert_eq!(
+            cmd.matches("-RemoteAddress LocalSubnet").count(),
+            2,
+            "{cmd}"
+        );
     }
 }
 
@@ -3811,8 +4842,14 @@ mod external_access_tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let addr: std::net::SocketAddr = from.parse().unwrap();
-        req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
-        peer_router(Arc::clone(node)).oneshot(req).await.unwrap().status().as_u16()
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        peer_router(Arc::clone(node))
+            .oneshot(req)
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
     }
 
     fn security_log_entries(node: &Arc<Node>) -> usize {
@@ -3824,11 +4861,23 @@ mod external_access_tests {
     async fn internet_sources_are_refused_until_external_access_is_enabled() {
         let (_dir, node) = open_node("http://192.168.1.5:4000");
         // Своя сеть отвечает всегда.
-        for from in ["127.0.0.1:5000", "[::1]:5000", "192.168.1.20:5000", "[::ffff:192.168.1.20]:5000", "[fe80::1]:5000", "[fd00::7]:5000", "10.0.0.3:5000"] {
+        for from in [
+            "127.0.0.1:5000",
+            "[::1]:5000",
+            "192.168.1.20:5000",
+            "[::ffff:192.168.1.20]:5000",
+            "[fe80::1]:5000",
+            "[fd00::7]:5000",
+            "10.0.0.3:5000",
+        ] {
             assert_eq!(health_from(&node, from).await, 200, "{from}");
         }
         // Интернет — 403, пока «Доступ снаружи» выключен (по умолчанию).
-        for from in ["[2001:db8::1]:5000", "203.0.113.9:5000", "[::ffff:203.0.113.9]:5000"] {
+        for from in [
+            "[2001:db8::1]:5000",
+            "203.0.113.9:5000",
+            "[::ffff:203.0.113.9]:5000",
+        ] {
             assert_eq!(health_from(&node, from).await, 403, "{from}");
         }
         // Без лога-спама: одна запись на серию отказов.
@@ -3854,7 +4903,9 @@ mod external_access_tests {
         // Тот же узел получает и внешнюю команду брандмауэра (на Windows), без включения «Доступа снаружи».
         let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
         if cfg!(windows) {
-            let ext = v["firewall_command_external"].as_str().expect("публичный advertise_url");
+            let ext = v["firewall_command_external"]
+                .as_str()
+                .expect("публичный advertise_url");
             assert!(ext.contains("'MultiStation external TCP 4000'"), "{ext}");
         } else {
             assert!(v["firewall_command_external"].is_null());
@@ -3864,21 +4915,38 @@ mod external_access_tests {
     #[tokio::test]
     async fn lan_info_reports_platform_dual_stack_and_firewall_command() {
         let (_dir, node) = open_node("http://192.168.1.5:4000");
-        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
+        node.peer_dual_stack
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
         assert_eq!(v["is_windows"], json!(cfg!(windows)));
         assert_eq!(v["dual_stack"], json!(true));
         if cfg!(windows) {
             let cmd = v["firewall_command"].as_str().expect("команда на Windows");
-            assert!(cmd.contains("-RemoteAddress LocalSubnet") && cmd.contains("-LocalPort 4000"), "{cmd}");
+            assert!(
+                cmd.contains("-RemoteAddress LocalSubnet") && cmd.contains("-LocalPort 4000"),
+                "{cmd}"
+            );
             // «Доступ снаружи» выключен, адрес частный: внешней команды нет, команда возврата есть всегда.
             assert!(v["firewall_command_external"].is_null(), "{v}");
-            let remove = v["firewall_command_remove_external"].as_str().expect("команда возврата");
-            assert!(remove.contains("Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"), "{remove}");
+            let remove = v["firewall_command_remove_external"]
+                .as_str()
+                .expect("команда возврата");
+            assert!(
+                remove.contains(
+                    "Remove-NetFirewallRule -DisplayName 'MultiStation external TCP 4000'"
+                ),
+                "{remove}"
+            );
             node.set_setting("reach_enabled", "1").unwrap();
             let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
-            let ext = v["firewall_command_external"].as_str().expect("внешняя команда при «Доступе снаружи»");
-            assert!(ext.contains("'MultiStation external TCP 4000'") && ext.contains("Private,Domain,Public"), "{ext}");
+            let ext = v["firewall_command_external"]
+                .as_str()
+                .expect("внешняя команда при «Доступе снаружи»");
+            assert!(
+                ext.contains("'MultiStation external TCP 4000'")
+                    && ext.contains("Private,Domain,Public"),
+                "{ext}"
+            );
             assert!(!ext.contains("LocalSubnet"), "{ext}");
             node.set_setting("reach_enabled", "0").unwrap();
             let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
@@ -3889,12 +4957,16 @@ mod external_access_tests {
             assert!(v["firewall_command_remove_external"].is_null());
             node.set_setting("reach_enabled", "1").unwrap();
             let Json(v) = network_lan_info(State(Arc::clone(&node))).await.unwrap();
-            assert!(v["firewall_command_external"].is_null(), "на не-Windows null и при «Доступе снаружи»");
+            assert!(
+                v["firewall_command_external"].is_null(),
+                "на не-Windows null и при «Доступе снаружи»"
+            );
         }
         // reach::status: IPv6 и флаг dual-stack.
         let st = crate::reach::status(&node);
         assert_eq!(st["dual_stack"], json!(true));
-        node.peer_dual_stack.store(false, std::sync::atomic::Ordering::Relaxed);
+        node.peer_dual_stack
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let st = crate::reach::status(&node);
         assert_eq!(st["dual_stack"], json!(false));
         assert_eq!(st["ipv6"], json!([]));

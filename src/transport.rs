@@ -55,8 +55,14 @@ const LATENCY_NOTE: &str = "";
 pub fn plan(payload: Payload, available: &[Transport]) -> Vec<Attempt> {
     let order = [
         (Transport::Lan, "локальная сеть — быстрее всего"),
-        (Transport::Ygg, "шифрованная mesh-сеть, устойчива к блокировкам"),
-        (Transport::Onion, "Tor: проходит при блокировке IP, но медленный"),
+        (
+            Transport::Ygg,
+            "шифрованная mesh-сеть, устойчива к блокировкам",
+        ),
+        (
+            Transport::Onion,
+            "Tor: проходит при блокировке IP, но медленный",
+        ),
         (Transport::Https, "прямой HTTPS до узла"),
         (Transport::Bundle, "пакетный перенос файлом/USB — без сети"),
     ];
@@ -125,13 +131,28 @@ fn is_lan(host: &str) -> bool {
 mod tests {
     use super::*;
 
-    const ALL: [Transport; 5] = [Transport::Lan, Transport::Ygg, Transport::Onion, Transport::Https, Transport::Bundle];
+    const ALL: [Transport; 5] = [
+        Transport::Lan,
+        Transport::Ygg,
+        Transport::Onion,
+        Transport::Https,
+        Transport::Bundle,
+    ];
 
     #[test]
     fn text_prefers_lan_then_ygg_then_onion_then_https_then_bundle() {
         let p = plan(Payload::Text, &ALL);
         let t: Vec<Transport> = p.iter().map(|a| a.transport).collect();
-        assert_eq!(t, vec![Transport::Lan, Transport::Ygg, Transport::Onion, Transport::Https, Transport::Bundle]);
+        assert_eq!(
+            t,
+            vec![
+                Transport::Lan,
+                Transport::Ygg,
+                Transport::Onion,
+                Transport::Https,
+                Transport::Bundle
+            ]
+        );
         assert_eq!(p[0].rank, 1);
     }
 
@@ -144,8 +165,12 @@ mod tests {
 
     #[test]
     fn photo_allows_onion_but_not_video() {
-        assert!(plan(Payload::Photo, &ALL).iter().any(|a| a.transport == Transport::Onion));
-        assert!(!plan(Payload::Video, &ALL).iter().any(|a| a.transport == Transport::Onion));
+        assert!(plan(Payload::Photo, &ALL)
+            .iter()
+            .any(|a| a.transport == Transport::Onion));
+        assert!(!plan(Payload::Video, &ALL)
+            .iter()
+            .any(|a| a.transport == Transport::Onion));
     }
 
     #[test]

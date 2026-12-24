@@ -38,7 +38,9 @@ pub fn validate_period(period: &str) -> AppResult<&'static str> {
         "off" => Ok("off"),
         "week" => Ok("week"),
         "month" => Ok("month"),
-        _ => Err(AppError::bad_request("history must be 'off', 'week' or 'month'")),
+        _ => Err(AppError::bad_request(
+            "history must be 'off', 'week' or 'month'",
+        )),
     }
 }
 
@@ -93,14 +95,16 @@ pub fn current_role(node: &Arc<Node>) -> String {
     let key = node.identity().private_key_b64;
     let stored: Option<(String, String)> = {
         let conn = node.db.lock().expect("db lock");
-        let mut stmt = match conn.prepare("SELECT policy, signature FROM role_policy WHERE id = 1") {
+        let mut stmt = match conn.prepare("SELECT policy, signature FROM role_policy WHERE id = 1")
+        {
             Ok(s) => s,
             Err(_) => return "child".to_string(),
         };
-        let mut rows = match stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            Ok(rows) => rows,
-            Err(_) => return "child".to_string(),
-        };
+        let mut rows =
+            match stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                Ok(rows) => rows,
+                Err(_) => return "child".to_string(),
+            };
         match rows.next() {
             Some(Ok(row)) => Some(row),
             _ => None,
@@ -130,12 +134,17 @@ pub fn current_role(node: &Arc<Node>) -> String {
 
 fn require_adult(node: &Arc<Node>) -> AppResult<()> {
     if current_role(node) != "adult" {
-        return Err(AppError::forbidden("only an adult device can view location"));
+        return Err(AppError::forbidden(
+            "only an adult device can view location",
+        ));
     }
     Ok(())
 }
 
-fn share_row(conn: &rusqlite::Connection, device_id: &str) -> AppResult<Option<(bool, String, i64, Option<i64>)>> {
+fn share_row(
+    conn: &rusqlite::Connection,
+    device_id: &str,
+) -> AppResult<Option<(bool, String, i64, Option<i64>)>> {
     let mut stmt = conn.prepare(
         "SELECT enabled, consent_by, updated_at, find_requested_at FROM location_shares WHERE device_id = ?1",
     )?;
@@ -158,7 +167,8 @@ pub fn share_status(node: &Arc<Node>) -> AppResult<Value> {
     let role = current_role(node);
     let conn = node.db.lock().expect("db lock");
     let row = share_row(&conn, &device_id)?;
-    let (enabled, consent_by, updated_at, find_requested_at) = row.unwrap_or((false, String::new(), 0, None));
+    let (enabled, consent_by, updated_at, find_requested_at) =
+        row.unwrap_or((false, String::new(), 0, None));
     drop(conn);
     Ok(json!({
         "device_id": device_id,
@@ -174,23 +184,34 @@ pub fn share_status(node: &Arc<Node>) -> AppResult<Value> {
 /// Включает или выключает передачу положения. Взрослому нужно собственное
 /// согласие (`consent`), детскому устройству — согласие родителя
 /// (`guardian_consent`). Перед включением должен работать TLS между узлами.
-pub fn set_share(node: &Arc<Node>, enabled: bool, consent: bool, guardian_consent: bool) -> AppResult<Value> {
+pub fn set_share(
+    node: &Arc<Node>,
+    enabled: bool,
+    consent: bool,
+    guardian_consent: bool,
+) -> AppResult<Value> {
     let device_id = node.identity().device_id;
     let role = current_role(node);
     let consent_by = if enabled {
         let consent_by = if role == "child" {
             if !guardian_consent {
-                return Err(AppError::forbidden("a child device needs a parent's consent"));
+                return Err(AppError::forbidden(
+                    "a child device needs a parent's consent",
+                ));
             }
             "guardian"
         } else {
             if !consent {
-                return Err(AppError::bad_request("owner consent is required to share location"));
+                return Err(AppError::bad_request(
+                    "owner consent is required to share location",
+                ));
             }
             "owner"
         };
         if !crate::tls::is_enabled(node) {
-            return Err(AppError::conflict("enable TLS between nodes before sharing location"));
+            return Err(AppError::conflict(
+                "enable TLS between nodes before sharing location",
+            ));
         }
         consent_by
     } else {
@@ -206,19 +227,31 @@ pub fn set_share(node: &Arc<Node>, enabled: bool, consent: bool, guardian_consen
         rusqlite::params![device_id, if enabled { 1 } else { 0 }, consent_by, now],
     )?;
     if !enabled {
-        conn.execute("DELETE FROM location_points WHERE device_id = ?1", rusqlite::params![device_id])?;
+        conn.execute(
+            "DELETE FROM location_points WHERE device_id = ?1",
+            rusqlite::params![device_id],
+        )?;
     }
     drop(conn);
     share_status(node)
 }
 
 fn purge_expired(conn: &rusqlite::Connection, now: i64) -> AppResult<()> {
-    conn.execute("DELETE FROM location_points WHERE expires_at <= ?1", rusqlite::params![now])?;
+    conn.execute(
+        "DELETE FROM location_points WHERE expires_at <= ?1",
+        rusqlite::params![now],
+    )?;
     Ok(())
 }
 
 /// Принимает точку положения от этого устройства (только при включённой передаче).
-pub fn report(node: &Arc<Node>, lat: f64, lon: f64, accuracy_m: Option<f64>, recorded_at: Option<i64>) -> AppResult<Value> {
+pub fn report(
+    node: &Arc<Node>,
+    lat: f64,
+    lon: f64,
+    accuracy_m: Option<f64>,
+    recorded_at: Option<i64>,
+) -> AppResult<Value> {
     validate_point(lat, lon, accuracy_m)?;
     let device_id = node.identity().device_id;
     let retention = retention_hours(node);
@@ -247,8 +280,16 @@ pub fn report(node: &Arc<Node>, lat: f64, lon: f64, accuracy_m: Option<f64>, rec
         )?;
     }
     let cell = place_cell(lat, lon);
-    let cell_lat: f64 = cell.split(',').next().and_then(|v| v.parse().ok()).unwrap_or(lat);
-    let cell_lon: f64 = cell.split(',').nth(1).and_then(|v| v.parse().ok()).unwrap_or(lon);
+    let cell_lat: f64 = cell
+        .split(',')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(lat);
+    let cell_lon: f64 = cell
+        .split(',')
+        .nth(1)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(lon);
     let existing: Option<(i64, i64, i64)> = conn
         .query_row(
             "SELECT id, visits, last_seen FROM location_places WHERE device_id = ?1 AND cell = ?2",
@@ -258,7 +299,11 @@ pub fn report(node: &Arc<Node>, lat: f64, lon: f64, accuracy_m: Option<f64>, rec
         .ok();
     match existing {
         Some((id, visits, last_seen)) => {
-            let visits = if recorded_at - last_seen >= VISIT_GAP_SECS { visits + 1 } else { visits };
+            let visits = if recorded_at - last_seen >= VISIT_GAP_SECS {
+                visits + 1
+            } else {
+                visits
+            };
             conn.execute(
                 "UPDATE location_places SET visits = ?1, last_seen = MAX(last_seen, ?2) WHERE id = ?3",
                 rusqlite::params![visits, recorded_at, id],
@@ -348,17 +393,22 @@ pub fn history(node: &Arc<Node>, device_id: &str, limit: i64) -> AppResult<Value
     let items = if window == 0 {
         Vec::new()
     } else {
-        let rows = stmt.query_map(rusqlite::params![device_id, since, limit.clamp(1, 1000)], |r| {
-            Ok(json!({
-                "lat": r.get::<_, f64>(0)?,
-                "lon": r.get::<_, f64>(1)?,
-                "accuracy_m": r.get::<_, Option<f64>>(2)?,
-                "recorded_at": r.get::<_, i64>(3)?,
-            }))
-        })?;
+        let rows = stmt.query_map(
+            rusqlite::params![device_id, since, limit.clamp(1, 1000)],
+            |r| {
+                Ok(json!({
+                    "lat": r.get::<_, f64>(0)?,
+                    "lon": r.get::<_, f64>(1)?,
+                    "accuracy_m": r.get::<_, Option<f64>>(2)?,
+                    "recorded_at": r.get::<_, i64>(3)?,
+                }))
+            },
+        )?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    Ok(json!({ "device_id": device_id, "history": period, "retention_hours": retention / 3600, "items": items }))
+    Ok(
+        json!({ "device_id": device_id, "history": period, "retention_hours": retention / 3600, "items": items }),
+    )
 }
 
 /// Обобщённые места: ячейки с числом посещений (хранятся долго, без маршрута).
@@ -432,7 +482,11 @@ pub fn settings(node: &Arc<Node>) -> Value {
     })
 }
 
-pub fn set_settings(node: &Arc<Node>, history: Option<&str>, retention_hours_value: Option<i64>) -> AppResult<Value> {
+pub fn set_settings(
+    node: &Arc<Node>,
+    history: Option<&str>,
+    retention_hours_value: Option<i64>,
+) -> AppResult<Value> {
     if let Some(h) = history {
         let h = validate_period(h)?;
         node.set_setting(HISTORY_SETTING, h)?;

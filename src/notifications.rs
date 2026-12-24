@@ -55,12 +55,20 @@ fn merge_with_defaults(input: &Value) -> Value {
 pub fn validate_rules(input: &Value) -> AppResult<Value> {
     let mode = input.get("mode").and_then(|v| v.as_str()).unwrap_or("all");
     if !["all", "important", "silent"].contains(&mode) {
-        return Err(AppError::bad_request("mode must be all, important or silent"));
+        return Err(AppError::bad_request(
+            "mode must be all, important or silent",
+        ));
     }
     for k in ["start", "end"] {
-        if let Some(v) = input.get("quiet_hours").and_then(|q| q.get(k)).and_then(|v| v.as_i64()) {
+        if let Some(v) = input
+            .get("quiet_hours")
+            .and_then(|q| q.get(k))
+            .and_then(|v| v.as_i64())
+        {
             if !(0..=23).contains(&v) {
-                return Err(AppError::bad_request(format!("quiet_hours.{k} must be 0..23")));
+                return Err(AppError::bad_request(format!(
+                    "quiet_hours.{k} must be 0..23"
+                )));
             }
         }
     }
@@ -94,7 +102,13 @@ fn quiet_now(rules: &Value) -> bool {
 }
 
 /// Доставляет уведомление с учётом правил; `Ok(false)` — подавлено режимом или тихими часами.
-pub fn emit(node: &Arc<Node>, kind: &str, title: &str, body: &str, entity_id: Option<&str>) -> AppResult<bool> {
+pub fn emit(
+    node: &Arc<Node>,
+    kind: &str,
+    title: &str,
+    body: &str,
+    entity_id: Option<&str>,
+) -> AppResult<bool> {
     let rules = get_rules(node);
     let mode = rules["mode"].as_str().unwrap_or("all");
     if mode == "silent" {
@@ -163,7 +177,10 @@ pub fn validate_layout(input: &Value) -> AppResult<Value> {
     let mut out = Vec::new();
     for w in widgets_in {
         let id = w.get("id").and_then(|v| v.as_str()).unwrap_or_default();
-        let Some(meta) = catalog.as_array().and_then(|a| a.iter().find(|m| m["id"] == id)) else {
+        let Some(meta) = catalog
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["id"] == id))
+        else {
             return Err(AppError::bad_request(format!("unknown widget: {id}")));
         };
         let min_w = meta["min_w"].as_i64().unwrap_or(1);
@@ -171,7 +188,9 @@ pub fn validate_layout(input: &Value) -> AppResult<Value> {
         let width = w.get("w").and_then(|v| v.as_i64()).unwrap_or(min_w);
         let height = w.get("h").and_then(|v| v.as_i64()).unwrap_or(min_h);
         if width < min_w || height < min_h || width > 12 {
-            return Err(AppError::bad_request(format!("invalid size for widget: {id}")));
+            return Err(AppError::bad_request(format!(
+                "invalid size for widget: {id}"
+            )));
         }
         out.push(json!({
             "id": id,
@@ -181,7 +200,10 @@ pub fn validate_layout(input: &Value) -> AppResult<Value> {
             "h": height,
         }));
     }
-    let scope = input.get("scope").and_then(|v| v.as_str()).unwrap_or("default");
+    let scope = input
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
     Ok(json!({
         "scope": scope,
         "role": input.get("role").and_then(|v| v.as_str()).unwrap_or("adult"),
@@ -193,7 +215,9 @@ pub fn validate_layout(input: &Value) -> AppResult<Value> {
 
 pub fn list_layouts(node: &Arc<Node>) -> AppResult<Value> {
     let conn = node.db.lock().expect("db lock");
-    let mut stmt = conn.prepare("SELECT scope, layout, updated_at FROM dashboard_layouts ORDER BY updated_at DESC")?;
+    let mut stmt = conn.prepare(
+        "SELECT scope, layout, updated_at FROM dashboard_layouts ORDER BY updated_at DESC",
+    )?;
     let rows = stmt.query_map([], |r| {
         let layout: String = r.get(1)?;
         Ok(json!({
@@ -231,7 +255,8 @@ mod tests {
         assert!(validate_rules(&json!({"mode": "silent"})).is_ok());
         assert!(validate_rules(&json!({"mode": "loud"})).is_err());
         assert!(validate_rules(&json!({"quiet_hours": {"start": 24}})).is_err());
-        let merged = validate_rules(&json!({"mode": "important", "types": {"files": false}})).unwrap();
+        let merged =
+            validate_rules(&json!({"mode": "important", "types": {"files": false}})).unwrap();
         assert_eq!(merged["mode"], "important");
         assert_eq!(merged["types"]["files"], false);
         assert_eq!(merged["types"]["messages"], true);
@@ -240,8 +265,13 @@ mod tests {
     #[test]
     fn layout_validation_checks_catalog_and_sizes() {
         assert!(validate_layout(&json!({"widgets": [{"id": "unknown"}]})).is_err());
-        assert!(validate_layout(&json!({"widgets": [{"id": "messages", "w": 1, "h": 1}]})).is_err());
-        let ok = validate_layout(&json!({"scope": "device-1", "widgets": [{"id": "messages", "w": 4, "h": 3}]})).unwrap();
+        assert!(
+            validate_layout(&json!({"widgets": [{"id": "messages", "w": 1, "h": 1}]})).is_err()
+        );
+        let ok = validate_layout(
+            &json!({"scope": "device-1", "widgets": [{"id": "messages", "w": 4, "h": 3}]}),
+        )
+        .unwrap();
         assert_eq!(ok["scope"], "device-1");
         assert_eq!(ok["widgets"][0]["w"], 4);
     }

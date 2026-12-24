@@ -20,8 +20,8 @@ use crate::crypto;
 use crate::db::{index_for_search, remove_from_search, tombstone_of, Node};
 use crate::error::AppError;
 use crate::events::{
-    create_local_event, event_from_row, redact_event_id, redact_events, ConversationPayload, Event, MessagePayload,
-    MessageStatusPayload, EVENT_COLUMNS,
+    create_local_event, event_from_row, redact_event_id, redact_events, ConversationPayload, Event,
+    MessagePayload, MessageStatusPayload, EVENT_COLUMNS,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -49,63 +49,131 @@ pub struct ChatError {
 
 impl ChatError {
     fn new(status: StatusCode, code: &'static str, message: &str) -> Self {
-        Self { status, code, message: message.to_string(), detail: String::new() }
+        Self {
+            status,
+            code,
+            message: message.to_string(),
+            detail: String::new(),
+        }
     }
     fn not_author() -> Self {
-        Self::new(StatusCode::FORBIDDEN, "not_author", "Изменить или удалить у всех можно только своё сообщение.")
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "not_author",
+            "Изменить или удалить у всех можно только своё сообщение.",
+        )
     }
     fn message_deleted() -> Self {
-        Self::new(StatusCode::CONFLICT, "message_deleted", "Это сообщение уже удалено.")
+        Self::new(
+            StatusCode::CONFLICT,
+            "message_deleted",
+            "Это сообщение уже удалено.",
+        )
     }
     fn message_not_found() -> Self {
-        Self::new(StatusCode::NOT_FOUND, "message_not_found", "Сообщение не найдено. Возможно, оно ещё не пришло на это устройство.")
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "message_not_found",
+            "Сообщение не найдено. Возможно, оно ещё не пришло на это устройство.",
+        )
     }
     fn chat_not_found() -> Self {
-        Self::new(StatusCode::NOT_FOUND, "chat_not_found", "Чат не найден. Возможно, он ещё не пришёл на это устройство.")
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "chat_not_found",
+            "Чат не найден. Возможно, он ещё не пришёл на это устройство.",
+        )
     }
     fn chat_deleted() -> Self {
-        Self::new(StatusCode::GONE, "chat_deleted", "Этот чат удалён, писать в него больше нельзя.")
+        Self::new(
+            StatusCode::GONE,
+            "chat_deleted",
+            "Этот чат удалён, писать в него больше нельзя.",
+        )
     }
     fn too_long() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "too_long", "Сообщение слишком длинное: можно до 4000 символов.")
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "too_long",
+            "Сообщение слишком длинное: можно до 4000 символов.",
+        )
     }
     fn empty() -> Self {
         Self::new(StatusCode::BAD_REQUEST, "empty", "Сообщение пустое.")
     }
     fn not_owner() -> Self {
-        Self::new(StatusCode::FORBIDDEN, "not_owner", "Очистить или удалить чат у всех может только тот, кто его создал.")
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "not_owner",
+            "Очистить или удалить чат у всех может только тот, кто его создал.",
+        )
     }
     fn child_forbidden() -> Self {
-        Self::new(StatusCode::FORBIDDEN, "child_forbidden", "В детском профиле это недоступно. Можно сделать это только у себя.")
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "child_forbidden",
+            "В детском профиле это недоступно. Можно сделать это только у себя.",
+        )
     }
     fn bad_scope() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "bad_scope", "Выберите, где удалить: только у себя или у всех.")
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_scope",
+            "Выберите, где удалить: только у себя или у всех.",
+        )
     }
     fn bad_emoji() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "bad_emoji", "Такую реакцию поставить не получилось.")
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_emoji",
+            "Такую реакцию поставить не получилось.",
+        )
     }
     fn wrong_chat() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "wrong_chat", "Это сообщение из другого чата.")
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "wrong_chat",
+            "Это сообщение из другого чата.",
+        )
     }
     fn bad_until() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "bad_until", "Не получилось понять, до какого времени заглушить чат. Выберите время в будущем.")
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_until",
+            "Не получилось понять, до какого времени заглушить чат. Выберите время в будущем.",
+        )
     }
     fn bad_upto() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "bad_upto", "Не получилось понять, до какого момента очистить. Обновите чат и попробуйте ещё раз.")
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_upto",
+            "Не получилось понять, до какого момента очистить. Обновите чат и попробуйте ещё раз.",
+        )
     }
 }
 
 impl From<AppError> for ChatError {
     fn from(e: AppError) -> Self {
         let (code, message) = match e.status.as_u16() {
-            400 => ("bad_request", "Запрос не получился. Проверьте данные и попробуйте ещё раз."),
+            400 => (
+                "bad_request",
+                "Запрос не получился. Проверьте данные и попробуйте ещё раз.",
+            ),
             401 => ("unauthorized", "Нужно войти заново."),
             403 => ("forbidden", "Это действие недоступно."),
             404 => ("not_found", "Не найдено."),
-            409 => ("conflict", "Данные изменились, обновите и попробуйте ещё раз."),
+            409 => (
+                "conflict",
+                "Данные изменились, обновите и попробуйте ещё раз.",
+            ),
             _ => ("internal", "Не получилось, попробуйте ещё раз чуть позже."),
         };
-        Self { status: e.status, code, message: message.to_string(), detail: e.message }
+        Self {
+            status: e.status,
+            code,
+            message: message.to_string(),
+            detail: e.message,
+        }
     }
 }
 
@@ -148,7 +216,10 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
 
 fn add_column(conn: &Connection, table: &str, column: &str, decl: &str) -> rusqlite::Result<()> {
     if !has_column(conn, table, column)? {
-        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"), [])?;
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"),
+            [],
+        )?;
     }
     Ok(())
 }
@@ -169,7 +240,12 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     add_column(conn, "conversations", "pinned_seq", "INTEGER")?;
     add_column(conn, "conversations", "pinned_deps", "TEXT")?;
     // Уведомление без звука и бейджа (сообщение пришло в заглушенный чат).
-    add_column(conn, "notifications", "silent", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(
+        conn,
+        "notifications",
+        "silent",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     conn.execute_batch(
         "
 CREATE TABLE IF NOT EXISTS message_hidden (
@@ -239,20 +315,32 @@ CREATE VIEW IF NOT EXISTS chat_hidden_local AS
 ",
     )?;
     // Удаление из полнотекстового индекса сразу убирает слова из его страниц (FTS5 secure-delete).
-    let _ = conn.execute("INSERT INTO search_fts(search_fts, rank) VALUES('secure-delete', 1)", []);
+    let _ = conn.execute(
+        "INSERT INTO search_fts(search_fts, rank) VALUES('secure-delete', 1)",
+        [],
+    );
     Ok(())
 }
 
 // ---------- Права (точка расширения для групп) ----------
 
 /// Кто может удалить сообщение у всех. Сейчас только автор; шаг 4 плана добавит админа чата.
-pub fn may_delete_for_all(_conn: &Connection, _conversation_id: &str, actor: &str, sender: &str) -> bool {
+pub fn may_delete_for_all(
+    _conn: &Connection,
+    _conversation_id: &str,
+    actor: &str,
+    sender: &str,
+) -> bool {
     actor == sender
 }
 
 /// Кто может очистить или удалить чат у всех: создатель. У старых чатов без `created_by` любое устройство
 /// (в API дополнительно требуется взрослый профиль). Шаг 4 плана добавит роли owner/admin.
-pub fn may_moderate(conn: &Connection, conversation_id: &str, actor: &str) -> rusqlite::Result<bool> {
+pub fn may_moderate(
+    conn: &Connection,
+    conversation_id: &str,
+    actor: &str,
+) -> rusqlite::Result<bool> {
     let created_by: Option<Option<String>> = conn
         .query_row(
             "SELECT created_by FROM conversations WHERE conversation_id=?1",
@@ -288,7 +376,8 @@ pub fn project(conn: &Connection, event: &Event) -> Result<bool, AppError> {
             )?;
         }
         ("reaction", "add") | ("reaction", "set") => {
-            let message_id = str_field(&event.payload, "message_id").unwrap_or_else(|| event.entity_id.clone());
+            let message_id =
+                str_field(&event.payload, "message_id").unwrap_or_else(|| event.entity_id.clone());
             let emoji = str_field(&event.payload, "emoji").filter(|e| !e.trim().is_empty());
             match emoji {
                 Some(emoji) => {
@@ -308,7 +397,9 @@ pub fn project(conn: &Connection, event: &Event) -> Result<bool, AppError> {
             }
         }
         ("message_star", "set") => {
-            let Some(message_id) = str_field(&event.payload, "message_id") else { return Ok(true) };
+            let Some(message_id) = str_field(&event.payload, "message_id") else {
+                return Ok(true);
+            };
             if event.payload["starred"].as_bool().unwrap_or(false) {
                 conn.execute(
                     "INSERT OR IGNORE INTO message_stars(device_id, message_id, created_at) VALUES(?1, ?2, ?3)",
@@ -330,7 +421,14 @@ fn str_field(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn tombstone_raw(conn: &Connection, kind: &str, id: &str, device: &str, seq: u64, at: &str) -> rusqlite::Result<()> {
+fn tombstone_raw(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    device: &str,
+    seq: u64,
+    at: &str,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO tombstones(entity_type, entity_id, device_id, seq, deleted_at) VALUES(?1, ?2, ?3, ?4, ?5)",
         params![kind, id, device, seq as i64, at],
@@ -341,7 +439,12 @@ fn tombstone_raw(conn: &Connection, kind: &str, id: &str, device: &str, seq: u64
 /// Заглушка вместо тела удалённого у всех сообщения (в журнале событий).
 /// Без текста и вложения; имя отправителя и время нужны, чтобы новое устройство показало «сообщение удалено»
 /// на своём месте.
-fn deleted_stub(message_id: &str, conversation_id: &str, sender_name: &str, created_at: &str) -> Value {
+fn deleted_stub(
+    message_id: &str,
+    conversation_id: &str,
+    sender_name: &str,
+    created_at: &str,
+) -> Value {
     json!({
         "redacted": "deleted", "message_id": message_id, "conversation_id": conversation_id,
         "sender_name": sender_name, "created_at": created_at,
@@ -370,7 +473,10 @@ fn wipe_message(conn: &Connection, message_id: &str, deleted_at: &str) -> Result
         params![message_id, deleted_at],
     )?;
     remove_from_search(conn, "message", message_id)?;
-    conn.execute("DELETE FROM notifications WHERE notification_id=?1", params![format!("msg:{message_id}")])?;
+    conn.execute(
+        "DELETE FROM notifications WHERE notification_id=?1",
+        params![format!("msg:{message_id}")],
+    )?;
     conn.execute(
         "UPDATE conversations SET pinned_message_id=NULL WHERE pinned_message_id=?1",
         params![message_id],
@@ -379,20 +485,37 @@ fn wipe_message(conn: &Connection, message_id: &str, deleted_at: &str) -> Result
         Some((conv, _, name, created)) => deleted_stub(message_id, conv, name, created),
         None => deleted_stub(message_id, "", "", ""),
     };
-    redact_events(conn, "message", &["create", "edit"], message_id, None, &stub, false)?;
+    redact_events(
+        conn,
+        "message",
+        &["create", "edit"],
+        message_id,
+        None,
+        &stub,
+        false,
+    )?;
     if let Some(hash) = row.and_then(|r| r.1).filter(|h| valid_blob_hash(h)) {
-        conn.execute("INSERT OR IGNORE INTO chat_blob_gc(hash) VALUES(?1)", params![hash])?;
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_blob_gc(hash) VALUES(?1)",
+            params![hash],
+        )?;
     }
     Ok(())
 }
 
 fn local_device(conn: &Connection) -> Option<String> {
-    conn.query_row("SELECT value FROM settings WHERE key='identity'", [], |r| r.get::<_, String>(0))
-        .optional()
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str::<Value>(&v).ok())
-        .and_then(|v| v.get("device_id").and_then(Value::as_str).map(str::to_string))
+    conn.query_row("SELECT value FROM settings WHERE key='identity'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|v| serde_json::from_str::<Value>(&v).ok())
+    .and_then(|v| {
+        v.get("device_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
 }
 
 /// Ожидающие удаления (событие пришло раньше самого объекта): первое разрешённое применяется.
@@ -406,17 +529,31 @@ fn take_pending(
         let mut stmt = conn.prepare(
             "SELECT device_id, seq, deleted_at FROM chat_pending_deletes WHERE kind=?1 AND entity_id=?2 ORDER BY deleted_at",
         )?;
-        let mapped = stmt.query_map(params![kind, entity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let mapped = stmt.query_map(params![kind, entity_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
         mapped.collect::<Result<_, _>>()?
     };
-    let found = rows.into_iter().find(|(d, _, _)| allowed(d)).map(|(d, s, a)| (d, s as u64, a));
+    let found = rows
+        .into_iter()
+        .find(|(d, _, _)| allowed(d))
+        .map(|(d, s, a)| (d, s as u64, a));
     if found.is_some() {
-        conn.execute("DELETE FROM chat_pending_deletes WHERE kind=?1 AND entity_id=?2", params![kind, entity_id])?;
+        conn.execute(
+            "DELETE FROM chat_pending_deletes WHERE kind=?1 AND entity_id=?2",
+            params![kind, entity_id],
+        )?;
     }
     Ok(found)
 }
 
-fn add_pending(conn: &Connection, kind: &str, entity_id: &str, event: &Event, at: &str) -> rusqlite::Result<()> {
+fn add_pending(
+    conn: &Connection,
+    kind: &str,
+    entity_id: &str,
+    event: &Event,
+    at: &str,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO chat_pending_deletes(kind, entity_id, device_id, seq, deleted_at) VALUES(?1, ?2, ?3, ?4, ?5)",
         params![kind, entity_id, event.device_id, event.seq as i64, at],
@@ -426,9 +563,10 @@ fn add_pending(conn: &Connection, kind: &str, entity_id: &str, event: &Event, at
 
 /// Время в формате RFC3339, приведённое к одному виду (UTC, миллисекунды). Не время — `None`.
 pub fn normalize_ts(ts: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|t| t.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    chrono::DateTime::parse_from_rfc3339(ts).ok().map(|t| {
+        t.with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    })
 }
 
 fn conversation_upsert(conn: &Connection, event: &Event) -> Result<(), AppError> {
@@ -455,7 +593,9 @@ fn conversation_upsert(conn: &Connection, event: &Event) -> Result<(), AppError>
     )?;
     index_for_search(conn, "conversation", &id, &payload.title, "")?;
     // Удаление чата, пришедшее раньше создания, применяется, если его автор имел право.
-    let pending = take_pending(conn, "conversation", &id, |d| may_moderate(conn, &id, d).unwrap_or(false))?;
+    let pending = take_pending(conn, "conversation", &id, |d| {
+        may_moderate(conn, &id, d).unwrap_or(false)
+    })?;
     if let Some((device, seq, at)) = pending {
         apply_conversation_delete(conn, &id, &device, seq, &at)?;
     }
@@ -473,12 +613,24 @@ fn covering_clear(
     created_at: &str,
 ) -> rusqlite::Result<Option<String>> {
     let clears: Vec<(String, i64, String, Option<String>)> = {
-        let mut stmt = conn.prepare("SELECT device_id, seq, deps, upto FROM conversation_clears WHERE conversation_id=?1")?;
-        let mapped = stmt.query_map(params![conv], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let mut stmt = conn.prepare(
+            "SELECT device_id, seq, deps, upto FROM conversation_clears WHERE conversation_id=?1",
+        )?;
+        let mapped = stmt.query_map(params![conv], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
         mapped.collect::<Result<_, _>>()?
     };
     for (device, clear_seq, deps, upto) in clears {
-        if clear_covers(&device, clear_seq as u64, &deps, upto.as_deref(), sender, seq, created_at) {
+        if clear_covers(
+            &device,
+            clear_seq as u64,
+            &deps,
+            upto.as_deref(),
+            sender,
+            seq,
+            created_at,
+        ) {
             return Ok(Some(upto.unwrap_or_else(now)));
         }
     }
@@ -512,10 +664,15 @@ pub fn clear_covers(
 }
 
 fn conversation_clear(conn: &Connection, event: &Event) -> Result<(), AppError> {
-    let id = str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
+    let id =
+        str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
     let upto = str_field(&event.payload, "upto").and_then(|u| normalize_ts(&u));
     let deleted: Option<Option<String>> = conn
-        .query_row("SELECT deleted_at FROM conversations WHERE conversation_id=?1", params![id], |r| r.get(0))
+        .query_row(
+            "SELECT deleted_at FROM conversations WHERE conversation_id=?1",
+            params![id],
+            |r| r.get(0),
+        )
         .optional()?;
     // Неизвестный чат: очистку его создателя нельзя проверить, событие остаётся в журнале без проекции.
     let Some(None) = deleted else { return Ok(()) };
@@ -528,7 +685,10 @@ fn conversation_clear(conn: &Connection, event: &Event) -> Result<(), AppError> 
         params![id, event.device_id, event.seq as i64, deps, upto],
     )?;
     // Для показа: порог по часам устройства очистки (на решение «до/после» не влияет).
-    let shown = upto.clone().or_else(|| normalize_ts(&event.created_at)).unwrap_or_else(now);
+    let shown = upto
+        .clone()
+        .or_else(|| normalize_ts(&event.created_at))
+        .unwrap_or_else(now);
     conn.execute(
         "UPDATE conversations SET cleared_upto=?2 WHERE conversation_id=?1 AND (cleared_upto IS NULL OR cleared_upto < ?2)",
         params![id, shown],
@@ -537,12 +697,22 @@ fn conversation_clear(conn: &Connection, event: &Event) -> Result<(), AppError> 
         let mut stmt = conn.prepare(
             "SELECT message_id, sender_device_id, create_seq, created_at FROM messages WHERE conversation_id=?1",
         )?;
-        let mapped = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let mapped = stmt.query_map(params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
         mapped.collect::<Result<_, _>>()?
     };
     for (mid, sender, create_seq, created_at) in rows {
         let seq = create_seq.map(|s| s as u64);
-        if clear_covers(&event.device_id, event.seq, &deps, upto.as_deref(), &sender, seq, &created_at) {
+        if clear_covers(
+            &event.device_id,
+            event.seq,
+            &deps,
+            upto.as_deref(),
+            &sender,
+            seq,
+            &created_at,
+        ) {
             tombstone_raw(conn, "message", &mid, &event.device_id, event.seq, &shown)?;
             wipe_message(conn, &mid, &event.created_at)?;
         }
@@ -550,7 +720,13 @@ fn conversation_clear(conn: &Connection, event: &Event) -> Result<(), AppError> 
     Ok(())
 }
 
-fn apply_conversation_delete(conn: &Connection, id: &str, device: &str, seq: u64, at: &str) -> Result<(), AppError> {
+fn apply_conversation_delete(
+    conn: &Connection,
+    id: &str,
+    device: &str,
+    seq: u64,
+    at: &str,
+) -> Result<(), AppError> {
     tombstone_raw(conn, "conversation", id, device, seq, at)?;
     conn.execute(
         "UPDATE conversations SET deleted_at=COALESCE(deleted_at, ?2), pinned_message_id=NULL WHERE conversation_id=?1",
@@ -580,10 +756,15 @@ fn apply_conversation_delete(conn: &Connection, id: &str, device: &str, seq: u64
 }
 
 fn conversation_delete(conn: &Connection, event: &Event) -> Result<(), AppError> {
-    let id = str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
+    let id =
+        str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
     let at = str_field(&event.payload, "deleted_at").unwrap_or_else(|| event.created_at.clone());
     let exists: Option<i64> = conn
-        .query_row("SELECT 1 FROM conversations WHERE conversation_id=?1", params![id], |r| r.get(0))
+        .query_row(
+            "SELECT 1 FROM conversations WHERE conversation_id=?1",
+            params![id],
+            |r| r.get(0),
+        )
         .optional()?;
     if exists.is_none() {
         add_pending(conn, "conversation", &id, event, &at)?;
@@ -597,9 +778,17 @@ fn conversation_delete(conn: &Connection, event: &Event) -> Result<(), AppError>
 
 /// Порядок закреплений без доверия к часам: новее то, что причинно после (видело предыдущее закрепление);
 /// для одновременных — (время события, устройство). Время берётся из подписанного события и проверяется.
-fn pin_wins(event: &Event, cur_by: Option<&str>, cur_seq: Option<u64>, cur_deps: Option<&str>, cur_at: Option<&str>) -> bool {
+fn pin_wins(
+    event: &Event,
+    cur_by: Option<&str>,
+    cur_seq: Option<u64>,
+    cur_deps: Option<&str>,
+    cur_at: Option<&str>,
+) -> bool {
     let incoming_at = normalize_ts(&event.created_at).unwrap_or_default();
-    let Some(by) = cur_by.filter(|b| !b.is_empty()) else { return true };
+    let Some(by) = cur_by.filter(|b| !b.is_empty()) else {
+        return true;
+    };
     let cur_at = cur_at.and_then(normalize_ts).unwrap_or_default();
     let Some(seq) = cur_seq else {
         // Закрепление прежней версии без seq: только время.
@@ -611,17 +800,26 @@ fn pin_wins(event: &Event, cur_by: Option<&str>, cur_seq: Option<u64>, cur_deps:
     if event.deps.get(by).copied().unwrap_or(0) >= seq {
         return true;
     }
-    let cur_deps: BTreeMap<String, u64> = cur_deps.and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
+    let cur_deps: BTreeMap<String, u64> = cur_deps
+        .and_then(|d| serde_json::from_str(d).ok())
+        .unwrap_or_default();
     if cur_deps.get(&event.device_id).copied().unwrap_or(0) >= event.seq {
         return false;
     }
     (incoming_at.as_str(), event.device_id.as_str()) > (cur_at.as_str(), by)
 }
 
-type PinState = (Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>);
+type PinState = (
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
 
 fn conversation_pin(conn: &Connection, event: &Event) -> Result<(), AppError> {
-    let id = str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
+    let id =
+        str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
     let message_id = str_field(&event.payload, "message_id").filter(|m| !m.is_empty());
     let current: Option<PinState> = conn
         .query_row(
@@ -630,11 +828,19 @@ fn conversation_pin(conn: &Connection, event: &Event) -> Result<(), AppError> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((cur_at, cur_by, cur_seq, cur_deps, deleted)) = current else { return Ok(()) };
+    let Some((cur_at, cur_by, cur_seq, cur_deps, deleted)) = current else {
+        return Ok(());
+    };
     if deleted.is_some() {
         return Ok(());
     }
-    if !pin_wins(event, cur_by.as_deref(), cur_seq.map(|s| s as u64), cur_deps.as_deref(), cur_at.as_deref()) {
+    if !pin_wins(
+        event,
+        cur_by.as_deref(),
+        cur_seq.map(|s| s as u64),
+        cur_deps.as_deref(),
+        cur_at.as_deref(),
+    ) {
         return Ok(());
     }
     // Удалённое или чужое (из другого чата) сообщение закрепить нельзя.
@@ -648,7 +854,10 @@ fn conversation_pin(conn: &Connection, event: &Event) -> Result<(), AppError> {
                 )
                 .optional()?;
             let wrong_chat = matches!(&row, Some((c, _)) if *c != id);
-            if wrong_chat || matches!(row, Some((_, Some(_)))) || tombstone_of(conn, "message", &mid)?.is_some() {
+            if wrong_chat
+                || matches!(row, Some((_, Some(_))))
+                || tombstone_of(conn, "message", &mid)?.is_some()
+            {
                 None
             } else {
                 Some(mid)
@@ -667,7 +876,9 @@ fn conversation_pin(conn: &Connection, event: &Event) -> Result<(), AppError> {
 
 fn conversation_read_upto(conn: &Connection, event: &Event) -> Result<(), AppError> {
     let id = str_field(&event.payload, "conversation_id").unwrap_or_default();
-    let Some(upto) = str_field(&event.payload, "read_upto") else { return Ok(()) };
+    let Some(upto) = str_field(&event.payload, "read_upto") else {
+        return Ok(());
+    };
     if id.is_empty() {
         return Ok(());
     }
@@ -686,27 +897,40 @@ fn message_create(conn: &Connection, event: &Event) -> Result<(), AppError> {
     message_create_with(conn, event, payload)
 }
 
-fn message_create_with(conn: &Connection, event: &Event, payload: MessagePayload) -> Result<(), AppError> {
+fn message_create_with(
+    conn: &Connection,
+    event: &Event,
+    payload: MessagePayload,
+) -> Result<(), AppError> {
     let mid = payload.message_id.clone();
     let conv = payload.conversation_id.clone();
     // Отправитель тот, кто подписал событие.
     let sender = event.device_id.clone();
     // Сообщения в удалённый у всех чат не принимаются (и их текст не остаётся в журнале).
     let conv_deleted: Option<Option<String>> = conn
-        .query_row("SELECT deleted_at FROM conversations WHERE conversation_id=?1", params![conv], |r| r.get(0))
+        .query_row(
+            "SELECT deleted_at FROM conversations WHERE conversation_id=?1",
+            params![conv],
+            |r| r.get(0),
+        )
         .optional()?;
-    if matches!(conv_deleted, Some(Some(_))) || tombstone_of(conn, "conversation", &conv)?.is_some() {
+    if matches!(conv_deleted, Some(Some(_))) || tombstone_of(conn, "conversation", &conv)?.is_some()
+    {
         if !event.redacted {
-            redact_event_id(conn, &event.event_id, &deleted_stub(&mid, &conv, &payload.sender_name, &payload.created_at))?;
+            redact_event_id(
+                conn,
+                &event.event_id,
+                &deleted_stub(&mid, &conv, &payload.sender_name, &payload.created_at),
+            )?;
         }
         return Ok(());
     }
     // Удалённое не воскресает: надгробие, разрешённое ожидающее удаление или очистка чата у всех.
     let mut deleted_at: Option<String> = tombstone_of(conn, "message", &mid)?.map(|(_, _, at)| at);
     if deleted_at.is_none() {
-        if let Some((device, seq, at)) =
-            take_pending(conn, "message", &mid, |d| may_delete_for_all(conn, &conv, d, &sender))?
-        {
+        if let Some((device, seq, at)) = take_pending(conn, "message", &mid, |d| {
+            may_delete_for_all(conn, &conv, d, &sender)
+        })? {
             tombstone_raw(conn, "message", &mid, &device, seq, &at)?;
             deleted_at = Some(at);
         }
@@ -715,7 +939,11 @@ fn message_create_with(conn: &Connection, event: &Event, payload: MessagePayload
         deleted_at = covering_clear(conn, &conv, &sender, Some(event.seq), &payload.created_at)?;
     }
     let alive = deleted_at.is_none();
-    let body: String = if alive { payload.body.chars().take(MAX_BODY).collect() } else { String::new() };
+    let body: String = if alive {
+        payload.body.chars().take(MAX_BODY).collect()
+    } else {
+        String::new()
+    };
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO messages(message_id, conversation_id, sender_device_id, sender_name, body, created_at,
                                         reply_to, forwarded_from, attachment_hash, attachment_kind, deleted_at, create_seq)
@@ -738,7 +966,11 @@ fn message_create_with(conn: &Connection, event: &Event, payload: MessagePayload
     if !alive {
         // Пришло уже удалённым: тело не остаётся и в журнале этого устройства.
         if !event.redacted {
-            redact_event_id(conn, &event.event_id, &deleted_stub(&mid, &conv, &payload.sender_name, &payload.created_at))?;
+            redact_event_id(
+                conn,
+                &event.event_id,
+                &deleted_stub(&mid, &conv, &payload.sender_name, &payload.created_at),
+            )?;
         }
         return Ok(());
     }
@@ -759,7 +991,10 @@ fn message_create_with(conn: &Connection, event: &Event, payload: MessagePayload
         )?;
         if sender != local && !hidden_locally {
             let title = if body.trim().is_empty() {
-                payload.attachment_kind.clone().unwrap_or_else(|| "message".to_string())
+                payload
+                    .attachment_kind
+                    .clone()
+                    .unwrap_or_else(|| "message".to_string())
             } else {
                 body.chars().take(120).collect()
             };
@@ -818,9 +1053,14 @@ fn edited_stub(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<V
 
 fn message_edit(conn: &Connection, event: &Event) -> Result<(), AppError> {
     let mid = str_field(&event.payload, "message_id").unwrap_or_else(|| event.entity_id.clone());
-    let Some(body) = str_field(&event.payload, "body") else { return Ok(()) };
-    let edited_at = str_field(&event.payload, "edited_at").unwrap_or_else(|| event.created_at.clone());
-    let Some(row) = message_row(conn, &mid)? else { return Ok(()) };
+    let Some(body) = str_field(&event.payload, "body") else {
+        return Ok(());
+    };
+    let edited_at =
+        str_field(&event.payload, "edited_at").unwrap_or_else(|| event.created_at.clone());
+    let Some(row) = message_row(conn, &mid)? else {
+        return Ok(());
+    };
     // Чужая правка игнорируется.
     if row.sender != event.device_id {
         return Ok(());
@@ -828,7 +1068,11 @@ fn message_edit(conn: &Connection, event: &Event) -> Result<(), AppError> {
     let edit_stub = json!({ "redacted": "edited", "message_id": mid });
     // Правка удалённого не применяется, и её текст не остаётся в журнале.
     if row.deleted_at.is_some() || tombstone_of(conn, "message", &mid)?.is_some() {
-        redact_event_id(conn, &event.event_id, &json!({ "redacted": "deleted", "message_id": mid }))?;
+        redact_event_id(
+            conn,
+            &event.event_id,
+            &json!({ "redacted": "deleted", "message_id": mid }),
+        )?;
         return Ok(());
     }
     // Последняя правка выигрывает по (edited_at, device_id); автор один, поэтому решает время.
@@ -853,7 +1097,15 @@ fn message_edit(conn: &Connection, event: &Event) -> Result<(), AppError> {
     )?;
     // Прежний текст уходит и из журнала: прошлые правки, а исходное создание — если у него есть подпись v2
     // (иначе получатель не смог бы создать сообщение из заглушки).
-    redact_events(conn, "message", &["edit"], &mid, Some(&event.event_id), &edit_stub, false)?;
+    redact_events(
+        conn,
+        "message",
+        &["edit"],
+        &mid,
+        Some(&event.event_id),
+        &edit_stub,
+        false,
+    )?;
     if let Some(stub) = edited_stub(conn, &mid)? {
         redact_events(conn, "message", &["create"], &mid, None, &stub, true)?;
     }
@@ -888,7 +1140,9 @@ pub fn project_redacted(conn: &Connection, event: &Event) -> Result<(), AppError
         return Ok(());
     }
     let p = &event.payload;
-    let Some(conversation_id) = str_field(p, "conversation_id").filter(|c| !c.is_empty()) else { return Ok(()) };
+    let Some(conversation_id) = str_field(p, "conversation_id").filter(|c| !c.is_empty()) else {
+        return Ok(());
+    };
     match str_field(p, "redacted").as_deref() {
         Some("edited") => {}
         Some("deleted") => {
@@ -902,7 +1156,9 @@ pub fn project_redacted(conn: &Connection, event: &Event) -> Result<(), AppError
             if gone {
                 return Ok(());
             }
-            let created_at = str_field(p, "created_at").filter(|c| normalize_ts(c).is_some()).unwrap_or_else(|| event.created_at.clone());
+            let created_at = str_field(p, "created_at")
+                .filter(|c| normalize_ts(c).is_some())
+                .unwrap_or_else(|| event.created_at.clone());
             conn.execute(
                 "INSERT OR IGNORE INTO messages(message_id, conversation_id, sender_device_id, sender_name, body, created_at,
                                                 deleted_at, create_seq)
@@ -975,7 +1231,11 @@ pub fn startup(conn: &Connection) -> Result<(), AppError> {
         [],
     )?;
     let done: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key=?1", params![REPLAY_FLAG], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            params![REPLAY_FLAG],
+            |r| r.get(0),
+        )
         .optional()?;
     if done.is_none() {
         replay_chat_events(conn)?;
@@ -995,7 +1255,11 @@ pub fn startup(conn: &Connection) -> Result<(), AppError> {
 /// Ошибка одного события не останавливает остальные. Возвращает число применённых событий.
 pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
     let key: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_key'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     let events: Vec<Event> = {
         let mut stmt = conn.prepare(&format!(
@@ -1020,8 +1284,16 @@ pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
     let tx = conn.unchecked_transaction()?;
     let mut applied = 0usize;
     for mut ev in events {
-        if let Some(sealed) = ev.payload.get("sealed").and_then(Value::as_str).map(str::to_string) {
-            match key.as_deref().and_then(|k| crate::e2ee::open_payload(&sealed, k).ok().flatten()) {
+        if let Some(sealed) = ev
+            .payload
+            .get("sealed")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        {
+            match key
+                .as_deref()
+                .and_then(|k| crate::e2ee::open_payload(&sealed, k).ok().flatten())
+            {
                 Some(p) => ev.payload = p,
                 None if ev.redacted => ev.payload = Value::Null,
                 None => continue,
@@ -1110,17 +1382,26 @@ fn chat_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<ChatRow>> {
     conn.query_row(
         "SELECT deleted_at FROM conversations WHERE conversation_id=?1",
         params![id],
-        |r| Ok(ChatRow { deleted: r.get::<_, Option<String>>(0)?.is_some() }),
+        |r| {
+            Ok(ChatRow {
+                deleted: r.get::<_, Option<String>>(0)?.is_some(),
+            })
+        },
     )
     .optional()
 }
 
 /// Условие «сообщение видно этому устройству»: не скрыто у меня и новее локальной очистки.
 /// Параметры: ?1 моё устройство, ?2 порог очистки (или '').
-const VISIBLE: &str = "NOT EXISTS (SELECT 1 FROM message_hidden h WHERE h.message_id=m.message_id AND h.device_id=?1)
+const VISIBLE: &str =
+    "NOT EXISTS (SELECT 1 FROM message_hidden h WHERE h.message_id=m.message_id AND h.device_id=?1)
      AND m.created_at > ?2";
 
-fn local_state(conn: &Connection, conv: &str, me: &str) -> rusqlite::Result<(String, Option<String>)> {
+fn local_state(
+    conn: &Connection,
+    conv: &str,
+    me: &str,
+) -> rusqlite::Result<(String, Option<String>)> {
     let row: Option<(Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT cleared_before, hidden_at FROM conversation_local WHERE conversation_id=?1 AND device_id=?2",
@@ -1144,7 +1425,13 @@ fn my_read_upto(conn: &Connection, conv: &str, me: &str) -> rusqlite::Result<Str
 }
 
 /// Непрочитанные: чужие неудалённые видимые сообщения новее моего `read_upto` и без старой отметки «прочитано».
-fn unread_count(conn: &Connection, conv: &str, me: &str, cleared: &str, read_upto: &str) -> rusqlite::Result<i64> {
+fn unread_count(
+    conn: &Connection,
+    conv: &str,
+    me: &str,
+    cleared: &str,
+    read_upto: &str,
+) -> rusqlite::Result<i64> {
     conn.query_row(
         &format!(
             "SELECT COUNT(*) FROM messages m
@@ -1161,13 +1448,17 @@ fn unread_count(conn: &Connection, conv: &str, me: &str, cleared: &str, read_upt
 /// Заглушен ли чат на этом устройстве: (действует ли сейчас, до какого времени). Истёкшая заглушка не действует.
 fn mute_state(conn: &Connection, conv: &str) -> (bool, Option<String>) {
     let row: Option<(i64, Option<String>)> = conn
-        .query_row("SELECT muted, muted_until FROM chat_prefs WHERE conversation_id=?1", params![conv], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT muted, muted_until FROM chat_prefs WHERE conversation_id=?1",
+            params![conv],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()
         .ok()
         .flatten();
-    let Some((muted, until)) = row else { return (false, None) };
+    let Some((muted, until)) = row else {
+        return (false, None);
+    };
     if muted == 0 {
         return (false, None);
     }
@@ -1198,13 +1489,31 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
     // Роль читается до блокировки БД (current_role сам берёт ту же блокировку).
     let adult = is_adult(&node);
     let conn = node.db.lock().expect("db lock");
-    let chats: Vec<(String, String, String, String, String, Option<String>, Option<String>, Option<String>)> = {
+    let chats: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = {
         let mut stmt = conn.prepare(
             "SELECT conversation_id, title, kind, members, created_at, created_by, pinned_message_id, pinned_by
              FROM conversations WHERE deleted_at IS NULL ORDER BY created_at",
         )?;
         let mapped = stmt.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
         })?;
         mapped.collect::<Result<_, _>>()?
     };
@@ -1235,7 +1544,11 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
         let pinned_message_id = match pinned {
             Some(mid) => {
                 let alive: Option<Option<String>> = conn
-                    .query_row("SELECT deleted_at FROM messages WHERE message_id=?1", params![mid], |r| r.get(0))
+                    .query_row(
+                        "SELECT deleted_at FROM messages WHERE message_id=?1",
+                        params![mid],
+                        |r| r.get(0),
+                    )
                     .optional()?;
                 match alive {
                     Some(None) => Some(mid),
@@ -1281,7 +1594,10 @@ fn default_chat_kind() -> String {
     "group".to_string()
 }
 
-pub async fn chat_create(State(node): State<Arc<Node>>, Json(body): Json<ChatCreateRequest>) -> ChatResult<Json<Value>> {
+pub async fn chat_create(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<ChatCreateRequest>,
+) -> ChatResult<Json<Value>> {
     let conversation_id = uuid::Uuid::new_v4().to_string();
     let me = node.identity().device_id;
     let event = create_local_event(
@@ -1298,7 +1614,9 @@ pub async fn chat_create(State(node): State<Arc<Node>>, Json(body): Json<ChatCre
             "created_by": me,
         }),
     )?;
-    Ok(Json(json!({ "conversation_id": conversation_id, "event_id": event.event_id, "created_by": me })))
+    Ok(Json(
+        json!({ "conversation_id": conversation_id, "event_id": event.event_id, "created_by": me }),
+    ))
 }
 
 /// Сколько сообщений отдаётся без `?limit` (последние).
@@ -1332,7 +1650,9 @@ pub async fn chat_messages(
     let conn = node.db.lock().expect("db lock");
     let chat = chat_row(&conn, &conversation_id)?;
     if chat.as_ref().map(|c| c.deleted).unwrap_or(false) {
-        return Ok(Json(json!({ "messages": [], "chat_deleted": true, "has_more": false })));
+        return Ok(Json(
+            json!({ "messages": [], "chat_deleted": true, "has_more": false }),
+        ));
     }
     let (cleared, _) = local_state(&conn, &conversation_id, &me)?;
     let my_read = my_read_upto(&conn, &conversation_id, &me)?;
@@ -1352,11 +1672,19 @@ pub async fn chat_messages(
              WHERE m.conversation_id=?1 AND m.deleted_at IS NULL ORDER BY r.created_at",
         )?;
         let rows = stmt.query_map(params![conversation_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         for row in rows {
             let (mid, emoji, device) = row?;
-            let entry = reactions.entry(mid).or_default().entry(emoji).or_insert((0, false));
+            let entry = reactions
+                .entry(mid)
+                .or_default()
+                .entry(emoji)
+                .or_insert((0, false));
             entry.0 += 1;
             entry.1 |= device == me;
         }
@@ -1383,64 +1711,81 @@ pub async fn chat_messages(
          ORDER BY m.created_at {order}, m.message_id {order} LIMIT ?6",
         order = if forward { "ASC" } else { "DESC" }
     ))?;
-    let rows = stmt.query_map(params![me, cleared, conversation_id, before, since, limit + 1], |r| {
-        let message_id: String = r.get(0)?;
-        let sender_device_id: String = r.get(2)?;
-        let created_at: String = r.get(5)?;
-        let deleted = r.get::<_, Option<String>>(11)?.is_some();
-        let seq: Option<i64> = r.get(12)?;
-        let is_mine = sender_device_id == me;
-        let delivered = !is_mine || seq.map(|seq| !peers.is_empty() && peers.iter().all(|p| *p >= seq)).unwrap_or(false);
-        let own_read = r.get::<_, i64>(13)? > 0 || (!my_read.is_empty() && my_read >= created_at);
-        let other_read = r.get::<_, i64>(14)? > 0 || (!others_read.is_empty() && others_read >= created_at);
-        let read = if is_mine { other_read } else { own_read };
-        let message_reactions: Vec<Value> = if deleted {
-            Vec::new()
-        } else {
-            reactions
-                .get(&message_id)
-                .map(|m| m.iter().map(|(e, (c, mine))| json!({ "emoji": e, "count": c, "mine": mine })).collect())
-                .unwrap_or_default()
-        };
-        let is_starred = !deleted && starred.contains(&message_id);
-        Ok(json!({
-            "message_id": message_id,
-            "conversation_id": r.get::<_, String>(1)?,
-            "sender_device_id": sender_device_id,
-            "sender_name": r.get::<_, String>(3)?,
-            "body": if deleted { String::new() } else { r.get::<_, String>(4)? },
-            "created_at": created_at,
-            "reply_to": r.get::<_, Option<String>>(6)?,
-            "forwarded_from": if deleted { None } else { r.get::<_, Option<String>>(7)? },
-            "attachment_hash": if deleted { None } else { r.get::<_, Option<String>>(8)? },
-            "attachment_kind": if deleted { None } else { r.get::<_, Option<String>>(9)? },
-            "edited_at": if deleted { None } else { r.get::<_, Option<String>>(10)? },
-            "deleted": deleted,
-            "reactions": message_reactions,
-            "starred": is_starred,
-            "mine": is_mine,
-            // Нет других активных устройств: сообщение пока только здесь, а не «в очереди».
-            "delivery_status": if delivered {
-                "delivered"
-            } else if peers.is_empty() {
-                "local"
+    let rows = stmt.query_map(
+        params![me, cleared, conversation_id, before, since, limit + 1],
+        |r| {
+            let message_id: String = r.get(0)?;
+            let sender_device_id: String = r.get(2)?;
+            let created_at: String = r.get(5)?;
+            let deleted = r.get::<_, Option<String>>(11)?.is_some();
+            let seq: Option<i64> = r.get(12)?;
+            let is_mine = sender_device_id == me;
+            let delivered = !is_mine
+                || seq
+                    .map(|seq| !peers.is_empty() && peers.iter().all(|p| *p >= seq))
+                    .unwrap_or(false);
+            let own_read =
+                r.get::<_, i64>(13)? > 0 || (!my_read.is_empty() && my_read >= created_at);
+            let other_read =
+                r.get::<_, i64>(14)? > 0 || (!others_read.is_empty() && others_read >= created_at);
+            let read = if is_mine { other_read } else { own_read };
+            let message_reactions: Vec<Value> = if deleted {
+                Vec::new()
             } else {
-                "queued"
-            },
-            "read": read,
-        }))
-    })?;
+                reactions
+                    .get(&message_id)
+                    .map(|m| {
+                        m.iter()
+                            .map(|(e, (c, mine))| json!({ "emoji": e, "count": c, "mine": mine }))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let is_starred = !deleted && starred.contains(&message_id);
+            Ok(json!({
+                "message_id": message_id,
+                "conversation_id": r.get::<_, String>(1)?,
+                "sender_device_id": sender_device_id,
+                "sender_name": r.get::<_, String>(3)?,
+                "body": if deleted { String::new() } else { r.get::<_, String>(4)? },
+                "created_at": created_at,
+                "reply_to": r.get::<_, Option<String>>(6)?,
+                "forwarded_from": if deleted { None } else { r.get::<_, Option<String>>(7)? },
+                "attachment_hash": if deleted { None } else { r.get::<_, Option<String>>(8)? },
+                "attachment_kind": if deleted { None } else { r.get::<_, Option<String>>(9)? },
+                "edited_at": if deleted { None } else { r.get::<_, Option<String>>(10)? },
+                "deleted": deleted,
+                "reactions": message_reactions,
+                "starred": is_starred,
+                "mine": is_mine,
+                // Нет других активных устройств: сообщение пока только здесь, а не «в очереди».
+                "delivery_status": if delivered {
+                    "delivered"
+                } else if peers.is_empty() {
+                    "local"
+                } else {
+                    "queued"
+                },
+                "read": read,
+            }))
+        },
+    )?;
     let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
     let has_more = messages.len() as i64 > limit;
     messages.truncate(limit as usize);
     if !forward {
         messages.reverse();
     }
-    Ok(Json(json!({ "messages": messages, "has_more": has_more, "limit": limit })))
+    Ok(Json(
+        json!({ "messages": messages, "has_more": has_more, "limit": limit }),
+    ))
 }
 
 /// Прочитано: одно событие `conversation/read_upto` до последнего видимого сообщения.
-pub async fn chat_mark_read(State(node): State<Arc<Node>>, Path(conversation_id): Path<String>) -> ChatResult<Json<Value>> {
+pub async fn chat_mark_read(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+) -> ChatResult<Json<Value>> {
     let me = node.identity().device_id;
     let (unread, current, last) = {
         let conn = node.db.lock().expect("db lock");
@@ -1461,10 +1806,14 @@ pub async fn chat_mark_read(State(node): State<Arc<Node>>, Path(conversation_id)
         (unread, current, last)
     };
     let Some((last_id, last_at)) = last else {
-        return Ok(Json(json!({ "conversation_id": conversation_id, "marked": 0, "read_upto": Value::Null })));
+        return Ok(Json(
+            json!({ "conversation_id": conversation_id, "marked": 0, "read_upto": Value::Null }),
+        ));
     };
     if last_at <= current {
-        return Ok(Json(json!({ "conversation_id": conversation_id, "marked": 0, "read_upto": current })));
+        return Ok(Json(
+            json!({ "conversation_id": conversation_id, "marked": 0, "read_upto": current }),
+        ));
     }
     create_local_event(
         &node,
@@ -1473,7 +1822,9 @@ pub async fn chat_mark_read(State(node): State<Arc<Node>>, Path(conversation_id)
         &format!("{conversation_id}:{me}"),
         json!({ "conversation_id": conversation_id, "device_id": me, "read_upto": last_at, "message_id": last_id }),
     )?;
-    Ok(Json(json!({ "conversation_id": conversation_id, "marked": unread, "read_upto": last_at })))
+    Ok(Json(
+        json!({ "conversation_id": conversation_id, "marked": unread, "read_upto": last_at }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1518,7 +1869,11 @@ pub async fn chat_message_create(
     let identity = node.identity();
     let delivery_status = {
         let conn = node.db.lock().expect("db lock");
-        if peer_seqs(&conn, &identity.device_id)?.is_empty() { "local" } else { "queued" }
+        if peer_seqs(&conn, &identity.device_id)?.is_empty() {
+            "local"
+        } else {
+            "queued"
+        }
     };
     let event = create_local_event(
         &node,
@@ -1538,14 +1893,19 @@ pub async fn chat_message_create(
             "attachment_kind": body.attachment_kind,
         }),
     )?;
-    Ok(Json(json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": delivery_status })))
+    Ok(Json(
+        json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": delivery_status }),
+    ))
 }
 
 /// Сообщение, с которым работает действие: существует, видно и (если нужно) не удалено.
 fn load_message(node: &Arc<Node>, message_id: &str) -> ChatResult<MessageRow> {
     let conn = node.db.lock().expect("db lock");
     let row = message_row(&conn, message_id)?.ok_or_else(ChatError::message_not_found)?;
-    if chat_row(&conn, &row.conversation_id)?.map(|c| c.deleted).unwrap_or(false) {
+    if chat_row(&conn, &row.conversation_id)?
+        .map(|c| c.deleted)
+        .unwrap_or(false)
+    {
         return Err(ChatError::chat_deleted());
     }
     Ok(row)
@@ -1588,7 +1948,9 @@ pub async fn message_edit_handler(
         json!({ "message_id": message_id, "conversation_id": row.conversation_id, "body": body.body, "edited_at": edited_at }),
     )?;
     flush_redactions(&node);
-    Ok(Json(json!({ "message_id": message_id, "edited_at": edited_at, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "message_id": message_id, "edited_at": edited_at, "event_id": event.event_id }),
+    ))
 }
 
 fn bump(ts: &str) -> String {
@@ -1632,11 +1994,18 @@ pub async fn message_delete_handler(
             params![message_id, me, now()],
         )?;
         // Текст скрытого не должен оставаться в уведомлениях.
-        conn.execute("DELETE FROM notifications WHERE notification_id=?1", params![format!("msg:{message_id}")])?;
-        return Ok(Json(json!({ "message_id": message_id, "scope": "me", "deleted": true })));
+        conn.execute(
+            "DELETE FROM notifications WHERE notification_id=?1",
+            params![format!("msg:{message_id}")],
+        )?;
+        return Ok(Json(
+            json!({ "message_id": message_id, "scope": "me", "deleted": true }),
+        ));
     }
     if row.deleted_at.is_some() {
-        return Ok(Json(json!({ "message_id": message_id, "scope": "all", "deleted": true, "already": true })));
+        return Ok(Json(
+            json!({ "message_id": message_id, "scope": "all", "deleted": true, "already": true }),
+        ));
     }
     let allowed = {
         let conn = node.db.lock().expect("db lock");
@@ -1653,7 +2022,9 @@ pub async fn message_delete_handler(
         json!({ "message_id": message_id, "conversation_id": row.conversation_id, "scope": "all", "deleted_at": now() }),
     )?;
     flush_redactions(&node);
-    Ok(Json(json!({ "message_id": message_id, "scope": "all", "deleted": true, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "message_id": message_id, "scope": "all", "deleted": true, "event_id": event.event_id }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1664,7 +2035,13 @@ pub struct ClearRequest {
     upto: Option<String>,
 }
 
-fn set_local(conn: &Connection, conv: &str, me: &str, cleared: &str, hidden: Option<&str>) -> rusqlite::Result<()> {
+fn set_local(
+    conn: &Connection,
+    conv: &str,
+    me: &str,
+    cleared: &str,
+    hidden: Option<&str>,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO conversation_local(conversation_id, device_id, cleared_before, hidden_at) VALUES(?1, ?2, ?3, ?4)
          ON CONFLICT(conversation_id, device_id) DO UPDATE SET
@@ -1688,10 +2065,17 @@ fn drop_chat_notifications(conn: &Connection, conv: &str, upto: &str) -> rusqlit
 
 /// Порог очистки от клиента: время RFC3339 не позже «сейчас» (небольшое расхождение часов браузера
 /// и узла, до минуты, приводится к «сейчас»). Иначе `bad_upto`: строка вроде "9" затёрла бы всё будущее.
-pub fn validate_upto(upto: Option<&str>, now_ts: chrono::DateTime<chrono::Utc>) -> ChatResult<String> {
+pub fn validate_upto(
+    upto: Option<&str>,
+    now_ts: chrono::DateTime<chrono::Utc>,
+) -> ChatResult<String> {
     let now_s = now_ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let Some(raw) = upto.map(str::trim).filter(|u| !u.is_empty()) else { return Ok(now_s) };
-    let t = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| ChatError::bad_upto())?.with_timezone(&chrono::Utc);
+    let Some(raw) = upto.map(str::trim).filter(|u| !u.is_empty()) else {
+        return Ok(now_s);
+    };
+    let t = chrono::DateTime::parse_from_rfc3339(raw)
+        .map_err(|_| ChatError::bad_upto())?
+        .with_timezone(&chrono::Utc);
     if t > now_ts + chrono::Duration::seconds(60) {
         return Err(ChatError::bad_upto());
     }
@@ -1731,7 +2115,9 @@ pub async fn chat_clear(
         if scope == "me" {
             set_local(&conn, &conversation_id, &me, &upto, None)?;
             drop_chat_notifications(&conn, &conversation_id, &upto)?;
-            return Ok(Json(json!({ "conversation_id": conversation_id, "scope": "me", "upto": upto })));
+            return Ok(Json(
+                json!({ "conversation_id": conversation_id, "scope": "me", "upto": upto }),
+            ));
         }
     }
     require_moderator(&node, &conversation_id, &me)?;
@@ -1743,7 +2129,9 @@ pub async fn chat_clear(
         json!({ "conversation_id": conversation_id, "upto": upto }),
     )?;
     flush_redactions(&node);
-    Ok(Json(json!({ "conversation_id": conversation_id, "scope": "all", "upto": upto, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "conversation_id": conversation_id, "scope": "all", "upto": upto, "event_id": event.event_id }),
+    ))
 }
 
 pub async fn chat_delete(
@@ -1759,7 +2147,9 @@ pub async fn chat_delete(
         match chat_row(&conn, &conversation_id)? {
             None => return Err(ChatError::chat_not_found()),
             Some(c) if c.deleted => {
-                return Ok(Json(json!({ "conversation_id": conversation_id, "scope": scope, "deleted": true, "already": true })))
+                return Ok(Json(
+                    json!({ "conversation_id": conversation_id, "scope": scope, "deleted": true, "already": true }),
+                ))
             }
             Some(_) => {}
         }
@@ -1767,7 +2157,9 @@ pub async fn chat_delete(
             // Скрыть у себя: история очищается, чат вернётся с новым сообщением.
             set_local(&conn, &conversation_id, &me, &at, Some(&at))?;
             drop_chat_notifications(&conn, &conversation_id, &at)?;
-            return Ok(Json(json!({ "conversation_id": conversation_id, "scope": "me", "deleted": true })));
+            return Ok(Json(
+                json!({ "conversation_id": conversation_id, "scope": "me", "deleted": true }),
+            ));
         }
     }
     require_moderator(&node, &conversation_id, &me)?;
@@ -1779,7 +2171,9 @@ pub async fn chat_delete(
         json!({ "conversation_id": conversation_id, "deleted_at": at }),
     )?;
     flush_redactions(&node);
-    Ok(Json(json!({ "conversation_id": conversation_id, "scope": "all", "deleted": true, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "conversation_id": conversation_id, "scope": "all", "deleted": true, "event_id": event.event_id }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1843,9 +2237,16 @@ pub async fn chat_mute(
     Path(conversation_id): Path<String>,
     Json(body): Json<MuteRequest>,
 ) -> ChatResult<Json<Value>> {
-    let until = match body.until.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+    let until = match body
+        .until
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
         Some(raw) if body.muted => {
-            let t = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| ChatError::bad_until())?.with_timezone(&chrono::Utc);
+            let t = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| ChatError::bad_until())?
+                .with_timezone(&chrono::Utc);
             if t <= chrono::Utc::now() {
                 return Err(ChatError::bad_until());
             }
@@ -1866,9 +2267,14 @@ pub async fn chat_mute(
             params![conversation_id, until],
         )?;
     } else {
-        conn.execute("DELETE FROM chat_prefs WHERE conversation_id=?1", params![conversation_id])?;
+        conn.execute(
+            "DELETE FROM chat_prefs WHERE conversation_id=?1",
+            params![conversation_id],
+        )?;
     }
-    Ok(Json(json!({ "conversation_id": conversation_id, "muted": body.muted, "muted_until": until })))
+    Ok(Json(
+        json!({ "conversation_id": conversation_id, "muted": body.muted, "muted_until": until }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1893,7 +2299,9 @@ pub async fn message_star(
         &format!("{me}:{message_id}"),
         json!({ "message_id": message_id, "starred": body.starred, "at": now() }),
     )?;
-    Ok(Json(json!({ "message_id": message_id, "starred": body.starred, "event_id": event.event_id })))
+    Ok(Json(
+        json!({ "message_id": message_id, "starred": body.starred, "event_id": event.event_id }),
+    ))
 }
 
 /// Избранные сообщения этого устройства (видны только ему).
@@ -1925,7 +2333,9 @@ pub async fn starred_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Valu
             "starred_at": r.get::<_, String>(10)?,
         }))
     })?;
-    Ok(Json(json!({ "messages": rows.collect::<Result<Vec<_>, _>>()? })))
+    Ok(Json(
+        json!({ "messages": rows.collect::<Result<Vec<_>, _>>()? }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1934,8 +2344,15 @@ pub struct ReactionSetRequest {
     emoji: Option<String>,
 }
 
-fn reaction_event(node: &Arc<Node>, message_id: &str, op: &str, emoji: Option<String>) -> ChatResult<Value> {
-    let emoji = emoji.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+fn reaction_event(
+    node: &Arc<Node>,
+    message_id: &str,
+    op: &str,
+    emoji: Option<String>,
+) -> ChatResult<Value> {
+    let emoji = emoji
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty());
     if let Some(e) = &emoji {
         if e.len() > MAX_EMOJI_BYTES {
             return Err(ChatError::bad_emoji());
@@ -1978,5 +2395,10 @@ pub async fn message_reaction_add(
     if body.emoji.trim().is_empty() {
         return Err(ChatError::bad_emoji());
     }
-    Ok(Json(reaction_event(&node, &message_id, "add", Some(body.emoji))?))
+    Ok(Json(reaction_event(
+        &node,
+        &message_id,
+        "add",
+        Some(body.emoji),
+    )?))
 }

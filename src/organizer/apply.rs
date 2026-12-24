@@ -29,7 +29,13 @@ use std::time::{Duration, Instant};
 pub const APPLY_FROM: &[&str] = &["planned", "confirmed", "paused", "failed"];
 
 /// Состояния пакета, из которых можно откатывать (в том числе повторно, после частичного или прерванного отката).
-pub const ROLLBACK_FROM: &[&str] = &["applied", "failed", "paused", "rollback_partial", "rollback_interrupted"];
+pub const ROLLBACK_FROM: &[&str] = &[
+    "applied",
+    "failed",
+    "paused",
+    "rollback_partial",
+    "rollback_interrupted",
+];
 
 /// Как часто обновлять `current_path` пакета во время применения (для опроса из интерфейса).
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -111,14 +117,24 @@ const OP_COLUMNS: &str =
 fn select_ops(node: &Node, batch_id: &str, where_sql: &str, order: &str) -> AppResult<Vec<OpRow>> {
     let conn = lock(node);
     let mut st = conn
-        .prepare(&format!("SELECT {OP_COLUMNS} FROM org_ops WHERE batch_id=?1 AND {where_sql} ORDER BY {order}"))
+        .prepare(&format!(
+            "SELECT {OP_COLUMNS} FROM org_ops WHERE batch_id=?1 AND {where_sql} ORDER BY {order}"
+        ))
         .map_err(db_err)?;
-    let rows = st.query_map([batch_id], row_map).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+    let rows = st
+        .query_map([batch_id], row_map)
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
     Ok(rows)
 }
 
 fn sql_list(states: &[&str]) -> String {
-    states.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(",")
+    states
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Возвращает пакет в состояние, из которого его можно продолжить, если выполнение оборвалось ошибкой
@@ -133,7 +149,13 @@ struct StateGuard<'a> {
 
 impl<'a> StateGuard<'a> {
     fn new(node: &'a Node, batch_id: &'a str, from: &'static str, to: &'static str) -> Self {
-        StateGuard { node, batch_id, from, to, armed: true }
+        StateGuard {
+            node,
+            batch_id,
+            from,
+            to,
+            armed: true,
+        }
     }
     fn disarm(&mut self) {
         self.armed = false;
@@ -164,7 +186,12 @@ pub struct Started {
 /// Проверяет пакет и атомарно переводит его в `applying`. `confirm_ops` — число операций, которое видел
 /// владелец в предпросмотре: принимается всего операций (`summary.total`) или число действий
 /// (`copy`+`move`+`quarantine`); если передано и не совпало — 409, пакет не трогается.
-pub fn start_apply(node: &Node, batch_id: &str, now: i64, confirm_ops: Option<i64>) -> AppResult<Started> {
+pub fn start_apply(
+    node: &Node,
+    batch_id: &str,
+    now: i64,
+    confirm_ops: Option<i64>,
+) -> AppResult<Started> {
     let (state, roots_json, profile_json, ops_total, actions) = {
         let conn = lock(node);
         conn.query_row(
@@ -203,8 +230,11 @@ pub fn start_apply(node: &Node, batch_id: &str, now: i64, confirm_ops: Option<i6
     if !profile.dest_root.trim().is_empty() {
         guard_roots.push(dest_root.clone());
     }
-    let guard = PathGuard::new(&guard_roots, Some(&node.data_dir))
-        .map_err(|e| AppError::conflict(format!("Папки пакета изменились или недоступны, постройте план заново: {e}")))?;
+    let guard = PathGuard::new(&guard_roots, Some(&node.data_dir)).map_err(|e| {
+        AppError::conflict(format!(
+            "Папки пакета изменились или недоступны, постройте план заново: {e}"
+        ))
+    })?;
     let retention_days = quarantine_days(&lock(node));
     let changed = {
         let conn = lock(node);
@@ -220,13 +250,23 @@ pub fn start_apply(node: &Node, batch_id: &str, now: i64, confirm_ops: Option<i6
     };
     if changed == 0 {
         let now_state: String = lock(node)
-            .query_row("SELECT state FROM org_batches WHERE batch_id=?1", [batch_id], |r| r.get(0))
+            .query_row(
+                "SELECT state FROM org_batches WHERE batch_id=?1",
+                [batch_id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(db_err)?
             .unwrap_or_default();
         return Err(AppError::conflict(apply_refusal(&now_state)));
     }
-    Ok(Started { batch_id: batch_id.to_string(), ops_total, guard, dest_root, retention_days })
+    Ok(Started {
+        batch_id: batch_id.to_string(),
+        ops_total,
+        guard,
+        dest_root,
+        retention_days,
+    })
 }
 
 fn apply_refusal(state: &str) -> &'static str {
@@ -234,7 +274,9 @@ fn apply_refusal(state: &str) -> &'static str {
         "applying" => "Пакет уже выполняется",
         "applied" => "Пакет уже применён",
         "cancelled" => "Пакет отменён до начала",
-        "rolling_back" | "rolled_back" | "rollback_partial" | "rollback_interrupted" => "Пакет уже откатывается или откачен",
+        "rolling_back" | "rolled_back" | "rollback_partial" | "rollback_interrupted" => {
+            "Пакет уже откатывается или откачен"
+        }
         "" => "План не найден",
         _ => "Пакет нельзя применить в этом состоянии",
     }
@@ -261,7 +303,13 @@ pub fn apply_with(
 
 /// Выполняет пакет, уже переведённый в `applying` ([`start_apply`]). Любая ошибка или паника до итоговой
 /// записи возвращает пакет в `paused` с `error='interrupted'`.
-pub fn run_apply(node: &Node, s: &Started, now: i64, cancel: &AtomicBool, opts: &ApplyOptions<'_>) -> AppResult<Value> {
+pub fn run_apply(
+    node: &Node,
+    s: &Started,
+    now: i64,
+    cancel: &AtomicBool,
+    opts: &ApplyOptions<'_>,
+) -> AppResult<Value> {
     let batch_id = s.batch_id.as_str();
     let mut sg = StateGuard::new(node, batch_id, "applying", "paused");
     // Хэши при разборе карантина — без блокировки БД.
@@ -275,11 +323,20 @@ pub fn run_apply(node: &Node, s: &Started, now: i64, cancel: &AtomicBool, opts: 
         .map_err(db_err)?;
 
     reconcile(node, batch_id, &s.guard, now, s.retention_days)?;
-    let ops = select_ops(node, batch_id, "state IN ('pending','busy','failed')", "seq")?;
+    let ops = select_ops(
+        node,
+        batch_id,
+        "state IN ('pending','busy','failed')",
+        "seq",
+    )?;
 
     let needed: u64 = ops
         .iter()
-        .filter(|o| o.kind == "copy" || (o.kind == "move" && (opts.force_copy || !same_volume(Path::new(&o.src), Path::new(&o.dst)))))
+        .filter(|o| {
+            o.kind == "copy"
+                || (o.kind == "move"
+                    && (opts.force_copy || !same_volume(Path::new(&o.src), Path::new(&o.dst))))
+        })
         .map(|o| o.size)
         .sum();
     let mut fatal: Option<String> = None;
@@ -296,14 +353,25 @@ pub fn run_apply(node: &Node, s: &Started, now: i64, cancel: &AtomicBool, opts: 
                 paused = true;
                 break;
             }
-            if last_progress.map(|t| t.elapsed() >= PROGRESS_EVERY).unwrap_or(true) {
+            if last_progress
+                .map(|t| t.elapsed() >= PROGRESS_EVERY)
+                .unwrap_or(true)
+            {
                 let _ = lock(node).execute(
                     "UPDATE org_batches SET current_path=?2, progress_at=?3 WHERE batch_id=?1",
                     params![batch_id, op.src, ts()],
                 );
                 last_progress = Some(Instant::now());
             }
-            let res = apply_one(node, batch_id, &s.guard, op, now, s.retention_days, opts.force_copy);
+            let res = apply_one(
+                node,
+                batch_id,
+                &s.guard,
+                op,
+                now,
+                s.retention_days,
+                opts.force_copy,
+            );
             if let Some(hook) = opts.after_op {
                 hook(op.op_id);
             }
@@ -324,16 +392,26 @@ pub fn run_apply(node: &Node, s: &Started, now: i64, cancel: &AtomicBool, opts: 
 }
 
 fn same_volume(a: &Path, b: &Path) -> bool {
-    let key = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase());
+    let key = |p: &Path| {
+        p.components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+    };
     key(a) == key(b)
 }
 
 fn file_size(p: &Path) -> Option<u64> {
-    fs::metadata(io::long_path(p)).ok().filter(|m| m.is_file()).map(|m| m.len())
+    fs::metadata(io::long_path(p))
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
 }
 
 fn dst_mtime(dst: &Path) -> Option<i64> {
-    fs::metadata(io::long_path(dst)).ok().and_then(|m| m.modified().ok()).map(io::unix_secs)
+    fs::metadata(io::long_path(dst))
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(io::unix_secs)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -359,8 +437,15 @@ fn reason_ok(reason: &str, allowed: &[&str]) -> bool {
 /// Записи карантина операции с прежним местом `original` и причиной из `reasons` (или пустой — старая версия):
 /// сначала по `org_ops.quarantine_id` (`hint`), затем по `op_id` от новых к старым. Запись карантина создаётся
 /// с `op_id` до переноса, поэтому находится, даже если процесс оборвался до записи в `org_ops`.
-fn op_entries(node: &Node, op_id: i64, hint: Option<i64>, original: &str, reasons: &[&str]) -> Vec<QEntry> {
-    const COLS: &str = "quarantine_id, original_path, quarantine_path, state, restored_path, reason, sha256, size";
+fn op_entries(
+    node: &Node,
+    op_id: i64,
+    hint: Option<i64>,
+    original: &str,
+    reasons: &[&str],
+) -> Vec<QEntry> {
+    const COLS: &str =
+        "quarantine_id, original_path, quarantine_path, state, restored_path, reason, sha256, size";
     let map = |r: &rusqlite::Row<'_>| {
         Ok(QEntry {
             id: r.get(0)?,
@@ -376,36 +461,63 @@ fn op_entries(node: &Node, op_id: i64, hint: Option<i64>, original: &str, reason
     let conn = lock(node);
     let mut cands: Vec<QEntry> = Vec::new();
     if let Some(q) = hint {
-        if let Ok(Some(row)) =
-            conn.query_row(&format!("SELECT {COLS} FROM org_quarantine WHERE quarantine_id=?1"), [q], map).optional()
+        if let Ok(Some(row)) = conn
+            .query_row(
+                &format!("SELECT {COLS} FROM org_quarantine WHERE quarantine_id=?1"),
+                [q],
+                map,
+            )
+            .optional()
         {
             cands.push(row);
         }
     }
-    if let Ok(mut st) = conn.prepare(&format!("SELECT {COLS} FROM org_quarantine WHERE op_id=?1 ORDER BY quarantine_id DESC")) {
+    if let Ok(mut st) = conn.prepare(&format!(
+        "SELECT {COLS} FROM org_quarantine WHERE op_id=?1 ORDER BY quarantine_id DESC"
+    )) {
         if let Ok(rows) = st.query_map([op_id], map) {
             cands.extend(rows.flatten().filter(|e| Some(e.id) != hint));
         }
     }
     drop(conn);
-    cands.retain(|e| reason_ok(&e.reason, reasons) && same_path(Path::new(&e.original), Path::new(original)));
+    cands.retain(|e| {
+        reason_ok(&e.reason, reasons) && same_path(Path::new(&e.original), Path::new(original))
+    });
     cands
 }
 
 /// Запись карантина `held` этой операции, у которой прежнее место — `original`, а причина — из `reasons`
 /// (заменённый файл на месте назначения, оригинал переноса между томами, дубликат). Копии, которые убрал
 /// в карантин сам откат (`reason='rollback'`), сюда не попадают.
-fn held_entry(node: &Node, op_id: i64, hint: Option<i64>, original: &str, reasons: &[&str]) -> Option<i64> {
-    op_entries(node, op_id, hint, original, reasons).into_iter().find(|e| e.state == "held").map(|e| e.id)
+fn held_entry(
+    node: &Node,
+    op_id: i64,
+    hint: Option<i64>,
+    original: &str,
+    reasons: &[&str],
+) -> Option<i64> {
+    op_entries(node, op_id, hint, original, reasons)
+        .into_iter()
+        .find(|e| e.state == "held")
+        .map(|e| e.id)
 }
 
 /// Последняя по времени запись карантина операции для `original` уже возвращена точно на это место, и файл там:
 /// шаг отката сделан до обрыва процесса (журнал не успел записать итог).
-fn already_back(node: &Node, op_id: i64, hint: Option<i64>, original: &str, reasons: &[&str]) -> bool {
+fn already_back(
+    node: &Node,
+    op_id: i64,
+    hint: Option<i64>,
+    original: &str,
+    reasons: &[&str],
+) -> bool {
     let mut entries = op_entries(node, op_id, hint, original, reasons);
     entries.sort_by_key(|e| std::cmp::Reverse(e.id));
     entries.first().is_some_and(|e| {
-        e.state == "restored" && !e.restored_path.is_empty() && same_path(Path::new(&e.restored_path), Path::new(original)) && io::exists(Path::new(original))
+        e.state == "restored"
+            && !e.restored_path.is_empty()
+            && same_path(Path::new(&e.restored_path), Path::new(original))
+            && io::exists(Path::new(original))
     })
 }
 
@@ -443,7 +555,9 @@ fn settle_back(node: &Node, qid: i64) -> bool {
         return false;
     }
     let matches = if !e.sha256.is_empty() {
-        io::hash_file(original).map(|(h, _)| h == e.sha256).unwrap_or(false)
+        io::hash_file(original)
+            .map(|(h, _)| h == e.sha256)
+            .unwrap_or(false)
     } else {
         file_size(original) == Some(e.size.max(0) as u64)
     };
@@ -461,12 +575,26 @@ fn settle_back(node: &Node, qid: i64) -> bool {
 }
 
 fn restore_exact(node: &Node, qid: i64, now: i64) -> Result<PathBuf, IoError> {
-    io::quarantine_restore_with(&node.db, qid, now, RestoreOpts { data_dir: Some(&node.data_dir), exact: true })
+    io::quarantine_restore_with(
+        &node.db,
+        qid,
+        now,
+        RestoreOpts {
+            data_dir: Some(&node.data_dir),
+            exact: true,
+        },
+    )
 }
 
 /// Разбирает операции, оставшиеся в `in_progress` после обрыва процесса: что уже сделано на диске, что повторить.
 /// Оригинал, ушедший в карантин до копии, возвращается на место. Хэши и обращения к диску — без блокировки БД.
-fn reconcile(node: &Node, batch_id: &str, guard: &PathGuard, now: i64, retention_days: i64) -> AppResult<()> {
+fn reconcile(
+    node: &Node,
+    batch_id: &str,
+    guard: &PathGuard,
+    now: i64,
+    retention_days: i64,
+) -> AppResult<()> {
     let ops = select_ops(node, batch_id, "state='in_progress'", "seq")?;
     for op in ops {
         let src = PathBuf::from(&op.src);
@@ -498,7 +626,9 @@ fn reconcile(node: &Node, batch_id: &str, guard: &PathGuard, now: i64, retention
                 }
                 if let Some(sha) = finished {
                     let mut qid = replaced
-                        .or_else(|| held_entry(node, op.op_id, op.quarantine_id, &op.src, MOVE_REASONS))
+                        .or_else(|| {
+                            held_entry(node, op.op_id, op.quarantine_id, &op.src, MOVE_REASONS)
+                        })
                         .or(op.quarantine_id);
                     if op.kind == "move" && io::exists(&src) {
                         // Перенос между томами оборвался после копии, но до карантина оригинала: доделываем.
@@ -549,7 +679,9 @@ fn reconcile(node: &Node, batch_id: &str, guard: &PathGuard, now: i64, retention
                 }
                 let mut clear_qid: Option<i64> = None;
                 if op.kind == "move" && !io::exists(&src) {
-                    if let Some(qid) = held_entry(node, op.op_id, op.quarantine_id, &op.src, MOVE_REASONS) {
+                    if let Some(qid) =
+                        held_entry(node, op.op_id, op.quarantine_id, &op.src, MOVE_REASONS)
+                    {
                         if restore_exact(node, qid, now).is_ok() {
                             clear_qid = Some(qid);
                         }
@@ -604,7 +736,11 @@ fn renamed_in_place(node: &Node, guard: &PathGuard, op: &OpRow, src: &Path, dst:
     }
     let root_ok = guard
         .root_of(src)
-        .map(|r| fs::metadata(io::long_path(r)).map(|m| m.is_dir()).unwrap_or(false))
+        .map(|r| {
+            fs::metadata(io::long_path(r))
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+        })
         .unwrap_or(false);
     if !root_ok {
         return false;
@@ -667,14 +803,20 @@ fn apply_one(
             Ok(())
         }
         Err(IoError::Busy(_)) => {
-            conn.execute("UPDATE org_ops SET state='busy', error='busy', finished_at=NULL WHERE op_id=?1", params![op.op_id])
-                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE org_ops SET state='busy', error='busy', finished_at=NULL WHERE op_id=?1",
+                params![op.op_id],
+            )
+            .map_err(|e| e.to_string())?;
             Ok(())
         }
         Err(e) => {
             let code = e.code();
-            conn.execute("UPDATE org_ops SET state='failed', error=?2, finished_at=NULL WHERE op_id=?1", params![op.op_id, code])
-                .map_err(|err| err.to_string())?;
+            conn.execute(
+                "UPDATE org_ops SET state='failed', error=?2, finished_at=NULL WHERE op_id=?1",
+                params![op.op_id, code],
+            )
+            .map_err(|err| err.to_string())?;
             Err(code.to_string())
         }
     }
@@ -688,10 +830,20 @@ fn undo_replace(node: &Node, op: &OpRow, now: i64) {
         return;
     }
     let hint: Option<i64> = lock(node)
-        .query_row("SELECT quarantine_id FROM org_ops WHERE op_id=?1", [op.op_id], |r| r.get(0))
+        .query_row(
+            "SELECT quarantine_id FROM org_ops WHERE op_id=?1",
+            [op.op_id],
+            |r| r.get(0),
+        )
         .ok()
         .flatten();
-    if let Some(qid) = held_entry(node, op.op_id, hint.or(op.quarantine_id), &op.dst, REPLACED_REASONS) {
+    if let Some(qid) = held_entry(
+        node,
+        op.op_id,
+        hint.or(op.quarantine_id),
+        &op.dst,
+        REPLACED_REASONS,
+    ) {
         if restore_exact(node, qid, now).is_ok() {
             let _ = lock(node).execute(
                 "UPDATE org_ops SET quarantine_id=NULL WHERE op_id=?1 AND quarantine_id=?2",
@@ -705,7 +857,11 @@ fn undo_replace(node: &Node, op: &OpRow, now: i64) {
 fn replaced_meta(op: &OpRow) -> Option<(u64, i64, String)> {
     let m: Value = serde_json::from_str(&op.meta).ok()?;
     let r = m.get("replaced")?;
-    Some((r["size"].as_u64()?, r["mtime"].as_i64()?, r["sha256"].as_str().unwrap_or("").to_string()))
+    Some((
+        r["size"].as_u64()?,
+        r["mtime"].as_i64()?,
+        r["sha256"].as_str().unwrap_or("").to_string(),
+    ))
 }
 
 /// Где сейчас лежит оригинал дубликата: на прежнем месте или там, куда его уже перенёс этот же пакет.
@@ -731,8 +887,18 @@ fn run_op(
     retention_days: i64,
     force_copy: bool,
 ) -> Result<Outcome, IoError> {
-    let qctx = QuarantineCtx { db: &node.db, batch_id, op_id: Some(op.op_id), now, retention_days, reason: io::Q_REPLACED };
-    let not_allowed = |p: &Path, reason: &'static str| IoError::NotAllowed { path: p.to_path_buf(), reason };
+    let qctx = QuarantineCtx {
+        db: &node.db,
+        batch_id,
+        op_id: Some(op.op_id),
+        now,
+        retention_days,
+        reason: io::Q_REPLACED,
+    };
+    let not_allowed = |p: &Path, reason: &'static str| IoError::NotAllowed {
+        path: p.to_path_buf(),
+        reason,
+    };
     match op.kind.as_str() {
         "copy" | "move" => {
             let src = guard.check_source(Path::new(&op.src))?;
@@ -741,7 +907,8 @@ fn run_op(
             if op.conflict == "replace" && io::exists(&dst) {
                 // Заменяем только тот файл, который видел предпросмотр: размер, время изменения и хэш (если считался).
                 if let Some((size, mtime, sha)) = replaced_meta(op) {
-                    let meta = fs::metadata(io::long_path(&dst)).map_err(|e| io::classify(e, &dst))?;
+                    let meta =
+                        fs::metadata(io::long_path(&dst)).map_err(|e| io::classify(e, &dst))?;
                     if !meta.is_file() || meta.len() != size || dst_mtime(&dst) != Some(mtime) {
                         return Ok(Outcome::Skip("changed_since_preview"));
                     }
@@ -749,14 +916,22 @@ fn run_op(
                         return Ok(Outcome::Skip("changed_since_preview"));
                     }
                 }
-                let root = guard.root_of(&dst).ok_or_else(|| not_allowed(&dst, "outside the added folders"))?;
+                let root = guard
+                    .root_of(&dst)
+                    .ok_or_else(|| not_allowed(&dst, "outside the added folders"))?;
                 // Запись карантина создаётся с `op_id` до переноса файла, а `org_ops.quarantine_id` — до копирования:
                 // после сбоя, паузы или ошибки заменённый файл находится и возвращается ([`undo_replace`], откат).
                 let entry = io::quarantine_put(&qctx, root, &dst, None)?;
                 qid = Some(entry.id);
                 lock(node)
-                    .execute("UPDATE org_ops SET quarantine_id=?2 WHERE op_id=?1", params![op.op_id, entry.id])
-                    .map_err(|e| IoError::Io { path: dst.clone(), source: std::io::Error::other(e.to_string()) })?;
+                    .execute(
+                        "UPDATE org_ops SET quarantine_id=?2 WHERE op_id=?1",
+                        params![op.op_id, entry.id],
+                    )
+                    .map_err(|e| IoError::Io {
+                        path: dst.clone(),
+                        source: std::io::Error::other(e.to_string()),
+                    })?;
             }
             if let Some(parent) = dst.parent() {
                 let created = io::ensure_dir(parent)?;
@@ -772,11 +947,23 @@ fn run_op(
             }
             if op.kind == "copy" {
                 let out = io::copy_verified(&src, &dst)?;
-                Ok(Outcome::Done(OpDone { dst_sha256: out.sha_dst, dst_mtime: Some(out.mtime), quarantine_id: qid }))
+                Ok(Outcome::Done(OpDone {
+                    dst_sha256: out.sha_dst,
+                    dst_mtime: Some(out.mtime),
+                    quarantine_id: qid,
+                }))
             } else {
-                let root = guard.root_of(&src).ok_or_else(|| not_allowed(&src, "outside the added folders"))?;
-                let mopts = MoveOptions { force_copy, ..MoveOptions::default() };
-                let mctx = QuarantineCtx { reason: io::Q_MOVE_SOURCE, ..qctx };
+                let root = guard
+                    .root_of(&src)
+                    .ok_or_else(|| not_allowed(&src, "outside the added folders"))?;
+                let mopts = MoveOptions {
+                    force_copy,
+                    ..MoveOptions::default()
+                };
+                let mctx = QuarantineCtx {
+                    reason: io::Q_MOVE_SOURCE,
+                    ..qctx
+                };
                 let out = io::move_verified(&src, &dst, root, &mctx, &mopts)?;
                 // Хэш предпросмотра годится, только если файл с тех пор не менялся (размер и время те же);
                 // иначе хэш приёмника пересчитывается, чтобы откат сверял настоящее содержимое.
@@ -819,12 +1006,24 @@ fn run_op(
                 Err(IoError::Busy(p)) => return Err(IoError::Busy(p)),
                 Err(_) => return Ok(Outcome::Skip("duplicate_original_missing")),
             }
-            let root = guard.root_of(&src).ok_or_else(|| not_allowed(&src, "outside the added folders"))?;
-            let dctx = QuarantineCtx { reason: io::Q_DUPLICATE, ..qctx };
+            let root = guard
+                .root_of(&src)
+                .ok_or_else(|| not_allowed(&src, "outside the added folders"))?;
+            let dctx = QuarantineCtx {
+                reason: io::Q_DUPLICATE,
+                ..qctx
+            };
             let entry = io::quarantine_put(&dctx, root, &src, Some(&src_sha))?;
-            Ok(Outcome::Done(OpDone { dst_sha256: String::new(), dst_mtime: None, quarantine_id: Some(entry.id) }))
+            Ok(Outcome::Done(OpDone {
+                dst_sha256: String::new(),
+                dst_mtime: None,
+                quarantine_id: Some(entry.id),
+            }))
         }
-        other => Err(IoError::NotAllowed { path: PathBuf::from(other), reason: "unknown operation" }),
+        other => Err(IoError::NotAllowed {
+            path: PathBuf::from(other),
+            reason: "unknown operation",
+        }),
     }
 }
 
@@ -837,7 +1036,13 @@ pub fn op_counts(conn: &rusqlite::Connection, batch_id: &str) -> rusqlite::Resul
         "SELECT state, COUNT(*), COALESCE(SUM(CASE WHEN kind IN ('copy','move') THEN size ELSE 0 END), 0) \
          FROM org_ops WHERE batch_id=?1 GROUP BY state",
     )?;
-    let rows = st.query_map([batch_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+    let rows = st.query_map([batch_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
     for row in rows {
         let (state, n, bytes) = row?;
         total += n;
@@ -866,7 +1071,13 @@ fn finish(node: &Node, batch_id: &str, fatal: Option<String>, paused: bool) -> A
     let conn = lock(node);
     let c = op_counts(&conn, batch_id).map_err(db_err)?;
     let n = |k: &str| c[k].as_i64().unwrap_or(0);
-    let (done, skipped, busy, failed, pending) = (n("done"), n("skipped"), n("busy"), n("failed"), n("pending") + n("in_progress"));
+    let (done, skipped, busy, failed, pending) = (
+        n("done"),
+        n("skipped"),
+        n("busy"),
+        n("failed"),
+        n("pending") + n("in_progress"),
+    );
     let first_error: String = conn
         .query_row(
             "SELECT error FROM org_ops WHERE batch_id=?1 AND state='failed' AND error<>'' ORDER BY seq LIMIT 1",
@@ -921,14 +1132,23 @@ fn parent_dir(path: &str) -> Option<String> {
 
 /// Пары путей и папки операций пакета в состоянии `op_state` для синхронизации медиатеки.
 /// `reverse` — для отката: перенесённый `move` возвращается с `dst_path` на `src_path`.
-fn sync_targets(node: &Node, batch_id: &str, op_state: &str, reverse: bool) -> (Vec<(String, String)>, Vec<String>) {
+fn sync_targets(
+    node: &Node,
+    batch_id: &str,
+    op_state: &str,
+    reverse: bool,
+) -> (Vec<(String, String)>, Vec<String>) {
     let rows: Vec<(String, String, String)> = {
         let conn = lock(node);
-        let Ok(mut st) = conn.prepare("SELECT kind, src_path, dst_path FROM org_ops WHERE batch_id=?1 AND state=?2") else {
+        let Ok(mut st) = conn
+            .prepare("SELECT kind, src_path, dst_path FROM org_ops WHERE batch_id=?1 AND state=?2")
+        else {
             return (Vec::new(), Vec::new());
         };
         let rows = st
-            .query_map(params![batch_id, op_state], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map(params![batch_id, op_state], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .map(|it| it.filter_map(|x| x.ok()).collect::<Vec<_>>())
             .unwrap_or_default();
         rows
@@ -1021,8 +1241,14 @@ fn check_source_intact(op: &OpRow, guard: &PathGuard, src: &Path) -> Result<(), 
 
 /// Убирает файл пакета с приёмника в карантин (откат ничего не удаляет).
 fn quarantine_dst(node: &Node, ctx: &RbCtx<'_>, op: &OpRow, dst: &Path) -> Result<(), String> {
-    let dst_c = ctx.guard.check_target(dst).map_err(|e| e.code().to_string())?;
-    let root = ctx.guard.root_of(&dst_c).ok_or_else(|| "not_allowed".to_string())?;
+    let dst_c = ctx
+        .guard
+        .check_target(dst)
+        .map_err(|e| e.code().to_string())?;
+    let root = ctx
+        .guard
+        .root_of(&dst_c)
+        .ok_or_else(|| "not_allowed".to_string())?;
     let qctx = QuarantineCtx {
         db: &node.db,
         batch_id: ctx.batch_id,
@@ -1031,13 +1257,16 @@ fn quarantine_dst(node: &Node, ctx: &RbCtx<'_>, op: &OpRow, dst: &Path) -> Resul
         retention_days: ctx.retention_days,
         reason: io::Q_ROLLBACK,
     };
-    io::quarantine_put(&qctx, root, &dst_c, Some(expected_hash(op))).map(|_| ()).map_err(|e| e.code().to_string())
+    io::quarantine_put(&qctx, root, &dst_c, Some(expected_hash(op)))
+        .map(|_| ())
+        .map_err(|e| e.code().to_string())
 }
 
 /// Заменённый пакетом файл уже вернулся на `dst` (откат оборвался после этого шага): значит, копия пакета
 /// с приёмника уже убрана — возврат требует свободного места.
 fn replaced_already_back(node: &Node, op: &OpRow) -> bool {
-    op.conflict == "replace" && already_back(node, op.op_id, op.quarantine_id, &op.dst, REPLACED_REASONS)
+    op.conflict == "replace"
+        && already_back(node, op.op_id, op.quarantine_id, &op.dst, REPLACED_REASONS)
 }
 
 /// Возвращает на `dst` файл, который пакет заменил (он лежит в карантине). Место должно быть свободно.
@@ -1046,11 +1275,15 @@ fn restore_replaced(node: &Node, op: &OpRow, now: i64) -> Result<bool, String> {
     if op.conflict != "replace" {
         return Ok(false);
     }
-    let Some(qid) = held_entry(node, op.op_id, op.quarantine_id, &op.dst, REPLACED_REASONS) else { return Ok(false) };
+    let Some(qid) = held_entry(node, op.op_id, op.quarantine_id, &op.dst, REPLACED_REASONS) else {
+        return Ok(false);
+    };
     if io::exists(Path::new(&op.dst)) {
         return Err("replaced_target_busy".into());
     }
-    restore_exact(node, qid, now).map(|_| true).map_err(|e| e.code().to_string())
+    restore_exact(node, qid, now)
+        .map(|_| true)
+        .map_err(|e| e.code().to_string())
 }
 
 struct RbCtx<'a> {
@@ -1069,7 +1302,12 @@ fn rollback_one(node: &Node, ctx: &RbCtx<'_>, op: &OpRow) -> Result<(), String> 
     let src = PathBuf::from(&op.src);
     let dst = PathBuf::from(&op.dst);
     let now = ctx.now;
-    let check = |p: &Path| ctx.guard.check_target(p).map(|_| ()).map_err(|e| e.code().to_string());
+    let check = |p: &Path| {
+        ctx.guard
+            .check_target(p)
+            .map(|_| ())
+            .map_err(|e| e.code().to_string())
+    };
     match op.kind.as_str() {
         "copy" => {
             check(&dst)?;
@@ -1114,7 +1352,8 @@ fn rollback_one(node: &Node, ctx: &RbCtx<'_>, op: &OpRow) -> Result<(), String> 
                 if io::exists(&src) {
                     // Оригинал уже на месте (перенос между томами оборвался до карантина или откат повторяется):
                     // копию убираем, только если оригинал совпадает с ней.
-                    check_source_intact(op, ctx.guard, &src).map_err(|_| "src_exists".to_string())?;
+                    check_source_intact(op, ctx.guard, &src)
+                        .map_err(|_| "src_exists".to_string())?;
                     quarantine_dst(node, ctx, op, &dst)?;
                 } else {
                     if let Some(parent) = src.parent() {
@@ -1129,7 +1368,8 @@ fn rollback_one(node: &Node, ctx: &RbCtx<'_>, op: &OpRow) -> Result<(), String> 
         }
         "quarantine" => {
             check(&src)?;
-            let Some(qid) = held_entry(node, op.op_id, op.quarantine_id, &op.src, DUP_REASONS) else {
+            let Some(qid) = held_entry(node, op.op_id, op.quarantine_id, &op.src, DUP_REASONS)
+            else {
                 // Дубликат уже возвращён на место (повтор после обрыва) — шаг сделан.
                 if already_back(node, op.op_id, op.quarantine_id, &op.src, DUP_REASONS) {
                     return Ok(());
@@ -1139,10 +1379,12 @@ fn rollback_one(node: &Node, ctx: &RbCtx<'_>, op: &OpRow) -> Result<(), String> 
             if settle_back(node, qid) {
                 return Ok(());
             }
-            restore_exact(node, qid, now).map(|_| ()).map_err(|e| match e {
-                IoError::Exists(_) => "src_exists".to_string(),
-                other => other.code().to_string(),
-            })
+            restore_exact(node, qid, now)
+                .map(|_| ())
+                .map_err(|e| match e {
+                    IoError::Exists(_) => "src_exists".to_string(),
+                    other => other.code().to_string(),
+                })
         }
         _ => Ok(()),
     }
@@ -1152,7 +1394,9 @@ fn rollback_one(node: &Node, ctx: &RbCtx<'_>, op: &OpRow) -> Result<(), String> 
 fn cleanup_created_dirs(node: &Node, batch_id: &str) {
     let mut dirs: Vec<String> = {
         let conn = lock(node);
-        let Ok(mut st) = conn.prepare("SELECT path FROM org_dirs_created WHERE batch_id=?1 AND removed_at IS NULL") else {
+        let Ok(mut st) = conn
+            .prepare("SELECT path FROM org_dirs_created WHERE batch_id=?1 AND removed_at IS NULL")
+        else {
             return;
         };
         let rows = st
@@ -1163,7 +1407,8 @@ fn cleanup_created_dirs(node: &Node, batch_id: &str) {
     };
     dirs.sort_by_key(|p| std::cmp::Reverse(Path::new(p).components().count()));
     for d in &dirs {
-        let removed = fs::remove_dir(io::long_path(Path::new(d))).is_ok() || !io::exists(Path::new(d));
+        let removed =
+            fs::remove_dir(io::long_path(Path::new(d))).is_ok() || !io::exists(Path::new(d));
         if removed {
             let _ = lock(node).execute(
                 "UPDATE org_dirs_created SET removed_at=?2 WHERE batch_id=?1 AND path=?3",
@@ -1185,9 +1430,11 @@ pub struct RollbackStarted {
 pub fn start_rollback(node: &Node, batch_id: &str) -> AppResult<RollbackStarted> {
     let (state, roots_json, profile_json): (String, String, String) = {
         let conn = lock(node);
-        conn.query_row("SELECT state, roots, profile FROM org_batches WHERE batch_id=?1", [batch_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        conn.query_row(
+            "SELECT state, roots, profile FROM org_batches WHERE batch_id=?1",
+            [batch_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()
         .map_err(db_err)?
         .ok_or_else(|| AppError::not_found("Пакет не найден"))?
@@ -1195,15 +1442,26 @@ pub fn start_rollback(node: &Node, batch_id: &str) -> AppResult<RollbackStarted>
     if !ROLLBACK_FROM.contains(&state.as_str()) {
         return Err(AppError::conflict(rollback_refusal(&state)));
     }
-    let mut roots: Vec<PathBuf> = serde_json::from_str::<Vec<String>>(&roots_json).unwrap_or_default().into_iter().map(PathBuf::from).collect();
+    let mut roots: Vec<PathBuf> = serde_json::from_str::<Vec<String>>(&roots_json)
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
     if let Ok(p) = serde_json::from_str::<Profile>(&profile_json) {
         if !p.dest_root.trim().is_empty() {
             roots.push(PathBuf::from(p.dest_root.trim()));
         }
     }
-    roots.retain(|r| fs::metadata(io::long_path(r)).map(|m| m.is_dir()).unwrap_or(false));
-    let guard = PathGuard::new(&roots, Some(&node.data_dir))
-        .map_err(|e| AppError::conflict(format!("Папки пакета недоступны, откат сейчас невозможен: {e}")))?;
+    roots.retain(|r| {
+        fs::metadata(io::long_path(r))
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+    });
+    let guard = PathGuard::new(&roots, Some(&node.data_dir)).map_err(|e| {
+        AppError::conflict(format!(
+            "Папки пакета недоступны, откат сейчас невозможен: {e}"
+        ))
+    })?;
     let retention_days = quarantine_days(&lock(node));
     let changed = lock(node)
         .execute(
@@ -1217,13 +1475,21 @@ pub fn start_rollback(node: &Node, batch_id: &str) -> AppResult<RollbackStarted>
         .map_err(db_err)?;
     if changed == 0 {
         let now_state: String = lock(node)
-            .query_row("SELECT state FROM org_batches WHERE batch_id=?1", [batch_id], |r| r.get(0))
+            .query_row(
+                "SELECT state FROM org_batches WHERE batch_id=?1",
+                [batch_id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(db_err)?
             .unwrap_or_default();
         return Err(AppError::conflict(rollback_refusal(&now_state)));
     }
-    Ok(RollbackStarted { batch_id: batch_id.to_string(), guard, retention_days })
+    Ok(RollbackStarted {
+        batch_id: batch_id.to_string(),
+        guard,
+        retention_days,
+    })
 }
 
 fn rollback_refusal(state: &str) -> &'static str {
@@ -1255,12 +1521,25 @@ pub fn run_rollback(node: &Node, s: &RollbackStarted, now: i64) -> AppResult<Val
     io::quarantine_recover_db(&node.db, now);
     // Операции, оборвавшиеся посреди применения, сначала разбираются по факту: сделанное откатывается ниже.
     reconcile(node, batch_id, &s.guard, now, s.retention_days)?;
-    let ctx = RbCtx { batch_id, guard: &s.guard, now, retention_days: s.retention_days };
-    let ops = select_ops(node, batch_id, "state IN ('done','rollback_skipped')", "seq DESC")?;
+    let ctx = RbCtx {
+        batch_id,
+        guard: &s.guard,
+        now,
+        retention_days: s.retention_days,
+    };
+    let ops = select_ops(
+        node,
+        batch_id,
+        "state IN ('done','rollback_skipped')",
+        "seq DESC",
+    )?;
     let mut rolled = 0usize;
     let mut last_progress: Option<Instant> = None;
     for op in &ops {
-        if last_progress.map(|t| t.elapsed() >= PROGRESS_EVERY).unwrap_or(true) {
+        if last_progress
+            .map(|t| t.elapsed() >= PROGRESS_EVERY)
+            .unwrap_or(true)
+        {
             let _ = lock(node).execute(
                 "UPDATE org_batches SET current_path=?2, progress_at=?3 WHERE batch_id=?1",
                 params![batch_id, op.dst, ts()],
@@ -1292,12 +1571,20 @@ pub fn run_rollback(node: &Node, s: &RollbackStarted, now: i64) -> AppResult<Val
     // откат пробует снова. Состояние самой операции (`pending`, `failed`, ...) не меняется — оно про применение.
     let mut replaced_restored = 0usize;
     let mut orphan_skipped: Vec<Value> = Vec::new();
-    let orphans = select_ops(node, batch_id, "conflict='replace' AND state IN ('pending','busy','failed','skipped')", "seq DESC")?;
+    let orphans = select_ops(
+        node,
+        batch_id,
+        "conflict='replace' AND state IN ('pending','busy','failed','skipped')",
+        "seq DESC",
+    )?;
     for op in &orphans {
         match restore_replaced(node, op, now) {
             Ok(true) => {
                 replaced_restored += 1;
-                let _ = lock(node).execute("UPDATE org_ops SET quarantine_id=NULL WHERE op_id=?1", [op.op_id]);
+                let _ = lock(node).execute(
+                    "UPDATE org_ops SET quarantine_id=NULL WHERE op_id=?1",
+                    [op.op_id],
+                );
             }
             Ok(false) => {}
             Err(code) => orphan_skipped.push(json!({
@@ -1332,8 +1619,16 @@ pub fn run_rollback(node: &Node, s: &RollbackStarted, now: i64) -> AppResult<Val
         rows
     };
     skipped.extend(orphan_skipped);
-    let state = if skipped.is_empty() { "rolled_back" } else { "rollback_partial" };
-    let first_err = skipped.first().and_then(|v| v["error"].as_str()).unwrap_or("").to_string();
+    let state = if skipped.is_empty() {
+        "rolled_back"
+    } else {
+        "rollback_partial"
+    };
+    let first_err = skipped
+        .first()
+        .and_then(|v| v["error"].as_str())
+        .unwrap_or("")
+        .to_string();
     {
         let conn = lock(node);
         let c = op_counts(&conn, batch_id).map_err(db_err)?;

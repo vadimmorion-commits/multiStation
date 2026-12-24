@@ -653,22 +653,40 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     crate::organizer::migrate(conn)?;
     // Чаты: удаление и правка сообщений, закрепление, избранное, прочитано, локальные скрытия.
     crate::chat::migrate(conn)?;
-    let _ = conn.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute(
+        "ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     // Журнал твиков: статус записи (`failed_restore` — применение сорвалось и вернуть сразу не удалось).
     let _ = conn.execute("ALTER TABLE syshelp_journal ADD COLUMN status TEXT", []);
     // Журнал твиков: изменение через помощника администратора (`via = 'helper'`), снимок страховки, его SHA-256,
     // подпись записи ключом узла и выгрузка ветки `.reg` (волна 5, блок 5).
-    for col in ["via TEXT", "snapshot_file TEXT", "snapshot_sha256 TEXT", "snapshot_sig TEXT", "export_file TEXT"] {
+    for col in [
+        "via TEXT",
+        "snapshot_file TEXT",
+        "snapshot_sha256 TEXT",
+        "snapshot_sig TEXT",
+        "export_file TEXT",
+    ] {
         let _ = conn.execute(&format!("ALTER TABLE syshelp_journal ADD COLUMN {col}"), []);
     }
-    let _ = conn.execute("ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'", []);
+    let _ = conn.execute(
+        "ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'",
+        [],
+    );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN tags TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN subtitles_url TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);
-    let _ = conn.execute("ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'", []);
-    let _ = conn.execute("ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0", []);
+    let _ = conn.execute(
+        "ALTER TABLE files ADD COLUMN storage TEXT NOT NULL DEFAULT 'keep'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE local_media ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     // Теги аудио и длительность; `tags_done=0` — файл ещё не разобран.
     for col in [
         "tag_title TEXT NOT NULL DEFAULT ''",
@@ -698,7 +716,10 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
         "origin_device TEXT NOT NULL DEFAULT ''",
         "status_at INTEGER NOT NULL DEFAULT 0",
     ] {
-        let _ = conn.execute(&format!("ALTER TABLE family_contact_messages ADD COLUMN {col}"), []);
+        let _ = conn.execute(
+            &format!("ALTER TABLE family_contact_messages ADD COLUMN {col}"),
+            [],
+        );
     }
     Ok(())
 }
@@ -791,7 +812,11 @@ impl Node {
         }
         // Упорядочивание: записи карантина «moving» и пакеты «applying»/«rolling_back», оставшиеся после сбоя.
         // Только у владельца каталога: второй процесс принял бы чужое живое применение за оборванное.
-        let owner_lock = if recover { take_owner_lock(&config.data_dir) } else { None };
+        let owner_lock = if recover {
+            take_owner_lock(&config.data_dir)
+        } else {
+            None
+        };
         if owner_lock.is_some() {
             crate::organizer::startup_recover(&conn, crypto::now_unix());
             // handoff-файлы помощника «Мой ПК», оставшиеся после сбоя запуска (живой есть только у запускающего узла).
@@ -877,10 +902,14 @@ impl Node {
 
     pub fn network_id(&self) -> Option<String> {
         let conn = self.db.lock().expect("db lock");
-        conn.query_row("SELECT value FROM settings WHERE key='network_id'", [], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
+        conn.query_row(
+            "SELECT value FROM settings WHERE key='network_id'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> AppResult<()> {
@@ -896,18 +925,27 @@ impl Node {
     pub fn get_setting(&self, key: &str) -> AppResult<Option<String>> {
         let conn = self.db.lock().expect("db lock");
         Ok(conn
-            .query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                params![key],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 
     pub fn blob_path(&self, hash: &str, idx: u64) -> PathBuf {
-        self.data_dir.join("blobs").join(hash).join(format!("{idx}.chunk"))
+        self.data_dir
+            .join("blobs")
+            .join(hash)
+            .join(format!("{idx}.chunk"))
     }
 }
 
 pub fn load_or_create_identity(conn: &Connection, node_name: &str) -> AppResult<Identity> {
     let existing: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key='identity'", [], |r| r.get(0))
+        .query_row("SELECT value FROM settings WHERE key='identity'", [], |r| {
+            r.get(0)
+        })
         .optional()?;
     if let Some(json) = existing {
         let identity: Identity = serde_json::from_str(&json)?;
@@ -971,9 +1009,7 @@ pub fn tombstone_blocks(
     event: &crate::events::Event,
 ) -> AppResult<bool> {
     match tombstone_of(conn, entity_type, entity_id)? {
-        Some((device_id, seq, _)) => {
-            Ok(event.deps.get(&device_id).copied().unwrap_or(0) >= seq)
-        }
+        Some((device_id, seq, _)) => Ok(event.deps.get(&device_id).copied().unwrap_or(0) >= seq),
         None => Ok(false),
     }
 }
@@ -988,7 +1024,13 @@ pub fn upsert_tombstone(
     conn.execute(
         "INSERT OR IGNORE INTO tombstones(entity_type, entity_id, device_id, seq, deleted_at)
          VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![entity_type, entity_id, event.device_id, event.seq, deleted_at],
+        params![
+            entity_type,
+            entity_id,
+            event.device_id,
+            event.seq,
+            deleted_at
+        ],
     )?;
     Ok(())
 }

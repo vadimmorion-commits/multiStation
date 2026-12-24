@@ -32,9 +32,10 @@
 
 use super::{
     command_protected, execute_restore, is_hive_name, is_service_start_target, lower, program_name,
-    registry_export_protected, registry_target_protected, registry_write_protected, require_adult, service_protected,
-    start_value_changeable, suspicious_name, PowerReading, RegKind, RegValue, ServiceInfo, ServiceStart, StepFail,
-    SystemOps, Tweak, TweakKind, PROTECTED_TARGET_CODE, PROTECTED_TARGET_RU,
+    registry_export_protected, registry_target_protected, registry_write_protected, require_adult,
+    service_protected, start_value_changeable, suspicious_name, PowerReading, RegKind, RegValue,
+    ServiceInfo, ServiceStart, StepFail, SystemOps, Tweak, TweakKind, PROTECTED_TARGET_CODE,
+    PROTECTED_TARGET_RU,
 };
 use crate::db::Node;
 use crate::error::AppResult;
@@ -167,7 +168,9 @@ pub(crate) fn split_technical(text: &str) -> (String, Option<String>) {
     }
     calm.push_str(rest);
     while let Some(start) = calm.find(" (os error ") {
-        let Some(len) = calm[start..].find(')') else { break };
+        let Some(len) = calm[start..].find(')') else {
+            break;
+        };
         details.push(calm[start + 2..start + len].to_string());
         calm.replace_range(start..start + len + 1, "");
     }
@@ -208,7 +211,8 @@ const NOT_WINDOWS_RU: &str = "Помощник администратора ес
 const NOT_WINDOWS_EN: &str = "The administrator helper is available on Windows only.";
 const ELEVATED_RU: &str = "DPP уже запущен с правами администратора: помощник не нужен.";
 const ELEVATED_EN: &str = "DPP already runs as administrator: the helper is not needed.";
-const CANCELLED_RU: &str = "Запрос прав администратора отклонён. Изменения, которым нужны права, не применяются.";
+const CANCELLED_RU: &str =
+    "Запрос прав администратора отклонён. Изменения, которым нужны права, не применяются.";
 const CANCELLED_EN: &str = "The administrator request was declined. Changes that need administrator rights are not applied.";
 const STARTING_RU: &str = "Помощник уже запускается: ответьте в окне UAC.";
 const STARTING_EN: &str = "The helper is already starting: answer the UAC prompt.";
@@ -219,10 +223,12 @@ const OTHER_ACCOUNT_EN: &str = "The UAC prompt was confirmed by another account.
 const UAC_TIMEOUT_RU: &str = "Окно UAC не подтверждено за 2 минуты, помощник не запущен. Запустите его ещё раз и ответьте в окне.";
 const UAC_TIMEOUT_EN: &str = "The UAC prompt was not answered within 2 minutes, so the helper was not started. Start it again and answer the prompt.";
 const UNAVAILABLE_EN: &str = "The administrator helper is not available here.";
-const FAILED_EN: &str = "The administrator helper did not start (the details are in the Russian message).";
+const FAILED_EN: &str =
+    "The administrator helper did not start (the details are in the Russian message).";
 const TAMPERED_RU: &str = "Запись журнала или снимок страховки изменены после применения: откат по ним не выполнен. Верните настройку вручную (файл .reg из снимка).";
 const TAMPERED_EN: &str = "The journal entry or the insurance snapshot was changed after the tweak was applied: the rollback was not performed. Restore the setting manually (the .reg file from the snapshot).";
-const CONFLICT_RU: &str = "Значение изменила другая программа после применения: откат не перезаписывает чужое изменение.";
+const CONFLICT_RU: &str =
+    "Значение изменила другая программа после применения: откат не перезаписывает чужое изменение.";
 const CONFLICT_EN: &str = "Another program changed the value after the tweak was applied: the rollback does not overwrite someone else's change.";
 pub(crate) const NOT_ALLOWED_EN: &str = "The administrator helper did not make this change: it changes only the settings from its built-in list, within their allowed values. Nothing was changed.";
 const HKCU_NOT_ALLOWED_RU: &str = "Настройки пользователя (HKCU) помощник не меняет: их меняет сам DPP, права администратора для них не нужны.";
@@ -294,7 +300,11 @@ impl std::fmt::Display for FrameError {
 
 /// Кадр: длина `u32` little-endian и тело (JSON). Первый байт ждётся до `first_deadline`, остальное — не дольше
 /// `frame_timeout`.
-pub(crate) fn read_frame(conn: &mut dyn Conn, first_deadline: Instant, frame_timeout: Duration) -> Result<Vec<u8>, FrameError> {
+pub(crate) fn read_frame(
+    conn: &mut dyn Conn,
+    first_deadline: Instant,
+    frame_timeout: Duration,
+) -> Result<Vec<u8>, FrameError> {
     let mut head = [0u8; 4];
     match conn.read_exact_until(&mut head[..1], first_deadline) {
         Ok(()) => {}
@@ -308,7 +318,8 @@ pub(crate) fn read_frame(conn: &mut dyn Conn, first_deadline: Instant, frame_tim
         IoFail::Closed => FrameError::Closed,
         IoFail::Other(e) => FrameError::Io(e),
     };
-    conn.read_exact_until(&mut head[1..], deadline).map_err(map)?;
+    conn.read_exact_until(&mut head[1..], deadline)
+        .map_err(map)?;
     let len = u32::from_le_bytes(head) as usize;
     if len == 0 {
         return Err(FrameError::Empty);
@@ -321,9 +332,16 @@ pub(crate) fn read_frame(conn: &mut dyn Conn, first_deadline: Instant, frame_tim
     Ok(body)
 }
 
-pub(crate) fn write_frame(conn: &mut dyn Conn, body: &[u8], deadline: Instant) -> Result<(), IoFail> {
+pub(crate) fn write_frame(
+    conn: &mut dyn Conn,
+    body: &[u8],
+    deadline: Instant,
+) -> Result<(), IoFail> {
     if body.is_empty() || body.len() > MAX_FRAME {
-        return Err(IoFail::Other(format!("сообщение {} байт вне допустимого размера", body.len())));
+        return Err(IoFail::Other(format!(
+            "сообщение {} байт вне допустимого размера",
+            body.len()
+        )));
     }
     let mut frame = Vec::with_capacity(body.len() + 4);
     frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -349,12 +367,21 @@ pub(crate) struct Reject {
 
 /// Запрос: ровно `{"v":1,"id":<u64>,"op":"<a-z_>","args":{…}}`. Лишние поля, другой тип, другая версия — отказ.
 pub(crate) fn parse_request(body: &[u8]) -> Result<Request, Reject> {
-    let garbage = |id: Option<u64>, m: &str| Reject { id, code: CODE_BAD_FRAME, message: m.to_string() };
-    let value: Value = serde_json::from_slice(body).map_err(|_| garbage(None, "сообщение не разобрано (ожидался JSON)"))?;
-    let Value::Object(mut obj) = value else { return Err(garbage(None, "сообщение должно быть объектом JSON")) };
+    let garbage = |id: Option<u64>, m: &str| Reject {
+        id,
+        code: CODE_BAD_FRAME,
+        message: m.to_string(),
+    };
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| garbage(None, "сообщение не разобрано (ожидался JSON)"))?;
+    let Value::Object(mut obj) = value else {
+        return Err(garbage(None, "сообщение должно быть объектом JSON"));
+    };
     let id = obj.get("id").and_then(Value::as_u64);
     let fields = ["v", "id", "op", "args"];
-    if !fields.iter().all(|k| obj.contains_key(*k)) || obj.keys().any(|k| !fields.contains(&k.as_str())) {
+    if !fields.iter().all(|k| obj.contains_key(*k))
+        || obj.keys().any(|k| !fields.contains(&k.as_str()))
+    {
         return Err(garbage(id, "конверт: ровно поля v, id, op, args"));
     }
     if obj.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
@@ -366,7 +393,12 @@ pub(crate) fn parse_request(body: &[u8]) -> Result<Request, Reject> {
     }
     let id = id.ok_or_else(|| garbage(None, "id — целое неотрицательное число"))?;
     let op = match obj.get("op").and_then(Value::as_str) {
-        Some(op) if (1..=40).contains(&op.len()) && op.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => op.to_string(),
+        Some(op)
+            if (1..=40).contains(&op.len())
+                && op.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+        {
+            op.to_string()
+        }
         _ => return Err(garbage(Some(id), "op — имя операции строчной латиницей")),
     };
     let args = match obj.remove("args") {
@@ -377,17 +409,27 @@ pub(crate) fn parse_request(body: &[u8]) -> Result<Request, Reject> {
 }
 
 fn response_ok(id: u64, result: Value) -> Vec<u8> {
-    serde_json::to_vec(&json!({"v": PROTOCOL_VERSION, "id": id, "ok": true, "result": result})).unwrap_or_default()
+    serde_json::to_vec(&json!({"v": PROTOCOL_VERSION, "id": id, "ok": true, "result": result}))
+        .unwrap_or_default()
 }
 
 fn response_err(id: Option<u64>, code: &str, message: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({"v": PROTOCOL_VERSION, "id": id, "ok": false, "code": code, "error": message})).unwrap_or_default()
+    serde_json::to_vec(
+        &json!({"v": PROTOCOL_VERSION, "id": id, "ok": false, "code": code, "error": message}),
+    )
+    .unwrap_or_default()
 }
 
 /// Ответ помощника: `Ok(Ok(result))`, `Ok(Err((code, message)))` или `Err` — ответ не по протоколу.
-pub(crate) fn parse_response(body: &[u8], expect_id: u64) -> Result<Result<Value, (String, String)>, String> {
-    let value: Value = serde_json::from_slice(body).map_err(|_| "ответ помощника не разобран".to_string())?;
-    let Value::Object(mut obj) = value else { return Err("ответ помощника не объект".to_string()) };
+pub(crate) fn parse_response(
+    body: &[u8],
+    expect_id: u64,
+) -> Result<Result<Value, (String, String)>, String> {
+    let value: Value =
+        serde_json::from_slice(body).map_err(|_| "ответ помощника не разобран".to_string())?;
+    let Value::Object(mut obj) = value else {
+        return Err("ответ помощника не объект".to_string());
+    };
     if obj.get("v").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
         return Err("версия протокола помощника не совпадает".to_string());
     }
@@ -395,10 +437,20 @@ pub(crate) fn parse_response(body: &[u8], expect_id: u64) -> Result<Result<Value
         return Err("ответ помощника не на этот запрос".to_string());
     }
     match obj.get("ok").and_then(Value::as_bool) {
-        Some(true) if obj.len() == 4 => Ok(Ok(obj.remove("result").ok_or("в ответе нет result")?)),
+        Some(true) if obj.len() == 4 => {
+            Ok(Ok(obj.remove("result").ok_or("в ответе нет result")?))
+        }
         Some(false) if obj.len() == 5 => {
-            let code = obj.get("code").and_then(Value::as_str).ok_or("в ответе нет code")?.to_string();
-            let message = obj.get("error").and_then(Value::as_str).ok_or("в ответе нет error")?.to_string();
+            let code = obj
+                .get("code")
+                .and_then(Value::as_str)
+                .ok_or("в ответе нет code")?
+                .to_string();
+            let message = obj
+                .get("error")
+                .and_then(Value::as_str)
+                .ok_or("в ответе нет error")?
+                .to_string();
             Ok(Err((code, message)))
         }
         _ => Err("ответ помощника не по протоколу".to_string()),
@@ -409,11 +461,16 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 fn lower_hex_ok(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn proof_message(nonce: &[u8], session: &str) -> Vec<u8> {
@@ -429,7 +486,9 @@ fn proof_message(nonce: &[u8], session: &str) -> Vec<u8> {
 /// Доказательство помощника: HMAC-SHA256 секретом по одноразовому числу узла и имени сеанса.
 fn hello_proof(secret: &[u8], nonce: &[u8], session: &str) -> Vec<u8> {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
-    ring::hmac::sign(&key, &proof_message(nonce, session)).as_ref().to_vec()
+    ring::hmac::sign(&key, &proof_message(nonce, session))
+        .as_ref()
+        .to_vec()
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +502,10 @@ pub(crate) struct OpError {
 
 impl OpError {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
     pub(crate) fn protected() -> Self {
         Self::new(PROTECTED_TARGET_CODE, PROTECTED_TARGET_RU)
@@ -505,7 +567,9 @@ fn path_component_bad(c: &str) -> bool {
     c.is_empty()
         || c.trim() != c
         || c.chars().all(|ch| ch == '.')
-        || c.chars().any(|ch| ch.is_control() || matches!(ch, '/' | '*' | '?' | '"' | '<' | '>' | '|' | ':'))
+        || c.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '/' | '*' | '?' | '"' | '<' | '>' | '|' | ':')
+        })
         || suspicious_name(c)
 }
 
@@ -514,7 +578,9 @@ fn path_component_bad(c: &str) -> bool {
 /// Подозрительное — `protected_target` (как в блоке 4: что нельзя однозначно разобрать, то защищено).
 pub(crate) fn check_key_path(hive: Hive, path: &str) -> Result<(), OpError> {
     if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
-        return Err(OpError::invalid("путь раздела пустой или длиннее 512 символов"));
+        return Err(OpError::invalid(
+            "путь раздела пустой или длиннее 512 символов",
+        ));
     }
     let comps: Vec<&str> = path.split('\\').collect();
     for (i, c) in comps.iter().enumerate() {
@@ -548,7 +614,9 @@ pub(crate) fn check_key_path(hive: Hive, path: &str) -> Result<(), OpError> {
 
 pub(crate) fn check_value_name(name: &str) -> Result<(), OpError> {
     if name.is_empty() {
-        return Err(OpError::invalid("значение по умолчанию (без имени) помощник не меняет"));
+        return Err(OpError::invalid(
+            "значение по умолчанию (без имени) помощник не меняет",
+        ));
     }
     if name.chars().count() > MAX_NAME_CHARS {
         return Err(OpError::invalid("имя значения длиннее 255 символов"));
@@ -561,10 +629,23 @@ pub(crate) fn check_value_name(name: &str) -> Result<(), OpError> {
 
 /// Имя службы (имя раздела, не отображаемое имя): латиница, цифры, `_`, `-`, `.`; не из защищённого списка.
 pub(crate) fn check_service_name(name: &str) -> Result<(), OpError> {
-    if name.is_empty() || name.len() > 80 || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
-        return Err(OpError::invalid("имя службы: только латинские буквы, цифры, «_», «-», «.»"));
+    if name.is_empty()
+        || name.len() > 80
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(OpError::invalid(
+            "имя службы: только латинские буквы, цифры, «_», «-», «.»",
+        ));
     }
-    if service_protected(name) || registry_target_protected("HKLM", &format!(r"SYSTEM\CurrentControlSet\Services\{name}"), None) {
+    if service_protected(name)
+        || registry_target_protected(
+            "HKLM",
+            &format!(r"SYSTEM\CurrentControlSet\Services\{name}"),
+            None,
+        )
+    {
         return Err(OpError::protected());
     }
     Ok(())
@@ -589,7 +670,12 @@ impl AllowedValue {
     pub(crate) fn permits(&self, value: Option<&RegValue>) -> bool {
         match value {
             None => self.delete,
-            Some(v) => v.kind == RegKind::Dword && v.data.parse::<u32>().is_ok_and(|d| self.dwords.contains(&d)),
+            Some(v) => {
+                v.kind == RegKind::Dword
+                    && v.data
+                        .parse::<u32>()
+                        .is_ok_and(|d| self.dwords.contains(&d))
+            }
         }
     }
 }
@@ -616,30 +702,51 @@ pub(crate) struct HelperAllow {
 /// использованных снимков, чтобы старый снимок нельзя было применить повторно.
 pub(crate) const HELPER_ALLOW: HelperAllow = HelperAllow {
     values: &[
-        AllowedValue { path: r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", name: "AllowTelemetry", dwords: &[0, 1, 2, 3], delete: true },
+        AllowedValue {
+            path: r"SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+            name: "AllowTelemetry",
+            dwords: &[0, 1, 2, 3],
+            delete: true,
+        },
         AllowedValue {
             path: r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
             name: "DODownloadMode",
             dwords: &[0, 1, 2, 3, 99, 100],
             delete: true,
         },
-        AllowedValue { path: r"SOFTWARE\Policies\Microsoft\Windows\Windows Search", name: "AllowCortana", dwords: &[0, 1], delete: true },
+        AllowedValue {
+            path: r"SOFTWARE\Policies\Microsoft\Windows\Windows Search",
+            name: "AllowCortana",
+            dwords: &[0, 1],
+            delete: true,
+        },
     ],
     services: &["DiagTrack"],
     hibernation: true,
 };
 
 impl HelperAllow {
-    pub(crate) fn value(&self, hive: Hive, path: &str, name: &str) -> Option<&'static AllowedValue> {
+    pub(crate) fn value(
+        &self,
+        hive: Hive,
+        path: &str,
+        name: &str,
+    ) -> Option<&'static AllowedValue> {
         if hive != Hive::Hklm {
             return None;
         }
-        self.values.iter().find(|v| v.path.eq_ignore_ascii_case(path) && v.name.eq_ignore_ascii_case(name))
+        self.values
+            .iter()
+            .find(|v| v.path.eq_ignore_ascii_case(path) && v.name.eq_ignore_ascii_case(name))
     }
 
     /// Выгрузка ветки — только разделы значений из списка.
     pub(crate) fn export_ok(&self, hive: Hive, path: &str) -> bool {
-        hive == Hive::Hklm && self.values.iter().any(|v| v.path.eq_ignore_ascii_case(path))
+        hive == Hive::Hklm
+            && self
+                .values
+                .iter()
+                .any(|v| v.path.eq_ignore_ascii_case(path))
     }
 
     pub(crate) fn service_ok(&self, name: &str) -> bool {
@@ -650,9 +757,17 @@ impl HelperAllow {
 /// Выполнит ли помощник этот твик (узел проверяет заранее, помощник — ещё раз у себя).
 pub(crate) fn helper_allows(tweak: &Tweak) -> bool {
     match &tweak.kind {
-        TweakKind::Registry { hive, path, name, kind, on } => {
+        TweakKind::Registry {
+            hive,
+            path,
+            name,
+            kind,
+            on,
+        } => {
             hive.eq_ignore_ascii_case("HKLM")
-                && HELPER_ALLOW.value(Hive::Hklm, path, name).is_some_and(|a| a.permits(Some(&RegValue::new(*kind, *on))))
+                && HELPER_ALLOW
+                    .value(Hive::Hklm, path, name)
+                    .is_some_and(|a| a.permits(Some(&RegValue::new(*kind, *on))))
         }
         TweakKind::Service { name } => HELPER_ALLOW.service_ok(name),
         TweakKind::Hibernation => HELPER_ALLOW.hibernation,
@@ -661,13 +776,23 @@ pub(crate) fn helper_allows(tweak: &Tweak) -> bool {
 
 /// Имя сеанса помощника: `h<секунды>-<8 hex>`.
 pub(crate) fn session_name_ok(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix('h') else { return false };
-    let Some((secs, tag)) = rest.split_once('-') else { return false };
-    (1..=12).contains(&secs.len()) && secs.bytes().all(|b| b.is_ascii_digit()) && lower_hex_ok(tag, 8)
+    let Some(rest) = s.strip_prefix('h') else {
+        return false;
+    };
+    let Some((secs, tag)) = rest.split_once('-') else {
+        return false;
+    };
+    (1..=12).contains(&secs.len())
+        && secs.bytes().all(|b| b.is_ascii_digit())
+        && lower_hex_ok(tag, 8)
 }
 
 pub(crate) fn new_session_name(now: i64) -> String {
-    format!("h{}-{}", now.max(0), crate::crypto::hex(&crate::crypto::random_bytes(4)))
+    format!(
+        "h{}-{}",
+        now.max(0),
+        crate::crypto::hex(&crate::crypto::random_bytes(4))
+    )
 }
 
 /// Операции, перед которыми пишется снимок (имя снимка — `<номер>-<операция>.json`).
@@ -717,8 +842,15 @@ pub(crate) fn store_rel_ok(rel: &str) -> bool {
     if parse_snapshot_rel(rel).is_some() {
         return true;
     }
-    let Some((session, file)) = rel.split_once('/') else { return false };
-    session_name_ok(session) && (file == "journal.jsonl" || file.strip_suffix("-export.reg").and_then(parse_seq).is_some())
+    let Some((session, file)) = rel.split_once('/') else {
+        return false;
+    };
+    session_name_ok(session)
+        && (file == "journal.jsonl"
+            || file
+                .strip_suffix("-export.reg")
+                .and_then(parse_seq)
+                .is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -744,13 +876,19 @@ pub(crate) struct Handoff {
 }
 
 pub(crate) fn pipe_name_ok(name: &str) -> bool {
-    name.strip_prefix(r"\\.\pipe\dpp-syshelp-").is_some_and(|t| lower_hex_ok(t, 32))
+    name.strip_prefix(r"\\.\pipe\dpp-syshelp-")
+        .is_some_and(|t| lower_hex_ok(t, 32))
 }
 
 /// Текстовый SID: `S-1-…`, только цифры и дефисы.
 pub(crate) fn sid_text_ok(sid: &str) -> bool {
-    let Some(rest) = sid.strip_prefix("S-1-") else { return false };
-    sid.len() <= 184 && rest.split('-').all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
+    let Some(rest) = sid.strip_prefix("S-1-") else {
+        return false;
+    };
+    sid.len() <= 184
+        && rest
+            .split('-')
+            .all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Handoff {
@@ -774,9 +912,13 @@ impl Handoff {
             return Err(bad("handoff-файл из будущего"));
         }
         if now - self.created_at > HANDOFF_MAX_AGE_SECS {
-            return Err((EXIT_HANDOFF_EXPIRED, "handoff-файл устарел: окно UAC подтверждено слишком поздно".to_string()));
+            return Err((
+                EXIT_HANDOFF_EXPIRED,
+                "handoff-файл устарел: окно UAC подтверждено слишком поздно".to_string(),
+            ));
         }
-        let secret = crate::crypto::b64url_decode(&self.secret).map_err(|_| bad("секрет не разобран"))?;
+        let secret =
+            crate::crypto::b64url_decode(&self.secret).map_err(|_| bad("секрет не разобран"))?;
         if secret.len() != 32 {
             return Err(bad("секрет не 32 байта"));
         }
@@ -787,18 +929,29 @@ impl Handoff {
 /// Путь handoff-файла: абсолютный, на локальном диске (`C:\…` или `\\?\C:\…`), `…\syshelp\helper-<32 hex>.json`, без
 /// `.` и `..`. Сам файл помощник ещё сверяет по настоящему пути (`win::read_handoff`).
 pub(crate) fn check_handoff_path(path: &Path) -> Result<(), String> {
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or("у handoff-файла нет имени")?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("у handoff-файла нет имени")?;
     if !handoff_name_ok(name) {
         return Err("имя handoff-файла не по образцу".to_string());
     }
-    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir)) {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
         return Err("путь handoff-файла не абсолютный или с . и ..".to_string());
     }
     #[cfg(windows)]
     {
         // Только буква диска (`C:\…` или `\\?\C:\…`): сетевые пути и устройства — нет.
         match path.components().next() {
-            Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)) => {}
+            Some(Component::Prefix(p))
+                if matches!(
+                    p.kind(),
+                    std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                ) => {}
             _ => return Err("handoff-файл не на локальном диске (C:\\…)".to_string()),
         }
     }
@@ -810,14 +963,18 @@ pub(crate) fn check_handoff_path(path: &Path) -> Result<(), String> {
 }
 
 fn handoff_name_ok(name: &str) -> bool {
-    name.strip_prefix("helper-").and_then(|n| n.strip_suffix(".json")).is_some_and(|t| lower_hex_ok(t, 32))
+    name.strip_prefix("helper-")
+        .and_then(|n| n.strip_suffix(".json"))
+        .is_some_and(|t| lower_hex_ok(t, 32))
 }
 
 /// При старте узла (владелец каталога данных): удаляет оставшиеся handoff-файлы `syshelp\helper-<32 hex>.json` —
 /// только обычные файлы с таким именем (не папки и не ссылки). Живой handoff-файл есть только у запускающего узла и
 /// удаляется при закрытии его дескриптора, так что здесь это остатки после сбоя. Возвращает число удалённых.
 pub fn startup_cleanup(data_dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(data_dir.join("syshelp")) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(data_dir.join("syshelp")) else {
+        return 0;
+    };
     let mut removed = 0;
     for e in entries.flatten() {
         let name = e.file_name();
@@ -839,7 +996,11 @@ pub(crate) fn check_account(own_sid: &str, handoff_sid: &str) -> Result<(), (i32
     if own_sid.eq_ignore_ascii_case(handoff_sid) {
         Ok(())
     } else {
-        Err((EXIT_OTHER_ACCOUNT, "права администратора подтвердила другая учётная запись: помощник не работает".to_string()))
+        Err((
+            EXIT_OTHER_ACCOUNT,
+            "права администратора подтвердила другая учётная запись: помощник не работает"
+                .to_string(),
+        ))
     }
 }
 
@@ -848,7 +1009,8 @@ pub(crate) fn check_account(own_sid: &str, handoff_sid: &str) -> Result<(), (i32
 
 pub(crate) const SID_ADMINS: &str = "S-1-5-32-544";
 pub(crate) const SID_SYSTEM: &str = "S-1-5-18";
-pub(crate) const SID_TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+pub(crate) const SID_TRUSTED_INSTALLER: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AceKind {
@@ -894,7 +1056,11 @@ const FILE_ADD_SUBDIR_BIT: u32 = 0x4;
 const FILE_WRITE_EA_BIT: u32 = 0x10;
 const FILE_DELETE_CHILD_BIT: u32 = 0x40;
 const FILE_WRITE_ATTRIBUTES_BIT: u32 = 0x100;
-const ACCESS_TAKEOVER: u32 = ACCESS_DELETE | ACCESS_WRITE_DAC | ACCESS_WRITE_OWNER | ACCESS_MAXIMUM_ALLOWED | ACCESS_GENERIC_ALL;
+const ACCESS_TAKEOVER: u32 = ACCESS_DELETE
+    | ACCESS_WRITE_DAC
+    | ACCESS_WRITE_OWNER
+    | ACCESS_MAXIMUM_ALLOWED
+    | ACCESS_GENERIC_ALL;
 /// Права записи в папку страховки помощника: у «чужих» (не Администраторы и не SYSTEM) их быть не должно, удаления
 /// тоже (папка в ProgramData принадлежит помощнику целиком).
 pub(crate) const STORE_FORBIDDEN: u32 = ACCESS_TAKEOVER
@@ -911,7 +1077,12 @@ impl InstallRole {
         match self {
             // Файл: ни записи, ни дописывания, ни атрибутов, ни удаления и переименования, ни смены прав.
             InstallRole::Exe => {
-                ACCESS_TAKEOVER | ACCESS_GENERIC_WRITE | FILE_ADD_FILE_BIT | FILE_ADD_SUBDIR_BIT | FILE_WRITE_EA_BIT | FILE_WRITE_ATTRIBUTES_BIT
+                ACCESS_TAKEOVER
+                    | ACCESS_GENERIC_WRITE
+                    | FILE_ADD_FILE_BIT
+                    | FILE_ADD_SUBDIR_BIT
+                    | FILE_WRITE_EA_BIT
+                    | FILE_WRITE_ATTRIBUTES_BIT
             }
             // Папка программы: ни новых файлов (DLL, dpp.exe.manifest), ни папок (dpp.exe.local), ни удаления содержимого.
             InstallRole::AppDir => STORE_FORBIDDEN,
@@ -930,7 +1101,12 @@ fn sid_in(sid: &str, list: &[&str]) -> bool {
 /// Владелец и DACL «под контролем `trusted`»: владелец из `trusted`, DACL есть (без DACL доступ у всех), ни одна
 /// разрешающая запись для других не даёт прав из `forbidden`. Записи «только для наследования» к объекту не
 /// относятся; запрещающие не учитываются (проверка строже, чем у Windows); записи других типов — отказ.
-pub(crate) fn acl_controlled(owner: &str, dacl: Option<&[AceView]>, forbidden: u32, trusted: &[&str]) -> bool {
+pub(crate) fn acl_controlled(
+    owner: &str,
+    dacl: Option<&[AceView]>,
+    forbidden: u32,
+    trusted: &[&str],
+) -> bool {
     if !sid_in(owner, trusted) {
         return false;
     }
@@ -946,15 +1122,26 @@ pub(crate) fn acl_controlled(owner: &str, dacl: Option<&[AceView]>, forbidden: u
 }
 
 /// Защищён ли объект установки от подмены без прав администратора (Администраторы, SYSTEM, TrustedInstaller).
-pub(crate) fn install_object_protected(owner: &str, dacl: Option<&[AceView]>, role: InstallRole) -> bool {
-    acl_controlled(owner, dacl, role.forbidden(), &[SID_ADMINS, SID_SYSTEM, SID_TRUSTED_INSTALLER])
+pub(crate) fn install_object_protected(
+    owner: &str,
+    dacl: Option<&[AceView]>,
+    role: InstallRole,
+) -> bool {
+    acl_controlled(
+        owner,
+        dacl,
+        role.forbidden(),
+        &[SID_ADMINS, SID_SYSTEM, SID_TRUSTED_INSTALLER],
+    )
 }
 
 /// Файл в папке программы, который загрузчик Windows может использовать при запуске повышенного процесса: библиотеки
 /// (`*.dll`), манифест (`*.manifest`) и перенаправление DLL (`*.local`).
 pub(crate) fn is_loader_file_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".dll", ".manifest", ".local"].iter().any(|ext| lower.ends_with(ext))
+    [".dll", ".manifest", ".local"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 /// Создан ли объект страховки помощником с правами: владелец — Администраторы или SYSTEM, писать и удалять могут только
@@ -966,14 +1153,20 @@ pub(crate) fn store_object_trusted(owner: &str, dacl: Option<&[AceView]>) -> boo
 /// Настоящий путь exe (`\\?\C:\…\dpp.exe`, из GetFinalPathNameByHandle) → путь для запуска (`C:\…\dpp.exe`) и
 /// папки над ним с ролями, от папки программы до корня диска. Только локальная буква диска: сетевые пути (UNC) и
 /// устройства — отказ.
-pub(crate) fn install_chain(final_exe: &str) -> Result<(String, Vec<(String, InstallRole)>), String> {
+pub(crate) fn install_chain(
+    final_exe: &str,
+) -> Result<(String, Vec<(String, InstallRole)>), String> {
     let plain = final_exe.strip_prefix(r"\\?\").unwrap_or(final_exe);
     let b = plain.as_bytes();
     if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
         return Err("программа не на локальном диске (C:\\…)".to_string());
     }
     let comps: Vec<&str> = plain[3..].split('\\').collect();
-    if comps.len() < 2 || comps.iter().any(|c| c.is_empty() || *c == "." || *c == "..") {
+    if comps.len() < 2
+        || comps
+            .iter()
+            .any(|c| c.is_empty() || *c == "." || *c == "..")
+    {
         return Err("путь программы не по образцу".to_string());
     }
     let mut chain = Vec::new();
@@ -1004,7 +1197,10 @@ fn utf16_of(bytes: &[u8]) -> Result<Vec<u16>, String> {
     if !bytes.len().is_multiple_of(2) {
         return Err("строковое значение нечётной длины".to_string());
     }
-    Ok(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+    Ok(bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect())
 }
 
 /// Значение из реестра (тип и байты) → [`RegValue`]. Неизвестные типы и битые строки — ошибка (не трогаем).
@@ -1016,7 +1212,10 @@ pub(crate) fn raw_to_reg_value(ty: u32, bytes: &[u8]) -> Result<RegValue, String
         }
         REG_QWORD_T => {
             let b: [u8; 8] = bytes.try_into().map_err(|_| "QWORD не 8 байт")?;
-            Ok(RegValue::new(RegKind::Qword, u64::from_le_bytes(b).to_string()))
+            Ok(RegValue::new(
+                RegKind::Qword,
+                u64::from_le_bytes(b).to_string(),
+            ))
         }
         REG_SZ_T | REG_EXPAND_SZ_T => {
             let mut units = utf16_of(bytes)?;
@@ -1026,31 +1225,67 @@ pub(crate) fn raw_to_reg_value(ty: u32, bytes: &[u8]) -> Result<RegValue, String
             if units.contains(&0) {
                 return Err("строка со встроенным нулевым символом".to_string());
             }
-            let s = String::from_utf16(&units).map_err(|_| "строка с некорректными символами UTF-16")?;
-            Ok(RegValue::new(if ty == REG_SZ_T { RegKind::Sz } else { RegKind::ExpandSz }, s))
+            let s = String::from_utf16(&units)
+                .map_err(|_| "строка с некорректными символами UTF-16")?;
+            Ok(RegValue::new(
+                if ty == REG_SZ_T {
+                    RegKind::Sz
+                } else {
+                    RegKind::ExpandSz
+                },
+                s,
+            ))
         }
         REG_MULTI_SZ_T => {
             let mut units = utf16_of(bytes)?;
             while units.last() == Some(&0) {
                 units.pop();
             }
-            let parts: Result<Vec<String>, _> = units.split(|u| *u == 0).map(String::from_utf16).collect();
-            Ok(RegValue::new(RegKind::MultiSz, parts.map_err(|_| "строка с некорректными символами UTF-16")?.join("\\0")))
+            let parts: Result<Vec<String>, _> =
+                units.split(|u| *u == 0).map(String::from_utf16).collect();
+            Ok(RegValue::new(
+                RegKind::MultiSz,
+                parts
+                    .map_err(|_| "строка с некорректными символами UTF-16")?
+                    .join("\\0"),
+            ))
         }
-        REG_BINARY_T => Ok(RegValue::new(RegKind::Binary, bytes.iter().map(|b| format!("{b:02X}")).collect::<String>())),
+        REG_BINARY_T => Ok(RegValue::new(
+            RegKind::Binary,
+            bytes.iter().map(|b| format!("{b:02X}")).collect::<String>(),
+        )),
         other => Err(format!("тип значения {other} не поддерживается")),
     }
 }
 
 fn wide_z(s: &str) -> Vec<u8> {
-    s.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect()
+    s.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 /// [`RegValue`] → тип и байты для `RegSetValueExW` и `.reg`.
 pub(crate) fn reg_value_raw(v: &RegValue) -> Result<(u32, Vec<u8>), String> {
     Ok(match v.kind {
-        RegKind::Dword => (REG_DWORD_T, v.data.trim().parse::<u32>().map_err(|_| "DWORD не число")?.to_le_bytes().to_vec()),
-        RegKind::Qword => (REG_QWORD_T, v.data.trim().parse::<u64>().map_err(|_| "QWORD не число")?.to_le_bytes().to_vec()),
+        RegKind::Dword => (
+            REG_DWORD_T,
+            v.data
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| "DWORD не число")?
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        RegKind::Qword => (
+            REG_QWORD_T,
+            v.data
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "QWORD не число")?
+                .to_le_bytes()
+                .to_vec(),
+        ),
         RegKind::Sz => (REG_SZ_T, wide_z(&v.data)),
         RegKind::ExpandSz => (REG_EXPAND_SZ_T, wide_z(&v.data)),
         RegKind::MultiSz => {
@@ -1061,7 +1296,10 @@ pub(crate) fn reg_value_raw(v: &RegValue) -> Result<(u32, Vec<u8>), String> {
             b.extend([0, 0]);
             (REG_MULTI_SZ_T, b)
         }
-        RegKind::Binary => (REG_BINARY_T, hex_decode(&v.data).ok_or("двоичное значение не разобрано")?),
+        RegKind::Binary => (
+            REG_BINARY_T,
+            hex_decode(&v.data).ok_or("двоичное значение не разобрано")?,
+        ),
     })
 }
 
@@ -1091,11 +1329,20 @@ fn reg_hex_line(prefix: String, bytes: &[u8]) -> String {
 
 /// Строка значения `.reg`: `"имя"="текст"`, `"имя"=dword:…`, `"имя"=hex(N):…`; `None` — `"имя"=-` (удалить).
 pub(crate) fn reg_value_line(name: &str, raw: Option<(u32, &[u8])>) -> String {
-    let n = if name.is_empty() { "@".to_string() } else { format!("\"{}\"", reg_escape(name)) };
-    let Some((ty, bytes)) = raw else { return format!("{n}=-\r\n") };
+    let n = if name.is_empty() {
+        "@".to_string()
+    } else {
+        format!("\"{}\"", reg_escape(name))
+    };
+    let Some((ty, bytes)) = raw else {
+        return format!("{n}=-\r\n");
+    };
     match ty {
         REG_DWORD_T if bytes.len() == 4 => {
-            format!("{n}=dword:{:08x}\r\n", u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            format!(
+                "{n}=dword:{:08x}\r\n",
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            )
         }
         REG_SZ_T => {
             let text = utf16_of(bytes)
@@ -1109,7 +1356,9 @@ pub(crate) fn reg_value_line(name: &str, raw: Option<(u32, &[u8])>) -> String {
                 .filter(|u| !u.contains(&0))
                 .and_then(|u| String::from_utf16(&u).ok());
             match text {
-                Some(t) if !t.chars().any(char::is_control) => format!("{n}=\"{}\"\r\n", reg_escape(&t)),
+                Some(t) if !t.chars().any(char::is_control) => {
+                    format!("{n}=\"{}\"\r\n", reg_escape(&t))
+                }
                 _ => reg_hex_line(format!("{n}=hex(1):"), bytes),
             }
         }
@@ -1144,7 +1393,10 @@ pub(crate) fn reg_fragment(hive: Hive, path: &str, name: &str, value: Option<&Re
     let raw = value.and_then(|v| reg_value_raw(v).ok());
     let mut s = String::from(REG_FILE_HEADER);
     s.push_str(&format!("\r\n[{}\\{}]\r\n", hive.long(), path));
-    s.push_str(&reg_value_line(name, raw.as_ref().map(|(t, b)| (*t, b.as_slice()))));
+    s.push_str(&reg_value_line(
+        name,
+        raw.as_ref().map(|(t, b)| (*t, b.as_slice())),
+    ));
     s.push_str("\r\n");
     s
 }
@@ -1161,7 +1413,9 @@ fn enc(v: &Option<RegValue>) -> Option<String> {
 }
 
 fn show(v: &Option<RegValue>) -> String {
-    v.as_ref().map(RegValue::display).unwrap_or_else(|| "нет значения".to_string())
+    v.as_ref()
+        .map(RegValue::display)
+        .unwrap_or_else(|| "нет значения".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1434,13 @@ pub(crate) trait Backend: Send + Sync {
     /// `Ok(None)` — значения (или раздела) нет.
     fn read_value(&self, hive: Hive, path: &str, name: &str) -> Result<Option<RegValue>, String>;
     /// Создаёт недостающие разделы.
-    fn write_value(&self, hive: Hive, path: &str, name: &str, value: &RegValue) -> Result<(), String>;
+    fn write_value(
+        &self,
+        hive: Hive,
+        path: &str,
+        name: &str,
+        value: &RegValue,
+    ) -> Result<(), String>;
     /// Нет значения — не ошибка.
     fn delete_value(&self, hive: Hive, path: &str, name: &str) -> Result<(), String>;
     /// Текст `.reg` ветки или `None`, если раздела нет.
@@ -1231,7 +1491,10 @@ pub(crate) struct StoreFail {
 
 impl StoreFail {
     pub(crate) fn other(message: impl Into<String>) -> Self {
-        StoreFail { busy: false, message: message.into() }
+        StoreFail {
+            busy: false,
+            message: message.into(),
+        }
     }
 
     pub(crate) fn exit_code(&self) -> i32 {
@@ -1282,7 +1545,8 @@ pub(crate) fn prepare_level<L: StoreLevel>(
     level.create().map_err(StoreFail::other)?;
     let (state, handle) = level.open().map_err(StoreFail::other)?;
     if state == LevelState::Trusted {
-        let h = handle.ok_or_else(|| StoreFail::other(format!("папка страховки {name} не открыта")))?;
+        let h =
+            handle.ok_or_else(|| StoreFail::other(format!("папка страховки {name} не открыта")))?;
         return Ok((h, None));
     }
     if !may_quarantine {
@@ -1293,24 +1557,44 @@ pub(crate) fn prepare_level<L: StoreLevel>(
     let moved = quarantine_name(name, now, salt);
     level.quarantine(handle, &moved).map_err(|e| StoreFail {
         busy: true,
-        message: format!("папка страховки {name} создана не помощником, и отложить её в сторону не удалось: {e}"),
+        message: format!(
+            "папка страховки {name} создана не помощником, и отложить её в сторону не удалось: {e}"
+        ),
     })?;
     if !level.create().map_err(StoreFail::other)? {
-        return Err(StoreFail::other(format!("папку страховки {name} сразу снова создал кто-то другой")));
+        return Err(StoreFail::other(format!(
+            "папку страховки {name} сразу снова создал кто-то другой"
+        )));
     }
     match level.open().map_err(StoreFail::other)? {
         (LevelState::Trusted, Some(h)) => Ok((h, Some(moved))),
-        _ => Err(StoreFail::other(format!("новая папка страховки {name} не защищена"))),
+        _ => Err(StoreFail::other(format!(
+            "новая папка страховки {name} не защищена"
+        ))),
     }
 }
 
 /// Какие сеансы удалить: последние [`KEEP_SESSIONS`] остаются всегда, остальные — пока им меньше 90 дней; сеансы из
 /// `keep` (на них ссылаются применённые твики) и текущий не удаляются никогда.
-pub(crate) fn sessions_to_prune(mut sessions: Vec<String>, now: i64, keep: &HashSet<String>) -> Vec<String> {
-    let secs = |s: &str| -> i64 { s[1..].split('-').next().and_then(|n| n.parse().ok()).unwrap_or(0) };
+pub(crate) fn sessions_to_prune(
+    mut sessions: Vec<String>,
+    now: i64,
+    keep: &HashSet<String>,
+) -> Vec<String> {
+    let secs = |s: &str| -> i64 {
+        s[1..]
+            .split('-')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    };
     sessions.retain(|s| session_name_ok(s));
     sessions.sort_by_key(|s| std::cmp::Reverse(secs(s)));
-    sessions.into_iter().skip(KEEP_SESSIONS).filter(|s| now - secs(s) > KEEP_SECS && !keep.contains(s)).collect()
+    sessions
+        .into_iter()
+        .skip(KEEP_SESSIONS)
+        .filter(|s| now - secs(s) > KEEP_SECS && !keep.contains(s))
+        .collect()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1328,13 +1612,28 @@ pub(crate) struct SnapTarget {
 
 impl SnapTarget {
     fn registry(hive: Hive, path: &str, name: &str) -> Self {
-        Self { kind: "registry".into(), hive: Some(hive.tag().into()), path: Some(path.into()), name: Some(name.into()) }
+        Self {
+            kind: "registry".into(),
+            hive: Some(hive.tag().into()),
+            path: Some(path.into()),
+            name: Some(name.into()),
+        }
     }
     fn service(name: &str) -> Self {
-        Self { kind: "service".into(), hive: None, path: None, name: Some(name.into()) }
+        Self {
+            kind: "service".into(),
+            hive: None,
+            path: None,
+            name: Some(name.into()),
+        }
     }
     fn hibernation() -> Self {
-        Self { kind: "hibernation".into(), hive: None, path: None, name: None }
+        Self {
+            kind: "hibernation".into(),
+            hive: None,
+            path: None,
+            name: None,
+        }
     }
 }
 
@@ -1448,7 +1747,8 @@ struct PruneArgs {
 struct NoArgs {}
 
 fn from_args<T: serde::de::DeserializeOwned>(args: Map<String, Value>) -> Result<T, OpError> {
-    serde_json::from_value(Value::Object(args)).map_err(|e| OpError::invalid(format!("параметры операции: {e}")))
+    serde_json::from_value(Value::Object(args))
+        .map_err(|e| OpError::invalid(format!("параметры операции: {e}")))
 }
 
 /// Состояние сеанса помощника: система, хранилище страховки и снимки этого сеанса (им доверие без проверки владельца).
@@ -1463,25 +1763,60 @@ pub(crate) struct HelperCtx<'a> {
 }
 
 impl<'a> HelperCtx<'a> {
-    pub(crate) fn new(backend: &'a dyn Backend, store: &'a dyn SnapshotStore, session: String, user_sid: String) -> Self {
-        Self { backend, store, session, user_sid, seq: 0, trusted: HashSet::new(), exported_bytes: 0 }
+    pub(crate) fn new(
+        backend: &'a dyn Backend,
+        store: &'a dyn SnapshotStore,
+        session: String,
+        user_sid: String,
+    ) -> Self {
+        Self {
+            backend,
+            store,
+            session,
+            user_sid,
+            seq: 0,
+            trusted: HashSet::new(),
+            exported_bytes: 0,
+        }
     }
 
     /// Одна операция из фиксированного набора. Всё проверяется здесь, узлу помощник не доверяет: синтаксис, deny-list
     /// блока 4 и allow-list [`HELPER_ALLOW`].
-    pub(crate) fn dispatch(&mut self, op: &str, args: Map<String, Value>) -> Result<Value, OpError> {
+    pub(crate) fn dispatch(
+        &mut self,
+        op: &str,
+        args: Map<String, Value>,
+    ) -> Result<Value, OpError> {
         match op {
             "registry_set_dword" => {
                 let a: SetDwordArgs = from_args(args)?;
-                self.set_value("registry_set_dword", &a.hive, &a.path, &a.name, Some(RegValue::dword(a.data)))
+                self.set_value(
+                    "registry_set_dword",
+                    &a.hive,
+                    &a.path,
+                    &a.name,
+                    Some(RegValue::dword(a.data)),
+                )
             }
             "registry_set_string" => {
                 let a: SetStringArgs = from_args(args)?;
                 if a.data.chars().count() > MAX_STRING_CHARS || a.data.contains('\0') {
-                    return Err(OpError::invalid("строка длиннее 2048 символов или с нулевым символом"));
+                    return Err(OpError::invalid(
+                        "строка длиннее 2048 символов или с нулевым символом",
+                    ));
                 }
-                let kind = if a.expand { RegKind::ExpandSz } else { RegKind::Sz };
-                self.set_value("registry_set_string", &a.hive, &a.path, &a.name, Some(RegValue::new(kind, a.data)))
+                let kind = if a.expand {
+                    RegKind::ExpandSz
+                } else {
+                    RegKind::Sz
+                };
+                self.set_value(
+                    "registry_set_string",
+                    &a.hive,
+                    &a.path,
+                    &a.name,
+                    Some(RegValue::new(kind, a.data)),
+                )
             }
             "registry_delete_value" => {
                 let a: TargetArgs = from_args(args)?;
@@ -1515,7 +1850,10 @@ impl<'a> HelperCtx<'a> {
                 let a: PruneArgs = from_args(args)?;
                 self.prune(a.keep)
             }
-            _ => Err(OpError::new(CODE_UNSUPPORTED, "такой операции у помощника нет")),
+            _ => Err(OpError::new(
+                CODE_UNSUPPORTED,
+                "такой операции у помощника нет",
+            )),
         }
     }
 
@@ -1524,11 +1862,16 @@ impl<'a> HelperCtx<'a> {
     /// уберечь сеанс от удаления.
     fn prune(&mut self, keep: Vec<String>) -> Result<Value, OpError> {
         if keep.len() > MAX_KEEP_LIST || !keep.iter().all(|s| session_name_ok(s)) {
-            return Err(OpError::invalid("keep — до 1000 имён сеансов h<секунды>-<8 hex>"));
+            return Err(OpError::invalid(
+                "keep — до 1000 имён сеансов h<секунды>-<8 hex>",
+            ));
         }
         let mut keep: HashSet<String> = keep.into_iter().collect();
         keep.insert(self.session.clone());
-        let sessions = self.store.sessions().map_err(|e| OpError::failed(format!("список сеансов страховки: {e}")))?;
+        let sessions = self
+            .store
+            .sessions()
+            .map_err(|e| OpError::failed(format!("список сеансов страховки: {e}")))?;
         let mut removed = 0usize;
         for s in sessions_to_prune(sessions, super::now_secs(), &keep) {
             if self.store.remove_session(&s).is_ok() {
@@ -1554,7 +1897,9 @@ impl<'a> HelperCtx<'a> {
         reg: Option<String>,
     ) -> Result<(String, String), OpError> {
         if self.seq >= MAX_SEQ {
-            return Err(OpError::snapshot("в сеансе помощника слишком много изменений: перезапустите помощника"));
+            return Err(OpError::snapshot(
+                "в сеансе помощника слишком много изменений: перезапустите помощника",
+            ));
         }
         self.seq += 1;
         let snap = Snapshot {
@@ -1571,21 +1916,31 @@ impl<'a> HelperCtx<'a> {
             source,
             reg,
         };
-        let mut bytes = serde_json::to_vec_pretty(&snap).map_err(|e| OpError::snapshot(e.to_string()))?;
+        let mut bytes =
+            serde_json::to_vec_pretty(&snap).map_err(|e| OpError::snapshot(e.to_string()))?;
         bytes.push(b'\n');
         if bytes.len() > MAX_SNAPSHOT_BYTES {
-            return Err(OpError::snapshot("снимок больше 64 КиБ, изменение не выполнено"));
+            return Err(OpError::snapshot(
+                "снимок больше 64 КиБ, изменение не выполнено",
+            ));
         }
         let rel = snapshot_rel(&self.session, self.seq, op);
-        self.store
-            .create(&rel, &bytes)
-            .map_err(|e| OpError::snapshot(format!("страховка не записана, ничего не изменено: {e}")))?;
+        self.store.create(&rel, &bytes).map_err(|e| {
+            OpError::snapshot(format!("страховка не записана, ничего не изменено: {e}"))
+        })?;
         let sha = crate::crypto::sha256_hex(&bytes);
         self.trusted.insert((rel.clone(), sha.clone()));
         Ok((rel, sha))
     }
 
-    fn finish(&self, op: &str, file: &str, sha: &str, outcome: Result<(), String>, result: Value) -> Result<Value, OpError> {
+    fn finish(
+        &self,
+        op: &str,
+        file: &str,
+        sha: &str,
+        outcome: Result<(), String>,
+        result: Value,
+    ) -> Result<Value, OpError> {
         match outcome {
             Ok(()) => {
                 self.log(op, Some(file), None);
@@ -1600,7 +1955,14 @@ impl<'a> HelperCtx<'a> {
         }
     }
 
-    fn set_value(&mut self, op: &'static str, hive: &str, path: &str, name: &str, value: Option<RegValue>) -> Result<Value, OpError> {
+    fn set_value(
+        &mut self,
+        op: &'static str,
+        hive: &str,
+        path: &str,
+        name: &str,
+        value: Option<RegValue>,
+    ) -> Result<Value, OpError> {
         let hive = parse_hive(hive)?;
         check_key_path(hive, path)?;
         check_value_name(name)?;
@@ -1609,16 +1971,21 @@ impl<'a> HelperCtx<'a> {
             return Err(OpError::protected());
         }
         // allow-list: только значения из списка и только допустимые данные.
-        let rule = HELPER_ALLOW.value(hive, path, name).ok_or_else(|| OpError::not_allowed(TARGET_NOT_ALLOWED_RU))?;
+        let rule = HELPER_ALLOW
+            .value(hive, path, name)
+            .ok_or_else(|| OpError::not_allowed(TARGET_NOT_ALLOWED_RU))?;
         if !rule.permits(value.as_ref()) {
             return Err(OpError::not_allowed(DATA_NOT_ALLOWED_RU));
         }
-        let current = self
-            .backend
-            .read_value(hive, path, name)
-            .map_err(|e| OpError::failed(format!("не удалось прочитать текущее значение, ничего не изменено: {e}")))?;
+        let current = self.backend.read_value(hive, path, name).map_err(|e| {
+            OpError::failed(format!(
+                "не удалось прочитать текущее значение, ничего не изменено: {e}"
+            ))
+        })?;
         // Тип запуска службы — только поверх 2–4 (как у твиков служб).
-        if is_service_start_target(hive.tag(), path, name) && !current.as_ref().is_some_and(start_value_changeable) {
+        if is_service_start_target(hive.tag(), path, name)
+            && !current.as_ref().is_some_and(start_value_changeable)
+        {
             return Err(OpError::protected());
         }
         // Что помощник меняет, то он должен уметь вернуть в пределах своего списка.
@@ -1629,7 +1996,14 @@ impl<'a> HelperCtx<'a> {
             )));
         }
         let reg = reg_fragment(hive, path, name, current.as_ref());
-        let (file, sha) = self.write_snapshot(op, SnapTarget::registry(hive, path, name), enc(&current), enc(&value), None, Some(reg))?;
+        let (file, sha) = self.write_snapshot(
+            op,
+            SnapTarget::registry(hive, path, name),
+            enc(&current),
+            enc(&value),
+            None,
+            Some(reg),
+        )?;
         let outcome = match &value {
             Some(v) => self.backend.write_value(hive, path, name, v),
             None => self.backend.delete_value(hive, path, name),
@@ -1639,10 +2013,20 @@ impl<'a> HelperCtx<'a> {
             if now == value {
                 Ok(())
             } else {
-                Err(format!("после изменения значение {name}: {}, ожидалось {}", show(&now), show(&value)))
+                Err(format!(
+                    "после изменения значение {name}: {}, ожидалось {}",
+                    show(&now),
+                    show(&value)
+                ))
             }
         });
-        self.finish(op, &file, &sha, outcome, json!({"before": enc(&current), "after": enc(&value), "changed": true}))
+        self.finish(
+            op,
+            &file,
+            &sha,
+            outcome,
+            json!({"before": enc(&current), "after": enc(&value), "changed": true}),
+        )
     }
 
     fn service_target(&self, name: &str) -> Result<ServiceState, OpError> {
@@ -1650,7 +2034,10 @@ impl<'a> HelperCtx<'a> {
         if !HELPER_ALLOW.service_ok(name) {
             return Err(OpError::not_allowed(SERVICE_NOT_ALLOWED_RU));
         }
-        let state = self.backend.service_query(name).map_err(|e| OpError::failed(format!("служба {name}: {e}")))?;
+        let state = self
+            .backend
+            .service_query(name)
+            .map_err(|e| OpError::failed(format!("служба {name}: {e}")))?;
         // Драйверы и службы с типом запуска boot/system помощник не трогает.
         if state.driver || !state.start.restorable() {
             return Err(OpError::protected());
@@ -1659,37 +2046,86 @@ impl<'a> HelperCtx<'a> {
     }
 
     fn service_set_start(&mut self, name: &str, start: &str) -> Result<Value, OpError> {
-        let target = ServiceStart::from_tag(start).ok_or_else(|| OpError::invalid("тип запуска: auto, delayed-auto, demand или disabled"))?;
+        let target = ServiceStart::from_tag(start).ok_or_else(|| {
+            OpError::invalid("тип запуска: auto, delayed-auto, demand или disabled")
+        })?;
         if !target.restorable() {
             return Err(OpError::protected());
         }
         let state = self.service_target(name)?;
-        let before = ServiceInfo { start: state.start, running: state.running }.encode();
+        let before = ServiceInfo {
+            start: state.start,
+            running: state.running,
+        }
+        .encode();
         let after = format!("start:{}", target.tag());
-        let (file, sha) =
-            self.write_snapshot("service_set_start", SnapTarget::service(name), Some(before.clone()), Some(after.clone()), None, None)?;
+        let (file, sha) = self.write_snapshot(
+            "service_set_start",
+            SnapTarget::service(name),
+            Some(before.clone()),
+            Some(after.clone()),
+            None,
+            None,
+        )?;
         let outcome = self
             .backend
             .service_set_start(name, target)
             .and_then(|_| self.backend.service_query(name))
-            .and_then(|s| if s.start == target { Ok(()) } else { Err(format!("тип запуска после изменения: {}", s.start.tag())) });
-        self.finish("service_set_start", &file, &sha, outcome, json!({"before": before, "after": after, "changed": true}))
+            .and_then(|s| {
+                if s.start == target {
+                    Ok(())
+                } else {
+                    Err(format!("тип запуска после изменения: {}", s.start.tag()))
+                }
+            });
+        self.finish(
+            "service_set_start",
+            &file,
+            &sha,
+            outcome,
+            json!({"before": before, "after": after, "changed": true}),
+        )
     }
 
     fn service_run(&mut self, name: &str, run: bool) -> Result<Value, OpError> {
         let state = self.service_target(name)?;
         let op = if run { "service_start" } else { "service_stop" };
-        let before = ServiceInfo { start: state.start, running: state.running }.encode();
+        let before = ServiceInfo {
+            start: state.start,
+            running: state.running,
+        }
+        .encode();
         if state.running == run {
-            return Ok(json!({"before": before, "after": before, "changed": false, "snapshot": null}));
+            return Ok(
+                json!({"before": before, "after": before, "changed": false, "snapshot": null}),
+            );
         }
         if run && state.start == ServiceStart::Disabled {
-            return Err(OpError::failed(format!("служба {name} отключена: сначала верните тип запуска")));
+            return Err(OpError::failed(format!(
+                "служба {name} отключена: сначала верните тип запуска"
+            )));
         }
         let after = format!("state:{}", if run { "running" } else { "stopped" });
-        let (file, sha) = self.write_snapshot(op, SnapTarget::service(name), Some(before.clone()), Some(after.clone()), None, None)?;
-        let outcome = if run { self.backend.service_start(name) } else { self.backend.service_stop(name) };
-        self.finish(op, &file, &sha, outcome, json!({"before": before, "after": after, "changed": true}))
+        let (file, sha) = self.write_snapshot(
+            op,
+            SnapTarget::service(name),
+            Some(before.clone()),
+            Some(after.clone()),
+            None,
+            None,
+        )?;
+        let outcome = if run {
+            self.backend.service_start(name)
+        } else {
+            self.backend.service_stop(name)
+        };
+        self.finish(
+            op,
+            &file,
+            &sha,
+            outcome,
+            json!({"before": before, "after": after, "changed": true}),
+        )
     }
 
     fn hibernation_set(&mut self, enabled: bool) -> Result<Value, OpError> {
@@ -1697,20 +2133,41 @@ impl<'a> HelperCtx<'a> {
             return Err(OpError::not_allowed(TARGET_NOT_ALLOWED_RU));
         }
         let tag = |on: bool| if on { "hibernate:on" } else { "hibernate:off" };
-        let current = self.backend.hibernate_enabled().map_err(|e| OpError::failed(format!("состояние гибернации не прочитано: {e}")))?;
+        let current = self
+            .backend
+            .hibernate_enabled()
+            .map_err(|e| OpError::failed(format!("состояние гибернации не прочитано: {e}")))?;
         if current == enabled {
-            return Ok(json!({"before": tag(current), "after": tag(enabled), "changed": false, "snapshot": null}));
+            return Ok(
+                json!({"before": tag(current), "after": tag(enabled), "changed": false, "snapshot": null}),
+            );
         }
-        let (file, sha) =
-            self.write_snapshot("hibernation_set", SnapTarget::hibernation(), Some(tag(current).into()), Some(tag(enabled).into()), None, None)?;
-        let outcome = self.backend.set_hibernation(enabled).and_then(|_| self.backend.hibernate_enabled()).and_then(|now| {
-            if now == enabled {
-                Ok(())
-            } else {
-                Err("состояние гибернации не изменилось".to_string())
-            }
-        });
-        self.finish("hibernation_set", &file, &sha, outcome, json!({"before": tag(current), "after": tag(enabled), "changed": true}))
+        let (file, sha) = self.write_snapshot(
+            "hibernation_set",
+            SnapTarget::hibernation(),
+            Some(tag(current).into()),
+            Some(tag(enabled).into()),
+            None,
+            None,
+        )?;
+        let outcome = self
+            .backend
+            .set_hibernation(enabled)
+            .and_then(|_| self.backend.hibernate_enabled())
+            .and_then(|now| {
+                if now == enabled {
+                    Ok(())
+                } else {
+                    Err("состояние гибернации не изменилось".to_string())
+                }
+            });
+        self.finish(
+            "hibernation_set",
+            &file,
+            &sha,
+            outcome,
+            json!({"before": tag(current), "after": tag(enabled), "changed": true}),
+        )
     }
 
     /// Выгрузка ветки в `.reg` (страховка целого раздела) — только разделы значений из allow-list. Защищённые ветки и
@@ -1732,17 +2189,25 @@ impl<'a> HelperCtx<'a> {
         };
         let bytes = utf16le_bom(&text);
         if bytes.len() > MAX_EXPORT_BYTES {
-            return Err(OpError::snapshot("ветка больше 4 МиБ, выгрузка не записана"));
+            return Err(OpError::snapshot(
+                "ветка больше 4 МиБ, выгрузка не записана",
+            ));
         }
         if self.exported_bytes + bytes.len() > MAX_EXPORT_SESSION_BYTES {
-            return Err(OpError::snapshot("выгрузки этого сеанса помощника больше 64 МиБ: перезапустите помощника"));
+            return Err(OpError::snapshot(
+                "выгрузки этого сеанса помощника больше 64 МиБ: перезапустите помощника",
+            ));
         }
         if self.seq >= MAX_SEQ {
-            return Err(OpError::snapshot("в сеансе помощника слишком много изменений: перезапустите помощника"));
+            return Err(OpError::snapshot(
+                "в сеансе помощника слишком много изменений: перезапустите помощника",
+            ));
         }
         self.seq += 1;
         let rel = export_rel(&self.session, self.seq);
-        self.store.create(&rel, &bytes).map_err(|e| OpError::snapshot(format!("выгрузка ветки не записана: {e}")))?;
+        self.store
+            .create(&rel, &bytes)
+            .map_err(|e| OpError::snapshot(format!("выгрузка ветки не записана: {e}")))?;
         self.exported_bytes += bytes.len();
         let sha = crate::crypto::sha256_hex(&bytes);
         self.log("export_registry_branch", Some(&rel), None);
@@ -1754,8 +2219,12 @@ impl<'a> HelperCtx<'a> {
     /// пользователь сверяются, цель заново проходит все проверки. Текущее значение должно быть тем, что записал
     /// помощник (иначе `conflict`). Перед возвратом — новый снимок.
     fn restore(&mut self, file: &str, sha256: &str) -> Result<Value, OpError> {
-        let (session, _seq, op) = parse_snapshot_rel(file).ok_or_else(|| OpError::invalid("имя снимка не по образцу"))?;
-        if !matches!(op, "registry_set_dword" | "registry_set_string" | "registry_delete_value") {
+        let (session, _seq, op) =
+            parse_snapshot_rel(file).ok_or_else(|| OpError::invalid("имя снимка не по образцу"))?;
+        if !matches!(
+            op,
+            "registry_set_dword" | "registry_set_string" | "registry_delete_value"
+        ) {
             return Err(OpError::invalid("из этого снимка откат не выполняется"));
         }
         if !lower_hex_ok(sha256, 64) {
@@ -1769,13 +2238,19 @@ impl<'a> HelperCtx<'a> {
         };
         let actual = crate::crypto::sha256_hex(&bytes);
         if !crate::crypto::constant_time_eq(actual.as_bytes(), sha256.as_bytes()) {
-            return Err(OpError::new(CODE_SNAPSHOT_MISMATCH, "снимок изменён после записи: откат по нему не выполняется"));
+            return Err(OpError::new(
+                CODE_SNAPSHOT_MISMATCH,
+                "снимок изменён после записи: откат по нему не выполняется",
+            ));
         }
         // Откат — только к «до», которое записал сам помощник: файл Администраторов в его папке или снимок этого сеанса.
         if !admin_owned && !self.trusted.contains(&(file.to_string(), actual)) {
-            return Err(untrusted("снимок записан не помощником (не Администраторами): откат по нему не выполняется"));
+            return Err(untrusted(
+                "снимок записан не помощником (не Администраторами): откат по нему не выполняется",
+            ));
         }
-        let snap: Snapshot = serde_json::from_slice(&bytes).map_err(|_| untrusted("снимок не разобран"))?;
+        let snap: Snapshot =
+            serde_json::from_slice(&bytes).map_err(|_| untrusted("снимок не разобран"))?;
         if snap.format != SNAPSHOT_FORMAT
             || snap.version != 1
             || snap.session != session
@@ -1784,22 +2259,31 @@ impl<'a> HelperCtx<'a> {
             || snap.source.is_some()
             || snap.target.kind != "registry"
         {
-            return Err(untrusted("снимок не от помощника этого пользователя или не для отката значения"));
+            return Err(untrusted(
+                "снимок не от помощника этого пользователя или не для отката значения",
+            ));
         }
-        let (Some(hive), Some(path), Some(name)) = (snap.target.hive.as_deref(), snap.target.path.as_deref(), snap.target.name.as_deref())
-        else {
+        let (Some(hive), Some(path), Some(name)) = (
+            snap.target.hive.as_deref(),
+            snap.target.path.as_deref(),
+            snap.target.name.as_deref(),
+        ) else {
             return Err(untrusted("в снимке нет цели"));
         };
         let hive = parse_hive(hive)?;
         check_key_path(hive, path)?;
         check_value_name(name)?;
-        let rule = HELPER_ALLOW
-            .value(hive, path, name)
-            .ok_or_else(|| OpError::not_allowed("Откат по этому снимку помощник не выполняет: его цель не из списка помощника."))?;
+        let rule = HELPER_ALLOW.value(hive, path, name).ok_or_else(|| {
+            OpError::not_allowed(
+                "Откат по этому снимку помощник не выполняет: его цель не из списка помощника.",
+            )
+        })?;
         let decode = |e: &Option<String>| -> Result<Option<RegValue>, OpError> {
             match e {
                 None => Ok(None),
-                Some(t) => RegValue::decode(t).map(Some).ok_or_else(|| untrusted("значение в снимке не разобрано")),
+                Some(t) => RegValue::decode(t)
+                    .map(Some)
+                    .ok_or_else(|| untrusted("значение в снимке не разобрано")),
             }
         };
         let before = decode(&snap.before)?;
@@ -1807,11 +2291,15 @@ impl<'a> HelperCtx<'a> {
         let after_fits = match op {
             "registry_delete_value" => after.is_none(),
             "registry_set_dword" => after.as_ref().is_some_and(|v| v.kind == RegKind::Dword),
-            _ => after.as_ref().is_some_and(|v| matches!(v.kind, RegKind::Sz | RegKind::ExpandSz)),
+            _ => after
+                .as_ref()
+                .is_some_and(|v| matches!(v.kind, RegKind::Sz | RegKind::ExpandSz)),
         };
         // «После» записал помощник — оно допустимо для цели; «до» помощник проверял перед изменением.
         if !after_fits || !rule.permits(after.as_ref()) {
-            return Err(untrusted("снимок противоречит своей операции или списку помощника"));
+            return Err(untrusted(
+                "снимок противоречит своей операции или списку помощника",
+            ));
         }
         if !rule.permits(before.as_ref()) {
             return Err(OpError::not_allowed(DATA_NOT_ALLOWED_RU));
@@ -1820,27 +2308,52 @@ impl<'a> HelperCtx<'a> {
         if registry_write_protected(hive.tag(), path, name, before.as_ref()) {
             return Err(OpError::protected());
         }
-        let current = self
-            .backend
-            .read_value(hive, path, name)
-            .map_err(|e| OpError::failed(format!("текущее значение не прочитано, ничего не изменено: {e}")))?;
+        let current = self.backend.read_value(hive, path, name).map_err(|e| {
+            OpError::failed(format!(
+                "текущее значение не прочитано, ничего не изменено: {e}"
+            ))
+        })?;
         if current == before {
             return Ok(json!({"restored": enc(&before), "noop": true, "snapshot": null}));
         }
         if current != after {
-            return Err(OpError::new(CODE_CONFLICT, format!("сейчас: {}", show(&current))));
+            return Err(OpError::new(
+                CODE_CONFLICT,
+                format!("сейчас: {}", show(&current)),
+            ));
         }
         let reg = reg_fragment(hive, path, name, current.as_ref());
-        let source = Some(SnapSource { file: file.to_string(), sha256: sha256.to_string() });
-        let (rfile, rsha) =
-            self.write_snapshot("restore_snapshot", SnapTarget::registry(hive, path, name), enc(&current), enc(&before), source, Some(reg))?;
+        let source = Some(SnapSource {
+            file: file.to_string(),
+            sha256: sha256.to_string(),
+        });
+        let (rfile, rsha) = self.write_snapshot(
+            "restore_snapshot",
+            SnapTarget::registry(hive, path, name),
+            enc(&current),
+            enc(&before),
+            source,
+            Some(reg),
+        )?;
         let outcome = match &before {
             Some(v) => self.backend.write_value(hive, path, name, v),
             None => self.backend.delete_value(hive, path, name),
         }
         .and_then(|_| self.backend.read_value(hive, path, name))
-        .and_then(|now| if now == before { Ok(()) } else { Err(format!("после отката значение {name}: {}", show(&now))) });
-        self.finish("restore_snapshot", &rfile, &rsha, outcome, json!({"restored": enc(&before), "noop": false}))
+        .and_then(|now| {
+            if now == before {
+                Ok(())
+            } else {
+                Err(format!("после отката значение {name}: {}", show(&now)))
+            }
+        });
+        self.finish(
+            "restore_snapshot",
+            &rfile,
+            &rsha,
+            outcome,
+            json!({"restored": enc(&before), "noop": false}),
+        )
     }
 }
 
@@ -1893,16 +2406,32 @@ fn send(conn: &mut dyn Conn, body: &[u8], timeout: Duration) -> bool {
 
 /// Один сеанс: проверка подключившегося, приветствие, затем запросы по одному до `shutdown`, простоя или ошибки
 /// протокола. Второго подключения нет: после сеанса процесс помощника завершается.
-pub(crate) fn serve(conn: &mut dyn Conn, peer: &PeerInfo, cfg: &ServerConfig, ctx: &mut HelperCtx) -> ServeEnd {
-    if peer.pid != cfg.expect_pid || peer.started != cfg.expect_started || !peer.sid.eq_ignore_ascii_case(&cfg.expect_sid) {
+pub(crate) fn serve(
+    conn: &mut dyn Conn,
+    peer: &PeerInfo,
+    cfg: &ServerConfig,
+    ctx: &mut HelperCtx,
+) -> ServeEnd {
+    if peer.pid != cfg.expect_pid
+        || peer.started != cfg.expect_started
+        || !peer.sid.eq_ignore_ascii_case(&cfg.expect_sid)
+    {
         return ServeEnd::WrongPeer;
     }
     let session_end = Instant::now() + cfg.max_session;
     let reply = cfg.frame_timeout;
-    let body = match read_frame(conn, Instant::now() + cfg.handshake_timeout, cfg.frame_timeout) {
+    let body = match read_frame(
+        conn,
+        Instant::now() + cfg.handshake_timeout,
+        cfg.frame_timeout,
+    ) {
         Ok(b) => b,
         Err(FrameError::TooLarge(_) | FrameError::Empty) => {
-            send(conn, &response_err(None, CODE_BAD_FRAME, "сообщение вне допустимого размера"), reply);
+            send(
+                conn,
+                &response_err(None, CODE_BAD_FRAME, "сообщение вне допустимого размера"),
+                reply,
+            );
             return ServeEnd::Protocol;
         }
         Err(_) => return ServeEnd::BadHello,
@@ -1915,7 +2444,11 @@ pub(crate) fn serve(conn: &mut dyn Conn, peer: &PeerInfo, cfg: &ServerConfig, ct
         }
     };
     if req.op != "hello" {
-        send(conn, &response_err(Some(req.id), CODE_NOT_ALLOWED, "сначала приветствие"), reply);
+        send(
+            conn,
+            &response_err(Some(req.id), CODE_NOT_ALLOWED, "сначала приветствие"),
+            reply,
+        );
         return ServeEnd::BadHello;
     }
     let hello: HelloArgs = match from_args(req.args) {
@@ -1925,15 +2458,25 @@ pub(crate) fn serve(conn: &mut dyn Conn, peer: &PeerInfo, cfg: &ServerConfig, ct
             return ServeEnd::BadHello;
         }
     };
-    let secret_ok = crate::crypto::b64url_decode(&hello.secret).map(|s| crate::crypto::constant_time_eq(&s, &cfg.secret)).unwrap_or(false);
+    let secret_ok = crate::crypto::b64url_decode(&hello.secret)
+        .map(|s| crate::crypto::constant_time_eq(&s, &cfg.secret))
+        .unwrap_or(false);
     if !secret_ok {
-        send(conn, &response_err(Some(req.id), CODE_BAD_SECRET, "секрет не совпал"), reply);
+        send(
+            conn,
+            &response_err(Some(req.id), CODE_BAD_SECRET, "секрет не совпал"),
+            reply,
+        );
         return ServeEnd::BadHello;
     }
     let nonce = match crate::crypto::b64url_decode(&hello.client_nonce) {
         Ok(n) if (16..=64).contains(&n.len()) => n,
         _ => {
-            send(conn, &response_err(Some(req.id), CODE_INVALID, "client_nonce — 16..64 байт"), reply);
+            send(
+                conn,
+                &response_err(Some(req.id), CODE_INVALID, "client_nonce — 16..64 байт"),
+                reply,
+            );
             return ServeEnd::BadHello;
         }
     };
@@ -1962,7 +2505,11 @@ pub(crate) fn serve(conn: &mut dyn Conn, peer: &PeerInfo, cfg: &ServerConfig, ct
             Err(FrameError::Closed | FrameError::Io(_)) => return ServeEnd::Closed,
             Err(FrameError::Stalled) => return ServeEnd::Protocol,
             Err(FrameError::TooLarge(_) | FrameError::Empty) => {
-                send(conn, &response_err(None, CODE_BAD_FRAME, "сообщение вне допустимого размера"), reply);
+                send(
+                    conn,
+                    &response_err(None, CODE_BAD_FRAME, "сообщение вне допустимого размера"),
+                    reply,
+                );
                 return ServeEnd::Protocol;
             }
         };
@@ -2014,10 +2561,14 @@ pub(crate) enum CallError {
 
 pub(crate) fn call_error_text(e: &CallError) -> String {
     match e {
-        CallError::Remote { code, .. } if code == PROTECTED_TARGET_CODE => PROTECTED_TARGET_RU.to_string(),
+        CallError::Remote { code, .. } if code == PROTECTED_TARGET_CODE => {
+            PROTECTED_TARGET_RU.to_string()
+        }
         // Технические вставки (коды Windows) остаются в журнале сеанса помощника, пользователю — спокойный текст.
         CallError::Remote { message, .. } => calm_text(message),
-        CallError::NotSent(m) | CallError::Lost(m) => format!("помощник администратора не отвечает ({})", calm_text(m)),
+        CallError::NotSent(m) | CallError::Lost(m) => {
+            format!("помощник администратора не отвечает ({})", calm_text(m))
+        }
     }
 }
 
@@ -2049,7 +2600,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl HelperClient {
     /// Приветствие: секрет и одноразовое число узла; помощник доказывает знание секрета (HMAC), сообщает PID и сеанс.
-    pub(crate) fn handshake(mut conn: Box<dyn Conn>, secret: &[u8], process: Option<Box<dyn ProcessWatch>>) -> Result<HelperClient, String> {
+    pub(crate) fn handshake(
+        mut conn: Box<dyn Conn>,
+        secret: &[u8],
+        process: Option<Box<dyn ProcessWatch>>,
+    ) -> Result<HelperClient, String> {
         let nonce = crate::crypto::random_bytes(32);
         let req = json!({
             "v": PROTOCOL_VERSION,
@@ -2058,20 +2613,45 @@ impl HelperClient {
             "args": {"secret": crate::crypto::b64url_encode(secret), "client_nonce": crate::crypto::b64url_encode(&nonce)},
         });
         let body = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
-        write_frame(conn.as_mut(), &body, Instant::now() + HANDSHAKE_TIMEOUT).map_err(|e| format!("приветствие не отправлено: {e}"))?;
-        let resp = read_frame(conn.as_mut(), Instant::now() + HANDSHAKE_TIMEOUT, FRAME_TIMEOUT)
-            .map_err(|e| format!("помощник не ответил на приветствие: {e}"))?;
-        let result = parse_response(&resp, 1)?.map_err(|(code, m)| format!("помощник отклонил приветствие ({code}): {m}"))?;
+        write_frame(conn.as_mut(), &body, Instant::now() + HANDSHAKE_TIMEOUT)
+            .map_err(|e| format!("приветствие не отправлено: {e}"))?;
+        let resp = read_frame(
+            conn.as_mut(),
+            Instant::now() + HANDSHAKE_TIMEOUT,
+            FRAME_TIMEOUT,
+        )
+        .map_err(|e| format!("помощник не ответил на приветствие: {e}"))?;
+        let result = parse_response(&resp, 1)?
+            .map_err(|(code, m)| format!("помощник отклонил приветствие ({code}): {m}"))?;
         let r = result.as_object().ok_or("ответ на приветствие не объект")?;
         if r.len() != 6 || r.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
             return Err("ответ на приветствие не по протоколу".to_string());
         }
-        let pid = r.get("helper_pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()).filter(|p| *p != 0);
-        let session = r.get("session").and_then(Value::as_str).filter(|s| session_name_ok(s));
-        let idle_ms = r.get("idle_ms").and_then(Value::as_u64).filter(|ms| (1..=MAX_IDLE_SECS * 1000).contains(ms));
-        let max_ms = r.get("max_ms").and_then(Value::as_u64).filter(|ms| (1..=MAX_SESSION_SECS * 1000).contains(ms));
-        let proof = r.get("proof").and_then(Value::as_str).filter(|p| lower_hex_ok(p, 64)).and_then(hex_decode);
-        let (Some(pid), Some(session), Some(idle_ms), Some(max_ms), Some(proof)) = (pid, session, idle_ms, max_ms, proof) else {
+        let pid = r
+            .get("helper_pid")
+            .and_then(Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|p| *p != 0);
+        let session = r
+            .get("session")
+            .and_then(Value::as_str)
+            .filter(|s| session_name_ok(s));
+        let idle_ms = r
+            .get("idle_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| (1..=MAX_IDLE_SECS * 1000).contains(ms));
+        let max_ms = r
+            .get("max_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| (1..=MAX_SESSION_SECS * 1000).contains(ms));
+        let proof = r
+            .get("proof")
+            .and_then(Value::as_str)
+            .filter(|p| lower_hex_ok(p, 64))
+            .and_then(hex_decode);
+        let (Some(pid), Some(session), Some(idle_ms), Some(max_ms), Some(proof)) =
+            (pid, session, idle_ms, max_ms, proof)
+        else {
             return Err("ответ на приветствие не по протоколу".to_string());
         };
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
@@ -2099,7 +2679,12 @@ impl HelperClient {
         self.call_timeout(op, args, CALL_TIMEOUT)
     }
 
-    pub(crate) fn call_timeout(&self, op: &str, args: Value, timeout: Duration) -> Result<Value, CallError> {
+    pub(crate) fn call_timeout(
+        &self,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
         let mut conn = lock(&self.conn);
         let result = self.exchange(conn.as_mut(), op, args, timeout);
         // Остановку запросили, пока шла эта операция: помощник завершается сразу после неё (даже если `stop` уже
@@ -2115,29 +2700,47 @@ impl HelperClient {
     fn send_shutdown(&self, conn: &mut dyn Conn) {
         if !self.shutdown_sent.swap(true, Ordering::SeqCst) {
             let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-            if let Ok(body) = serde_json::to_vec(&json!({"v": PROTOCOL_VERSION, "id": id, "op": "shutdown", "args": {}})) {
+            if let Ok(body) = serde_json::to_vec(
+                &json!({"v": PROTOCOL_VERSION, "id": id, "op": "shutdown", "args": {}}),
+            ) {
                 if write_frame(conn, &body, Instant::now() + Duration::from_secs(1)).is_ok() {
-                    let _ = read_frame(conn, Instant::now() + Duration::from_secs(1), Duration::from_secs(1));
+                    let _ = read_frame(
+                        conn,
+                        Instant::now() + Duration::from_secs(1),
+                        Duration::from_secs(1),
+                    );
                 }
             }
         }
         self.mark_dead();
     }
 
-    fn exchange(&self, conn: &mut dyn Conn, op: &str, args: Value, timeout: Duration) -> Result<Value, CallError> {
+    fn exchange(
+        &self,
+        conn: &mut dyn Conn,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
         if self.dead.load(Ordering::SeqCst) {
             return Err(CallError::NotSent("помощник уже завершён".to_string()));
         }
         if Instant::now() >= self.ends_at {
             self.mark_dead();
-            return Err(CallError::NotSent("срок сеанса помощника истёк".to_string()));
+            return Err(CallError::NotSent(
+                "срок сеанса помощника истёк".to_string(),
+            ));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let body = serde_json::to_vec(&json!({"v": PROTOCOL_VERSION, "id": id, "op": op, "args": args}))
-            .map_err(|e| CallError::NotSent(e.to_string()))?;
+        let body =
+            serde_json::to_vec(&json!({"v": PROTOCOL_VERSION, "id": id, "op": op, "args": args}))
+                .map_err(|e| CallError::NotSent(e.to_string()))?;
         // Слишком большой запрос не уходит, но канал цел: сеанс помощника не обрывается.
         if body.len() > MAX_FRAME {
-            return Err(CallError::NotSent(format!("запрос {} байт больше предела {MAX_FRAME}", body.len())));
+            return Err(CallError::NotSent(format!(
+                "запрос {} байт больше предела {MAX_FRAME}",
+                body.len()
+            )));
         }
         if let Err(e) = write_frame(conn, &body, Instant::now() + FRAME_TIMEOUT) {
             self.mark_dead();
@@ -2169,8 +2772,12 @@ impl HelperClient {
         loop {
             match self.conn.try_lock() {
                 Ok(mut conn) => return self.send_shutdown(conn.as_mut()),
-                Err(std::sync::TryLockError::Poisoned(e)) => return self.send_shutdown(e.into_inner().as_mut()),
-                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    return self.send_shutdown(e.into_inner().as_mut())
+                }
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
                 // Операция ещё идёт: новых уже не будет, `shutdown` отправит она сама (`call_timeout`).
                 Err(std::sync::TryLockError::WouldBlock) => return self.mark_dead(),
             }
@@ -2179,17 +2786,25 @@ impl HelperClient {
 
     fn expired(&self) -> bool {
         let margin = (self.idle / 10).min(Duration::from_secs(5));
-        lock(&self.last_sent).elapsed() + margin >= self.idle || Instant::now() + margin >= self.ends_at
+        lock(&self.last_sent).elapsed() + margin >= self.idle
+            || Instant::now() + margin >= self.ends_at
     }
 
     /// Жив ли помощник — без обращения к нему (опрос статуса не продлевает простой).
     pub(crate) fn alive(&self) -> bool {
-        !self.dead.load(Ordering::SeqCst) && self.process.as_ref().is_none_or(|p| p.exit_code().is_none()) && !self.expired()
+        !self.dead.load(Ordering::SeqCst)
+            && self
+                .process
+                .as_ref()
+                .is_none_or(|p| p.exit_code().is_none())
+            && !self.expired()
     }
 
     /// Сколько осталось до конца сеанса: меньшее из простоя и абсолютного срока.
     pub(crate) fn expires_in(&self) -> Duration {
-        self.idle.saturating_sub(lock(&self.last_sent).elapsed()).min(self.ends_at.saturating_duration_since(Instant::now()))
+        self.idle
+            .saturating_sub(lock(&self.last_sent).elapsed())
+            .min(self.ends_at.saturating_duration_since(Instant::now()))
     }
 
     fn end_reason(&self) -> String {
@@ -2197,7 +2812,10 @@ impl HelperClient {
             return exit_reason(code);
         }
         if Instant::now() >= self.ends_at {
-            return format!("сеанс помощника завершён: прошло {} мин (наибольший срок)", MAX_SESSION_SECS / 60);
+            return format!(
+                "сеанс помощника завершён: прошло {} мин (наибольший срок)",
+                MAX_SESSION_SECS / 60
+            );
         }
         if self.dead.load(Ordering::SeqCst) {
             return "связь с помощником потеряна".to_string();
@@ -2415,7 +3033,14 @@ fn referenced_sessions(node: &Node) -> Option<Vec<String>> {
              WHERE s.enabled = 1",
         )
         .ok()?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))).ok()?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        })
+        .ok()?;
     let mut keep = HashSet::new();
     for row in rows {
         let (snapshot, export) = row.ok()?;
@@ -2467,7 +3092,8 @@ struct StartGuard<'a> {
 impl Drop for StartGuard<'_> {
     fn drop(&mut self) {
         if !self.done {
-            self.slot.finish_start(Err("запуск помощника прерван".to_string()));
+            self.slot
+                .finish_start(Err("запуск помощника прерван".to_string()));
         }
     }
 }
@@ -2476,9 +3102,15 @@ impl Drop for StartGuard<'_> {
 fn unavailable_json(reason: &str) -> Value {
     let (ru, en) = match reason {
         UNAVAILABLE_NOT_WINDOWS => (NOT_WINDOWS_RU.to_string(), NOT_WINDOWS_EN.to_string()),
-        UNAVAILABLE_INSTALL => (INSTALL_NOT_PROTECTED_RU.to_string(), INSTALL_NOT_PROTECTED_EN.to_string()),
+        UNAVAILABLE_INSTALL => (
+            INSTALL_NOT_PROTECTED_RU.to_string(),
+            INSTALL_NOT_PROTECTED_EN.to_string(),
+        ),
         UNAVAILABLE_OTHER_ACCOUNT => (OTHER_ACCOUNT_RU.to_string(), OTHER_ACCOUNT_EN.to_string()),
-        other => (format!("Помощник администратора недоступен ({other})."), UNAVAILABLE_EN.to_string()),
+        other => (
+            format!("Помощник администратора недоступен ({other})."),
+            UNAVAILABLE_EN.to_string(),
+        ),
     };
     json!({"status": "unavailable", "reason": reason, "running": false, "message": ru, "message_en": en})
 }
@@ -2494,7 +3126,9 @@ pub fn start(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
         return Ok(unavailable_json(UNAVAILABLE_NOT_WINDOWS));
     }
     if ops.is_elevated() {
-        return Ok(json!({"status": "elevated", "running": false, "message": ELEVATED_RU, "message_en": ELEVATED_EN}));
+        return Ok(
+            json!({"status": "elevated", "running": false, "message": ELEVATED_RU, "message_en": ELEVATED_EN}),
+        );
     }
     let slot = &node.syshelp_helper;
     match slot.begin_start() {
@@ -2504,7 +3138,9 @@ pub fn start(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
             return Ok(v);
         }
         Begin::Starting => {
-            return Ok(json!({"status": "starting", "running": false, "message": STARTING_RU, "message_en": STARTING_EN}));
+            return Ok(
+                json!({"status": "starting", "running": false, "message": STARTING_RU, "message_en": STARTING_EN}),
+            );
         }
         Begin::Go => {}
     }
@@ -2525,11 +3161,15 @@ pub fn start(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
         }
         Err(LaunchError::Cancelled) => {
             slot.finish_start(Err("запрос прав отклонён в окне UAC".to_string()));
-            Ok(json!({"status": "cancelled", "running": false, "message": CANCELLED_RU, "message_en": CANCELLED_EN}))
+            Ok(
+                json!({"status": "cancelled", "running": false, "message": CANCELLED_RU, "message_en": CANCELLED_EN}),
+            )
         }
         Err(LaunchError::TimedOut) => {
             slot.finish_start(Err("в окне UAC не ответили за 2 минуты".to_string()));
-            Ok(json!({"status": "timeout", "running": false, "message": UAC_TIMEOUT_RU, "message_en": UAC_TIMEOUT_EN}))
+            Ok(
+                json!({"status": "timeout", "running": false, "message": UAC_TIMEOUT_RU, "message_en": UAC_TIMEOUT_EN}),
+            )
         }
         Err(LaunchError::Unavailable(reason)) => {
             let v = unavailable_json(reason);
@@ -2561,8 +3201,12 @@ pub fn status(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
 pub fn stop(node: &Arc<Node>) -> AppResult<Value> {
     require_adult(node)?;
     match node.syshelp_helper.stop() {
-        Ok(was_running) => Ok(json!({"status": "stopped", "running": false, "was_running": was_running})),
-        Err(()) => Ok(json!({"status": "starting", "running": false, "message": STARTING_RU, "message_en": STARTING_EN})),
+        Ok(was_running) => {
+            Ok(json!({"status": "stopped", "running": false, "was_running": was_running}))
+        }
+        Err(()) => Ok(
+            json!({"status": "starting", "running": false, "message": STARTING_RU, "message_en": STARTING_EN}),
+        ),
     }
 }
 
@@ -2638,12 +3282,16 @@ impl<'a> HelperOps<'a> {
             }
         };
         if CHANGING_OPS.contains(&op) {
-            lock(&self.first_before).get_or_insert_with(|| res["before"].as_str().map(str::to_string));
+            lock(&self.first_before)
+                .get_or_insert_with(|| res["before"].as_str().map(str::to_string));
             if res["changed"] != json!(false) {
                 self.changes.fetch_add(1, Ordering::SeqCst);
             }
         }
-        if let (Some(file), Some(sha)) = (res["snapshot"]["file"].as_str(), res["snapshot"]["sha256"].as_str()) {
+        if let (Some(file), Some(sha)) = (
+            res["snapshot"]["file"].as_str(),
+            res["snapshot"]["sha256"].as_str(),
+        ) {
             lock(&self.snapshots).push(SnapRef {
                 op: op.to_string(),
                 file: file.to_string(),
@@ -2662,14 +3310,23 @@ impl<'a> HelperOps<'a> {
         if lock(&self.client.exported).contains(&key) {
             return Ok(());
         }
-        match self.client.call("export_registry_branch", json!({"hive": hive.tag(), "path": path})) {
+        match self.client.call(
+            "export_registry_branch",
+            json!({"hive": hive.tag(), "path": path}),
+        ) {
             Ok(res) => {
                 if let Some(file) = res["file"].as_str() {
                     lock(&self.exports).push(file.to_string());
                 }
             }
-            Err(CallError::Remote { code, .. }) if code == PROTECTED_TARGET_CODE || code == CODE_NOT_ALLOWED => {}
-            Err(e) => return Err(format!("страховка ветки не записана, ничего не изменено: {}", call_error_text(&e))),
+            Err(CallError::Remote { code, .. })
+                if code == PROTECTED_TARGET_CODE || code == CODE_NOT_ALLOWED => {}
+            Err(e) => {
+                return Err(format!(
+                    "страховка ветки не записана, ничего не изменено: {}",
+                    call_error_text(&e)
+                ))
+            }
         }
         lock(&self.client.exported).insert(key);
         Ok(())
@@ -2711,10 +3368,21 @@ impl SystemOps for HelperOps<'_> {
     fn is_elevated(&self) -> bool {
         true
     }
-    fn read_registry(&self, hive: &str, path: &str, name: &str) -> Result<Option<RegValue>, String> {
+    fn read_registry(
+        &self,
+        hive: &str,
+        path: &str,
+        name: &str,
+    ) -> Result<Option<RegValue>, String> {
         self.base.read_registry(hive, path, name)
     }
-    fn write_registry(&self, hive: &str, path: &str, name: &str, value: Option<&RegValue>) -> Result<(), String> {
+    fn write_registry(
+        &self,
+        hive: &str,
+        path: &str,
+        name: &str,
+        value: Option<&RegValue>,
+    ) -> Result<(), String> {
         if registry_write_protected(hive, path, name, value) {
             self.note_refusal(PROTECTED_TARGET_CODE, PROTECTED_TARGET_RU);
             return Err(PROTECTED_TARGET_RU.to_string());
@@ -2728,16 +3396,31 @@ impl SystemOps for HelperOps<'_> {
             Err(e) => return Err(e.message),
         };
         let (op, args) = match value {
-            None => ("registry_delete_value", json!({"hive": hive.tag(), "path": path, "name": name})),
+            None => (
+                "registry_delete_value",
+                json!({"hive": hive.tag(), "path": path, "name": name}),
+            ),
             Some(v) if v.kind == RegKind::Dword => {
-                let data: u32 = v.data.trim().parse().map_err(|_| "DWORD не число".to_string())?;
-                ("registry_set_dword", json!({"hive": hive.tag(), "path": path, "name": name, "data": data}))
+                let data: u32 = v
+                    .data
+                    .trim()
+                    .parse()
+                    .map_err(|_| "DWORD не число".to_string())?;
+                (
+                    "registry_set_dword",
+                    json!({"hive": hive.tag(), "path": path, "name": name, "data": data}),
+                )
             }
             Some(v) if matches!(v.kind, RegKind::Sz | RegKind::ExpandSz) => (
                 "registry_set_string",
                 json!({"hive": hive.tag(), "path": path, "name": name, "data": v.data, "expand": v.kind == RegKind::ExpandSz}),
             ),
-            Some(v) => return Err(format!("значение типа {} помощник не записывает", v.kind.reg_type())),
+            Some(v) => {
+                return Err(format!(
+                    "значение типа {} помощник не записывает",
+                    v.kind.reg_type()
+                ))
+            }
         };
         self.ensure_export(hive, path)?;
         self.call(op, args).map(|_| ())
@@ -2748,14 +3431,24 @@ impl SystemOps for HelperOps<'_> {
         }
         let program = argv.first().and_then(|p| program_name(p));
         let (op, args) = match (program.as_deref(), &argv[1..]) {
-            (Some("sc"), [sub, name, eq, start]) if sub.eq_ignore_ascii_case("config") && eq.eq_ignore_ascii_case("start=") => {
-                ("service_set_start", json!({"name": name, "start": start.to_ascii_lowercase()}))
+            (Some("sc"), [sub, name, eq, start])
+                if sub.eq_ignore_ascii_case("config") && eq.eq_ignore_ascii_case("start=") =>
+            {
+                (
+                    "service_set_start",
+                    json!({"name": name, "start": start.to_ascii_lowercase()}),
+                )
             }
-            (Some("sc"), [sub, name]) if sub.eq_ignore_ascii_case("stop") => ("service_stop", json!({"name": name})),
-            (Some("sc"), [sub, name]) if sub.eq_ignore_ascii_case("start") => ("service_start", json!({"name": name})),
-            (Some("powercfg"), [h, state]) if h.eq_ignore_ascii_case("/h") => {
-                ("hibernation_set", json!({"enabled": state.eq_ignore_ascii_case("on")}))
+            (Some("sc"), [sub, name]) if sub.eq_ignore_ascii_case("stop") => {
+                ("service_stop", json!({"name": name}))
             }
+            (Some("sc"), [sub, name]) if sub.eq_ignore_ascii_case("start") => {
+                ("service_start", json!({"name": name}))
+            }
+            (Some("powercfg"), [h, state]) if h.eq_ignore_ascii_case("/h") => (
+                "hibernation_set",
+                json!({"enabled": state.eq_ignore_ascii_case("on")}),
+            ),
             _ => return Err("эту команду помощник не выполняет".to_string()),
         };
         self.call(op, args).map(|_| ())
@@ -2792,7 +3485,17 @@ pub(crate) fn journal_sig_message(
     file: Option<&str>,
     sha256: Option<&str>,
 ) -> Vec<u8> {
-    serde_json::to_vec(&json!([JOURNAL_SIG_LABEL, journal_id, tweak_id, session, via, before, file, sha256])).unwrap_or_default()
+    serde_json::to_vec(&json!([
+        JOURNAL_SIG_LABEL,
+        journal_id,
+        tweak_id,
+        session,
+        via,
+        before,
+        file,
+        sha256
+    ]))
+    .unwrap_or_default()
 }
 
 /// После применения через помощника: «до» — то, что помощник прочитал прямо перед первой изменяющей операцией (оно
@@ -2810,8 +3513,20 @@ pub(crate) fn attach_to_journal(
     let before = hops.first_before().unwrap_or_else(|| node_before.clone());
     let file = snap.as_ref().map(|s| s.file.as_str());
     let sha = snap.as_ref().map(|s| s.sha256.as_str());
-    let sk = crate::db::signing_key(&node.identity()).map_err(|e| format!("ключ узла недоступен: {}", e.message))?;
-    let sig = crate::crypto::sign(&sk, &journal_sig_message(journal_id, tweak.id, session, "helper", before.as_deref(), file, sha));
+    let sk = crate::db::signing_key(&node.identity())
+        .map_err(|e| format!("ключ узла недоступен: {}", e.message))?;
+    let sig = crate::crypto::sign(
+        &sk,
+        &journal_sig_message(
+            journal_id,
+            tweak.id,
+            session,
+            "helper",
+            before.as_deref(),
+            file,
+            sha,
+        ),
+    );
     let conn = node.db.lock().expect("db lock");
     let updated = conn
         .execute(
@@ -2875,15 +3590,30 @@ pub(super) fn rollback_via_helper(
     before: &Option<String>,
 ) -> Result<Vec<String>, StepFail> {
     if let Some(e) = journal_entry(node, tweak.id) {
-        let helper_row = e.via.as_deref() == Some("helper") || e.file.is_some() || e.sha256.is_some() || e.sig.is_some();
+        let helper_row = e.via.as_deref() == Some("helper")
+            || e.file.is_some()
+            || e.sha256.is_some()
+            || e.sig.is_some();
         if helper_row {
-            let message = journal_sig_message(e.id, tweak.id, &e.session, "helper", e.before.as_deref(), e.file.as_deref(), e.sha256.as_deref());
-            let signed = e.sig.as_deref().is_some_and(|sig| crate::crypto::verify(&node.identity().public_key, &message, sig));
+            let message = journal_sig_message(
+                e.id,
+                tweak.id,
+                &e.session,
+                "helper",
+                e.before.as_deref(),
+                e.file.as_deref(),
+                e.sha256.as_deref(),
+            );
+            let signed = e.sig.as_deref().is_some_and(|sig| {
+                crate::crypto::verify(&node.identity().public_key, &message, sig)
+            });
             if !signed || e.before != *before {
                 return Err(tampered());
             }
         }
-        if let (TweakKind::Registry { .. }, Some(file), Some(sha)) = (&tweak.kind, &e.file, &e.sha256) {
+        if let (TweakKind::Registry { .. }, Some(file), Some(sha)) =
+            (&tweak.kind, &e.file, &e.sha256)
+        {
             match client.call("restore_snapshot", json!({"file": file, "sha256": sha})) {
                 Ok(_) => return Ok(Vec::new()),
                 Err(CallError::Remote { code, message }) => match code.as_str() {
@@ -2892,9 +3622,17 @@ pub(super) fn rollback_via_helper(
                     PROTECTED_TARGET_CODE => return Err(StepFail::Protected),
                     CODE_NOT_ALLOWED => return Err(StepFail::NotAllowed(message)),
                     CODE_SNAPSHOT_MISMATCH | CODE_SNAPSHOT_UNTRUSTED => {
-                        return Err(StepFail::Refused(format!("{TAMPERED_RU} ({message})"), TAMPERED_EN.to_string()))
+                        return Err(StepFail::Refused(
+                            format!("{TAMPERED_RU} ({message})"),
+                            TAMPERED_EN.to_string(),
+                        ))
                     }
-                    CODE_CONFLICT => return Err(StepFail::Refused(format!("{CONFLICT_RU} ({message})"), CONFLICT_EN.to_string())),
+                    CODE_CONFLICT => {
+                        return Err(StepFail::Refused(
+                            format!("{CONFLICT_RU} ({message})"),
+                            CONFLICT_EN.to_string(),
+                        ))
+                    }
                     _ => return Err(StepFail::Error(message)),
                 },
                 Err(e) => return Err(StepFail::Error(call_error_text(&e))),
@@ -2923,9 +3661,10 @@ pub fn early_helper_entry() -> Option<i32> {
         win::harden_dll_search();
         let rest: Vec<std::ffi::OsString> = args.collect();
         let (handoff, sha) = match rest.as_slice() {
-            [f1, path, f2, sha] if f1 == "--handoff" && f2 == "--sha256" => {
-                (std::path::PathBuf::from(path), sha.to_string_lossy().to_string())
-            }
+            [f1, path, f2, sha] if f1 == "--handoff" && f2 == "--sha256" => (
+                std::path::PathBuf::from(path),
+                sha.to_string_lossy().to_string(),
+            ),
             _ => {
                 eprintln!("syshelp-helper: ожидается ровно --handoff <файл> --sha256 <hex>");
                 return Some(EXIT_BAD_HANDOFF);

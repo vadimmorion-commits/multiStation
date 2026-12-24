@@ -33,7 +33,14 @@ fn setting_i64(node: &Node, key: &str, default: i64) -> i64 {
 
 /// Записывает событие. Не должен вызываться, пока держится блокировка БД.
 /// Ошибки журнала никогда не ломают основное действие.
-pub fn log(node: &Node, level: &str, category: &str, message: &str, details: &str, important: bool) {
+pub fn log(
+    node: &Node,
+    level: &str,
+    category: &str,
+    message: &str,
+    details: &str,
+    important: bool,
+) {
     let level = match level {
         "warn" | "error" => level,
         _ => "info",
@@ -47,7 +54,11 @@ pub fn log(node: &Node, level: &str, category: &str, message: &str, details: &st
         );
     }
     let last = LAST_PRUNE.load(Ordering::Relaxed);
-    if now - last >= PRUNE_EVERY_SECS && LAST_PRUNE.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+    if now - last >= PRUNE_EVERY_SECS
+        && LAST_PRUNE
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
         let _ = prune(node);
     }
 }
@@ -84,14 +95,18 @@ pub fn settings(node: &Node) -> Value {
 
 pub fn set_settings(node: &Node, body: &Value) -> AppResult<Value> {
     if let Some(d) = body.get("important_days") {
-        let d = d.as_i64().ok_or_else(|| AppError::bad_request("important_days must be a number"))?;
+        let d = d
+            .as_i64()
+            .ok_or_else(|| AppError::bad_request("important_days must be a number"))?;
         if !(1..=365).contains(&d) {
             return Err(AppError::bad_request("important_days must be 1..365"));
         }
         node.set_setting(IMPORTANT_DAYS_SETTING, &d.to_string())?;
     }
     if let Some(h) = body.get("temp_hours") {
-        let h = h.as_i64().ok_or_else(|| AppError::bad_request("temp_hours must be a number"))?;
+        let h = h
+            .as_i64()
+            .ok_or_else(|| AppError::bad_request("temp_hours must be a number"))?;
         if !(1..=168).contains(&h) {
             return Err(AppError::bad_request("temp_hours must be 1..168"));
         }
@@ -102,7 +117,13 @@ pub fn set_settings(node: &Node, body: &Value) -> AppResult<Value> {
 }
 
 /// Список записей: новые сверху. Фильтры: `important` (только важные), `level`, `category`.
-pub fn list(node: &Node, limit: i64, only_important: bool, level: Option<&str>, category: Option<&str>) -> AppResult<Value> {
+pub fn list(
+    node: &Node,
+    limit: i64,
+    only_important: bool,
+    level: Option<&str>,
+    category: Option<&str>,
+) -> AppResult<Value> {
     let limit = limit.clamp(1, 500);
     let conn = node.db.lock().expect("db lock");
     let mut stmt = conn.prepare(
@@ -110,28 +131,33 @@ pub fn list(node: &Node, limit: i64, only_important: bool, level: Option<&str>, 
          WHERE (?1 = 0 OR important = 1) AND (?2 IS NULL OR level = ?2) AND (?3 IS NULL OR category = ?3)
          ORDER BY id DESC LIMIT ?4",
     )?;
-    let rows = stmt.query_map(rusqlite::params![only_important as i64, level, category, limit], |r| {
-        Ok(json!({
-            "id": r.get::<_, i64>(0)?,
-            "ts": r.get::<_, i64>(1)?,
-            "level": r.get::<_, String>(2)?,
-            "category": r.get::<_, String>(3)?,
-            "message": r.get::<_, String>(4)?,
-            "details": r.get::<_, String>(5)?,
-            "important": r.get::<_, i64>(6)? == 1,
-        }))
-    })?;
+    let rows = stmt.query_map(
+        rusqlite::params![only_important as i64, level, category, limit],
+        |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "ts": r.get::<_, i64>(1)?,
+                "level": r.get::<_, String>(2)?,
+                "category": r.get::<_, String>(3)?,
+                "message": r.get::<_, String>(4)?,
+                "details": r.get::<_, String>(5)?,
+                "important": r.get::<_, i64>(6)? == 1,
+            }))
+        },
+    )?;
     let items: Vec<Value> = rows.collect::<Result<_, _>>()?;
     Ok(json!({ "entries": items, "settings": settings_locked(&conn) }))
 }
 
 fn settings_locked(conn: &rusqlite::Connection) -> Value {
     let get = |k: &str, d: i64| -> i64 {
-        conn.query_row("SELECT value FROM settings WHERE key=?1", [k], |r| r.get::<_, String>(0))
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|v: &i64| *v > 0)
-            .unwrap_or(d)
+        conn.query_row("SELECT value FROM settings WHERE key=?1", [k], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v: &i64| *v > 0)
+        .unwrap_or(d)
     };
     json!({
         "important_days": get(IMPORTANT_DAYS_SETTING, DEFAULT_IMPORTANT_DAYS),
@@ -143,14 +169,24 @@ fn settings_locked(conn: &rusqlite::Connection) -> Value {
 pub fn log_startup(node: &Node) {
     let check = crate::release::self_check(&node.data_dir);
     let state = check["state"].as_str().unwrap_or("unofficial");
-    important(node, "info", "system", &format!("Запуск узла, версия {}", crate::update::CURRENT_VERSION), "");
+    important(
+        node,
+        "info",
+        "system",
+        &format!("Запуск узла, версия {}", crate::update::CURRENT_VERSION),
+        "",
+    );
     if state != "official" {
         let reason = check["reason"].as_str().unwrap_or("");
         important(
             node,
             "warn",
             "release",
-            if state == "modified" { "Файлы программы изменены" } else { "Неофициальная сборка" },
+            if state == "modified" {
+                "Файлы программы изменены"
+            } else {
+                "Неофициальная сборка"
+            },
             reason,
         );
     }

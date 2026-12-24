@@ -96,7 +96,11 @@ pub fn verify_invite_signature(payload: &InvitePayload, owner_public_key: &str) 
         &payload.url,
         payload.expires_at,
     );
-    crypto::verify(owner_public_key, input.as_bytes(), &payload.invite_signature)
+    crypto::verify(
+        owner_public_key,
+        input.as_bytes(),
+        &payload.invite_signature,
+    )
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -139,14 +143,20 @@ pub struct PushResponse {
 pub fn encode_invite(payload: &InvitePayload) -> String {
     format!(
         "dpp://invite/{}",
-        crypto::b64url_encode(serde_json::to_vec(payload).expect("invite serializes").as_slice())
+        crypto::b64url_encode(
+            serde_json::to_vec(payload)
+                .expect("invite serializes")
+                .as_slice()
+        )
     )
 }
 
 pub fn decode_invite(code: &str) -> AppResult<(InvitePayload, Option<String>)> {
     // Ключ E2EE может быть добавлен после точки: dpp://invite/<b64>.<network_key>
     let (code_part, network_key) = match code.rsplit_once('.') {
-        Some((left, tail)) if tail.len() >= 16 && !left.contains('.') => (left, Some(tail.to_string())),
+        Some((left, tail)) if tail.len() >= 16 && !left.contains('.') => {
+            (left, Some(tail.to_string()))
+        }
         _ => (code, None),
     };
     let raw = code_part
@@ -166,7 +176,10 @@ pub fn decode_invite(code: &str) -> AppResult<(InvitePayload, Option<String>)> {
 /// Atomically record a request nonce in SQLite; rejects replays even across node restarts.
 pub fn consume_nonce(node: &Node, nonce: &str, now: i64) -> AppResult<()> {
     let conn = node.db.lock().expect("db lock");
-    conn.execute("DELETE FROM used_nonces WHERE expires_at < ?1", params![now])?;
+    conn.execute(
+        "DELETE FROM used_nonces WHERE expires_at < ?1",
+        params![now],
+    )?;
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO used_nonces(nonce, expires_at) VALUES(?1, ?2)",
         params![nonce, now + NONCE_TTL_SECS],
@@ -198,7 +211,9 @@ pub fn verify_peer_request(
 
     let now = crypto::now_unix();
     if (now - timestamp).abs() > TIMESTAMP_TOLERANCE_SECS {
-        return Err(AppError::unauthorized("request timestamp is outside the allowed window"));
+        return Err(AppError::unauthorized(
+            "request timestamp is outside the allowed window",
+        ));
     }
 
     consume_nonce(node, &nonce, now)?;
@@ -212,7 +227,9 @@ pub fn verify_peer_request(
         )
         .optional()?;
     let Some((network_id, name, public_key, status)) = row else {
-        return Err(AppError::unauthorized("device is not registered in this network"));
+        return Err(AppError::unauthorized(
+            "device is not registered in this network",
+        ));
     };
     if status != "active" {
         return Err(AppError::forbidden("device access has been revoked"));
@@ -221,7 +238,12 @@ pub fn verify_peer_request(
     if !crypto::verify(&public_key, signing_input.as_bytes(), &signature) {
         return Err(AppError::unauthorized("invalid request signature"));
     }
-    Ok(AuthenticatedDevice { device_id, network_id, name, public_key })
+    Ok(AuthenticatedDevice {
+        device_id,
+        network_id,
+        name,
+        public_key,
+    })
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -231,11 +253,7 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-pub async fn signed_post_json(
-    node: &Node,
-    url: &str,
-    body: Value,
-) -> AppResult<reqwest::Response> {
+pub async fn signed_post_json(node: &Node, url: &str, body: Value) -> AppResult<reqwest::Response> {
     let identity = node.identity();
     let sk = signing_key(&identity)?;
     let path = reqwest::Url::parse(url)
@@ -303,7 +321,11 @@ pub fn create_network(node: &Node, name: &str) -> AppResult<Value> {
     )?;
     // Сетевой ключ для E2EE: генерируется в той же транзакции, чтобы не блокировать node.db повторно (иначе дедлок).
     let existing_key: Option<String> = tx
-        .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_key'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     let _network_key = match existing_key {
         Some(k) if !k.is_empty() => k,
@@ -311,7 +333,8 @@ pub fn create_network(node: &Node, name: &str) -> AppResult<Value> {
             let rng = ring::rand::SystemRandom::new();
             let mut raw = [0u8; 32];
             use ring::rand::SecureRandom;
-            rng.fill(&mut raw).map_err(|_| AppError::internal("rng failure"))?;
+            rng.fill(&mut raw)
+                .map_err(|_| AppError::internal("rng failure"))?;
             let key = crypto::b64_encode(&raw);
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES('network_key', ?1)",
@@ -353,7 +376,9 @@ pub fn create_invite(node: &Node) -> AppResult<Value> {
         )?
     };
     if owner_device_id != identity.device_id {
-        return Err(AppError::forbidden("only the network owner can create invites"));
+        return Err(AppError::forbidden(
+            "only the network owner can create invites",
+        ));
     }
     let invite = build_invite(node, network_id, name, invite_secret)?;
     let mut code = encode_invite(&invite);
@@ -412,7 +437,11 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
         .and_then(Value::as_str)
         .ok_or_else(|| AppError::bad_request("join response is missing proof"))?
         .to_string();
-    let expected = crypto::invite_proof(&invite.invite_secret, &invite.network_id, &identity.device_id);
+    let expected = crypto::invite_proof(
+        &invite.invite_secret,
+        &invite.network_id,
+        &identity.device_id,
+    );
     if !crypto::constant_time_eq(proof.as_bytes(), expected.as_bytes()) {
         return Err(AppError::unauthorized("join proof failed"));
     }
@@ -488,7 +517,10 @@ async fn signed_join_request(node: &Node, base_url: &str, body: Value) -> AppRes
             .and_then(Value::as_str)
             .unwrap_or("join request failed")
             .to_string();
-        return Err(AppError::new(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), message));
+        return Err(AppError::new(
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            message,
+        ));
     }
     Ok(payload)
 }
@@ -512,7 +544,7 @@ pub async fn sync_all(node: &Node) -> AppResult<Vec<SyncPeerResult>> {
             "SELECT device_id, address FROM devices
              WHERE network_id=?1 AND status='active' AND device_id<>?2 AND address IS NOT NULL
                    AND address<>''",
-            )?;
+        )?;
         let rows = stmt.query_map(params![network_id, node.identity().device_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
@@ -525,11 +557,22 @@ pub async fn sync_all(node: &Node) -> AppResult<Vec<SyncPeerResult>> {
     Ok(results)
 }
 
-pub async fn sync_peer(node: &Node, network_id: &str, peer_device_id: &str, address: &str) -> SyncPeerResult {
+pub async fn sync_peer(
+    node: &Node,
+    network_id: &str,
+    peer_device_id: &str,
+    address: &str,
+) -> SyncPeerResult {
     match sync_peer_inner(node, network_id, peer_device_id, address).await {
         Ok((pulled, pushed)) => {
             mark_peer_sync(node, peer_device_id, None);
-            SyncPeerResult { peer_device_id: peer_device_id.to_string(), pulled, pushed, success: true, error: None }
+            SyncPeerResult {
+                peer_device_id: peer_device_id.to_string(),
+                pulled,
+                pushed,
+                success: true,
+                error: None,
+            }
         }
         Err(e) => {
             mark_peer_sync(node, peer_device_id, Some(&e.message));
@@ -553,7 +596,16 @@ fn mark_peer_sync(node: &Node, peer_device_id: &str, error: Option<&str>) {
              ON CONFLICT(peer_device_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
                last_success_at=COALESCE(?3, peer_sync.last_success_at),
                last_error=?4",
-            params![peer_device_id, now, if error.is_none() { Some(now.clone()) } else { None }, error],
+            params![
+                peer_device_id,
+                now,
+                if error.is_none() {
+                    Some(now.clone())
+                } else {
+                    None
+                },
+                error
+            ],
         );
     }
 }
@@ -591,7 +643,10 @@ async fn sync_peer_inner(
         let response: PullResponse = serde_json::from_value(response)?;
         let events = response.events.clone();
         let more = response.more;
-        peer_redacted_ok = response.caps.iter().any(|c| c == crate::events::CAP_REDACTED);
+        peer_redacted_ok = response
+            .caps
+            .iter()
+            .any(|c| c == crate::events::CAP_REDACTED);
         peer_have = response.have.clone();
         remember_peer_have(node, peer_device_id, &peer_have);
         // Устройство ответило по своему адресу из `devices` (оба вызова `sync_peer` берут его оттуда): адрес верный,
@@ -617,7 +672,8 @@ async fn sync_peer_inner(
             let mut stmt = conn.prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM events WHERE device_id=?1 AND seq>?2 ORDER BY seq LIMIT 500"
             ))?;
-            let rows = stmt.query_map(params![local_device_id, known_seq as i64], event_from_row)?;
+            let rows =
+                stmt.query_map(params![local_device_id, known_seq as i64], event_from_row)?;
             let mut events = rows.collect::<Result<Vec<_>, _>>()?;
             // Старая версия не примет вычищенное событие (подпись v1 не сходится): отдаём только то, что до него.
             // Она догонит после обновления; ошибок и обрыва синхронизации нет.
@@ -646,7 +702,10 @@ async fn sync_peer_inner(
         let duplicates = response.duplicates;
         let errors = response.errors.clone();
         if !errors.is_empty() {
-            return Err(AppError::conflict(format!("peer rejected events: {}", errors.join("; "))));
+            return Err(AppError::conflict(format!(
+                "peer rejected events: {}",
+                errors.join("; ")
+            )));
         }
         pushed_total += accepted;
         if accepted + duplicates < events.len() as u64 {
@@ -723,7 +782,11 @@ fn remember_peers(node: &Node, peers: &[PeerInfo]) {
         if peer.address.is_empty() || peer.device_id == me {
             continue;
         }
-        if seen.get(&peer.device_id).and_then(|s| s.address_at).is_some_and(|at| now - at <= fresh) {
+        if seen
+            .get(&peer.device_id)
+            .and_then(|s| s.address_at)
+            .is_some_and(|at| now - at <= fresh)
+        {
             continue;
         }
         let _ = conn.execute(
@@ -814,13 +877,25 @@ pub fn note_inbound(node: &Node, device_id: &str, with_address: bool) {
 /// Отметить, что адрес устройства подтверждён напрямую (исходящая синхронизация по нему получила ответ).
 pub fn note_direct_address(node: &Node, device_id: &str) {
     let now = crypto::now_unix();
-    node.bg_sync.seen.lock().expect("sync seen lock").entry(device_id.to_string()).or_default().address_at = Some(now);
+    node.bg_sync
+        .seen
+        .lock()
+        .expect("sync seen lock")
+        .entry(device_id.to_string())
+        .or_default()
+        .address_at = Some(now);
 }
 
 /// Только для тестов: подставить время входящего запроса.
 #[cfg(test)]
 pub(crate) fn test_set_inbound_at(node: &Node, device_id: &str, at: i64) {
-    node.bg_sync.seen.lock().unwrap().entry(device_id.to_string()).or_default().inbound_at = Some(at);
+    node.bg_sync
+        .seen
+        .lock()
+        .unwrap()
+        .entry(device_id.to_string())
+        .or_default()
+        .inbound_at = Some(at);
 }
 
 /// Связь из первых рук со всеми устройствами (копия; замок отпускается сразу).
@@ -853,21 +928,31 @@ impl<'a> BgSyncGuard<'a> {
 
     /// Для ручного запуска: метка берётся, если свободна; занятая не мешает.
     pub fn acquire_or_share(state: &'a BgSyncState) -> BgSyncGuard<'a> {
-        Self::acquire(state).unwrap_or(BgSyncGuard { state, owned: false })
+        Self::acquire(state).unwrap_or(BgSyncGuard {
+            state,
+            owned: false,
+        })
     }
 }
 
 impl Drop for BgSyncGuard<'_> {
     fn drop(&mut self) {
         if self.owned {
-            self.state.busy.store(false, std::sync::atomic::Ordering::Release);
+            self.state
+                .busy
+                .store(false, std::sync::atomic::Ordering::Release);
         }
     }
 }
 
 /// Интервал фоновой синхронизации в секундах: 0 — выключено; по умолчанию 300, не меньше 30.
 pub fn sync_interval_secs(node: &Node) -> u64 {
-    match node.get_setting(SYNC_INTERVAL_SETTING).ok().flatten().and_then(|v| v.trim().parse::<u64>().ok()) {
+    match node
+        .get_setting(SYNC_INTERVAL_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
         None => DEFAULT_SYNC_INTERVAL_SECS,
         Some(0) => 0,
         Some(v) => v.clamp(MIN_SYNC_INTERVAL_SECS, MAX_SYNC_INTERVAL_SECS),
@@ -884,7 +969,12 @@ pub enum BgSyncOutcome {
     Disabled,
     NoNetwork,
     Busy,
-    Done { peers: usize, failed: usize, pulled: u64, pushed: u64 },
+    Done {
+        peers: usize,
+        failed: usize,
+        pulled: u64,
+        pushed: u64,
+    },
 }
 
 /// Один проход фоновой синхронизации со всеми активными устройствами семьи. Блокировка БД во время сети не держится
@@ -896,11 +986,18 @@ pub async fn background_sync_once(node: &Node) -> BgSyncOutcome {
     if node.network_id().is_none() {
         return BgSyncOutcome::NoNetwork;
     }
-    let Some(_guard) = BgSyncGuard::acquire(&node.bg_sync) else { return BgSyncOutcome::Busy };
+    let Some(_guard) = BgSyncGuard::acquire(&node.bg_sync) else {
+        return BgSyncOutcome::Busy;
+    };
     let results = match sync_all(node).await {
         Ok(r) => r,
         Err(e) => {
-            crate::applog::temp(node, "sync", "Фоновая синхронизация не запустилась", &e.message);
+            crate::applog::temp(
+                node,
+                "sync",
+                "Фоновая синхронизация не запустилась",
+                &e.message,
+            );
             return BgSyncOutcome::NoNetwork;
         }
     };
@@ -921,27 +1018,56 @@ pub async fn background_sync_once(node: &Node) -> BgSyncOutcome {
         };
         if r.success {
             if streak >= BG_SYNC_FAILURES_BEFORE_WARNING {
-                crate::applog::important(node, "info", "sync", "Связь с устройством семьи восстановлена", &short);
+                crate::applog::important(
+                    node,
+                    "info",
+                    "sync",
+                    "Связь с устройством семьи восстановлена",
+                    &short,
+                );
             }
         } else {
             failed += 1;
             let err = r.error.clone().unwrap_or_default();
             if streak == BG_SYNC_FAILURES_BEFORE_WARNING {
-                crate::applog::important(node, "warn", "sync", "Устройство семьи не отвечает на синхронизацию", &format!("{short}: {err}"));
+                crate::applog::important(
+                    node,
+                    "warn",
+                    "sync",
+                    "Устройство семьи не отвечает на синхронизацию",
+                    &format!("{short}: {err}"),
+                );
             } else {
-                crate::applog::temp(node, "sync", "Синхронизация с устройством не удалась", &format!("{short}: {err}"));
+                crate::applog::temp(
+                    node,
+                    "sync",
+                    "Синхронизация с устройством не удалась",
+                    &format!("{short}: {err}"),
+                );
             }
         }
     }
     if pulled + pushed > 0 {
-        crate::applog::temp(node, "sync", "Фоновая синхронизация", &format!("получено {pulled}, отправлено {pushed}"));
+        crate::applog::temp(
+            node,
+            "sync",
+            "Фоновая синхронизация",
+            &format!("получено {pulled}, отправлено {pushed}"),
+        );
     }
-    BgSyncOutcome::Done { peers: results.len(), failed, pulled, pushed }
+    BgSyncOutcome::Done {
+        peers: results.len(),
+        failed,
+        pulled,
+        pushed,
+    }
 }
 
 fn require_adult_sync(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("sync settings can be changed only by an adult"));
+        return Err(AppError::forbidden(
+            "sync settings can be changed only by an adult",
+        ));
     }
     Ok(())
 }
@@ -955,7 +1081,9 @@ fn sync_settings_json(node: &Node) -> Value {
 }
 
 /// GET /api/sync/settings — интервал фоновой синхронизации.
-pub async fn sync_settings_get(axum::extract::State(node): axum::extract::State<Arc<Node>>) -> AppResult<axum::Json<Value>> {
+pub async fn sync_settings_get(
+    axum::extract::State(node): axum::extract::State<Arc<Node>>,
+) -> AppResult<axum::Json<Value>> {
     require_adult_sync(&node)?;
     Ok(axum::Json(sync_settings_json(&node)))
 }
@@ -966,12 +1094,22 @@ pub async fn sync_settings_put(
     axum::Json(body): axum::Json<Value>,
 ) -> AppResult<axum::Json<Value>> {
     require_adult_sync(&node)?;
-    let secs = body["sync_interval_secs"]
-        .as_u64()
-        .ok_or_else(|| AppError::bad_request("sync_interval_secs must be a non-negative integer"))?;
-    let stored = if secs == 0 { 0 } else { secs.clamp(MIN_SYNC_INTERVAL_SECS, MAX_SYNC_INTERVAL_SECS) };
+    let secs = body["sync_interval_secs"].as_u64().ok_or_else(|| {
+        AppError::bad_request("sync_interval_secs must be a non-negative integer")
+    })?;
+    let stored = if secs == 0 {
+        0
+    } else {
+        secs.clamp(MIN_SYNC_INTERVAL_SECS, MAX_SYNC_INTERVAL_SECS)
+    };
     node.set_setting(SYNC_INTERVAL_SETTING, &stored.to_string())?;
-    crate::applog::important(&node, "info", "sync", "Изменён интервал фоновой синхронизации", &format!("{stored} с"));
+    crate::applog::important(
+        &node,
+        "info",
+        "sync",
+        "Изменён интервал фоновой синхронизации",
+        &format!("{stored} с"),
+    );
     Ok(axum::Json(sync_settings_json(&node)))
 }
 
@@ -993,11 +1131,24 @@ mod tests {
     }
 
     fn address_of(node: &Node, id: &str) -> Option<String> {
-        node.db.lock().unwrap().query_row("SELECT address FROM devices WHERE device_id=?1", [id], |r| r.get(0)).unwrap()
+        node.db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT address FROM devices WHERE device_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
     }
 
     fn peer(id: &str, address: &str) -> PeerInfo {
-        PeerInfo { device_id: id.into(), name: id.into(), public_key: "pk".into(), address: address.into() }
+        PeerInfo {
+            device_id: id.into(),
+            name: id.into(),
+            public_key: "pk".into(),
+            address: address.into(),
+        }
     }
 
     /// Чужой список `peers` не затирает свою строку и адрес, недавно подтверждённый напрямую; остальные адреса
@@ -1009,7 +1160,10 @@ mod tests {
         create_network(&node, "Семья").unwrap();
         let net = node.network_id().unwrap();
         let me = node.identity().device_id;
-        for (id, addr) in [("dev-direct", "http://192.168.1.20:4061"), ("dev-other", "http://192.168.1.30:4061")] {
+        for (id, addr) in [
+            ("dev-direct", "http://192.168.1.20:4061"),
+            ("dev-other", "http://192.168.1.30:4061"),
+        ] {
             node.db
                 .lock()
                 .unwrap()
@@ -1031,24 +1185,51 @@ mod tests {
                 peer("dev-empty", ""),
             ],
         );
-        assert_eq!(address_of(&node, &me).as_deref(), Some("http://192.168.1.5:4061"), "своя строка — только свой адрес");
-        assert_eq!(address_of(&node, "dev-direct").as_deref(), Some("http://192.168.1.20:4061"), "подтверждён напрямую");
-        assert_eq!(address_of(&node, "dev-other").as_deref(), Some("http://10.0.0.3:4061"), "из чужого списка — можно");
+        assert_eq!(
+            address_of(&node, &me).as_deref(),
+            Some("http://192.168.1.5:4061"),
+            "своя строка — только свой адрес"
+        );
+        assert_eq!(
+            address_of(&node, "dev-direct").as_deref(),
+            Some("http://192.168.1.20:4061"),
+            "подтверждён напрямую"
+        );
+        assert_eq!(
+            address_of(&node, "dev-other").as_deref(),
+            Some("http://10.0.0.3:4061"),
+            "из чужого списка — можно"
+        );
 
         // Исходящая синхронизация получила ответ — тоже прямое подтверждение.
         note_direct_address(&node, "dev-other");
         remember_peers(&node, &[peer("dev-other", "http://10.0.0.99:4061")]);
-        assert_eq!(address_of(&node, "dev-other").as_deref(), Some("http://10.0.0.3:4061"));
+        assert_eq!(
+            address_of(&node, "dev-other").as_deref(),
+            Some("http://10.0.0.3:4061")
+        );
 
         // Подтверждение устарело — чужой список снова может обновить адрес.
         let old = crypto::now_unix() - direct_address_fresh_secs(&node) - 5;
-        node.bg_sync.seen.lock().unwrap().get_mut("dev-direct").unwrap().address_at = Some(old);
+        node.bg_sync
+            .seen
+            .lock()
+            .unwrap()
+            .get_mut("dev-direct")
+            .unwrap()
+            .address_at = Some(old);
         remember_peers(&node, &[peer("dev-direct", "http://10.0.0.2:4061")]);
-        assert_eq!(address_of(&node, "dev-direct").as_deref(), Some("http://10.0.0.2:4061"));
+        assert_eq!(
+            address_of(&node, "dev-direct").as_deref(),
+            Some("http://10.0.0.2:4061")
+        );
 
         let seen = peers_seen(&node);
         assert!(seen["dev-direct"].inbound_at.is_some());
-        assert_eq!(seen["dev-other"].inbound_at, None, "исходящая синхронизация — не входящий запрос");
+        assert_eq!(
+            seen["dev-other"].inbound_at, None,
+            "исходящая синхронизация — не входящий запрос"
+        );
         assert!(direct_address_fresh_secs(&node) >= 900);
     }
 }

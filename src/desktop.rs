@@ -61,7 +61,10 @@ pub async fn running_url(data_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(session_path(data_dir)).ok()?;
     let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let (port, token) = (v["port"].as_u64()?, v["token"].as_str()?.to_string());
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().ok()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()?;
     let alive = client
         .get(format!("http://127.0.0.1:{port}/api/release/status"))
         .header("x-dpp-token", &token)
@@ -76,7 +79,9 @@ pub async fn running_url(data_dir: &Path) -> Option<String> {
 /// Процесс остаётся, пока окно открыто: после закрытия он сообщает узлу, и тот останавливается
 /// (только если работа в фоне выключена).
 pub async fn reuse_running(data_dir: &Path) -> bool {
-    let Some(url) = running_url(data_dir).await else { return false };
+    let Some(url) = running_url(data_dir).await else {
+        return false;
+    };
     let profile = data_dir.join("ui-profile");
     let Some(mut child) = spawn_window(&url, &profile) else {
         return open_in_default_browser(&url);
@@ -99,11 +104,18 @@ pub async fn reuse_running(data_dir: &Path) -> bool {
 fn find_app_browser() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if cfg!(target_os = "windows") {
-        for base in [std::env::var("ProgramFiles(x86)").ok(), std::env::var("ProgramFiles").ok(), std::env::var("LOCALAPPDATA").ok()]
-            .into_iter()
-            .flatten()
+        for base in [
+            std::env::var("ProgramFiles(x86)").ok(),
+            std::env::var("ProgramFiles").ok(),
+            std::env::var("LOCALAPPDATA").ok(),
+        ]
+        .into_iter()
+        .flatten()
         {
-            for rel in ["Microsoft\\Edge\\Application\\msedge.exe", "Google\\Chrome\\Application\\chrome.exe"] {
+            for rel in [
+                "Microsoft\\Edge\\Application\\msedge.exe",
+                "Google\\Chrome\\Application\\chrome.exe",
+            ] {
                 candidates.push(PathBuf::from(&base).join(rel));
             }
         }
@@ -116,7 +128,12 @@ fn find_app_browser() -> Option<PathBuf> {
             candidates.push(PathBuf::from(p));
         }
     } else if let Ok(path_env) = std::env::var("PATH") {
-        for name in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
+        for name in [
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+        ] {
             for dir in path_env.split(':') {
                 candidates.push(PathBuf::from(dir).join(name));
             }
@@ -159,16 +176,22 @@ fn open_in_default_browser(url: &str) -> bool {
 
 /// Открывает окно приложения и по его закрытию вызывает `on_close(true)`, если окно прожило не меньше 5 секунд.
 /// Быстрый выход процесса (браузер передал адрес уже открытому окну того же профиля) закрытием не считается.
-pub fn open_and_watch(url: &str, profile_dir: &Path, on_close: impl FnOnce(bool) + Send + 'static) -> bool {
+pub fn open_and_watch(
+    url: &str,
+    profile_dir: &Path,
+    on_close: impl FnOnce(bool) + Send + 'static,
+) -> bool {
     match spawn_window(url, profile_dir) {
         Some(mut child) => {
             // Builder::spawn: при `panic = "abort"` сбой `thread::spawn` уронил бы весь узел. Без потока окно открыто,
             // но его закрытие не отслеживается (узел остаётся работать, выключается кнопкой).
-            let watcher = std::thread::Builder::new().name("ui-window-watch".into()).spawn(move || {
-                let started = std::time::Instant::now();
-                let _ = child.wait();
-                on_close(started.elapsed() >= std::time::Duration::from_secs(5));
-            });
+            let watcher = std::thread::Builder::new()
+                .name("ui-window-watch".into())
+                .spawn(move || {
+                    let started = std::time::Instant::now();
+                    let _ = child.wait();
+                    on_close(started.elapsed() >= std::time::Duration::from_secs(5));
+                });
             if let Err(e) = watcher {
                 eprintln!("desktop: закрытие окна не отслеживается: {e}");
             }
@@ -188,12 +211,22 @@ pub fn close_ui_windows(data_dir: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let profile = data_dir.join("ui-profile").display().to_string().replace('\'', "''");
+        let profile = data_dir
+            .join("ui-profile")
+            .display()
+            .to_string()
+            .replace('\'', "''");
         let script = format!(
             "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -in 'msedge.exe','chrome.exe' -and $_.CommandLine -like '*{profile}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
         );
         let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
             .creation_flags(0x0800_0000)
             .status();
     }
@@ -262,14 +295,19 @@ pub fn shutdown_node(node: &std::sync::Arc<crate::db::Node>) {
 /// блокирующая задача или соединение не оставят невидимый процесс.
 pub fn spawn_exit_watchdog(node: &std::sync::Arc<crate::db::Node>) {
     let node = std::sync::Arc::clone(node);
-    let spawned = std::thread::Builder::new().name("exit-watchdog".into()).spawn(move || {
-        while !node.shutdown_requested() {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-        std::thread::sleep(EXIT_WATCHDOG);
-        eprintln!("shutdown: узел не завершился за {} с, выход принудительно", EXIT_WATCHDOG.as_secs());
-        exit_process(&node.data_dir, 0);
-    });
+    let spawned = std::thread::Builder::new()
+        .name("exit-watchdog".into())
+        .spawn(move || {
+            while !node.shutdown_requested() {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            std::thread::sleep(EXIT_WATCHDOG);
+            eprintln!(
+                "shutdown: узел не завершился за {} с, выход принудительно",
+                EXIT_WATCHDOG.as_secs()
+            );
+            exit_process(&node.data_dir, 0);
+        });
     if let Err(e) = spawned {
         eprintln!("shutdown: сторож выхода не запущен: {e}");
     }
@@ -287,7 +325,9 @@ pub fn exit_process(data_dir: &Path, code: i32) -> ! {
 }
 
 /// GET /api/app/tray — есть ли значок в трее на этой системе, показан ли он и работает ли узел «в трее» в этой сессии.
-pub async fn tray_info(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
+pub async fn tray_info(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
         "supported": crate::tray::supported(),
         "shown": crate::tray::is_shown(),
@@ -299,9 +339,13 @@ pub async fn tray_info(axum::extract::State(node): axum::extract::State<std::syn
 /// POST /api/app/minimize-to-tray — закрыть окно и оставить узел работать со значком в трее (на эту сессию).
 /// Окно закрывается только после того, как значок появился; нет значка — 409 `tray_unavailable` со спокойным
 /// текстом, окно остаётся открытым, сессионное решение не меняется.
-pub async fn minimize_to_tray(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> AppResult<axum::Json<serde_json::Value>> {
+pub async fn minimize_to_tray(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> AppResult<axum::Json<serde_json::Value>> {
     if !crate::tray::supported() {
-        return Err(AppError::bad_request("tray is supported only on Windows desktop"));
+        return Err(AppError::bad_request(
+            "tray is supported only on Windows desktop",
+        ));
     }
     let n = std::sync::Arc::clone(&node);
     let shown = tokio::task::spawn_blocking(move || crate::tray::ensure(&n, TRAY_MINIMIZE_WAIT))
@@ -317,7 +361,9 @@ pub async fn minimize_to_tray(axum::extract::State(node): axum::extract::State<s
 }
 
 /// POST /api/app/shutdown — выключить узел полностью (после предупреждения в приложении или меню значка).
-pub async fn shutdown(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
+pub async fn shutdown(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> axum::Json<serde_json::Value> {
     shutdown_node(&node);
     axum::Json(serde_json::json!({ "ok": true }))
 }
@@ -351,14 +397,22 @@ pub fn window_closed_local(node: &std::sync::Arc<crate::db::Node>) -> bool {
                 }
             }
         }
-        crate::applog::important(node, "info", "app", "Окно закрыто, приложение остановлено (работа в фоне выключена)", "");
+        crate::applog::important(
+            node,
+            "info",
+            "app",
+            "Окно закрыто, приложение остановлено (работа в фоне выключена)",
+            "",
+        );
         shutdown_node(node);
         true
     }
 }
 
 /// POST /api/app/window-closed — окно, открытое повторным запуском, закрыто.
-pub async fn window_closed(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
+pub async fn window_closed(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> axum::Json<serde_json::Value> {
     let n = std::sync::Arc::clone(&node);
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -371,7 +425,11 @@ pub async fn window_closed(axum::extract::State(node): axum::extract::State<std:
 /// В отдельном потоке ждёт значок до [`TRAY_START_WAIT`]: появился — узел намеренно работает в фоне
 /// (`tray_session = true`, как после «Открыть» из значка); не появился — открывается окно приложения (если
 /// `open_window_fallback`). В тестах cargo ничего не делает: ни значка, ни окна.
-pub fn keep_visible_in_background(node: &std::sync::Arc<crate::db::Node>, url: String, open_window_fallback: bool) {
+pub fn keep_visible_in_background(
+    node: &std::sync::Arc<crate::db::Node>,
+    url: String,
+    open_window_fallback: bool,
+) {
     if !crate::tray::supported() || crate::tray::disabled_for_tests() {
         return;
     }
@@ -387,17 +445,23 @@ pub fn keep_visible_in_background(node: &std::sync::Arc<crate::db::Node>, url: S
     };
     let n = std::sync::Arc::clone(&node);
     let u = url.clone();
-    let spawned = std::thread::Builder::new().name("tray-start".into()).spawn(move || {
-        match crate::tray::ensure(&n, TRAY_START_WAIT) {
+    let spawned = std::thread::Builder::new()
+        .name("tray-start".into())
+        .spawn(move || match crate::tray::ensure(&n, TRAY_START_WAIT) {
             Ok(()) => set_tray_session(true),
             Err(e) => {
-                crate::applog::important(&n, "warn", "app", "Значок в трее не появился при запуске без окна", &format!("{e:?}"));
+                crate::applog::important(
+                    &n,
+                    "warn",
+                    "app",
+                    "Значок в трее не появился при запуске без окна",
+                    &format!("{e:?}"),
+                );
                 if open_window_fallback {
                     let _ = open_fallback(n, &u);
                 }
             }
-        }
-    });
+        });
     if spawned.is_err() && open_window_fallback {
         let _ = open_fallback(node, &url);
     }
@@ -405,7 +469,9 @@ pub fn keep_visible_in_background(node: &std::sync::Arc<crate::db::Node>, url: S
 
 fn require_adult(node: &std::sync::Arc<crate::db::Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("this setting can be changed only by an adult"));
+        return Err(AppError::forbidden(
+            "this setting can be changed only by an adult",
+        ));
     }
     Ok(())
 }
@@ -417,7 +483,9 @@ fn keep_running_json(node: &crate::db::Node) -> serde_json::Value {
 }
 
 /// GET /api/app/keep-running и прежний GET /api/app/background — работает ли узел после закрытия окна.
-pub async fn background_get(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> AppResult<axum::Json<serde_json::Value>> {
+pub async fn background_get(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> AppResult<axum::Json<serde_json::Value>> {
     require_adult(&node)?;
     Ok(axum::Json(keep_running_json(&node)))
 }
@@ -438,7 +506,9 @@ pub async fn background_put(
 
 /// POST /api/app/quit — полностью остановить узел (кнопка «Выйти из приложения» с подтверждением в интерфейсе).
 /// Тот же путь, что «Выключить полностью»: срок серверам, остановка помощника, значок убирается, процесс выходит.
-pub async fn quit(axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>) -> axum::Json<serde_json::Value> {
+pub async fn quit(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> axum::Json<serde_json::Value> {
     crate::applog::important(&node, "info", "app", "Приложение закрыто пользователем", "");
     shutdown_node(&node);
     axum::Json(serde_json::json!({ "ok": true }))
@@ -454,7 +524,8 @@ fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
 
 #[cfg(windows)]
 fn install_dir() -> AppResult<PathBuf> {
-    let base = std::env::var("LOCALAPPDATA").map_err(|_| AppError::internal("LOCALAPPDATA is not set"))?;
+    let base =
+        std::env::var("LOCALAPPDATA").map_err(|_| AppError::internal("LOCALAPPDATA is not set"))?;
     Ok(PathBuf::from(base).join("MultiStation"))
 }
 
@@ -474,31 +545,44 @@ pub fn default_launch() -> AppResult<()> {
     }
     #[cfg(not(windows))]
     {
-        Err(AppError::bad_request("no command given: run `dpp ui` or `dpp serve`"))
+        Err(AppError::bad_request(
+            "no command given: run `dpp ui` or `dpp serve`",
+        ))
     }
 }
 
 #[cfg(windows)]
 fn setup_windows() -> AppResult<()> {
-    let exe = std::env::current_exe().map_err(|e| AppError::internal(format!("current exe: {e}")))?;
+    let exe =
+        std::env::current_exe().map_err(|e| AppError::internal(format!("current exe: {e}")))?;
     let dest = install_dir()?;
     let dest_exe = dest.join("dpp.exe");
     let launch = |dir: &Path| -> AppResult<()> {
         let mut c = std::process::Command::new(dir.join("dpp.exe"));
         c.arg("ui").current_dir(dir);
-        c.spawn().map(|_| ()).map_err(|e| AppError::internal(format!("start: {e}")))
+        c.spawn()
+            .map(|_| ())
+            .map_err(|e| AppError::internal(format!("start: {e}")))
     };
     if exe.parent().map(|p| same_path(p, &dest)).unwrap_or(false) {
         return launch(&dest);
     }
-    std::fs::create_dir_all(&dest).map_err(|e| AppError::internal(format!("create {}: {e}", dest.display())))?;
+    std::fs::create_dir_all(&dest)
+        .map_err(|e| AppError::internal(format!("create {}: {e}", dest.display())))?;
     // Предыдущая копия может работать: останавливаем, иначе файл занят.
     // Только копию из папки установки: другие запущенные узлы (например, с другой папкой данных) не трогаем.
     let stop = format!(
         "Get-Process dpp -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{}' }} | Stop-Process -Force",
         dest_exe.display().to_string().replace('\'', "''")
     );
-    let _ = no_window(std::process::Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &stop])).status();
+    let _ = no_window(std::process::Command::new("powershell").args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        &stop,
+    ]))
+    .status();
     std::thread::sleep(std::time::Duration::from_millis(700));
     let mut copied = false;
     for _ in 0..10 {
@@ -509,18 +593,27 @@ fn setup_windows() -> AppResult<()> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     if !copied {
-        return Err(AppError::internal(format!("cannot copy the program to {}", dest.display())));
+        return Err(AppError::internal(format!(
+            "cannot copy the program to {}",
+            dest.display()
+        )));
     }
     // Подписанный манифест рядом с установщиком подтверждает, что сборка официальная.
     if let Some(src) = exe.parent() {
-        for f in [crate::release::MANIFEST_FILE, crate::release::SIGNATURE_FILE] {
+        for f in [
+            crate::release::MANIFEST_FILE,
+            crate::release::SIGNATURE_FILE,
+        ] {
             let p = src.join(f);
             if p.is_file() {
                 let _ = std::fs::copy(&p, dest.join(f));
             }
         }
     }
-    let _ = std::fs::write(dest.join("uninstall.cmd"), include_str!("../installer/uninstall.cmd"));
+    let _ = std::fs::write(
+        dest.join("uninstall.cmd"),
+        include_str!("../installer/uninstall.cmd"),
+    );
     let d = dest.display().to_string().replace('\'', "''");
     let ps = format!(
         "$ws = New-Object -ComObject WScript.Shell; \
@@ -531,7 +624,14 @@ fn setup_windows() -> AppResult<()> {
          New-Item -ItemType Directory -Force -Path $start | Out-Null; \
          & $make ($start + '\\MultiStation.lnk')"
     );
-    let _ = no_window(std::process::Command::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])).status();
+    let _ = no_window(std::process::Command::new("powershell").args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        &ps,
+    ]))
+    .status();
     let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MultiStation";
     let uninstall = format!("\"{}\\uninstall.cmd\"", dest.display());
     for (name, value) in [
@@ -542,7 +642,11 @@ fn setup_windows() -> AppResult<()> {
         ("DisplayIcon", format!("{}\\dpp.exe,0", dest.display())),
         ("UninstallString", uninstall),
     ] {
-        let _ = no_window(std::process::Command::new("reg").args(["add", key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])).status();
+        let _ = no_window(
+            std::process::Command::new("reg")
+                .args(["add", key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"]),
+        )
+        .status();
     }
     launch(&dest)
 }
@@ -558,16 +662,25 @@ mod tests {
         let other = serde_json::json!({ "port": 1, "token": "t", "pid": std::process::id().wrapping_add(1) });
         std::fs::write(session_path(dir.path()), other.to_string()).unwrap();
         remove_session(dir.path());
-        assert!(session_path(dir.path()).exists(), "чужой файл сеанса не удаляется");
+        assert!(
+            session_path(dir.path()).exists(),
+            "чужой файл сеанса не удаляется"
+        );
         // Повреждённый файл тоже не считается своим.
         std::fs::write(session_path(dir.path()), "{").unwrap();
         remove_session(dir.path());
         assert!(session_path(dir.path()).exists());
         // Свой — удаляется.
         write_session(dir.path(), 5, "tok");
-        assert!(session_owned_by(&session_path(dir.path()), std::process::id()));
+        assert!(session_owned_by(
+            &session_path(dir.path()),
+            std::process::id()
+        ));
         remove_session(dir.path());
-        assert!(!session_path(dir.path()).exists(), "свой файл сеанса удалён");
+        assert!(
+            !session_path(dir.path()).exists(),
+            "свой файл сеанса удалён"
+        );
         // Нет файла — ничего не происходит.
         remove_session(dir.path());
     }

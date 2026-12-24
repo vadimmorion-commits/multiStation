@@ -1,7 +1,7 @@
 //! JNI-точка входа для Android-обвязки (`com.dpp.multistation.DppCore`).
 //! Без JNI-крейта: три вызова таблицы JNIEnv (строки) и экспорт функций.
 
-use crate::server::{ServeOptions, RunningNode};
+use crate::server::{RunningNode, ServeOptions};
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::Mutex;
@@ -121,8 +121,12 @@ fn call_object_int(obj: usize, method_id: usize, arg: &str) -> Option<i32> {
         }
         let env = env as *mut *const *const c_void;
         let jarg = new_string(env, arg);
-        let call: extern "system" fn(*mut *const *const c_void, JObject, JMethodId, JString) -> JInt =
-            std::mem::transmute(jni_fn(env, CALL_INT_METHOD));
+        let call: extern "system" fn(
+            *mut *const *const c_void,
+            JObject,
+            JMethodId,
+            JString,
+        ) -> JInt = std::mem::transmute(jni_fn(env, CALL_INT_METHOD));
         let out = call(env, obj as JObject, method_id as JMethodId, jarg);
         let check: extern "system" fn(*mut *const *const c_void) -> JBoolean =
             std::mem::transmute(jni_fn(env, EXCEPTION_CHECK));
@@ -160,14 +164,19 @@ pub fn open_content(uri: &str) -> Option<std::fs::File> {
 
 /// Проверяет, что элемент MediaStore ещё существует (для уборки медиатеки).
 pub fn content_exists(uri: &str) -> bool {
-    call_bridge_int(|b| b.exists, uri).map(|v| v != 0).unwrap_or(false)
+    call_bridge_int(|b| b.exists, uri)
+        .map(|v| v != 0)
+        .unwrap_or(false)
 }
 
 /// Отдаёт проверенный APK системному установщику (пользователь подтверждает установку сам).
 /// Код 0 — установщик открыт, 1 — нужно разрешить установку из этого приложения.
 pub fn install_apk(path: &std::path::Path) -> crate::error::AppResult<()> {
     let (obj, method_id) = {
-        let slot = INSTALL_BRIDGE.lock().ok().and_then(|s| s.as_ref().map(|b| (b.obj, b.install)));
+        let slot = INSTALL_BRIDGE
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(|b| (b.obj, b.install)));
         slot.ok_or_else(|| crate::error::AppError::internal("install bridge is not registered"))?
     };
     match call_object_int(obj, method_id, &path.to_string_lossy()) {
@@ -175,13 +184,22 @@ pub fn install_apk(path: &std::path::Path) -> crate::error::AppResult<()> {
         Some(1) => Err(crate::error::AppError::forbidden(
             "allow installing apps from MultiStation in system settings, then repeat the install",
         )),
-        _ => Err(crate::error::AppError::internal("system installer did not open")),
+        _ => Err(crate::error::AppError::internal(
+            "system installer did not open",
+        )),
     }
 }
 
 /// Путь к установленному APK (`applicationInfo.sourceDir`) для раздачи обновлений.
 pub fn apk_path() -> Option<String> {
-    with_device(|d| if d.apk_path.is_empty() { None } else { Some(d.apk_path.clone()) }).flatten()
+    with_device(|d| {
+        if d.apk_path.is_empty() {
+            None
+        } else {
+            Some(d.apk_path.clone())
+        }
+    })
+    .flatten()
 }
 
 fn with_device<T>(f: impl FnOnce(&mut DeviceState) -> T) -> Option<T> {
@@ -216,7 +234,8 @@ pub fn peer_allowed() -> bool {
 
 /// Тяжёлые задачи (скан диска, синхронизация) откладываются при низком заряде.
 pub fn heavy_tasks_ok() -> bool {
-    with_device(|d| !d.low_power && (d.battery_percent < 0 || d.battery_percent > 15)).unwrap_or(true)
+    with_device(|d| !d.low_power && (d.battery_percent < 0 || d.battery_percent > 15))
+        .unwrap_or(true)
 }
 
 struct Runner {
@@ -264,7 +283,9 @@ fn stop_runner() {
     let taken = RUNNER.lock().ok().and_then(|mut slot| slot.take());
     if let Some(runner) = taken {
         runner.node.abort();
-        runner.runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+        runner
+            .runtime
+            .shutdown_timeout(std::time::Duration::from_millis(500));
     }
 }
 
@@ -284,7 +305,10 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_start(
     };
     let name = get_string(env, name);
     stop_runner();
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(_) => return std::ptr::null_mut(),
     };
@@ -493,7 +517,10 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setInstallBridge
         return;
     }
     let old = INSTALL_BRIDGE.lock().ok().and_then(|mut slot| {
-        slot.replace(InstallBridge { obj: global as usize, install: install as usize })
+        slot.replace(InstallBridge {
+            obj: global as usize,
+            install: install as usize,
+        })
     });
     if let Some(old) = old {
         let delete_global: extern "system" fn(*mut *const *const c_void, JObject) =

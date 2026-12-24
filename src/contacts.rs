@@ -38,7 +38,9 @@ fn now() -> i64 {
 
 fn require_adult(node: &Arc<Node>) -> AppResult<()> {
     if crate::location::current_role(node) != "adult" {
-        return Err(AppError::forbidden("contacts can be managed only by an adult"));
+        return Err(AppError::forbidden(
+            "contacts can be managed only by an adult",
+        ));
     }
     Ok(())
 }
@@ -79,7 +81,10 @@ pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
                 params![s("public_key"), s("private_key"), s("secret"), i("created_at"), i("updated_at")],
             )?;
             if let Some(old) = p["retires"].as_str().filter(|v| !v.is_empty()) {
-                conn.execute("UPDATE family_contact_keys SET retired=1 WHERE public_key=?1", params![old])?;
+                conn.execute(
+                    "UPDATE family_contact_keys SET retired=1 WHERE public_key=?1",
+                    params![old],
+                )?;
             }
         }
         ("contact_key", "purge") => {
@@ -121,19 +126,35 @@ pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
             // Удалённое «у меня» (у всей семьи) не возвращается, даже если событие пришло позже удаления;
             // текст такого события не остаётся и в журнале.
             if crate::db::tombstone_of(conn, "contact_message", &s("message_id"))?.is_some() {
-                crate::events::redact_event_id(conn, &event.event_id, &contact_stub(&s("message_id"), &s("contact_id")))?;
+                crate::events::redact_event_id(
+                    conn,
+                    &event.event_id,
+                    &contact_stub(&s("message_id"), &s("contact_id")),
+                )?;
                 return Ok(());
             }
             let cleared: Option<i64> = conn
-                .query_row("SELECT upto FROM family_contact_cleared WHERE contact_id=?1", params![s("contact_id")], |r| r.get(0))
+                .query_row(
+                    "SELECT upto FROM family_contact_cleared WHERE contact_id=?1",
+                    params![s("contact_id")],
+                    |r| r.get(0),
+                )
                 .optional()?;
             if cleared.map(|upto| i("ts") <= upto).unwrap_or(false) {
-                crate::events::redact_event_id(conn, &event.event_id, &contact_stub(&s("message_id"), &s("contact_id")))?;
+                crate::events::redact_event_id(
+                    conn,
+                    &event.event_id,
+                    &contact_stub(&s("message_id"), &s("contact_id")),
+                )?;
                 return Ok(());
             }
             // События прежних версий без `status`: доставленное остаётся доставленным, недоставленное считается неудачным.
             let status = p["status"].as_str().map(str::to_string).unwrap_or_else(|| {
-                if i("delivered") == 1 { "delivered".to_string() } else { "failed".to_string() }
+                if i("delivered") == 1 {
+                    "delivered".to_string()
+                } else {
+                    "failed".to_string()
+                }
             });
             conn.execute(
                 "INSERT OR IGNORE INTO family_contact_messages(message_id, contact_id, direction, body, ts, delivered,
@@ -160,20 +181,49 @@ pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
         }
         // «Удалить у меня»: убирается на всех устройствах своей семьи; у собеседника остаётся.
         ("contact_message", "hide") => {
-            crate::db::upsert_tombstone(conn, "contact_message", &s("message_id"), event, &event.created_at)?;
-            conn.execute("DELETE FROM family_contact_messages WHERE message_id=?1", params![s("message_id")])?;
+            crate::db::upsert_tombstone(
+                conn,
+                "contact_message",
+                &s("message_id"),
+                event,
+                &event.created_at,
+            )?;
+            conn.execute(
+                "DELETE FROM family_contact_messages WHERE message_id=?1",
+                params![s("message_id")],
+            )?;
             let stub = contact_stub(&s("message_id"), &s("contact_id"));
-            crate::events::redact_events(conn, "contact_message", &["add"], &s("message_id"), None, &stub, false)?;
+            crate::events::redact_events(
+                conn,
+                "contact_message",
+                &["add"],
+                &s("message_id"),
+                None,
+                &stub,
+                false,
+            )?;
         }
         ("contact_message", "clear") => {
             // Тела очищенных сообщений вычищаются из журнала (события add с entity_id = message_id).
             let ids: Vec<String> = {
-                let mut stmt = conn.prepare("SELECT message_id FROM family_contact_messages WHERE contact_id=?1 AND ts<=?2")?;
-                let mapped = stmt.query_map(params![s("contact_id"), i("upto")], |r| r.get::<_, String>(0))?;
+                let mut stmt = conn.prepare(
+                    "SELECT message_id FROM family_contact_messages WHERE contact_id=?1 AND ts<=?2",
+                )?;
+                let mapped = stmt.query_map(params![s("contact_id"), i("upto")], |r| {
+                    r.get::<_, String>(0)
+                })?;
                 mapped.collect::<Result<_, _>>()?
             };
             for mid in ids {
-                crate::events::redact_events(conn, "contact_message", &["add"], &mid, None, &contact_stub(&mid, &s("contact_id")), false)?;
+                crate::events::redact_events(
+                    conn,
+                    "contact_message",
+                    &["add"],
+                    &mid,
+                    None,
+                    &contact_stub(&mid, &s("contact_id")),
+                    false,
+                )?;
             }
             conn.execute(
                 "INSERT INTO family_contact_cleared(contact_id, upto) VALUES(?1, ?2)
@@ -214,7 +264,11 @@ struct FamKey {
 }
 
 fn row_key(r: &rusqlite::Row) -> rusqlite::Result<FamKey> {
-    Ok(FamKey { public_key: r.get(0)?, private_key: r.get(1)?, secret: r.get(2)? })
+    Ok(FamKey {
+        public_key: r.get(0)?,
+        private_key: r.get(1)?,
+        secret: r.get(2)?,
+    })
 }
 
 fn active_key(node: &Node) -> Option<FamKey> {
@@ -266,7 +320,9 @@ fn new_key_event(node: &Node, retires: Option<&str>) -> AppResult<FamKey> {
 /// Ключ контактов семьи; при первом обращении создаётся и попадает всем устройствам сети.
 fn ensure_key(node: &Arc<Node>) -> AppResult<FamKey> {
     if node.network_id().is_none() {
-        return Err(AppError::conflict("create or join a family network before using contacts"));
+        return Err(AppError::conflict(
+            "create or join a family network before using contacts",
+        ));
     }
     if let Some(k) = active_key(node) {
         return Ok(k);
@@ -277,20 +333,28 @@ fn ensure_key(node: &Arc<Node>) -> AppResult<FamKey> {
 
 fn signing_key_of(key: &FamKey) -> AppResult<ed25519_dalek::SigningKey> {
     let seed = crypto::b64_decode(&key.private_key)?;
-    let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| AppError::internal("bad contact key"))?;
+    let seed: [u8; 32] = seed
+        .as_slice()
+        .try_into()
+        .map_err(|_| AppError::internal("bad contact key"))?;
     Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
 /// Адреса всех активных устройств семьи: любое из них может ответить контакту.
 fn family_addresses(node: &Node) -> Vec<String> {
     let mut out = vec![node.advertise_url().trim_end_matches('/').to_string()];
-    for a in crate::reach::extra_addresses(node).into_iter().chain(crate::tunnel::addresses(node)) {
+    for a in crate::reach::extra_addresses(node)
+        .into_iter()
+        .chain(crate::tunnel::addresses(node))
+    {
         if !out.contains(&a) {
             out.push(a);
         }
     }
     let conn = node.db.lock().expect("db lock");
-    if let Ok(mut stmt) = conn.prepare("SELECT address FROM devices WHERE status='active' AND address IS NOT NULL AND address<>''") {
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT address FROM devices WHERE status='active' AND address IS NOT NULL AND address<>''",
+    ) {
         if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
             for a in rows.flatten() {
                 let a = a.trim_end_matches('/').to_string();
@@ -305,10 +369,12 @@ fn family_addresses(node: &Node) -> Vec<String> {
 
 fn family_name(node: &Node) -> String {
     let conn = node.db.lock().expect("db lock");
-    conn.query_row("SELECT name FROM networks LIMIT 1", [], |r| r.get::<_, String>(0))
-        .ok()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| node.identity().name)
+    conn.query_row("SELECT name FROM networks LIMIT 1", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .filter(|n| !n.is_empty())
+    .unwrap_or_else(|| node.identity().name)
 }
 
 // ---------- Контакты ----------
@@ -352,14 +418,22 @@ fn row_contact(r: &rusqlite::Row) -> rusqlite::Result<Contact> {
 fn load(node: &Node, id: &str) -> AppResult<Option<Contact>> {
     let conn = node.db.lock().expect("db lock");
     Ok(conn
-        .query_row(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE contact_id=?1"), params![id], row_contact)
+        .query_row(
+            &format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE contact_id=?1"),
+            params![id],
+            row_contact,
+        )
         .optional()?)
 }
 
 fn load_by_key(node: &Node, key: &str) -> AppResult<Option<Contact>> {
     let conn = node.db.lock().expect("db lock");
     Ok(conn
-        .query_row(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE their_key=?1"), params![key], row_contact)
+        .query_row(
+            &format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE their_key=?1"),
+            params![key],
+            row_contact,
+        )
         .optional()?)
 }
 
@@ -405,7 +479,9 @@ fn contact_json(c: &Contact) -> Value {
 fn incoming(node: &Node, id: &str) -> AppResult<Contact> {
     let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     if c.direction != "incoming" {
-        return Err(AppError::bad_request("this contact is outgoing: the other side decides"));
+        return Err(AppError::bad_request(
+            "this contact is outgoing: the other side decides",
+        ));
     }
     Ok(c)
 }
@@ -413,7 +489,9 @@ fn incoming(node: &Node, id: &str) -> AppResult<Contact> {
 fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
     let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     if c.direction != "outgoing" {
-        return Err(AppError::bad_request("this is a contact who asked you, not one you asked"));
+        return Err(AppError::bad_request(
+            "this is a contact who asked you, not one you asked",
+        ));
     }
     Ok(c)
 }
@@ -423,14 +501,24 @@ fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
 /// Адрес из локальной сети для внешнего контакта недостижим: проверяем только соединение (3 с), чтобы быстрее дойти до
 /// публичного адреса. Сам запрос после этого идёт с обычным сроком, медленный ответ не считается недоступностью.
 async fn reachable_quickly(base: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(base) else { return true };
-    let Some(host) = url.host_str() else { return true };
-    if crate::transport::transport_for_host(host.trim_matches(|c| c == '[' || c == ']')) != crate::transport::Transport::Lan {
+    let Ok(url) = reqwest::Url::parse(base) else {
+        return true;
+    };
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    if crate::transport::transport_for_host(host.trim_matches(|c| c == '[' || c == ']'))
+        != crate::transport::Transport::Lan
+    {
         return true;
     }
     let port = url.port_or_known_default().unwrap_or(80);
     matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::TcpStream::connect((host.trim_matches(|c| c == '[' || c == ']'), port))).await,
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::TcpStream::connect((host.trim_matches(|c| c == '[' || c == ']'), port))
+        )
+        .await,
         Ok(Ok(_))
     )
 }
@@ -446,7 +534,9 @@ impl FamResponse {
         self.status
     }
 
-    pub(crate) async fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+    pub(crate) async fn json<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<T, serde_json::Error> {
         serde_json::from_slice(&self.body)
     }
 
@@ -456,7 +546,14 @@ impl FamResponse {
 }
 
 /// Подписывает запрос ключом контактов, шифрует его ключом двух семей и пробует адреса по очереди до первого успеха.
-async fn fam_post(node: &Arc<Node>, key: &FamKey, their_key: &str, addresses: &[String], path: &str, body: Value) -> AppResult<FamResponse> {
+async fn fam_post(
+    node: &Arc<Node>,
+    key: &FamKey,
+    their_key: &str,
+    addresses: &[String],
+    path: &str,
+    body: Value,
+) -> AppResult<FamResponse> {
     fam_post_timeout(node, key, their_key, addresses, path, body, None).await
 }
 
@@ -479,11 +576,15 @@ async fn fam_post_timeout(
     let mut last_err: Option<AppError> = None;
     for base in addresses {
         if timeout_secs.is_none() && addresses.len() > 1 && !reachable_quickly(base).await {
-            last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {base}")));
+            last_err = Some(AppError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                format!("contact is unreachable: {base}"),
+            ));
             continue;
         }
         // Сначала шифрованно; старой версии контакта (она не знает шифрования) один раз повторяем открыто.
-        let attempts: &[bool] = match (&shared, crate::contact_enc::peer_supports(node, their_key)) {
+        let attempts: &[bool] = match (&shared, crate::contact_enc::peer_supports(node, their_key))
+        {
             (Some(_), true) => &[true],
             (Some(_), false) => &[true, false],
             (None, _) => &[false],
@@ -496,7 +597,11 @@ async fn fam_post_timeout(
             let mut request_nonce = Vec::new();
             let payload = match (&shared, encrypt) {
                 (Some(k), true) => {
-                    let sealed = crate::contact_enc::seal(k, &crate::contact_enc::request_aad(path, &key.public_key, their_key), &bytes)?;
+                    let sealed = crate::contact_enc::seal(
+                        k,
+                        &crate::contact_enc::request_aad(path, &key.public_key, their_key),
+                        &bytes,
+                    )?;
                     request_nonce = sealed[..12].to_vec();
                     sealed
                 }
@@ -509,7 +614,9 @@ async fn fam_post_timeout(
                 .header(HEADER_TIMESTAMP, timestamp)
                 .header(HEADER_NONCE, nonce)
                 .header(HEADER_SIGNATURE, signature)
-                .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS)));
+                .timeout(std::time::Duration::from_secs(
+                    timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS),
+                ));
             req = if encrypt {
                 req.header(crate::contact_enc::HEADER_ENC, "1")
                     .header(crate::contact_enc::HEADER_RECIPIENT, their_key)
@@ -520,25 +627,43 @@ async fn fam_post_timeout(
             let resp = match req.body(payload).send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("contact is unreachable: {e}")));
+                    last_err = Some(AppError::new(
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        format!("contact is unreachable: {e}"),
+                    ));
                     break;
                 }
             };
             let status = resp.status();
-            let answered_encrypted = resp.headers().get(crate::contact_enc::HEADER_ENC).and_then(|v| v.to_str().ok()) == Some("1");
+            let answered_encrypted = resp
+                .headers()
+                .get(crate::contact_enc::HEADER_ENC)
+                .and_then(|v| v.to_str().ok())
+                == Some("1");
             let raw = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
-            if encrypt && !answered_encrypted && status == reqwest::StatusCode::BAD_REQUEST && attempts.len() > 1 {
+            if encrypt
+                && !answered_encrypted
+                && status == reqwest::StatusCode::BAD_REQUEST
+                && attempts.len() > 1
+            {
                 continue; // контакт не понял шифрованный запрос: он на старой версии
             }
             let body = if answered_encrypted {
                 let Some(k) = &shared else { break };
-                match crate::contact_enc::open(k, &crate::contact_enc::response_aad(path, &request_nonce), &raw) {
+                match crate::contact_enc::open(
+                    k,
+                    &crate::contact_enc::response_aad(path, &request_nonce),
+                    &raw,
+                ) {
                     Ok(p) => {
                         crate::contact_enc::mark_supported(node, their_key);
                         p
                     }
                     Err(_) => {
-                        last_err = Some(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact answer cannot be decrypted"));
+                        last_err = Some(AppError::new(
+                            axum::http::StatusCode::BAD_GATEWAY,
+                            "contact answer cannot be decrypted",
+                        ));
                         break;
                     }
                 }
@@ -556,7 +681,10 @@ async fn fam_post_timeout(
     match (last, last_err) {
         (Some(resp), _) => Ok(resp),
         (None, Some(e)) => Err(e),
-        (None, None) => Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact has no known addresses")),
+        (None, None) => Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "contact has no known addresses",
+        )),
     }
 }
 
@@ -574,8 +702,15 @@ async fn json_reply(resp: FamResponse) -> AppResult<Value> {
     let status = resp.status();
     let reply: Value = resp.json().await.unwrap_or_else(|_| json!({}));
     if !status.is_success() {
-        let msg = reply["error"].as_str().unwrap_or("request failed").to_string();
-        return Err(AppError::new(axum::http::StatusCode::from_u16(status.as_u16()).unwrap_or(axum::http::StatusCode::BAD_GATEWAY), msg));
+        let msg = reply["error"]
+            .as_str()
+            .unwrap_or("request failed")
+            .to_string();
+        return Err(AppError::new(
+            axum::http::StatusCode::from_u16(status.as_u16())
+                .unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
+            msg,
+        ));
     }
     Ok(reply)
 }
@@ -586,14 +721,31 @@ async fn remote_json(node: &Arc<Node>, c: &Contact, path: &str, body: Value) -> 
 }
 
 /// Проверяет подпись входящего запроса ключом `public_key`.
-fn verify_request(node: &Node, headers: &HeaderMap, path: &str, body: &[u8], public_key: &str) -> AppResult<()> {
-    let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let timestamp = h(HEADER_TIMESTAMP).ok_or_else(|| AppError::unauthorized("missing timestamp"))?.parse::<i64>().map_err(|_| AppError::unauthorized("bad timestamp"))?;
+fn verify_request(
+    node: &Node,
+    headers: &HeaderMap,
+    path: &str,
+    body: &[u8],
+    public_key: &str,
+) -> AppResult<()> {
+    let h = |n: &str| {
+        headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let timestamp = h(HEADER_TIMESTAMP)
+        .ok_or_else(|| AppError::unauthorized("missing timestamp"))?
+        .parse::<i64>()
+        .map_err(|_| AppError::unauthorized("bad timestamp"))?;
     let nonce = h(HEADER_NONCE).ok_or_else(|| AppError::unauthorized("missing nonce"))?;
-    let signature = h(HEADER_SIGNATURE).ok_or_else(|| AppError::unauthorized("missing signature"))?;
+    let signature =
+        h(HEADER_SIGNATURE).ok_or_else(|| AppError::unauthorized("missing signature"))?;
     let t = now();
     if (t - timestamp).abs() > 300 {
-        return Err(AppError::unauthorized("timestamp outside the allowed window"));
+        return Err(AppError::unauthorized(
+            "timestamp outside the allowed window",
+        ));
     }
     let input = crypto::request_signing_input("POST", path, timestamp, &nonce, body);
     if !crypto::verify(public_key, input.as_bytes(), &signature) {
@@ -615,12 +767,23 @@ fn sender_key(headers: &HeaderMap) -> AppResult<String> {
 fn addresses_of(v: &Value) -> Vec<String> {
     v["addresses"]
         .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|s| s.starts_with("http")).take(16).map(|s| s.trim_end_matches('/').to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|s| s.starts_with("http"))
+                .take(16)
+                .map(|s| s.trim_end_matches('/').to_string())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn field(body: &Value, k: &str) -> AppResult<String> {
-    body[k].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| AppError::bad_request(format!("missing {k}")))
+    body[k]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| AppError::bad_request(format!("missing {k}")))
 }
 
 /// Пара ключей нашей семьи по открытому ключу (для расшифровки входящего запроса): (закрытый, открытый).
@@ -629,7 +792,12 @@ pub(crate) fn own_key_pair(node: &Node, public_key: &str) -> Option<(String, Str
 }
 
 /// Известный контакт отправил подписанный запрос.
-fn known_contact(node: &Arc<Node>, headers: &HeaderMap, path: &str, body: &Bytes) -> AppResult<(Contact, Value)> {
+fn known_contact(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    path: &str,
+    body: &Bytes,
+) -> AppResult<(Contact, Value)> {
     let v: Value = serde_json::from_slice(body)?;
     let key = sender_key(headers)?;
     let mut c = load_by_key(node, &key)?.ok_or_else(|| AppError::forbidden("unknown contact"))?;
@@ -645,10 +813,17 @@ fn known_contact(node: &Arc<Node>, headers: &HeaderMap, path: &str, body: &Bytes
 // ---------- Посредник из друзей и соседей ----------
 
 /// Подписанный запрос от контакта, которому можно доверить пользование посредником (друг или сосед).
-pub(crate) fn authenticate_relay_user(node: &Arc<Node>, headers: &HeaderMap, path: &str, body: &Bytes) -> AppResult<(String, String)> {
+pub(crate) fn authenticate_relay_user(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    path: &str,
+    body: &Bytes,
+) -> AppResult<(String, String)> {
     let (c, _) = known_contact(node, headers, path, body)?;
     if !trusted_for_updates(&c) {
-        return Err(AppError::forbidden("only friends and neighbors can use this relay"));
+        return Err(AppError::forbidden(
+            "only friends and neighbors can use this relay",
+        ));
     }
     Ok((c.id, c.name))
 }
@@ -656,12 +831,24 @@ pub(crate) fn authenticate_relay_user(node: &Arc<Node>, headers: &HeaderMap, pat
 /// Друзья и соседи, у которых можно искать посредника: (id контакта, их основные адреса без туннельных).
 pub(crate) fn relay_candidates(node: &Node) -> Vec<(String, Vec<String>)> {
     let conn = node.db.lock().expect("db lock");
-    let Ok(mut stmt) = conn.prepare(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE status IN ('friend','neighbor')")) else {
+    let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT {CONTACT_COLS} FROM family_contacts WHERE status IN ('friend','neighbor')"
+    )) else {
         return Vec::new();
     };
-    let Ok(rows) = stmt.query_map([], row_contact) else { return Vec::new() };
+    let Ok(rows) = stmt.query_map([], row_contact) else {
+        return Vec::new();
+    };
     rows.flatten()
-        .map(|c| (c.id, c.addresses.into_iter().filter(|a| !a.contains("/t/")).collect::<Vec<_>>()))
+        .map(|c| {
+            (
+                c.id,
+                c.addresses
+                    .into_iter()
+                    .filter(|a| !a.contains("/t/"))
+                    .collect::<Vec<_>>(),
+            )
+        })
         .filter(|(_, a)| !a.is_empty())
         .collect()
 }
@@ -677,7 +864,16 @@ pub(crate) async fn post_to(
 ) -> AppResult<FamResponse> {
     let c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let key = key_for(node, &c)?;
-    fam_post_timeout(node, &key, &c.their_key, &[base.to_string()], path, body, timeout_secs).await
+    fam_post_timeout(
+        node,
+        &key,
+        &c.their_key,
+        &[base.to_string()],
+        path,
+        body,
+        timeout_secs,
+    )
+    .await
 }
 
 // ---------- Локальный API (только взрослый) ----------
@@ -686,14 +882,25 @@ pub(crate) async fn post_to(
 fn build_code(node: &Arc<Node>) -> AppResult<String> {
     let key = ensure_key(node)?;
     let body = json!({ "v": 2, "addresses": family_addresses(node), "public_key": key.public_key, "secret": key.secret });
-    Ok(format!("dppc2.{}", crypto::b64_encode(body.to_string().as_bytes())))
+    Ok(format!(
+        "dppc2.{}",
+        crypto::b64_encode(body.to_string().as_bytes())
+    ))
 }
 
 fn parse_code(code: &str) -> AppResult<Value> {
-    let raw = code.trim().strip_prefix("dppc2.").ok_or_else(|| AppError::bad_request("invalid contact code"))?;
-    let bytes = crypto::b64_decode(raw).map_err(|_| AppError::bad_request("invalid contact code"))?;
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| AppError::bad_request("invalid contact code"))?;
-    if addresses_of(&v).is_empty() || v["public_key"].as_str().unwrap_or("").is_empty() || v["secret"].as_str().unwrap_or("").is_empty() {
+    let raw = code
+        .trim()
+        .strip_prefix("dppc2.")
+        .ok_or_else(|| AppError::bad_request("invalid contact code"))?;
+    let bytes =
+        crypto::b64_decode(raw).map_err(|_| AppError::bad_request("invalid contact code"))?;
+    let v: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| AppError::bad_request("invalid contact code"))?;
+    if addresses_of(&v).is_empty()
+        || v["public_key"].as_str().unwrap_or("").is_empty()
+        || v["secret"].as_str().unwrap_or("").is_empty()
+    {
         return Err(AppError::bad_request("invalid contact code"));
     }
     Ok(v)
@@ -727,20 +934,37 @@ pub async fn settings_get(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(json!({ "trial_days": trial_days(&node) }))
 }
 
-pub async fn settings_put(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn settings_put(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
-    let d = body["trial_days"].as_i64().filter(|d| (1..=90).contains(d)).ok_or_else(|| AppError::bad_request("trial_days must be 1..90"))?;
+    let d = body["trial_days"]
+        .as_i64()
+        .filter(|d| (1..=90).contains(d))
+        .ok_or_else(|| AppError::bad_request("trial_days must be 1..90"))?;
     node.set_setting(TRIAL_DAYS_SETTING, &d.to_string())?;
     Ok(Json(json!({ "trial_days": d })))
 }
 
 /// Гость отправляет запрос по коду, который ему дал взрослый.
-pub async fn request_send(State(node): State<Arc<Node>>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn request_send(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let code = parse_code(body["code"].as_str().unwrap_or(""))?;
-    let intro: String = body["intro"].as_str().unwrap_or("").trim().chars().take(MAX_INTRO).collect();
+    let intro: String = body["intro"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(MAX_INTRO)
+        .collect();
     if intro.is_empty() {
-        return Err(AppError::bad_request("write who you are and why you want to connect"));
+        return Err(AppError::bad_request(
+            "write who you are and why you want to connect",
+        ));
     }
     let key = ensure_key(&node)?;
     let their_key = code["public_key"].as_str().unwrap_or_default().to_string();
@@ -751,17 +975,44 @@ pub async fn request_send(State(node): State<Arc<Node>>, Json(body): Json<Value>
     let payload = json!({
         "public_key": key.public_key, "name": family_name(&node), "secret": code["secret"], "intro": intro,
     });
-    let reply = json_reply(fam_post(&node, &key, &their_key, &addresses, "/api/peer/contact/request", payload).await?).await?;
+    let reply = json_reply(
+        fam_post(
+            &node,
+            &key,
+            &their_key,
+            &addresses,
+            "/api/peer/contact/request",
+            payload,
+        )
+        .await?,
+    )
+    .await?;
     let id = fingerprint(&their_key);
     let host_name = reply["name"].as_str().unwrap_or("contact").to_string();
     save(
         &node,
         &Contact {
-            id: id.clone(), name: host_name.clone(), their_key, addresses, direction: "outgoing".into(), status: "requested".into(),
-            intro, trial_until: None, requested_at: now(), accepted_at: None, rotation_pending: false, rotation_from: String::new(),
+            id: id.clone(),
+            name: host_name.clone(),
+            their_key,
+            addresses,
+            direction: "outgoing".into(),
+            status: "requested".into(),
+            intro,
+            trial_until: None,
+            requested_at: now(),
+            accepted_at: None,
+            rotation_pending: false,
+            rotation_from: String::new(),
         },
     )?;
-    crate::applog::important(&node, "info", "contacts", "Отправлен запрос на контакт", &host_name);
+    crate::applog::important(
+        &node,
+        "info",
+        "contacts",
+        "Отправлен запрос на контакт",
+        &host_name,
+    );
     Ok(Json(json!({ "requested": true, "contact_id": id })))
 }
 
@@ -770,9 +1021,14 @@ pub async fn list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let days = trial_days(&node);
     let items: Vec<Value> = {
         let conn = node.db.lock().expect("db lock");
-        let mut stmt = conn.prepare(&format!("SELECT {CONTACT_COLS} FROM family_contacts ORDER BY updated_at DESC"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CONTACT_COLS} FROM family_contacts ORDER BY updated_at DESC"
+        ))?;
         let rows = stmt.query_map([], row_contact)?;
-        rows.collect::<Result<Vec<_>, _>>()?.iter().map(contact_json).collect()
+        rows.collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .map(contact_json)
+            .collect()
     };
     Ok(Json(json!({ "contacts": items, "trial_days": days })))
 }
@@ -780,29 +1036,55 @@ pub async fn list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
 /// Сообщаем контакту о решении; если он недоступен, он узнает сам через «обновить».
 async fn notify_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_until: Option<i64>) {
     if let Ok(key) = key_for(node, c) {
-        let _ = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/decision", json!({ "status": status, "trial_until": trial_until })).await;
+        let _ = fam_post(
+            node,
+            &key,
+            &c.their_key,
+            &c.addresses,
+            "/api/peer/contact/decision",
+            json!({ "status": status, "trial_until": trial_until }),
+        )
+        .await;
     }
 }
 
-pub async fn accept(State(node): State<Arc<Node>>, Path(id): Path<String>, body: Option<Json<Value>>) -> AppResult<Json<Value>> {
+pub async fn accept(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let mut c = incoming(&node, &id)?;
     if c.status != "guest" {
         return Err(AppError::conflict("only a guest request can be accepted"));
     }
-    let days = body.as_ref().and_then(|b| b["trial_days"].as_i64()).filter(|d| (1..=90).contains(d)).unwrap_or_else(|| trial_days(&node));
+    let days = body
+        .as_ref()
+        .and_then(|b| b["trial_days"].as_i64())
+        .filter(|d| (1..=90).contains(d))
+        .unwrap_or_else(|| trial_days(&node));
     let until = now() + days * 86400;
     c.status = "trial".into();
     c.trial_until = Some(until);
     c.accepted_at.get_or_insert(now());
     save(&node, &c)?;
-    crate::applog::important(&node, "info", "contacts", "Гость принят, испытательный срок", &format!("{} · {days} дн.", c.name));
+    crate::applog::important(
+        &node,
+        "info",
+        "contacts",
+        "Гость принят, испытательный срок",
+        &format!("{} · {days} дн.", c.name),
+    );
     notify_decision(&node, &c, "trial", Some(until)).await;
     Ok(Json(json!({ "status": "trial", "trial_until": until })))
 }
 
 /// Перевод в друзья или соседи. Доступен в любой момент, в том числе раньше срока.
-pub async fn promote(State(node): State<Arc<Node>>, Path(id): Path<String>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn promote(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let relation = body["relation"].as_str().unwrap_or("");
     if !matches!(relation, "friend" | "neighbor") {
@@ -815,12 +1097,22 @@ pub async fn promote(State(node): State<Arc<Node>>, Path(id): Path<String>, Json
     c.status = relation.to_string();
     c.trial_until = None;
     save(&node, &c)?;
-    crate::applog::important(&node, "info", "contacts", &format!("Контакт переведён: {relation}"), &c.name);
+    crate::applog::important(
+        &node,
+        "info",
+        "contacts",
+        &format!("Контакт переведён: {relation}"),
+        &c.name,
+    );
     notify_decision(&node, &c, relation, None).await;
     Ok(Json(json!({ "status": relation })))
 }
 
-pub async fn reject(State(node): State<Arc<Node>>, Path(id): Path<String>, body: Option<Json<Value>>) -> AppResult<Json<Value>> {
+pub async fn reject(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let mut c = incoming(&node, &id)?;
     let block = body.as_ref().map(|b| b["block"] == true).unwrap_or(false);
@@ -828,12 +1120,27 @@ pub async fn reject(State(node): State<Arc<Node>>, Path(id): Path<String>, body:
     c.status = status.into();
     c.trial_until = None;
     save(&node, &c)?;
-    crate::applog::important(&node, "warn", "contacts", if block { "Контакт заблокирован" } else { "Запрос отклонён" }, &c.name);
+    crate::applog::important(
+        &node,
+        "warn",
+        "contacts",
+        if block {
+            "Контакт заблокирован"
+        } else {
+            "Запрос отклонён"
+        },
+        &c.name,
+    );
     notify_decision(&node, &c, status, None).await;
     Ok(Json(json!({ "status": status })))
 }
 
-fn apply_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_until: Option<i64>) -> AppResult<()> {
+fn apply_decision(
+    node: &Arc<Node>,
+    c: &Contact,
+    status: &str,
+    trial_until: Option<i64>,
+) -> AppResult<()> {
     let mapped = match status {
         "guest" => "requested",
         "trial" | "friend" | "neighbor" | "rejected" | "blocked" => status,
@@ -844,12 +1151,21 @@ fn apply_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_until: Opti
     c.trial_until = trial_until;
     c.accepted_at.get_or_insert(now());
     save(node, &c)?;
-    crate::applog::important(node, "info", "contacts", &format!("Решение по запросу: {mapped}"), &c.name);
+    crate::applog::important(
+        node,
+        "info",
+        "contacts",
+        &format!("Решение по запросу: {mapped}"),
+        &c.name,
+    );
     Ok(())
 }
 
 /// Гость спрашивает у семьи, что решено по его запросу.
-pub async fn refresh(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn refresh(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = outgoing(&node, &id)?;
     let reply = remote_json(&node, &c, "/api/peer/contact/status", json!({})).await?;
@@ -877,7 +1193,10 @@ fn retry_delay(attempts: i64) -> i64 {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn short_error(msg: &str) -> String {
@@ -904,7 +1223,14 @@ fn record_incoming(node: &Node, message_id: &str, contact_id: &str, body: &str) 
 }
 
 /// Исходящее сообщение: доставленное сразу или поставленное в очередь повторов (первая попытка уже была).
-fn record_outgoing(node: &Node, id: &str, contact_id: &str, body: &str, delivered: bool, error: &str) -> AppResult<()> {
+fn record_outgoing(
+    node: &Node,
+    id: &str,
+    contact_id: &str,
+    body: &str,
+    delivered: bool,
+    error: &str,
+) -> AppResult<()> {
     let t = now();
     emit(
         node,
@@ -929,7 +1255,11 @@ struct OutMessage {
     deadline_at: i64,
 }
 
-fn load_out_message(node: &Node, contact_id: &str, message_id: &str) -> AppResult<Option<OutMessage>> {
+fn load_out_message(
+    node: &Node,
+    contact_id: &str,
+    message_id: &str,
+) -> AppResult<Option<OutMessage>> {
     let conn = node.db.lock().expect("db lock");
     Ok(conn
         .query_row(
@@ -943,7 +1273,15 @@ fn load_out_message(node: &Node, contact_id: &str, message_id: &str) -> AppResul
 
 /// Итог доставки уходит событием всем устройствам семьи.
 #[allow(clippy::too_many_arguments)]
-fn emit_state(node: &Node, message_id: &str, status: &str, attempts: i64, error: &str, next_retry_at: i64, deadline_at: i64) -> AppResult<()> {
+fn emit_state(
+    node: &Node,
+    message_id: &str,
+    status: &str,
+    attempts: i64,
+    error: &str,
+    next_retry_at: i64,
+    deadline_at: i64,
+) -> AppResult<()> {
     emit(
         node,
         "contact_message",
@@ -967,10 +1305,30 @@ fn note_failed_attempt(node: &Node, message_id: &str, attempts: i64, error: &str
 
 /// Одна попытка отправить сообщение тем же путём, что и первая (подпись и шифрование ключом двух семей).
 /// Возвращает `Ok(())`, если контакт принял сообщение (повторная доставка того же `client_msg_id` им отбрасывается).
-async fn attempt_delivery(node: &Arc<Node>, c: &Contact, m: &OutMessage, at: i64) -> Result<(), String> {
-    match remote_json(node, c, "/api/peer/contact/message", json!({ "body": m.body, "client_msg_id": m.id })).await {
+async fn attempt_delivery(
+    node: &Arc<Node>,
+    c: &Contact,
+    m: &OutMessage,
+    at: i64,
+) -> Result<(), String> {
+    match remote_json(
+        node,
+        c,
+        "/api/peer/contact/message",
+        json!({ "body": m.body, "client_msg_id": m.id }),
+    )
+    .await
+    {
         Ok(_) => {
-            let _ = emit_state(node, &m.id, "delivered", m.attempts + 1, "", 0, m.deadline_at);
+            let _ = emit_state(
+                node,
+                &m.id,
+                "delivered",
+                m.attempts + 1,
+                "",
+                0,
+                m.deadline_at,
+            );
             Ok(())
         }
         Err(e) => {
@@ -982,10 +1340,26 @@ async fn attempt_delivery(node: &Arc<Node>, c: &Contact, m: &OutMessage, at: i64
 
 fn mark_failed(node: &Arc<Node>, m: &OutMessage, why: &str) {
     let _ = emit_state(node, &m.id, "failed", m.attempts, why, 0, m.deadline_at);
-    let name = load(node, &m.contact_id).ok().flatten().map(|c| c.name).unwrap_or_default();
+    let name = load(node, &m.contact_id)
+        .ok()
+        .flatten()
+        .map(|c| c.name)
+        .unwrap_or_default();
     let snippet: String = m.body.chars().take(60).collect();
-    crate::applog::important(node, "warn", "contacts", "Сообщение контакту не доставлено", &name);
-    let _ = crate::notifications::emit(node, "messages", "Сообщение не доставлено", &format!("{name}: {snippet}"), Some(&m.contact_id));
+    crate::applog::important(
+        node,
+        "warn",
+        "contacts",
+        "Сообщение контакту не доставлено",
+        &name,
+    );
+    let _ = crate::notifications::emit(
+        node,
+        "messages",
+        "Сообщение не доставлено",
+        &format!("{name}: {snippet}"),
+        Some(&m.contact_id),
+    );
 }
 
 /// Исходящая очередь: сообщения этого устройства со статусом «в очереди», у которых подошёл срок повтора.
@@ -1001,14 +1375,21 @@ pub async fn process_queue(node: &Arc<Node>, at: i64) {
         ) else {
             return;
         };
-        let Ok(rows) = stmt.query_map(params![me, at], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return };
+        let Ok(rows) = stmt.query_map(params![me, at], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) else {
+            return;
+        };
         rows.flatten().collect()
     };
     let mut tried = 0usize;
     // Контакт, который не ответил в этом проходе: остальным его сообщениям засчитывается та же неудача без новой отправки.
-    let mut unreachable: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut unreachable: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for (mid, cid) in due {
-        let Ok(Some(m)) = load_out_message(node, &cid, &mid) else { continue };
+        let Ok(Some(m)) = load_out_message(node, &cid, &mid) else {
+            continue;
+        };
         if m.status != "queued" {
             continue;
         }
@@ -1017,7 +1398,8 @@ pub async fn process_queue(node: &Arc<Node>, at: i64) {
             continue;
         }
         let contact = load(node, &cid).ok().flatten();
-        let Some(c) = contact.filter(|c| !matches!(c.status.as_str(), "rejected" | "blocked")) else {
+        let Some(c) = contact.filter(|c| !matches!(c.status.as_str(), "rejected" | "blocked"))
+        else {
             mark_failed(node, &m, "contact is blocked or removed");
             continue;
         };
@@ -1030,7 +1412,13 @@ pub async fn process_queue(node: &Arc<Node>, at: i64) {
         }
         if !can_message(&c) {
             // Пробный срок истёк: ждём решения взрослого, срок доставки при этом идёт.
-            note_failed_attempt(node, &m.id, m.attempts + 1, "messages are not allowed for this contact now", at);
+            note_failed_attempt(
+                node,
+                &m.id,
+                m.attempts + 1,
+                "messages are not allowed for this contact now",
+                at,
+            );
             continue;
         }
         // Занимаем сообщение на время попытки.
@@ -1053,30 +1441,52 @@ pub async fn process_queue(node: &Arc<Node>, at: i64) {
 }
 
 /// POST /api/contacts/{id}/messages/{message_id}/retry — ручной повтор отправки (недоставленное или «не удалось»).
-pub async fn message_retry(State(node): State<Arc<Node>>, Path((id, message_id)): Path<(String, String)>) -> AppResult<Json<Value>> {
+pub async fn message_retry(
+    State(node): State<Arc<Node>>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
-    let m = load_out_message(&node, &id, &message_id)?.ok_or_else(|| AppError::not_found("message not found"))?;
+    let m = load_out_message(&node, &id, &message_id)?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
     if m.status == "delivered" {
         return Err(AppError::conflict("message is already delivered"));
     }
     if !can_message(&c) {
-        return Err(AppError::forbidden("messages are allowed only during the trial or for friends and neighbors"));
+        return Err(AppError::forbidden(
+            "messages are allowed only during the trial or for friends and neighbors",
+        ));
     }
     let t = now();
     // Сообщение переходит к этому устройству и получает новый срок доставки.
     let deadline = t + MESSAGE_TTL_SECS;
-    emit_state(&node, &m.id, "queued", m.attempts, "", t + RETRY_LEASE_SECS, deadline)?;
-    let fresh = OutMessage { deadline_at: deadline, status: "queued".into(), ..m };
+    emit_state(
+        &node,
+        &m.id,
+        "queued",
+        m.attempts,
+        "",
+        t + RETRY_LEASE_SECS,
+        deadline,
+    )?;
+    let fresh = OutMessage {
+        deadline_at: deadline,
+        status: "queued".into(),
+        ..m
+    };
     let result = attempt_delivery(&node, &c, &fresh, t).await;
-    let after = load_out_message(&node, &id, &message_id)?.ok_or_else(|| AppError::not_found("message not found"))?;
+    let after = load_out_message(&node, &id, &message_id)?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
     Ok(Json(json!({
         "id": after.id, "delivered": result.is_ok(), "status": after.status, "attempts": after.attempts,
         "last_error": result.err().unwrap_or_default(),
     })))
 }
 
-pub async fn messages_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn messages_list(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let conn = node.db.lock().expect("db lock");
@@ -1100,21 +1510,42 @@ pub async fn messages_list(State(node): State<Arc<Node>>, Path(id): Path<String>
     Ok(Json(json!({ "messages": items })))
 }
 
-pub async fn message_send(State(node): State<Arc<Node>>, Path(id): Path<String>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn message_send(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     if !can_message(&c) {
-        return Err(AppError::forbidden("messages are allowed only during the trial or for friends and neighbors"));
+        return Err(AppError::forbidden(
+            "messages are allowed only during the trial or for friends and neighbors",
+        ));
     }
-    let text: String = body["body"].as_str().unwrap_or("").trim().chars().take(MAX_MESSAGE).collect();
+    let text: String = body["body"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(MAX_MESSAGE)
+        .collect();
     if text.is_empty() {
         return Err(AppError::bad_request("message is empty"));
     }
     // Идентификатор сообщения уходит получателю: повторная доставка того же сообщения им отбрасывается.
     let message_id = uuid::Uuid::new_v4().to_string();
-    let attempt = remote_json(&node, &c, "/api/peer/contact/message", json!({ "body": text, "client_msg_id": message_id })).await;
+    let attempt = remote_json(
+        &node,
+        &c,
+        "/api/peer/contact/message",
+        json!({ "body": text, "client_msg_id": message_id }),
+    )
+    .await;
     let delivered = attempt.is_ok();
-    let error = attempt.err().map(|e| short_error(&e.message)).unwrap_or_default();
+    let error = attempt
+        .err()
+        .map(|e| short_error(&e.message))
+        .unwrap_or_default();
     // Не дошло: остаётся в очереди и переотправляется (1, 2, 5, 15, 60 минут, до 7 дней), см. `process_queue`.
     record_outgoing(&node, &message_id, &id, &text, delivered, &error)?;
     Ok(Json(json!({
@@ -1138,15 +1569,28 @@ pub async fn message_hide(
         |r| r.get(0),
     )?;
     if exists == 0 {
-        return Ok(Json(json!({ "id": message_id, "deleted": true, "scope": "me", "remote": false, "already": true })));
+        return Ok(Json(
+            json!({ "id": message_id, "deleted": true, "scope": "me", "remote": false, "already": true }),
+        ));
     }
-    emit(&node, "contact_message", "hide", &message_id, json!({ "message_id": message_id, "contact_id": id }))?;
+    emit(
+        &node,
+        "contact_message",
+        "hide",
+        &message_id,
+        json!({ "message_id": message_id, "contact_id": id }),
+    )?;
     crate::chat::flush_redactions(&node);
-    Ok(Json(json!({ "id": message_id, "deleted": true, "scope": "me", "remote": false })))
+    Ok(Json(
+        json!({ "id": message_id, "deleted": true, "scope": "me", "remote": false }),
+    ))
 }
 
 /// `POST /api/contacts/{id}/clear`: очистить переписку с контактом у себя (на всех устройствах своей семьи).
-pub async fn messages_clear(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn messages_clear(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let (count, upto): (i64, Option<i64>) = node.db.lock().expect("db lock").query_row(
@@ -1155,16 +1599,30 @@ pub async fn messages_clear(State(node): State<Arc<Node>>, Path(id): Path<String
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let Some(upto) = upto else {
-        return Ok(Json(json!({ "contact_id": id, "cleared": 0, "scope": "me", "remote": false })));
+        return Ok(Json(
+            json!({ "contact_id": id, "cleared": 0, "scope": "me", "remote": false }),
+        ));
     };
-    emit(&node, "contact_message", "clear", &id, json!({ "contact_id": id, "upto": upto }))?;
+    emit(
+        &node,
+        "contact_message",
+        "clear",
+        &id,
+        json!({ "contact_id": id, "upto": upto }),
+    )?;
     crate::chat::flush_redactions(&node);
-    Ok(Json(json!({ "contact_id": id, "cleared": count, "scope": "me", "remote": false })))
+    Ok(Json(
+        json!({ "contact_id": id, "cleared": count, "scope": "me", "remote": false }),
+    ))
 }
 
 // ---------- Peer API (подписанные запросы другой семьи) ----------
 
-pub async fn peer_request(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_request(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let v: Value = serde_json::from_slice(&body)?;
     let (pk, name) = (field(&v, "public_key")?, field(&v, "name")?);
     if sender_key(&headers)? != pk {
@@ -1179,36 +1637,75 @@ pub async fn peer_request(State(node): State<Arc<Node>>, headers: HeaderMap, bod
     if addresses.is_empty() {
         return Err(AppError::bad_request("missing addresses"));
     }
-    let intro: String = v["intro"].as_str().unwrap_or("").trim().chars().take(MAX_INTRO).collect();
+    let intro: String = v["intro"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(MAX_INTRO)
+        .collect();
     let name: String = name.chars().take(80).collect();
     let id = fingerprint(&pk);
     let existing = load_by_key(&node, &pk)?;
     match &existing {
         Some(c) if c.status == "blocked" => return Err(AppError::forbidden("source is blocked")),
-        Some(c) if matches!(c.status.as_str(), "trial" | "friend" | "neighbor") => return Err(AppError::conflict("already a contact")),
+        Some(c) if matches!(c.status.as_str(), "trial" | "friend" | "neighbor") => {
+            return Err(AppError::conflict("already a contact"))
+        }
         _ => {}
     }
     if existing.is_none() {
-        let pending: i64 = node.db.lock().expect("db lock").query_row("SELECT COUNT(*) FROM family_contacts WHERE status='guest'", [], |r| r.get(0))?;
+        let pending: i64 = node.db.lock().expect("db lock").query_row(
+            "SELECT COUNT(*) FROM family_contacts WHERE status='guest'",
+            [],
+            |r| r.get(0),
+        )?;
         if pending >= MAX_PENDING_GUESTS {
-            return Err(AppError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many pending requests"));
+            return Err(AppError::new(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "too many pending requests",
+            ));
         }
     }
     let t = now();
     save(
         &node,
         &Contact {
-            id: existing.as_ref().map(|c| c.id.clone()).unwrap_or(id.clone()), name: name.clone(), their_key: pk, addresses,
-            direction: "incoming".into(), status: "guest".into(), intro: intro.clone(), trial_until: None,
-            requested_at: t, accepted_at: None, rotation_pending: false, rotation_from: String::new(),
+            id: existing
+                .as_ref()
+                .map(|c| c.id.clone())
+                .unwrap_or(id.clone()),
+            name: name.clone(),
+            their_key: pk,
+            addresses,
+            direction: "incoming".into(),
+            status: "guest".into(),
+            intro: intro.clone(),
+            trial_until: None,
+            requested_at: t,
+            accepted_at: None,
+            rotation_pending: false,
+            rotation_from: String::new(),
         },
     )?;
     crate::applog::important(&node, "info", "contacts", "Запрос на контакт", &name);
-    let _ = crate::notifications::emit(&node, "security", "Запрос на контакт", &format!("{name}: {intro}"), Some(&id));
-    Ok(Json(json!({ "status": "guest", "name": family_name(&node) })))
+    let _ = crate::notifications::emit(
+        &node,
+        "security",
+        "Запрос на контакт",
+        &format!("{name}: {intro}"),
+        Some(&id),
+    );
+    Ok(Json(
+        json!({ "status": "guest", "name": family_name(&node) }),
+    ))
 }
 
-pub async fn peer_status(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let (c, _) = known_contact(&node, &headers, "/api/peer/contact/status", &body)?;
     if c.direction != "incoming" {
         return Err(AppError::forbidden("unknown contact"));
@@ -1217,39 +1714,64 @@ pub async fn peer_status(State(node): State<Arc<Node>>, headers: HeaderMap, body
         "trial_expired" => "trial".to_string(),
         s => s.to_string(),
     };
-    Ok(Json(json!({ "status": status, "trial_until": c.trial_until })))
+    Ok(Json(
+        json!({ "status": status, "trial_until": c.trial_until }),
+    ))
 }
 
-pub async fn peer_decision(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_decision(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let (c, v) = known_contact(&node, &headers, "/api/peer/contact/decision", &body)?;
     if c.direction != "outgoing" {
         return Err(AppError::forbidden("unknown contact"));
     }
-    apply_decision(&node, &c, v["status"].as_str().unwrap_or(""), v["trial_until"].as_i64())?;
+    apply_decision(
+        &node,
+        &c,
+        v["status"].as_str().unwrap_or(""),
+        v["trial_until"].as_i64(),
+    )?;
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn peer_message(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_message(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let (c, v) = known_contact(&node, &headers, "/api/peer/contact/message", &body)?;
     if !can_message(&c) {
-        return Err(AppError::forbidden("messages are not allowed for this contact"));
+        return Err(AppError::forbidden(
+            "messages are not allowed for this contact",
+        ));
     }
-    let text: String = v["body"].as_str().unwrap_or("").trim().chars().take(MAX_MESSAGE).collect();
+    let text: String = v["body"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(MAX_MESSAGE)
+        .collect();
     if text.is_empty() {
         return Err(AppError::bad_request("message is empty"));
     }
     // Повтор того же сообщения (ответ не дошёл до отправителя) отбрасывается: у старых версий поля нет, тогда принимается как раньше.
-    let client_id = v["client_msg_id"].as_str().filter(|s| valid_client_msg_id(s));
+    let client_id = v["client_msg_id"]
+        .as_str()
+        .filter(|s| valid_client_msg_id(s));
     let message_id = match client_id {
         Some(cid) => format!("in:{}:{}", c.id, cid),
         None => uuid::Uuid::new_v4().to_string(),
     };
     if client_id.is_some() {
-        let seen: i64 = node
-            .db
-            .lock()
-            .expect("db lock")
-            .query_row("SELECT COUNT(*) FROM family_contact_messages WHERE message_id=?1", params![message_id], |r| r.get(0))?;
+        let seen: i64 = node.db.lock().expect("db lock").query_row(
+            "SELECT COUNT(*) FROM family_contact_messages WHERE message_id=?1",
+            params![message_id],
+            |r| r.get(0),
+        )?;
         if seen > 0 {
             return Ok(Json(json!({ "ok": true, "duplicate": true })));
         }
@@ -1260,14 +1782,22 @@ pub async fn peer_message(State(node): State<Arc<Node>>, headers: HeaderMap, bod
 }
 
 /// Контакт сообщает о смене ключа своей семьи: подписано старым ключом, владение новым доказано.
-pub async fn peer_rotate(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_rotate(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let v: Value = serde_json::from_slice(&body)?;
     let old = sender_key(&headers)?;
     let mut c = load_by_key(&node, &old)?.ok_or_else(|| AppError::forbidden("unknown contact"))?;
     verify_request(&node, &headers, "/api/peer/contact/rotate", &body, &old)?;
     let new = field(&v, "new_public_key")?;
     let proof = field(&v, "proof")?;
-    if !crypto::verify(&new, format!("dpp-contact-rotate:{old}:{new}").as_bytes(), &proof) {
+    if !crypto::verify(
+        &new,
+        format!("dpp-contact-rotate:{old}:{new}").as_bytes(),
+        &proof,
+    ) {
         return Err(AppError::forbidden("new key ownership is not proven"));
     }
     c.their_key = new;
@@ -1276,7 +1806,13 @@ pub async fn peer_rotate(State(node): State<Arc<Node>>, headers: HeaderMap, body
         c.addresses = fresh;
     }
     save(&node, &c)?;
-    crate::applog::important(&node, "info", "contacts", "Контакт сменил ключ семьи", &c.name);
+    crate::applog::important(
+        &node,
+        "info",
+        "contacts",
+        "Контакт сменил ключ семьи",
+        &c.name,
+    );
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1299,13 +1835,21 @@ pub async fn rotate_after_revoke(node: &Arc<Node>) {
         }
         let _ = save(node, &c);
     }
-    crate::applog::important(node, "warn", "contacts", "Ключ контактов семьи заменён после отключения устройства", "");
+    crate::applog::important(
+        node,
+        "warn",
+        "contacts",
+        "Ключ контактов семьи заменён после отключения устройства",
+        "",
+    );
     maintenance(node).await;
 }
 
 fn contacts_where(node: &Node, clause: &str) -> Vec<Contact> {
     let conn = node.db.lock().expect("db lock");
-    let Ok(mut stmt) = conn.prepare(&format!("SELECT {CONTACT_COLS} FROM family_contacts WHERE {clause}")) else {
+    let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT {CONTACT_COLS} FROM family_contacts WHERE {clause}"
+    )) else {
         return Vec::new();
     };
     let rows = stmt.query_map([], row_contact);
@@ -1337,13 +1881,35 @@ pub async fn maintenance(node: &Arc<Node>) {
     process_queue(node, now()).await;
     let pending = contacts_where(node, "rotation_pending=1");
     if !pending.is_empty() {
-        let Some(newest) = active_key(node) else { return };
-        let Ok(new_sk) = signing_key_of(&newest) else { return };
+        let Some(newest) = active_key(node) else {
+            return;
+        };
+        let Ok(new_sk) = signing_key_of(&newest) else {
+            return;
+        };
         for mut c in pending {
-            let Some(from) = key_by_public(node, &c.rotation_from) else { continue };
-            let proof = crypto::sign(&new_sk, format!("dpp-contact-rotate:{}:{}", from.public_key, newest.public_key).as_bytes());
+            let Some(from) = key_by_public(node, &c.rotation_from) else {
+                continue;
+            };
+            let proof = crypto::sign(
+                &new_sk,
+                format!(
+                    "dpp-contact-rotate:{}:{}",
+                    from.public_key, newest.public_key
+                )
+                .as_bytes(),
+            );
             let body = json!({ "new_public_key": newest.public_key, "proof": proof });
-            if let Ok(resp) = fam_post(node, &from, &c.their_key, &c.addresses, "/api/peer/contact/rotate", body).await {
+            if let Ok(resp) = fam_post(
+                node,
+                &from,
+                &c.their_key,
+                &c.addresses,
+                "/api/peer/contact/rotate",
+                body,
+            )
+            .await
+            {
                 if resp.status().is_success() {
                     c.rotation_pending = false;
                     c.rotation_from = String::new();
@@ -1355,7 +1921,13 @@ pub async fn maintenance(node: &Arc<Node>) {
     // Закрытые части старых ключей нужны, только пока кому-то из контактов ещё не сообщили о смене.
     let stale = stale_keys(node);
     for pk in stale {
-        let _ = emit(node, "contact_key", "purge", &pk, json!({ "public_key": pk }));
+        let _ = emit(
+            node,
+            "contact_key",
+            "purge",
+            &pk,
+            json!({ "public_key": pk }),
+        );
     }
 }
 
@@ -1378,10 +1950,15 @@ fn shared_files(node: &Node, contact_id: &str) -> AppResult<Vec<Value>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-pub async fn shares_list(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn shares_list(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = incoming(&node, &id)?;
-    Ok(Json(json!({ "shares": shared_files(&node, &c.id)?, "can_share": can_share(&c) })))
+    Ok(Json(
+        json!({ "shares": shared_files(&node, &c.id)?, "can_share": can_share(&c) }),
+    ))
 }
 
 fn set_share(node: &Node, contact_id: &str, file_id: &str, enabled: bool) -> AppResult<()> {
@@ -1394,23 +1971,51 @@ fn set_share(node: &Node, contact_id: &str, file_id: &str, enabled: bool) -> App
     )
 }
 
-pub async fn share_add(State(node): State<Arc<Node>>, Path(id): Path<String>, Json(body): Json<Value>) -> AppResult<Json<Value>> {
+pub async fn share_add(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = incoming(&node, &id)?;
     if !can_share(&c) {
-        return Err(AppError::forbidden("files can be shared only with friends and neighbors"));
+        return Err(AppError::forbidden(
+            "files can be shared only with friends and neighbors",
+        ));
     }
-    let file_id = body["file_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| AppError::bad_request("file_id is required"))?.to_string();
-    let exists: Option<i64> = node.db.lock().expect("db lock").query_row("SELECT 1 FROM files WHERE file_id=?1", params![file_id], |r| r.get(0)).optional()?;
+    let file_id = body["file_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("file_id is required"))?
+        .to_string();
+    let exists: Option<i64> = node
+        .db
+        .lock()
+        .expect("db lock")
+        .query_row(
+            "SELECT 1 FROM files WHERE file_id=?1",
+            params![file_id],
+            |r| r.get(0),
+        )
+        .optional()?;
     if exists.is_none() {
         return Err(AppError::not_found("file not found"));
     }
     set_share(&node, &id, &file_id, true)?;
-    crate::applog::important(&node, "info", "contacts", "Файл открыт контакту", &format!("{} · {file_id}", c.name));
+    crate::applog::important(
+        &node,
+        "info",
+        "contacts",
+        "Файл открыт контакту",
+        &format!("{} · {file_id}", c.name),
+    );
     Ok(Json(json!({ "shared": true })))
 }
 
-pub async fn share_remove(State(node): State<Arc<Node>>, Path((id, file_id)): Path<(String, String)>) -> AppResult<Json<Value>> {
+pub async fn share_remove(
+    State(node): State<Arc<Node>>,
+    Path((id, file_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     incoming(&node, &id)?;
     set_share(&node, &id, &file_id, false)?;
@@ -1418,34 +2023,62 @@ pub async fn share_remove(State(node): State<Arc<Node>>, Path((id, file_id)): Pa
 }
 
 /// Что открыла семья-хозяин для нас.
-pub async fn remote_shared(State(node): State<Arc<Node>>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub async fn remote_shared(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let c = outgoing(&node, &id)?;
-    Ok(Json(remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?))
+    Ok(Json(
+        remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?,
+    ))
 }
 
 /// Скачивание файла: куски берутся у любого устройства семьи, где они есть, и проверяются хэш-суммой.
-pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)): Path<(String, String)>) -> AppResult<axum::response::Response> {
+pub async fn remote_download(
+    State(node): State<Arc<Node>>,
+    Path((id, file_id)): Path<(String, String)>,
+) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
     use sha2::{Digest, Sha256};
     require_adult(&node)?;
     let c = outgoing(&node, &id)?;
     let list = remote_json(&node, &c, "/api/peer/contact/shares", json!({})).await?;
-    let meta = list["shares"].as_array().and_then(|a| a.iter().find(|f| f["file_id"] == file_id.as_str())).cloned().ok_or_else(|| AppError::not_found("file is not shared with you"))?;
+    let meta = list["shares"]
+        .as_array()
+        .and_then(|a| a.iter().find(|f| f["file_id"] == file_id.as_str()))
+        .cloned()
+        .ok_or_else(|| AppError::not_found("file is not shared with you"))?;
     let size = meta["size"].as_u64().unwrap_or(0);
     if size > MAX_SHARED_DOWNLOAD {
-        return Err(AppError::bad_request("file is too large to download through the contact channel"));
+        return Err(AppError::bad_request(
+            "file is too large to download through the contact channel",
+        ));
     }
     let key = key_for(&node, &c)?;
     let chunks = meta["chunks"].as_u64().unwrap_or(0);
     let mut hasher = Sha256::new();
     let mut out: Vec<u8> = Vec::with_capacity(size as usize);
     for idx in 0..chunks {
-        let resp = fam_post(&node, &key, &c.their_key, &c.addresses, "/api/peer/contact/file", json!({ "file_id": file_id, "idx": idx })).await?;
+        let resp = fam_post(
+            &node,
+            &key,
+            &c.their_key,
+            &c.addresses,
+            "/api/peer/contact/file",
+            json!({ "file_id": file_id, "idx": idx }),
+        )
+        .await?;
         if !resp.status().is_success() {
-            return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "host refused or could not read a file chunk"));
+            return Err(AppError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                "host refused or could not read a file chunk",
+            ));
         }
-        let bytes = resp.bytes().await.map_err(|e| AppError::internal(format!("download failed: {e}")))?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| AppError::internal(format!("download failed: {e}")))?;
         hasher.update(&bytes);
         out.extend_from_slice(&bytes);
         if out.len() as u64 > MAX_SHARED_DOWNLOAD {
@@ -1467,7 +2100,10 @@ pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)):
     let disp = format!("attachment; filename=\"download\"; filename*=UTF-8''{encoded}");
     Ok((
         [
-            (axum::http::header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/octet-stream".to_string(),
+            ),
             (axum::http::header::CONTENT_DISPOSITION, disp),
         ],
         out,
@@ -1475,7 +2111,11 @@ pub async fn remote_download(State(node): State<Arc<Node>>, Path((id, file_id)):
         .into_response())
 }
 
-pub async fn peer_shares(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_shares(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let (c, _) = known_contact(&node, &headers, "/api/peer/contact/shares", &body)?;
     if !can_share(&c) {
         return Err(AppError::forbidden("no files are open for this contact"));
@@ -1483,14 +2123,20 @@ pub async fn peer_shares(State(node): State<Arc<Node>>, headers: HeaderMap, body
     Ok(Json(json!({ "shares": shared_files(&node, &c.id)? })))
 }
 
-pub async fn peer_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<axum::response::Response> {
+pub async fn peer_file(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
     let (c, v) = known_contact(&node, &headers, "/api/peer/contact/file", &body)?;
     if !can_share(&c) {
         return Err(AppError::forbidden("no files are open for this contact"));
     }
     let file_id = field(&v, "file_id")?;
-    let idx = v["idx"].as_u64().ok_or_else(|| AppError::bad_request("missing idx"))?;
+    let idx = v["idx"]
+        .as_u64()
+        .ok_or_else(|| AppError::bad_request("missing idx"))?;
     let hash: String = {
         let conn = node.db.lock().expect("db lock");
         conn.query_row(
@@ -1503,7 +2149,11 @@ pub async fn peer_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: 
         .ok_or_else(|| AppError::forbidden("this file is not open for you"))?
     };
     let bytes = crate::files::local_chunk(&node, &hash, idx)?;
-    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response())
 }
 
 // ---------- Раздача обновлений контактам ----------
@@ -1513,10 +2163,16 @@ fn trusted_for_updates(c: &Contact) -> bool {
     matches!(c.status.as_str(), "friend" | "neighbor")
 }
 
-pub async fn peer_update_offer(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_update_offer(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let (c, _) = known_contact(&node, &headers, "/api/peer/contact/update/offer", &body)?;
     if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
-        return Err(AppError::forbidden("updates are not shared with this contact"));
+        return Err(AppError::forbidden(
+            "updates are not shared with this contact",
+        ));
     }
     Ok(Json(match crate::update_share::available_bundle(&node) {
         Some(b) => json!({ "available": true, "version": b.version, "size": b.asset.len() }),
@@ -1524,20 +2180,31 @@ pub async fn peer_update_offer(State(node): State<Arc<Node>>, headers: HeaderMap
     }))
 }
 
-pub async fn peer_update_file(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<axum::response::Response> {
+pub async fn peer_update_file(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
     let (c, v) = known_contact(&node, &headers, "/api/peer/contact/update/file", &body)?;
     if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
-        return Err(AppError::forbidden("updates are not shared with this contact"));
+        return Err(AppError::forbidden(
+            "updates are not shared with this contact",
+        ));
     }
-    let bundle = crate::update_share::available_bundle(&node).ok_or_else(|| AppError::not_found("no verified release to share"))?;
+    let bundle = crate::update_share::available_bundle(&node)
+        .ok_or_else(|| AppError::not_found("no verified release to share"))?;
     let bytes = match v["part"].as_str().unwrap_or("") {
         "asset" => bundle.asset,
         "manifest" => bundle.manifest,
         "signature" => bundle.signature,
         _ => return Err(AppError::bad_request("unknown file kind")),
     };
-    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response())
 }
 
 /// Предложения от контактов-друзей и соседей (для поиска обновления).
@@ -1545,7 +2212,18 @@ pub(crate) async fn update_offers(node: &Arc<Node>) -> Vec<Value> {
     let mut out = Vec::new();
     for c in contacts_where(node, "status IN ('friend','neighbor')") {
         let Ok(key) = key_for(node, &c) else { continue };
-        let Ok(resp) = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/update/offer", json!({})).await else { continue };
+        let Ok(resp) = fam_post(
+            node,
+            &key,
+            &c.their_key,
+            &c.addresses,
+            "/api/peer/contact/update/offer",
+            json!({}),
+        )
+        .await
+        else {
+            continue;
+        };
         if !resp.status().is_success() {
             continue;
         }
@@ -1557,26 +2235,54 @@ pub(crate) async fn update_offers(node: &Arc<Node>) -> Vec<Value> {
     out
 }
 
-pub(crate) async fn update_file(node: &Arc<Node>, contact_id: &str, part: &str) -> AppResult<Vec<u8>> {
+pub(crate) async fn update_file(
+    node: &Arc<Node>,
+    contact_id: &str,
+    part: &str,
+) -> AppResult<Vec<u8>> {
     let c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     if !trusted_for_updates(&c) {
-        return Err(AppError::forbidden("only friends and neighbors can share updates"));
+        return Err(AppError::forbidden(
+            "only friends and neighbors can share updates",
+        ));
     }
     let key = key_for(node, &c)?;
-    let resp = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/update/file", json!({ "part": part })).await?;
+    let resp = fam_post(
+        node,
+        &key,
+        &c.their_key,
+        &c.addresses,
+        "/api/peer/contact/update/file",
+        json!({ "part": part }),
+    )
+    .await?;
     if !resp.status().is_success() {
-        return Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "contact refused or has no release to share"));
+        return Err(AppError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "contact refused or has no release to share",
+        ));
     }
-    Ok(resp.bytes().await.map_err(|e| AppError::internal(format!("download failed: {e}")))?.to_vec())
+    Ok(resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::internal(format!("download failed: {e}")))?
+        .to_vec())
 }
 
 /// Подписанный статус релизов: контакту-другу отдаём то, что проверено и сохранено у нас.
-pub async fn peer_update_status(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
+pub async fn peer_update_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
     let (c, _) = known_contact(&node, &headers, "/api/peer/contact/update/status", &body)?;
     if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
-        return Err(AppError::forbidden("updates are not shared with this contact"));
+        return Err(AppError::forbidden(
+            "updates are not shared with this contact",
+        ));
     }
-    let (b, s) = crate::status::cached_pair(&node).ok_or_else(|| AppError::not_found("no release status yet"))?;
+    let (b, s) = crate::status::cached_pair(&node)
+        .ok_or_else(|| AppError::not_found("no release status yet"))?;
     Ok(Json(json!({ "status": b, "signature": s })))
 }
 
@@ -1585,13 +2291,28 @@ pub(crate) async fn status_from_contacts(node: &Arc<Node>) -> Vec<(Vec<u8>, Vec<
     let mut out = Vec::new();
     for c in contacts_where(node, "status IN ('friend','neighbor')") {
         let Ok(key) = key_for(node, &c) else { continue };
-        let Ok(resp) = fam_post(node, &key, &c.their_key, &c.addresses, "/api/peer/contact/update/status", json!({})).await else { continue };
+        let Ok(resp) = fam_post(
+            node,
+            &key,
+            &c.their_key,
+            &c.addresses,
+            "/api/peer/contact/update/status",
+            json!({}),
+        )
+        .await
+        else {
+            continue;
+        };
         if !resp.status().is_success() {
             continue;
         }
         let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
         if let (Some(b), Some(s)) = (v["status"].as_str(), v["signature"].as_str()) {
-            out.push((b.as_bytes().to_vec(), s.as_bytes().to_vec(), format!("contact:{}", c.name)));
+            out.push((
+                b.as_bytes().to_vec(),
+                s.as_bytes().to_vec(),
+                format!("contact:{}", c.name),
+            ));
         }
     }
     out

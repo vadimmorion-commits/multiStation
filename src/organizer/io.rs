@@ -42,18 +42,32 @@ const FORBIDDEN_NAMES: &[&str] = &["$recycle.bin", "system volume information", 
 #[derive(Debug)]
 pub enum IoError {
     /// Путь вне разрешённых корней, системный, с `..`, корень диска и т. п.
-    NotAllowed { path: PathBuf, reason: &'static str },
+    NotAllowed {
+        path: PathBuf,
+        reason: &'static str,
+    },
     NotFound(PathBuf),
     /// Приёмник уже существует: перезаписи нет.
     Exists(PathBuf),
     /// Файл занят другой программой (ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION): операцию стоит отложить.
     Busy(PathBuf),
     /// Хэш записанной копии не совпал с хэшем прочитанного источника; частичный файл удалён.
-    HashMismatch { path: PathBuf, expected: String, actual: String },
+    HashMismatch {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
     /// Источник изменился (размер или время изменения), пока шло копирование; частичный файл удалён.
     SourceChanged(PathBuf),
-    NoSpace { path: PathBuf, needed: u64, available: u64 },
-    Io { path: PathBuf, source: io::Error },
+    NoSpace {
+        path: PathBuf,
+        needed: u64,
+        available: u64,
+    },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl IoError {
@@ -74,14 +88,30 @@ impl IoError {
 impl fmt::Display for IoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            IoError::NotAllowed { path, reason } => write!(f, "path is not allowed ({reason}): {}", path.display()),
+            IoError::NotAllowed { path, reason } => {
+                write!(f, "path is not allowed ({reason}): {}", path.display())
+            }
             IoError::NotFound(p) => write!(f, "file not found: {}", p.display()),
             IoError::Exists(p) => write!(f, "target already exists: {}", p.display()),
             IoError::Busy(p) => write!(f, "file is in use by another program: {}", p.display()),
-            IoError::HashMismatch { path, .. } => write!(f, "copy verification failed (checksum mismatch): {}", path.display()),
-            IoError::SourceChanged(p) => write!(f, "file changed while it was being copied: {}", p.display()),
-            IoError::NoSpace { path, needed, available } => {
-                write!(f, "not enough free space at {} (needed {needed} bytes, available {available})", path.display())
+            IoError::HashMismatch { path, .. } => write!(
+                f,
+                "copy verification failed (checksum mismatch): {}",
+                path.display()
+            ),
+            IoError::SourceChanged(p) => {
+                write!(f, "file changed while it was being copied: {}", p.display())
+            }
+            IoError::NoSpace {
+                path,
+                needed,
+                available,
+            } => {
+                write!(
+                    f,
+                    "not enough free space at {} (needed {needed} bytes, available {available})",
+                    path.display()
+                )
             }
             IoError::Io { path, source } => write!(f, "io error at {}: {source}", path.display()),
         }
@@ -96,7 +126,9 @@ impl From<IoError> for crate::error::AppError {
         let status = match &e {
             IoError::NotAllowed { .. } => StatusCode::FORBIDDEN,
             IoError::NotFound(_) => StatusCode::NOT_FOUND,
-            IoError::Exists(_) | IoError::Busy(_) | IoError::SourceChanged(_) => StatusCode::CONFLICT,
+            IoError::Exists(_) | IoError::Busy(_) | IoError::SourceChanged(_) => {
+                StatusCode::CONFLICT
+            }
             IoError::NoSpace { .. } => StatusCode::INSUFFICIENT_STORAGE,
             IoError::HashMismatch { .. } | IoError::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -105,7 +137,10 @@ impl From<IoError> for crate::error::AppError {
 }
 
 fn not_allowed(path: &Path, reason: &'static str) -> IoError {
-    IoError::NotAllowed { path: path.to_path_buf(), reason }
+    IoError::NotAllowed {
+        path: path.to_path_buf(),
+        reason,
+    }
 }
 
 /// Занятый файл: на Windows ERROR_SHARING_VIOLATION (32) и ERROR_LOCK_VIOLATION (33), на Unix ETXTBSY.
@@ -155,7 +190,11 @@ pub fn classify(e: io::Error, path: &Path) -> IoError {
         return IoError::Busy(path);
     }
     if is_no_space(&e) {
-        return IoError::NoSpace { path, needed: 0, available: 0 };
+        return IoError::NoSpace {
+            path,
+            needed: 0,
+            available: 0,
+        };
     }
     match e.kind() {
         io::ErrorKind::NotFound => IoError::NotFound(path),
@@ -175,7 +214,11 @@ fn is_drive_abs(s: &str) -> bool {
 /// `C:\a\b` → `\\?\C:\a\b`, `\\server\share\x` → `\\?\UNC\server\share\x`; `/` заменяются на `\`,
 /// компоненты `.` и пустые убираются. Уже префиксные пути и относительные возвращаются как есть.
 pub fn long_path_str(s: &str) -> String {
-    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") || s.starts_with("//?/") || s.starts_with("//./") {
+    if s.starts_with(r"\\?\")
+        || s.starts_with(r"\\.\")
+        || s.starts_with("//?/")
+        || s.starts_with("//./")
+    {
         return s.replace('/', "\\");
     }
     let s = s.replace('/', "\\");
@@ -186,7 +229,10 @@ pub fn long_path_str(s: &str) -> String {
     } else {
         return s;
     };
-    let parts: Vec<&str> = rest.split('\\').filter(|seg| !seg.is_empty() && *seg != ".").collect();
+    let parts: Vec<&str> = rest
+        .split('\\')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
     let mut out = format!("{prefix}{}", parts.join("\\"));
     if drive && parts.len() == 1 {
         out.push('\\');
@@ -247,7 +293,9 @@ pub fn exists(p: &Path) -> bool {
 }
 
 fn canonical(p: &Path) -> Result<PathBuf, IoError> {
-    fs::canonicalize(lp(p)).map(|c| strip_long_path(&c)).map_err(|e| classify(e, p))
+    fs::canonicalize(lp(p))
+        .map(|c| strip_long_path(&c))
+        .map_err(|e| classify(e, p))
 }
 
 // ---------- проверка путей ----------
@@ -311,7 +359,10 @@ fn lexical_check(p: &Path) -> Result<(), IoError> {
 /// Сервер и общая папка UNC-пути (`\\server\share\...`, `//server/share`, `\\?\UNC\server\share`).
 fn unc_parts(s: &str) -> Option<(String, String)> {
     let lower = s.replace('/', "\\");
-    let rest = if let Some(r) = lower.strip_prefix(r"\\?\UNC\").or_else(|| lower.strip_prefix(r"\\?\unc\")) {
+    let rest = if let Some(r) = lower
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| lower.strip_prefix(r"\\?\unc\"))
+    {
         r.to_string()
     } else if let Some(r) = lower.strip_prefix(r"\\") {
         if r.starts_with('?') || (r.starts_with('.') && r[1..].starts_with('\\')) {
@@ -350,7 +401,10 @@ pub fn local_unc_reason(path: &str) -> Option<&'static str> {
     if share.ends_with('$') {
         return Some("administrative shares are not allowed");
     }
-    let host = server.trim_start_matches('[').trim_end_matches(']').to_string();
+    let host = server
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
     let first_label = host.split('.').next().unwrap_or("").to_string();
     let is_loopback = host == "localhost"
         || host.ends_with(".localhost")
@@ -359,7 +413,9 @@ pub fn local_unc_reason(path: &str) -> Option<&'static str> {
         || host == "0:0:0:0:0:0:0:1"
         || host == "0.0.0.0"
         || (host.ends_with(".ipv6-literal.net") && host.starts_with("--1"));
-    let is_self = this_computer_names().iter().any(|n| *n == host || *n == first_label);
+    let is_self = this_computer_names()
+        .iter()
+        .any(|n| *n == host || *n == first_label);
     if is_loopback || is_self {
         return Some("network path to this computer is not allowed");
     }
@@ -371,7 +427,14 @@ pub fn system_paths() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
-        for var in ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"] {
+        for var in [
+            "SystemRoot",
+            "windir",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+        ] {
             if let Some(v) = std::env::var_os(var) {
                 if !v.is_empty() {
                     out.push(PathBuf::from(v));
@@ -379,13 +442,21 @@ pub fn system_paths() -> Vec<PathBuf> {
             }
         }
         let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        for dir in ["Windows", "Program Files", "Program Files (x86)", "ProgramData"] {
+        for dir in [
+            "Windows",
+            "Program Files",
+            "Program Files (x86)",
+            "ProgramData",
+        ] {
             out.push(PathBuf::from(format!(r"{drive}\{dir}")));
         }
     }
     #[cfg(not(windows))]
     {
-        for dir in ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sbin", "/sys", "/usr", "/System"] {
+        for dir in [
+            "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sbin", "/sys", "/usr",
+            "/System",
+        ] {
             out.push(PathBuf::from(dir));
         }
     }
@@ -436,7 +507,10 @@ impl PathGuard {
         if out.is_empty() {
             return Err(not_allowed(Path::new(""), "no folders were added"));
         }
-        Ok(PathGuard { roots: out, forbidden })
+        Ok(PathGuard {
+            roots: out,
+            forbidden,
+        })
     }
 
     pub fn roots(&self) -> &[PathBuf] {
@@ -514,9 +588,9 @@ impl PathGuard {
 // ---------- имена ----------
 
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²",
-    "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³", "CONIN$",
-    "CONOUT$",
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+    "LPT9", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
 ];
 
 fn trim_tail(s: &str) -> &str {
@@ -538,14 +612,23 @@ fn split_ext(name: &str) -> (&str, Option<&str>) {
 pub fn sanitize_segment(name: &str) -> String {
     let mapped: String = name
         .chars()
-        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let mut s = trim_tail(mapped.trim_start_matches(' ')).to_string();
     if s.is_empty() {
         return "_".into();
     }
     let base = trim_tail(s.split('.').next().unwrap_or(""));
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(base) || base.to_uppercase() == *r) {
+    if RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(base) || base.to_uppercase() == *r)
+    {
         s = format!("_{s}");
     }
     if s.chars().count() > MAX_SEGMENT_CHARS {
@@ -555,12 +638,20 @@ pub fn sanitize_segment(name: &str) -> String {
                 let keep = MAX_SEGMENT_CHARS - ext.chars().count() - 1;
                 let stem: String = stem.chars().take(keep).collect();
                 let stem = trim_tail(&stem);
-                if stem.is_empty() { "_".to_string() + "." + ext } else { format!("{stem}.{ext}") }
+                if stem.is_empty() {
+                    "_".to_string() + "." + ext
+                } else {
+                    format!("{stem}.{ext}")
+                }
             }
             _ => {
                 let cut: String = s.chars().take(MAX_SEGMENT_CHARS).collect();
                 let cut = trim_tail(&cut).to_string();
-                if cut.is_empty() { "_".into() } else { cut }
+                if cut.is_empty() {
+                    "_".into()
+                } else {
+                    cut
+                }
             }
         };
     }
@@ -646,13 +737,21 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         pub fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-        pub fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
+        pub fn GetDiskFreeSpaceExW(
+            dir: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
         pub fn GetFileAttributesW(name: *const u16) -> u32;
         pub fn SetFileAttributesW(name: *const u16, attrs: u32) -> i32;
     }
 
     pub fn wide(p: &Path) -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 }
 
@@ -673,14 +772,20 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(not(windows))]
     {
         if exists(to) {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "target exists"));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "target exists",
+            ));
         }
         match fs::hard_link(from, to) {
             Ok(()) => fs::remove_file(from),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists || is_cross_device(&e) => Err(e),
             Err(_) => {
                 if exists(to) {
-                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, "target exists"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "target exists",
+                    ));
                 }
                 fs::rename(from, to)
             }
@@ -721,7 +826,8 @@ fn nearest_existing_dir(p: &Path) -> Option<PathBuf> {
 
 /// Свободное место (доступное текущему пользователю) на томе, где лежит путь или его ближайший существующий родитель.
 pub fn free_space(p: &Path) -> io::Result<u64> {
-    let dir = nearest_existing_dir(p).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing parent folder"))?;
+    let dir = nearest_existing_dir(p)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing parent folder"))?;
     #[cfg(windows)]
     {
         let try_path = |path: &Path| -> io::Result<u64> {
@@ -733,7 +839,12 @@ pub fn free_space(p: &Path) -> io::Result<u64> {
             let mut avail: u64 = 0;
             // SAFETY: указатели на локальные переменные, строка с завершающим нулём.
             let ok = unsafe {
-                win::GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut())
+                win::GetDiskFreeSpaceExW(
+                    w.as_ptr(),
+                    &mut avail,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
             };
             if ok == 0 {
                 Err(io::Error::last_os_error())
@@ -745,7 +856,10 @@ pub fn free_space(p: &Path) -> io::Result<u64> {
     }
     #[cfg(not(windows))]
     {
-        let out = std::process::Command::new("df").arg("-Pk").arg(&dir).output()?;
+        let out = std::process::Command::new("df")
+            .arg("-Pk")
+            .arg(&dir)
+            .output()?;
         let text = String::from_utf8_lossy(&out.stdout);
         text.lines()
             .nth(1)
@@ -760,7 +874,11 @@ pub fn free_space(p: &Path) -> io::Result<u64> {
 pub fn check_free_space(target: &Path, needed: u64, reserve: u64) -> Result<u64, IoError> {
     let available = free_space(target).map_err(|e| classify(e, target))?;
     if available < needed.saturating_add(reserve) {
-        return Err(IoError::NoSpace { path: strip_long_path(target), needed: needed.saturating_add(reserve), available });
+        return Err(IoError::NoSpace {
+            path: strip_long_path(target),
+            needed: needed.saturating_add(reserve),
+            available,
+        });
     }
     Ok(available)
 }
@@ -821,7 +939,11 @@ pub struct CopyOutcome {
 /// Точки, в которых тесты могут вмешаться в копирование (имитация подмены, занятости и сбоев).
 pub enum CopyStage<'a> {
     /// Записан очередной блок; `copied` — байт всего.
-    ChunkWritten { source: &'a Path, part: &'a Path, copied: u64 },
+    ChunkWritten {
+        source: &'a Path,
+        part: &'a Path,
+        copied: u64,
+    },
     /// Данные записаны и сброшены на диск, сейчас начнётся проверка хэша приёмника.
     BeforeVerify { source: &'a Path, part: &'a Path },
 }
@@ -851,7 +973,11 @@ pub fn copy_verified(src: &Path, dst: &Path) -> Result<CopyOutcome, IoError> {
 /// Копирует `src` в `dst` блоками, считая SHA-256 на лету, в `<dst>.dpp-part`; затем `fsync`, повторное чтение
 /// копии и сверка хэша, перенос времени изменения и атомарное переименование без перезаписи.
 /// Если `dst` существует — [`IoError::Exists`]. При любой ошибке частичный файл удаляется, источник не трогается.
-pub fn copy_verified_with(src: &Path, dst: &Path, opts: &CopyOptions<'_>) -> Result<CopyOutcome, IoError> {
+pub fn copy_verified_with(
+    src: &Path,
+    dst: &Path,
+    opts: &CopyOptions<'_>,
+) -> Result<CopyOutcome, IoError> {
     let src = strip_long_path(src);
     let dst = strip_long_path(dst);
     if exists(&dst) {
@@ -900,7 +1026,11 @@ fn write_part(src: &Path, part: &Path, opts: &CopyOptions<'_>) -> Result<CopyOut
         out.write_all(&buf[..n]).map_err(|e| classify(e, part))?;
         copied += n as u64;
         if let Some(hook) = opts.hook {
-            hook(CopyStage::ChunkWritten { source: src, part, copied });
+            hook(CopyStage::ChunkWritten {
+                source: src,
+                part,
+                copied,
+            });
         }
     }
     let sha_src = to_hex(&hasher.finalize());
@@ -908,16 +1038,24 @@ fn write_part(src: &Path, part: &Path, opts: &CopyOptions<'_>) -> Result<CopyOut
     out.sync_all().map_err(|e| classify(e, part))?;
 
     let after = fs::metadata(lp(src)).map_err(|e| classify(e, src))?;
-    if after.len() != before.len() || copied != before.len() || after.modified().ok() != before.modified().ok() {
+    if after.len() != before.len()
+        || copied != before.len()
+        || after.modified().ok() != before.modified().ok()
+    {
         return Err(IoError::SourceChanged(src.to_path_buf()));
     }
     if let Some(hook) = opts.hook {
         hook(CopyStage::BeforeVerify { source: src, part });
     }
-    out.seek(SeekFrom::Start(0)).map_err(|e| classify(e, part))?;
+    out.seek(SeekFrom::Start(0))
+        .map_err(|e| classify(e, part))?;
     let (sha_dst, dst_len) = hash_reader(&mut out).map_err(|e| classify(e, part))?;
     if sha_dst != sha_src || dst_len != copied {
-        return Err(IoError::HashMismatch { path: part.to_path_buf(), expected: sha_src, actual: sha_dst });
+        return Err(IoError::HashMismatch {
+            path: part.to_path_buf(),
+            expected: sha_src,
+            actual: sha_dst,
+        });
     }
     let mtime = before.modified().ok();
     if let Some(m) = mtime {
@@ -926,7 +1064,12 @@ fn write_part(src: &Path, part: &Path, opts: &CopyOptions<'_>) -> Result<CopyOut
     out.sync_all().map_err(|e| classify(e, part))?;
     drop(out);
     drop(input);
-    Ok(CopyOutcome { size: copied, sha_src, sha_dst, mtime: mtime.map(unix_secs).unwrap_or(0) })
+    Ok(CopyOutcome {
+        size: copied,
+        sha_src,
+        sha_dst,
+        mtime: mtime.map(unix_secs).unwrap_or(0),
+    })
 }
 
 // ---------- перенос ----------
@@ -961,12 +1104,18 @@ pub struct MoveOptions<'a> {
 
 impl fmt::Debug for MoveOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MoveOptions").field("force_copy", &self.force_copy).finish()
+        f.debug_struct("MoveOptions")
+            .field("force_copy", &self.force_copy)
+            .finish()
     }
 }
 
 /// Источник всё ещё тот, что скопирован: размер, время изменения и SHA-256.
-fn source_still_matches(src: &Path, copy: &CopyOutcome, opts: &MoveOptions<'_>) -> Result<(), IoError> {
+fn source_still_matches(
+    src: &Path,
+    copy: &CopyOutcome,
+    opts: &MoveOptions<'_>,
+) -> Result<(), IoError> {
     if let Some(hook) = opts.after_copy {
         hook(src);
     }
@@ -1016,10 +1165,18 @@ pub fn move_verified(
                 return Ok(MoveOutcome {
                     method: MoveMethod::Rename,
                     size: after.as_ref().map(|a| a.len()).unwrap_or(before.len()),
-                    mtime: after.and_then(|a| a.modified().ok()).or(mtime).map(unix_secs).unwrap_or(0),
+                    mtime: after
+                        .and_then(|a| a.modified().ok())
+                        .or(mtime)
+                        .map(unix_secs)
+                        .unwrap_or(0),
                     copy: None,
                     quarantine: None,
-                    warning: if changed { Some("changed_during_rename") } else { None },
+                    warning: if changed {
+                        Some("changed_during_rename")
+                    } else {
+                        None
+                    },
                 });
             }
             Err(e) if is_cross_device(&e) => {}
@@ -1034,7 +1191,10 @@ pub fn move_verified(
         let _ = fs::remove_file(lp(&dst));
         return Err(e);
     }
-    let q = QuarantineCtx { reason: Q_MOVE_SOURCE, ..*q };
+    let q = QuarantineCtx {
+        reason: Q_MOVE_SOURCE,
+        ..*q
+    };
     match quarantine_put(&q, source_root, &src, Some(&copy.sha_src)) {
         Ok(entry) => Ok(MoveOutcome {
             method: MoveMethod::CopyAndQuarantine,
@@ -1092,7 +1252,11 @@ pub fn quarantine_dir(root: &Path) -> PathBuf {
 }
 
 fn valid_batch_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Перенос файла или его проверенная копия с удалением оригинала (если вдруг другой том).
@@ -1108,23 +1272,34 @@ fn relocate(from: &Path, to: &Path) -> Result<(), IoError> {
             }
             Ok(())
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(IoError::Exists(to.to_path_buf())),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(IoError::Exists(to.to_path_buf()))
+        }
         Err(e) => Err(classify(e, from)),
     }
 }
 
 /// Кладёт `file` в `<root>/.dpp-quarantine/<batch>/<путь относительно root>` с сохранением структуры папок
 /// и записью в `org_quarantine` (срок `retention_days`). При совпадении имени выбирается « (2)» и т. д.
-pub fn quarantine_put(ctx: &QuarantineCtx<'_>, root: &Path, file: &Path, sha256: Option<&str>) -> Result<QuarantineEntry, IoError> {
+pub fn quarantine_put(
+    ctx: &QuarantineCtx<'_>,
+    root: &Path,
+    file: &Path,
+    sha256: Option<&str>,
+) -> Result<QuarantineEntry, IoError> {
     if !valid_batch_id(ctx.batch_id) {
         return Err(not_allowed(Path::new(ctx.batch_id), "invalid batch id"));
     }
     let root_c = canonical(root)?;
     let file_c = canonical(file)?;
-    if !path_within(&file_c, &root_c) || file_c.components().count() <= root_c.components().count() {
+    if !path_within(&file_c, &root_c) || file_c.components().count() <= root_c.components().count()
+    {
         return Err(not_allowed(&file_c, "file is outside its folder"));
     }
-    let rel: Vec<Component<'_>> = file_c.components().skip(root_c.components().count()).collect();
+    let rel: Vec<Component<'_>> = file_c
+        .components()
+        .skip(root_c.components().count())
+        .collect();
     if rel.iter().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().eq_ignore_ascii_case(QUARANTINE_DIR))) {
         return Err(not_allowed(&file_c, "file is already in quarantine"));
     }
@@ -1139,10 +1314,16 @@ pub fn quarantine_put(ctx: &QuarantineCtx<'_>, root: &Path, file: &Path, sha256:
     for c in &rel {
         target.push(c.as_os_str());
     }
-    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| qroot.clone());
+    let parent = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| qroot.clone());
     ensure_dir(&parent)?;
     if exists(&target) {
-        let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".into());
         target = unique_name(&parent, &name)?;
     }
     let expires_at = ctx.now + ctx.retention_days.max(1) * 86_400;
@@ -1172,17 +1353,29 @@ pub fn quarantine_put(ctx: &QuarantineCtx<'_>, root: &Path, file: &Path, sha256:
     match relocate(&file_c, &target) {
         Ok(()) => {
             let conn = ctx.db.lock().expect("db lock");
-            let _ = conn.execute("UPDATE org_quarantine SET state='held' WHERE quarantine_id=?1", params![id]);
+            let _ = conn.execute(
+                "UPDATE org_quarantine SET state='held' WHERE quarantine_id=?1",
+                params![id],
+            );
         }
         Err(e) => {
             let conn = ctx.db.lock().expect("db lock");
-            let _ = conn.execute("DELETE FROM org_quarantine WHERE quarantine_id=?1", params![id]);
+            let _ = conn.execute(
+                "DELETE FROM org_quarantine WHERE quarantine_id=?1",
+                params![id],
+            );
             drop(conn);
             prune_empty_dirs(&parent, &qroot);
             return Err(e);
         }
     }
-    Ok(QuarantineEntry { id, original_path: file_c, quarantine_path: target, size: meta.len(), expires_at })
+    Ok(QuarantineEntry {
+        id,
+        original_path: file_c,
+        quarantine_path: target,
+        size: meta.len(),
+        expires_at,
+    })
 }
 
 /// Доступность корней карантина (том подключён) на один проход по записям: каждый корень проверяется один раз.
@@ -1191,10 +1384,11 @@ struct RootCache(HashMap<String, bool>);
 
 impl RootCache {
     fn available(&mut self, root: &str) -> bool {
-        *self
-            .0
-            .entry(root.to_string())
-            .or_insert_with(|| fs::metadata(lp(Path::new(root))).map(|m| m.is_dir()).unwrap_or(false))
+        *self.0.entry(root.to_string()).or_insert_with(|| {
+            fs::metadata(lp(Path::new(root)))
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+        })
     }
 }
 
@@ -1293,7 +1487,12 @@ fn recover_decide(row: &RecoverRow, roots: &mut RootCache) -> Option<RecoverFix>
         }
         _ => return None,
     };
-    Some(RecoverFix { id: row.id, from: row.state.clone(), state, error })
+    Some(RecoverFix {
+        id: row.id,
+        from: row.state.clone(),
+        state,
+        error,
+    })
 }
 
 fn recover_write(conn: &Connection, fix: &RecoverFix, now: i64) -> usize {
@@ -1341,7 +1540,10 @@ pub fn quarantine_recover_db(db: &Mutex<Connection>, now: i64) -> usize {
         return 0;
     }
     let mut roots = RootCache::default();
-    let fixes: Vec<RecoverFix> = rows.iter().filter_map(|row| recover_decide(row, &mut roots)).collect();
+    let fixes: Vec<RecoverFix> = rows
+        .iter()
+        .filter_map(|row| recover_decide(row, &mut roots))
+        .collect();
     let conn = db.lock().unwrap_or_else(|p| p.into_inner());
     fixes.iter().map(|fix| recover_write(&conn, fix, now)).sum()
 }
@@ -1371,7 +1573,11 @@ fn state_refusal(state: &str) -> &'static str {
 
 /// Возвращает файл из карантина на прежнее место. Если там уже есть файл (например, новая копия), ничего не
 /// затирается: восстановленный получает имя « (2)». Возвращает итоговый путь.
-pub fn quarantine_restore(db: &Mutex<Connection>, quarantine_id: i64, now: i64) -> Result<PathBuf, IoError> {
+pub fn quarantine_restore(
+    db: &Mutex<Connection>,
+    quarantine_id: i64,
+    now: i64,
+) -> Result<PathBuf, IoError> {
     quarantine_restore_with(db, quarantine_id, now, RestoreOpts::default())
 }
 
@@ -1395,7 +1601,9 @@ pub fn quarantine_restore_with(
         .map_err(|e| IoError::Io { path: PathBuf::new(), source: io::Error::other(e.to_string()) })?
     };
     let Some((root, original, qpath, state)) = row else {
-        return Err(IoError::NotFound(PathBuf::from(format!("quarantine #{quarantine_id}"))));
+        return Err(IoError::NotFound(PathBuf::from(format!(
+            "quarantine #{quarantine_id}"
+        ))));
     };
     let (original, qpath) = (PathBuf::from(original), PathBuf::from(qpath));
     if state != "held" {
@@ -1406,13 +1614,19 @@ pub fn quarantine_restore_with(
     }
     let guard = PathGuard::new(&[PathBuf::from(&root)], opts.data_dir)?;
     guard.check_target(&original)?;
-    let parent = original.parent().map(Path::to_path_buf).ok_or_else(|| not_allowed(&original, "no parent folder"))?;
+    let parent = original
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| not_allowed(&original, "no parent folder"))?;
     ensure_dir(&parent)?;
     let target = if exists(&original) {
         if opts.exact {
             return Err(IoError::Exists(original));
         }
-        let name = original.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        let name = original
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".into());
         unique_name(&parent, &name)?
     } else {
         original.clone()
@@ -1432,7 +1646,11 @@ pub fn quarantine_restore_with(
         let now_state: String = db
             .lock()
             .expect("db lock")
-            .query_row("SELECT state FROM org_quarantine WHERE quarantine_id=?1", params![quarantine_id], |r| r.get(0))
+            .query_row(
+                "SELECT state FROM org_quarantine WHERE quarantine_id=?1",
+                params![quarantine_id],
+                |r| r.get(0),
+            )
             .optional()
             .ok()
             .flatten()
@@ -1516,9 +1734,14 @@ pub fn quarantine_purge_expired(db: &Mutex<Connection>, now: i64) -> Result<Purg
             .prepare("SELECT quarantine_id, root, quarantine_path, size FROM org_quarantine WHERE state='held' AND expires_at <= ?1")
             .map_err(|e| IoError::Io { path: PathBuf::new(), source: io::Error::other(e.to_string()) })?;
         let rows = stmt
-            .query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .query_map(params![now], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .and_then(|m| m.collect::<Result<Vec<_>, _>>())
-            .map_err(|e| IoError::Io { path: PathBuf::new(), source: io::Error::other(e.to_string()) })?;
+            .map_err(|e| IoError::Io {
+                path: PathBuf::new(),
+                source: io::Error::other(e.to_string()),
+            })?;
         rows
     };
     let mut report = PurgeReport::default();

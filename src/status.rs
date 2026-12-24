@@ -47,14 +47,18 @@ pub fn parse_verified(bytes: &[u8], sig: &[u8]) -> AppResult<Status> {
     if bytes.len() > LIMIT || sig.len() > LIMIT {
         return Err(AppError::bad_request("status file is too large"));
     }
-    let sigs: Value = serde_json::from_slice(sig).map_err(|_| AppError::forbidden("status signature is malformed"))?;
+    let sigs: Value = serde_json::from_slice(sig)
+        .map_err(|_| AppError::forbidden("status signature is malformed"))?;
     let keys = crate::update_share::trusted_keys();
     let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     if !crate::release::verify_manifest(bytes, &sigs, &refs, crate::release::REQUIRED_SIGNATURES) {
         return Err(AppError::forbidden("status signature is not valid"));
     }
-    let v: Value = serde_json::from_slice(bytes).map_err(|_| AppError::forbidden("status file is malformed"))?;
-    let issued_at = v["issued_at"].as_i64().ok_or_else(|| AppError::forbidden("status has no issue time"))?;
+    let v: Value = serde_json::from_slice(bytes)
+        .map_err(|_| AppError::forbidden("status file is malformed"))?;
+    let issued_at = v["issued_at"]
+        .as_i64()
+        .ok_or_else(|| AppError::forbidden("status has no issue time"))?;
     let valid_until = v["valid_until"].as_i64().unwrap_or(0);
     if issued_at > now() + 86400 {
         return Err(AppError::forbidden("status is dated in the future"));
@@ -63,14 +67,25 @@ pub fn parse_verified(bytes: &[u8], sig: &[u8]) -> AppResult<Status> {
         issued_at,
         valid_until,
         latest: norm(v["latest"].as_str().unwrap_or("")),
-        revoked: v["revoked"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(norm).collect()).unwrap_or_default(),
-        message: v["message"].as_str().unwrap_or("").chars().take(300).collect(),
+        revoked: v["revoked"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str()).map(norm).collect())
+            .unwrap_or_default(),
+        message: v["message"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(300)
+            .collect(),
     })
 }
 
 fn load_cached(node: &Node) -> Option<(Status, Vec<u8>, Vec<u8>)> {
     let d = cache_dir(node);
-    let (b, s) = (std::fs::read(d.join(STATUS_FILE)).ok()?, std::fs::read(d.join(STATUS_SIG_FILE)).ok()?);
+    let (b, s) = (
+        std::fs::read(d.join(STATUS_FILE)).ok()?,
+        std::fs::read(d.join(STATUS_SIG_FILE)).ok()?,
+    );
     let st = parse_verified(&b, &s).ok()?;
     Some((st, b, s))
 }
@@ -86,12 +101,26 @@ pub fn adopt(node: &Arc<Node>, bytes: &[u8], sig: &[u8], source: &str) -> AppRes
     }
     let d = cache_dir(node);
     std::fs::create_dir_all(&d).map_err(|e| AppError::internal(format!("status dir: {e}")))?;
-    std::fs::write(d.join(STATUS_FILE), bytes).map_err(|e| AppError::internal(format!("status write: {e}")))?;
-    std::fs::write(d.join(STATUS_SIG_FILE), sig).map_err(|e| AppError::internal(format!("status write: {e}")))?;
+    std::fs::write(d.join(STATUS_FILE), bytes)
+        .map_err(|e| AppError::internal(format!("status write: {e}")))?;
+    std::fs::write(d.join(STATUS_SIG_FILE), sig)
+        .map_err(|e| AppError::internal(format!("status write: {e}")))?;
     let _ = node.set_setting(SOURCE_SETTING, source);
     if is_revoked_in(Some(&st), CURRENT_VERSION) && !was_revoked {
-        crate::applog::important(node, "warn", "release", "Установленная версия отозвана владельцем", &st.message);
-        let _ = crate::notifications::emit(node, "security", "Эта версия программы отозвана", &st.message, None);
+        crate::applog::important(
+            node,
+            "warn",
+            "release",
+            "Установленная версия отозвана владельцем",
+            &st.message,
+        );
+        let _ = crate::notifications::emit(
+            node,
+            "security",
+            "Эта версия программы отозвана",
+            &st.message,
+            None,
+        );
     }
     Ok(true)
 }
@@ -104,21 +133,33 @@ fn is_revoked_in(st: Option<&Status>, version: &str) -> bool {
 /// Подписанная версия, которую владелец отозвал, не устанавливается, даже если подпись верна.
 pub fn check_not_revoked(node: &Node, version: &str) -> AppResult<()> {
     if is_revoked_in(load_cached(node).as_ref().map(|c| &c.0), version) {
-        return Err(AppError::forbidden("this release was revoked by its owner and cannot be installed"));
+        return Err(AppError::forbidden(
+            "this release was revoked by its owner and cannot be installed",
+        ));
     }
     Ok(())
 }
 
 /// Текущее состояние: ok / revoked / stale (кэш устарел) / unknown (не проверялся).
 pub fn current(node: &Node) -> Value {
-    let checked: Option<i64> = node.get_setting(LAST_REFRESH_SETTING).ok().flatten().and_then(|v| v.parse().ok());
+    let checked: Option<i64> = node
+        .get_setting(LAST_REFRESH_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok());
     let source = node.get_setting(SOURCE_SETTING).ok().flatten();
     let Some((st, _, _)) = load_cached(node) else {
         return json!({ "state": "unknown", "current": CURRENT_VERSION, "checked_at": checked });
     };
     let revoked = is_revoked_in(Some(&st), CURRENT_VERSION);
     let stale = st.valid_until > 0 && st.valid_until < now();
-    let state = if revoked { "revoked" } else if stale { "stale" } else { "ok" };
+    let state = if revoked {
+        "revoked"
+    } else if stale {
+        "stale"
+    } else {
+        "ok"
+    };
     json!({
         "state": state, "current": CURRENT_VERSION, "latest": st.latest, "revoked_versions": st.revoked,
         "message": st.message, "issued_at": st.issued_at, "valid_until": st.valid_until,
@@ -138,8 +179,16 @@ pub async fn refresh(node: &Arc<Node>) -> Value {
         let client = client.clone();
         let base = base.clone();
         async move {
-            let b = crate::mirrors::get_limited(&client, format!("{base}/{STATUS_FILE}"), LIMIT, 10).await;
-            let s = crate::mirrors::get_limited(&client, format!("{base}/{STATUS_SIG_FILE}"), LIMIT, 10).await;
+            let b =
+                crate::mirrors::get_limited(&client, format!("{base}/{STATUS_FILE}"), LIMIT, 10)
+                    .await;
+            let s = crate::mirrors::get_limited(
+                &client,
+                format!("{base}/{STATUS_SIG_FILE}"),
+                LIMIT,
+                10,
+            )
+            .await;
             match (b, s) {
                 (Ok(b), Ok(s)) => Some((b, s, base)),
                 _ => None,
@@ -150,10 +199,16 @@ pub async fn refresh(node: &Arc<Node>) -> Value {
     found.extend(fetched.into_iter().flatten());
     // 2. Устройства семьи.
     for (addr, name) in crate::update_share::family_addresses(node) {
-        if let Ok(resp) = crate::update_share::device_get(node, &addr, "/api/peer/update/status").await {
+        if let Ok(resp) =
+            crate::update_share::device_get(node, &addr, "/api/peer/update/status").await
+        {
             let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
             if let (Some(b), Some(s)) = (v["status"].as_str(), v["signature"].as_str()) {
-                found.push((b.as_bytes().to_vec(), s.as_bytes().to_vec(), format!("device:{name}")));
+                found.push((
+                    b.as_bytes().to_vec(),
+                    s.as_bytes().to_vec(),
+                    format!("device:{name}"),
+                ));
             }
         }
     }
@@ -172,7 +227,12 @@ pub async fn refresh(node: &Arc<Node>) -> Value {
 
 /// Фоновая проверка: не чаще раза в 6 часов; ошибки и недоступность ничего не ломают.
 pub async fn refresh_if_due(node: &Arc<Node>) {
-    let last: i64 = node.get_setting(LAST_REFRESH_SETTING).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let last: i64 = node
+        .get_setting(LAST_REFRESH_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if now() - last >= REFRESH_EVERY_SECS {
         let _ = refresh(node).await;
     }
@@ -195,7 +255,10 @@ pub async fn status_refresh(State(node): State<Arc<Node>>) -> AppResult<Json<Val
     Ok(Json(refresh(&node).await))
 }
 
-pub async fn peer_status(State(node): State<Arc<Node>>, headers: HeaderMap) -> AppResult<Json<Value>> {
+pub async fn peer_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
     crate::sync::verify_peer_request(&node, &headers, "GET", "/api/peer/update/status", &[])?;
     if !crate::update_share::family_enabled(&node) {
         return Err(AppError::forbidden("this device does not share updates"));
@@ -207,7 +270,14 @@ pub async fn peer_status(State(node): State<Arc<Node>>, headers: HeaderMap) -> A
 // ---------- Подпись статуса (для владельца) ----------
 
 /// Команда `dpp release-status`: подписанный файл статуса для публикации рядом с релизом.
-pub fn sign_status(latest: &str, revoked: &[String], valid_days: i64, message: &str, key_file: &std::path::Path, out_dir: &std::path::Path) -> AppResult<()> {
+pub fn sign_status(
+    latest: &str,
+    revoked: &[String],
+    valid_days: i64,
+    message: &str,
+    key_file: &std::path::Path,
+    out_dir: &std::path::Path,
+) -> AppResult<()> {
     if !(1..=365).contains(&valid_days) {
         return Err(AppError::bad_request("valid-days must be 1..365"));
     }
@@ -223,6 +293,9 @@ pub fn sign_status(latest: &str, revoked: &[String], valid_days: i64, message: &
     .map_err(|e| AppError::internal(e.to_string()))?;
     let sig = crate::release::sign_manifest(&body, &seed)?;
     std::fs::write(out_dir.join(STATUS_FILE), &body)?;
-    std::fs::write(out_dir.join(STATUS_SIG_FILE), serde_json::to_vec_pretty(&json!({ "signatures": [sig] })).unwrap_or_default())?;
+    std::fs::write(
+        out_dir.join(STATUS_SIG_FILE),
+        serde_json::to_vec_pretty(&json!({ "signatures": [sig] })).unwrap_or_default(),
+    )?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 use crate::crypto;
 use crate::db::{
-    self, db_path, index_for_search, remove_from_search, signing_key, state_vector, tombstone_blocks,
-    upsert_tombstone, Node,
+    self, db_path, index_for_search, remove_from_search, signing_key, state_vector,
+    tombstone_blocks, upsert_tombstone, Node,
 };
 use crate::error::{AppError, AppResult};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -46,7 +46,10 @@ pub const CAP_REDACTED: &str = "redacted-v1";
 pub fn is_redactable(entity_type: &str, op: &str) -> bool {
     matches!(
         (entity_type, op),
-        ("message", "create") | ("message", "edit") | ("conversation", "upsert") | ("contact_message", "add")
+        ("message", "create")
+            | ("message", "edit")
+            | ("conversation", "upsert")
+            | ("contact_message", "add")
     )
 }
 
@@ -75,12 +78,20 @@ pub fn event_signing_bytes(event: &Event) -> String {
 }
 
 pub fn verify_event(event: &Event, public_key: &str) -> bool {
-    crypto::verify(public_key, event_signing_bytes(event).as_bytes(), &event.signature)
+    crypto::verify(
+        public_key,
+        event_signing_bytes(event).as_bytes(),
+        &event.signature,
+    )
 }
 
 /// Хэш полезной нагрузки ровно в том виде, в каком она входит в подпись v1.
 pub fn payload_hash_of(payload: &Value) -> String {
-    crypto::sha256_hex(serde_json::to_string(payload).expect("payload serializes").as_bytes())
+    crypto::sha256_hex(
+        serde_json::to_string(payload)
+            .expect("payload serializes")
+            .as_bytes(),
+    )
 }
 
 /// Байты подписи v2: как v1, но вместо тела его хэш. Отдельная метка `event-v2`, чтобы подписи не путались.
@@ -142,7 +153,11 @@ fn verify_any(event: &Event, public_key: &str) -> AppResult<Event> {
 
 /// Колонки журнала для вычистки (добавляются к существующей БД).
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    for (col, decl) in [("payload_hash", "TEXT"), ("sig2", "TEXT"), ("redacted", "INTEGER NOT NULL DEFAULT 0")] {
+    for (col, decl) in [
+        ("payload_hash", "TEXT"),
+        ("sig2", "TEXT"),
+        ("redacted", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
         let exists: bool = conn
             .prepare("PRAGMA table_info(events)")?
             .query_map([], |r| r.get::<_, String>(1))?
@@ -154,7 +169,9 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     // Поиск событий сущности (вычистка, доставка, перепроигрывание чатов).
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id);")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id);",
+    )?;
     Ok(())
 }
 
@@ -183,12 +200,17 @@ pub fn redact_events(
         let mut stmt = conn.prepare(
             "SELECT event_id, op, payload, sig2 FROM events WHERE entity_type=?1 AND entity_id=?2 AND redacted=0",
         )?;
-        let mapped = stmt.query_map(params![entity_type, entity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let mapped = stmt.query_map(params![entity_type, entity_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
         mapped.collect::<Result<_, _>>()?
     };
     let mut done = 0;
     for (event_id, op, payload_text, sig2) in rows {
-        if !ops.contains(&op.as_str()) || Some(event_id.as_str()) == except || !is_redactable(entity_type, &op) {
+        if !ops.contains(&op.as_str())
+            || Some(event_id.as_str()) == except
+            || !is_redactable(entity_type, &op)
+        {
             continue;
         }
         if only_verifiable && sig2.is_none() {
@@ -209,7 +231,9 @@ pub fn redact_event_id(conn: &Connection, event_id: &str, stub: &Value) -> AppRe
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((entity_type, op, payload_text)) = row else { return Ok(false) };
+    let Some((entity_type, op, payload_text)) = row else {
+        return Ok(false);
+    };
     if !is_redactable(&entity_type, &op) {
         return Ok(false);
     }
@@ -217,15 +241,26 @@ pub fn redact_event_id(conn: &Connection, event_id: &str, stub: &Value) -> AppRe
     Ok(true)
 }
 
-fn redact_row(conn: &Connection, event_id: &str, payload_text: &str, stub: &Value) -> AppResult<()> {
+fn redact_row(
+    conn: &Connection,
+    event_id: &str,
+    payload_text: &str,
+    stub: &Value,
+) -> AppResult<()> {
     let original: Value = serde_json::from_str(payload_text).unwrap_or(Value::Null);
     let hash = payload_hash_of(&original);
     let key: Option<String> = conn
-        .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_key'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     // Заглушка запечатывается, если было запечатано исходное: идентификаторы чата тоже не видны снаружи.
     let new_payload = match (original.get("sealed").is_some(), key.as_deref()) {
-        (true, Some(k)) => crate::e2ee::seal_payload(stub, k).map(|s| json!({ "sealed": s })).unwrap_or_else(|_| stub.clone()),
+        (true, Some(k)) => crate::e2ee::seal_payload(stub, k)
+            .map(|s| json!({ "sealed": s }))
+            .unwrap_or_else(|_| stub.clone()),
         _ => stub.clone(),
     };
     // payload_hash уже мог быть записан при получении: он тот же, но COALESCE бережёт исходный.
@@ -246,12 +281,20 @@ pub fn create_local_event_tx(
     payload: Value,
 ) -> AppResult<Event> {
     let network_id: Option<String> = tx
-        .query_row("SELECT value FROM settings WHERE key='network_id'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_id'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     let network_id =
         network_id.ok_or_else(|| AppError::bad_request("node is not joined to a network"))?;
     let network_key: Option<String> = tx
-        .query_row("SELECT value FROM settings WHERE key='network_key'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_key'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     let stored_payload = match &network_key {
         Some(key) => json!({ "sealed": crate::e2ee::seal_payload(&payload, key)? }),
@@ -259,12 +302,11 @@ pub fn create_local_event_tx(
     };
     let identity = node.identity();
     let sk = signing_key(&identity)?;
-    let seq = tx
-        .query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE device_id=?1",
-            params![identity.device_id],
-            |r| r.get::<_, u64>(0),
-        )?;
+    let seq = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE device_id=?1",
+        params![identity.device_id],
+        |r| r.get::<_, u64>(0),
+    )?;
     let mut deps = state_vector(tx)?;
     deps.insert(identity.device_id.clone(), seq - 1);
     let event = Event {
@@ -287,7 +329,10 @@ pub fn create_local_event_tx(
     signed.signature = crypto::sign(&sk, event_signing_bytes(&signed).as_bytes());
     // Подпись v2 (по хэшу тела): по ней получатель проверит событие и после того, как тело вычищено.
     let hash = payload_hash_of(&signed.payload);
-    signed.sig2 = Some(crypto::sign(&sk, event_signing_bytes_v2(&signed, &hash).as_bytes()));
+    signed.sig2 = Some(crypto::sign(
+        &sk,
+        event_signing_bytes_v2(&signed, &hash).as_bytes(),
+    ));
     signed.payload_hash = Some(hash);
     insert_event_tx(tx, &signed)?;
     // Локальная проекция применяет расшифрованную полезную нагрузку.
@@ -332,15 +377,20 @@ pub fn apply_remote_event_tx(
         return Err(AppError::forbidden("event belongs to another network"));
     }
     // E2EE: расшифровываем полезную нагрузку сетевым ключом (если событие запечатано).
-    let sealed = event.payload.get("sealed").and_then(Value::as_str).map(str::to_string);
+    let sealed = event
+        .payload
+        .get("sealed")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let decoded_payload = match &sealed {
         // Заглушка вычищенного события не нужна для целостности: не открылась — значит пустая.
         Some(sealed) if event.redacted => network_key
             .and_then(|key| crate::e2ee::open_payload(sealed, key).ok().flatten())
             .unwrap_or(Value::Null),
         Some(sealed) => {
-            let key = network_key
-                .ok_or_else(|| AppError::forbidden("event is sealed but this node has no network key"))?;
+            let key = network_key.ok_or_else(|| {
+                AppError::forbidden("event is sealed but this node has no network key")
+            })?;
             crate::e2ee::open_payload(sealed, key)?
                 .ok_or_else(|| AppError::internal("sealed payload without magic"))?
         }
@@ -348,7 +398,11 @@ pub fn apply_remote_event_tx(
     };
 
     let existing_by_id: Option<String> = conn
-        .query_row("SELECT event_id FROM events WHERE event_id=?1", params![event.event_id], |r| r.get(0))
+        .query_row(
+            "SELECT event_id FROM events WHERE event_id=?1",
+            params![event.event_id],
+            |r| r.get(0),
+        )
         .optional()?;
     if existing_by_id.is_some() {
         return Ok(ApplyOutcome::Duplicate);
@@ -361,7 +415,9 @@ pub fn apply_remote_event_tx(
         )
         .optional()?;
     if existing_by_seq.is_some() {
-        return Err(AppError::conflict("device/seq already used by another event"));
+        return Err(AppError::conflict(
+            "device/seq already used by another event",
+        ));
     }
     let max_seq: u64 = conn
         .query_row(
@@ -391,11 +447,15 @@ pub fn apply_remote_event_tx(
 
     if event.entity_type == "device" && event.op == "add" {
         if event.device_id != owner_device_id {
-            return Err(AppError::forbidden("device.add must be signed by the network owner"));
+            return Err(AppError::forbidden(
+                "device.add must be signed by the network owner",
+            ));
         }
         let payload: DeviceAddPayload = serde_json::from_value(decoded_payload.clone())?;
         if payload.device_id != event.entity_id {
-            return Err(AppError::forbidden("device.add payload does not match entity_id"));
+            return Err(AppError::forbidden(
+                "device.add payload does not match entity_id",
+            ));
         }
         let owner_key: Option<(String, String)> = conn
             .query_row(
@@ -405,7 +465,9 @@ pub fn apply_remote_event_tx(
             )
             .optional()?;
         let Some((owner_key, status)) = owner_key else {
-            return Err(AppError::forbidden("owner device is not known on this node"));
+            return Err(AppError::forbidden(
+                "owner device is not known on this node",
+            ));
         };
         if status != "active" {
             return Err(AppError::forbidden("owner device is revoked"));
@@ -431,7 +493,9 @@ pub fn apply_remote_event_tx(
         stored = verify_any(event, &public_key)?;
         if event.entity_type == "device" && event.op == "revoke" {
             if event.device_id != owner_device_id {
-                return Err(AppError::forbidden("only the network owner can revoke devices"));
+                return Err(AppError::forbidden(
+                    "only the network owner can revoke devices",
+                ));
             }
             let payload: DeviceRevokePayload = serde_json::from_value(decoded_payload.clone())?;
             if payload.device_id == owner_device_id {
@@ -482,7 +546,11 @@ fn insert_event_tx_conn(conn: &Connection, event: &Event) -> AppResult<()> {
 pub fn apply_projection_tx(tx: &Transaction, event: &Event) -> AppResult<()> {
     apply_projection_tx_conn(tx, event, "")
 }
-fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: &str) -> AppResult<()> {
+fn apply_projection_tx_conn(
+    conn: &Connection,
+    event: &Event,
+    _local_device_id: &str,
+) -> AppResult<()> {
     // Вычищенное событие: вместо тела заглушка; применяется только то, что из неё безопасно следует.
     if event.redacted {
         if matches!(event.entity_type.as_str(), "message" | "conversation") {
@@ -530,7 +598,10 @@ fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: 
                 return Ok(());
             }
             upsert_tombstone(conn, "note", &event.entity_id, event, &event.created_at)?;
-            conn.execute("DELETE FROM notes WHERE note_id=?1", params![event.entity_id])?;
+            conn.execute(
+                "DELETE FROM notes WHERE note_id=?1",
+                params![event.entity_id],
+            )?;
             remove_from_search(conn, "note", &event.entity_id)?;
         }
         ("task", "upsert") => apply_generic_lww(conn, event, "task")?,
@@ -539,7 +610,10 @@ fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: 
                 return Ok(());
             }
             upsert_tombstone(conn, "task", &event.entity_id, event, &event.created_at)?;
-            conn.execute("DELETE FROM tasks WHERE task_id=?1", params![event.entity_id])?;
+            conn.execute(
+                "DELETE FROM tasks WHERE task_id=?1",
+                params![event.entity_id],
+            )?;
             remove_from_search(conn, "task", &event.entity_id)?;
         }
         ("library", "upsert") => apply_generic_lww(conn, event, "library")?,
@@ -548,11 +622,18 @@ fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: 
                 return Ok(());
             }
             upsert_tombstone(conn, "library", &event.entity_id, event, &event.created_at)?;
-            conn.execute("DELETE FROM library_items WHERE item_id=?1", params![event.entity_id])?;
+            conn.execute(
+                "DELETE FROM library_items WHERE item_id=?1",
+                params![event.entity_id],
+            )?;
             remove_from_search(conn, "library", &event.entity_id)?;
         }
         // Чаты: создание, сообщения, правка, удаление, очистка, закрепление, реакции, избранное, прочитано.
-        ("conversation", _) | ("message", _) | ("message_status", _) | ("reaction", _) | ("message_star", _) => {
+        ("conversation", _)
+        | ("message", _)
+        | ("message_status", _)
+        | ("reaction", _)
+        | ("message_star", _) => {
             crate::chat::project(conn, event)?;
         }
         ("file", "upsert") => {
@@ -619,9 +700,13 @@ fn apply_projection_tx_conn(conn: &Connection, event: &Event, _local_device_id: 
 }
 
 fn local_network_id(conn: &Connection) -> AppResult<String> {
-    conn.query_row("SELECT value FROM settings WHERE key='network_id'", [], |r| r.get(0))
-        .optional()?
-        .ok_or_else(|| AppError::bad_request("node has no network"))
+    conn.query_row(
+        "SELECT value FROM settings WHERE key='network_id'",
+        [],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| AppError::bad_request("node has no network"))
 }
 
 fn note_row(conn: &Connection, note_id: &str) -> AppResult<Option<NoteRow>> {
@@ -860,11 +945,7 @@ fn apply_generic_lww(conn: &Connection, event: &Event, kind: &str) -> AppResult<
         .to_string();
     let incoming_key = (payload_updated.clone(), event.device_id.clone());
     let current_key = (current_updated, current_device);
-    let causally_after = event
-        .deps
-        .get(&current_key.1)
-        .copied()
-        .unwrap_or(0)
+    let causally_after = event.deps.get(&current_key.1).copied().unwrap_or(0)
         >= conn
             .query_row(
                 &format!("SELECT last_seq FROM {table} WHERE {id_col}=?1"),
@@ -910,7 +991,13 @@ fn insert_generic(
                     event.seq as i64
                 ],
             )?;
-            index_for_search(conn, "task", &payload.task_id, &payload.title, &payload.notes)?;
+            index_for_search(
+                conn,
+                "task",
+                &payload.task_id,
+                &payload.title,
+                &payload.notes,
+            )?;
         }
         "library" => {
             let payload: LibraryPayload = serde_json::from_value(event.payload.clone())?;
@@ -940,7 +1027,13 @@ fn insert_generic(
                     event.seq as i64
                 ],
             )?;
-            index_for_search(conn, "library", &payload.item_id, &payload.title, &payload.notes)?;
+            index_for_search(
+                conn,
+                "library",
+                &payload.item_id,
+                &payload.title,
+                &payload.notes,
+            )?;
         }
         _ => {}
     }

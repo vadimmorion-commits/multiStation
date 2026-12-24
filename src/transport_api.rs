@@ -44,7 +44,10 @@ fn host_of(address: &str) -> String {
     if let Some(stripped) = rest.strip_prefix('[') {
         stripped.split(']').next().unwrap_or_default().to_string()
     } else {
-        rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest).to_string()
+        rest.rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(rest)
+            .to_string()
     }
 }
 
@@ -78,7 +81,9 @@ pub fn is_ready(t: Transport, ygg_ready: bool) -> bool {
 
 /// Yggdrasil готов на этом узле: есть свой адрес 0200::/7 и peer-порт слушает IPv6.
 pub fn ygg_ready(node: &Node) -> bool {
-    node.peer_dual_stack.load(std::sync::atomic::Ordering::Relaxed) && crate::reach::yggdrasil_address().is_some()
+    node.peer_dual_stack
+        .load(std::sync::atomic::Ordering::Relaxed)
+        && crate::reach::yggdrasil_address().is_some()
 }
 
 fn transport_name(t: Transport) -> &'static str {
@@ -238,7 +243,6 @@ pub async fn probe_route(
     })))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,15 +261,30 @@ mod tests {
         .unwrap();
         let Json(v) = transport_settings(State(Arc::clone(&node))).await.unwrap();
         let list = v["transports"].as_array().unwrap();
-        let ready: Vec<&str> = list.iter().filter(|t| t["ready"] == true).map(|t| t["transport"].as_str().unwrap()).collect();
-        assert_eq!(ready, vec!["lan", "https", "bundle"], "peer-порт без IPv6 — Yggdrasil не готов");
+        let ready: Vec<&str> = list
+            .iter()
+            .filter(|t| t["ready"] == true)
+            .map(|t| t["transport"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ready,
+            vec!["lan", "https", "bundle"],
+            "peer-порт без IPv6 — Yggdrasil не готов"
+        );
         assert!(!ygg_ready(&node));
         // Yggdrasil готов только при своём адресе 0200::/7 и IPv6 на peer-порту; Tor — никогда.
         assert!(is_ready(Transport::Ygg, true) && !is_ready(Transport::Ygg, false));
         assert!(!is_ready(Transport::Onion, true));
-        node.peer_dual_stack.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(ygg_ready(&node), crate::reach::yggdrasil_address().is_some());
-        let all: Vec<&str> = list.iter().map(|t| t["transport"].as_str().unwrap()).collect();
+        node.peer_dual_stack
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            ygg_ready(&node),
+            crate::reach::yggdrasil_address().is_some()
+        );
+        let all: Vec<&str> = list
+            .iter()
+            .map(|t| t["transport"].as_str().unwrap())
+            .collect();
         assert_eq!(all, vec!["lan", "ygg", "onion", "https", "bundle"]);
         assert!(!v.to_string().contains("proxy"), "{v}");
         assert!(parse_transport("proxy_tunnel").is_none() && parse_transport("proxy").is_none());

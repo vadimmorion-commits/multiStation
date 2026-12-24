@@ -56,11 +56,21 @@ pub fn sign(sk: &SigningKey, message: &[u8]) -> String {
 }
 
 pub fn verify(pk_b64: &str, message: &[u8], signature_b64: &str) -> bool {
-    let Ok(pk_bytes) = b64_decode(pk_b64) else { return false };
-    let Ok(pk_arr) = <[u8; 32]>::try_from(pk_bytes.as_slice()) else { return false };
-    let Ok(vk) = VerifyingKey::from_bytes(&pk_arr) else { return false };
-    let Ok(sig_bytes) = b64_decode(signature_b64) else { return false };
-    let Ok(sig_arr) = <[u8; 64]>::try_from(sig_bytes.as_slice()) else { return false };
+    let Ok(pk_bytes) = b64_decode(pk_b64) else {
+        return false;
+    };
+    let Ok(pk_arr) = <[u8; 32]>::try_from(pk_bytes.as_slice()) else {
+        return false;
+    };
+    let Ok(vk) = VerifyingKey::from_bytes(&pk_arr) else {
+        return false;
+    };
+    let Ok(sig_bytes) = b64_decode(signature_b64) else {
+        return false;
+    };
+    let Ok(sig_arr) = <[u8; 64]>::try_from(sig_bytes.as_slice()) else {
+        return false;
+    };
     let sig = Signature::from_bytes(&sig_arr);
     vk.verify(message, &sig).is_ok()
 }
@@ -70,7 +80,10 @@ pub fn now_rfc3339() -> String {
 }
 
 pub fn now_unix() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -85,7 +98,13 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Canonical string signed by a device for peer API requests.
-pub fn request_signing_input(method: &str, path: &str, timestamp: i64, nonce: &str, body: &[u8]) -> String {
+pub fn request_signing_input(
+    method: &str,
+    path: &str,
+    timestamp: i64,
+    nonce: &str,
+    body: &[u8],
+) -> String {
     format!(
         "{}\n{}\n{}\n{}\n{}",
         method.to_uppercase(),

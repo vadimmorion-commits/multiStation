@@ -28,9 +28,11 @@ fn backup_key(passphrase: &str, salt: &[u8]) -> [u8; 32] {
 pub fn encrypt_backup_bytes(plain: &[u8], passphrase: &str) -> AppResult<Vec<u8>> {
     let rng = SystemRandom::new();
     let mut salt = [0u8; SALT_LEN];
-    rng.fill(&mut salt).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut salt)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let mut nonce = [0u8; NONCE_LEN];
-    rng.fill(&mut nonce).map_err(|_| AppError::internal("rng failure"))?;
+    rng.fill(&mut nonce)
+        .map_err(|_| AppError::internal("rng failure"))?;
     let key = backup_key(passphrase, &salt);
     let key = LessSafeKey::new(
         UnboundKey::new(&AES_256_GCM, &key).map_err(|_| AppError::internal("invalid key"))?,
@@ -83,7 +85,10 @@ pub fn create_backup(node: &Arc<Node>, note: &str, passphrase: Option<&str>) -> 
     let target = node.data_dir.join("backups").join(&file_name);
     {
         let conn = node.db.lock().expect("db lock");
-        conn.execute("VACUUM INTO ?1", params![target.to_string_lossy().to_string()])?;
+        conn.execute(
+            "VACUUM INTO ?1",
+            params![target.to_string_lossy().to_string()],
+        )?;
     }
     let plain = std::fs::read(&target)?;
     let bytes = match passphrase {
@@ -162,7 +167,9 @@ pub fn verify_backup(node: &Node, backup_id: &str, passphrase: Option<&str>) -> 
             .ok_or_else(|| AppError::bad_request("backup is encrypted; passphrase required"))?;
         let plain = decrypt_backup_bytes(&bytes, passphrase)?;
         if !plain.starts_with(b"SQLite format 3\0") {
-            return Err(AppError::conflict("decrypted backup is not a SQLite database"));
+            return Err(AppError::conflict(
+                "decrypted backup is not a SQLite database",
+            ));
         }
     }
     {
@@ -172,10 +179,16 @@ pub fn verify_backup(node: &Node, backup_id: &str, passphrase: Option<&str>) -> 
             params![backup_id, crypto::now_rfc3339()],
         )?;
     }
-    Ok(json!({ "backup_id": backup_id, "verified": true, "sha256": actual, "encrypted": encrypted }))
+    Ok(
+        json!({ "backup_id": backup_id, "verified": true, "sha256": actual, "encrypted": encrypted }),
+    )
 }
 
-pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str>) -> AppResult<Value> {
+pub fn restore_backup(
+    node: &Arc<Node>,
+    backup_id: &str,
+    passphrase: Option<&str>,
+) -> AppResult<Value> {
     #[derive(Debug)]
     struct BackupRow {
         backup_id: String,
@@ -234,7 +247,9 @@ pub fn restore_backup(node: &Arc<Node>, backup_id: &str, passphrase: Option<&str
         let data = std::fs::read(&source_path)?;
         let plain = decrypt_backup_bytes(&data, passphrase)?;
         if !plain.starts_with(b"SQLite format 3\0") {
-            return Err(AppError::conflict("decrypted backup is not a SQLite database"));
+            return Err(AppError::conflict(
+                "decrypted backup is not a SQLite database",
+            ));
         }
         let tmp = node
             .data_dir
@@ -351,15 +366,26 @@ fn node_stats_counts(node: &Node) -> AppResult<serde_json::Value> {
 pub fn backup_exists(node: &Node, backup_id: &str) -> AppResult<bool> {
     let conn = node.db.lock().expect("db lock");
     Ok(conn
-        .query_row("SELECT 1 FROM backups WHERE backup_id=?1", params![backup_id], |r| r.get::<_, i64>(0))
+        .query_row(
+            "SELECT 1 FROM backups WHERE backup_id=?1",
+            params![backup_id],
+            |r| r.get::<_, i64>(0),
+        )
         .optional()?
         .is_some())
 }
 
 /// Создаёт резервную копию и сразу проверяет её чтением; при сбое удаляет файл.
-pub fn create_verified_backup(node: &Arc<Node>, note: &str, passphrase: Option<&str>) -> AppResult<Value> {
+pub fn create_verified_backup(
+    node: &Arc<Node>,
+    note: &str,
+    passphrase: Option<&str>,
+) -> AppResult<Value> {
     let created = create_backup(node, note, passphrase)?;
-    let backup_id = created["backup_id"].as_str().unwrap_or_default().to_string();
+    let backup_id = created["backup_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     match verify_backup(node, &backup_id, passphrase) {
         Ok(verified) => {
             let conn = node.db.lock().expect("db lock");
@@ -375,7 +401,10 @@ pub fn create_verified_backup(node: &Arc<Node>, note: &str, passphrase: Option<&
         }
         Err(e) => {
             let _ = delete_backup_file(node, &backup_id);
-            Err(AppError::internal(format!("backup verification failed: {}", e.message)))
+            Err(AppError::internal(format!(
+                "backup verification failed: {}",
+                e.message
+            )))
         }
     }
 }
@@ -407,17 +436,16 @@ pub fn diagnostics(node: &Arc<Node>) -> AppResult<Value> {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap_or(0)
         };
-        (
-            integrity,
-            count("files"),
-            count("blobs"),
-            count("messages"),
-        )
+        (integrity, count("files"), count("blobs"), count("messages"))
     };
     let backups = list_backups(node)?;
     let healthy = integrity.eq_ignore_ascii_case("ok");
     let latest = backups.first().cloned().unwrap_or(Value::Null);
-    let issues = if healthy { Vec::<String>::new() } else { vec!["database integrity check failed".to_string()] };
+    let issues = if healthy {
+        Vec::<String>::new()
+    } else {
+        vec!["database integrity check failed".to_string()]
+    };
     let report = json!({
         "healthy": healthy,
         "integrity": integrity,
@@ -453,7 +481,9 @@ pub fn repair(node: &Arc<Node>) -> AppResult<Value> {
         }
     }
     if restored_from.is_null() {
-        return Err(AppError::internal("no verified backup available to repair the database"));
+        return Err(AppError::internal(
+            "no verified backup available to repair the database",
+        ));
     }
     Ok(json!({
         "repaired": true,

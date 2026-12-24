@@ -3,9 +3,9 @@ use crate::db::{index_for_search, Node};
 use crate::error::{AppError, AppResult};
 use crate::events::{create_local_event, FileMetaPayload};
 use rusqlite::{params, OptionalExtension};
-use sha2::Digest;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::Digest;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -71,7 +71,13 @@ pub fn store_file(
         let payload = file_meta_payload(node, &file_id)?;
         create_local_event(node, "file", "upsert", &file_id, payload)?;
     }
-    Ok(UploadedFile { file_id, hash, name: name.to_string(), size: bytes.len() as u64, chunks: chunk_count })
+    Ok(UploadedFile {
+        file_id,
+        hash,
+        name: name.to_string(),
+        size: bytes.len() as u64,
+        chunks: chunk_count,
+    })
 }
 
 pub fn chunk_count_for(size: u64) -> u64 {
@@ -103,7 +109,8 @@ pub fn file_meta_payload(node: &Node, file_id: &str) -> AppResult<Value> {
             },
         )
         .optional()?;
-    let Some((hash, name, mime, size, owner_device_id, share_mode, chunks, created_at)) = row else {
+    let Some((hash, name, mime, size, owner_device_id, share_mode, chunks, created_at)) = row
+    else {
         return Err(AppError::not_found("file not found"));
     };
     Ok(json!(FileMetaPayload {
@@ -206,17 +213,26 @@ pub fn drop_local_chunks(node: &Node, hash: &str) -> AppResult<u64> {
 
 pub fn local_chunk_count(node: &Node, hash: &str) -> AppResult<u64> {
     let conn = node.db.lock().expect("db lock");
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM file_chunks WHERE hash=?1", params![hash], |r| r.get(0))?;
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM file_chunks WHERE hash=?1",
+        params![hash],
+        |r| r.get(0),
+    )?;
     Ok(n as u64)
 }
 
 pub fn set_share(node: &Node, file_id: &str, share_mode: &str) -> AppResult<Value> {
     if share_mode != "private" && share_mode != "network_read" {
-        return Err(AppError::bad_request("share_mode must be private or network_read"));
+        return Err(AppError::bad_request(
+            "share_mode must be private or network_read",
+        ));
     }
     {
         let conn = node.db.lock().expect("db lock");
-        conn.execute("UPDATE files SET share_mode=?2 WHERE file_id=?1", params![file_id, share_mode])?;
+        conn.execute(
+            "UPDATE files SET share_mode=?2 WHERE file_id=?1",
+            params![file_id, share_mode],
+        )?;
     }
     let payload = file_meta_payload(node, file_id)?;
     create_local_event(node, "file", "upsert", file_id, payload)?;
@@ -269,9 +285,7 @@ pub async fn pull_file(
     let limit = max_chunks.unwrap_or(total).min(total - next_chunk);
     let mut fetched = 0u64;
     for idx in next_chunk..next_chunk + limit {
-        let url = format!(
-            "{peer_address}/api/peer/files/{file_id}/chunks/{idx}"
-        );
+        let url = format!("{peer_address}/api/peer/files/{file_id}/chunks/{idx}");
         let response = crate::sync::signed_get(node, &url).await?;
         let status = response.status();
         if !status.is_success() {
@@ -281,7 +295,8 @@ pub async fn pull_file(
                 format!("chunk request failed with status {status}")
             };
             return Err(AppError::new(
-                reqwest::StatusCode::from_u16(status.as_u16()).unwrap_or(reqwest::StatusCode::BAD_GATEWAY),
+                reqwest::StatusCode::from_u16(status.as_u16())
+                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY),
                 message,
             ));
         }
@@ -391,7 +406,9 @@ pub fn read_file_bytes(node: &Node, file_id: &str) -> AppResult<(Vec<u8>, String
     }
     let actual = hex_digest(&hasher);
     if actual != hash {
-        return Err(AppError::conflict("local file content failed integrity check"));
+        return Err(AppError::conflict(
+            "local file content failed integrity check",
+        ));
     }
     Ok((out, name, hash))
 }
@@ -399,7 +416,11 @@ pub fn read_file_bytes(node: &Node, file_id: &str) -> AppResult<(Vec<u8>, String
 pub fn file_id_for_hash(node: &Node, hash: &str) -> AppResult<Option<String>> {
     let conn = node.db.lock().expect("db lock");
     Ok(conn
-        .query_row("SELECT file_id FROM files WHERE hash=?1 ORDER BY created_at DESC LIMIT 1", params![hash], |r| r.get(0))
+        .query_row(
+            "SELECT file_id FROM files WHERE hash=?1 ORDER BY created_at DESC LIMIT 1",
+            params![hash],
+            |r| r.get(0),
+        )
         .optional()?)
 }
 
@@ -439,7 +460,8 @@ pub async fn swarm_pull_file(
             let mut stmt = conn.prepare(
                 "SELECT device_id, address FROM devices WHERE status='active' AND address != '' AND device_id != ?1 ORDER BY device_id != ?2",
             )?;
-            let mapped = stmt.query_map(params![local_id, owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mapped =
+                stmt.query_map(params![local_id, owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let collected_inner: Vec<(String, String)> = mapped.collect::<Result<Vec<_>, _>>()?;
             collected_inner
         };
@@ -454,7 +476,9 @@ pub async fn swarm_pull_file(
         }
     }
     if candidates.is_empty() {
-        return Err(AppError::bad_request("нет доступных источников для рой-загрузки"));
+        return Err(AppError::bad_request(
+            "нет доступных источников для рой-загрузки",
+        ));
     }
 
     let blob_dir = node.data_dir.join("blobs").join(&hash);
@@ -468,7 +492,8 @@ pub async fn swarm_pull_file(
     }
 
     let window = concurrency.clamp(1, 8);
-    let mut set: tokio::task::JoinSet<(u64, Option<String>, Result<Vec<u8>, String>)> = tokio::task::JoinSet::new();
+    let mut set: tokio::task::JoinSet<(u64, Option<String>, Result<Vec<u8>, String>)> =
+        tokio::task::JoinSet::new();
     let mut queue = std::collections::VecDeque::from(missing.clone());
     let mut fetched = 0u64;
     let mut sources_used: Vec<String> = Vec::new();
@@ -502,14 +527,22 @@ pub async fn swarm_pull_file(
                 (idx, None, Err(last))
             });
         }
-        let Some(done) = set.join_next().await else { break };
-        let (idx, source, result) = done.map_err(|e| AppError::internal(format!("swarm task failed: {e}")))?;
+        let Some(done) = set.join_next().await else {
+            break;
+        };
+        let (idx, source, result) =
+            done.map_err(|e| AppError::internal(format!("swarm task failed: {e}")))?;
         if let Some(s) = source {
             sources_used.push(s);
         }
         let bytes = match result {
             Ok(b) => b,
-            Err(e) => return Err(AppError::new(reqwest::StatusCode::BAD_GATEWAY, format!("chunk {idx}: {e}"))),
+            Err(e) => {
+                return Err(AppError::new(
+                    reqwest::StatusCode::BAD_GATEWAY,
+                    format!("chunk {idx}: {e}"),
+                ))
+            }
         };
         let chunk_size = if idx + 1 == total {
             size as u64 - (total - 1) * CHUNK_SIZE as u64
@@ -557,7 +590,9 @@ pub async fn swarm_pull_file(
             )));
         }
     } else {
-        have = (0..total).filter(|i| blob_dir.join(format!("{i}.chunk")).exists()).count() as u64;
+        have = (0..total)
+            .filter(|i| blob_dir.join(format!("{i}.chunk")).exists())
+            .count() as u64;
     }
 
     sources_used.sort();

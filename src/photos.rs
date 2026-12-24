@@ -57,7 +57,9 @@ fn is_video(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase())
             .as_deref(),
-        Some("mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp")
+        Some(
+            "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp"
+        )
     )
 }
 
@@ -107,7 +109,24 @@ fn is_audio(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase())
             .as_deref(),
-        Some("mp3" | "wav" | "ogg" | "oga" | "m4a" | "flac" | "aac" | "opus" | "wma" | "ape" | "wv" | "aiff" | "aif" | "mka" | "mpc" | "dsf")
+        Some(
+            "mp3"
+                | "wav"
+                | "ogg"
+                | "oga"
+                | "m4a"
+                | "flac"
+                | "aac"
+                | "opus"
+                | "wma"
+                | "ape"
+                | "wv"
+                | "aiff"
+                | "aif"
+                | "mka"
+                | "mpc"
+                | "dsf"
+        )
     )
 }
 
@@ -469,7 +488,8 @@ impl MediaScanState {
     pub fn fail(&self, message: String) {
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
         self.set_phase("error");
-        self.running.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn status(&self, total_in_db: i64) -> serde_json::Value {
@@ -563,7 +583,9 @@ pub fn collect_media_files_with(
     }
     // Пути без учёта регистра: на Windows один файл не должен попасть дважды.
     out.sort_by_key(|(p, _)| p.to_string_lossy().to_lowercase());
-    out.dedup_by(|a, b| a.0.to_string_lossy().to_lowercase() == b.0.to_string_lossy().to_lowercase());
+    out.dedup_by(|a, b| {
+        a.0.to_string_lossy().to_lowercase() == b.0.to_string_lossy().to_lowercase()
+    });
     MediaScan {
         files: out,
         truncated,
@@ -573,7 +595,12 @@ pub fn collect_media_files_with(
 
 /// Собирает пути видео и аудио из стандартных папок и на всех дисках ПК.
 pub fn collect_media_files(max_results: usize) -> Vec<(PathBuf, &'static str)> {
-    collect_media_files_with(max_results, &std::sync::atomic::AtomicBool::new(false), |_| {}).files
+    collect_media_files_with(
+        max_results,
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| {},
+    )
+    .files
 }
 
 /// GET /api/photos/scan-suggest — кандидаты автосканирования (стандартные папки и все диски)
@@ -700,7 +727,10 @@ pub struct RawQuery {
 }
 
 /// GET /api/photos/raw?path=... — отдаёт файл только из разрешённых папок.
-pub async fn raw(State(node): State<Arc<Node>>, Query(q): Query<RawQuery>) -> AppResult<impl IntoResponse> {
+pub async fn raw(
+    State(node): State<Arc<Node>>,
+    Query(q): Query<RawQuery>,
+) -> AppResult<impl IntoResponse> {
     if crate::media_bridge::enabled() && crate::media_bridge::is_content_uri(&q.path) {
         let folders: Vec<String> = configured_dirs(&node)
             .into_iter()
@@ -713,8 +743,8 @@ pub async fn raw(State(node): State<Arc<Node>>, Query(q): Query<RawQuery>) -> Ap
                 })
             })
             .ok_or_else(|| AppError::forbidden("photo is outside configured folders"))?;
-        let mut file =
-            crate::media_bridge::open(&item.uri).ok_or_else(|| AppError::not_found("photo not found"))?;
+        let mut file = crate::media_bridge::open(&item.uri)
+            .ok_or_else(|| AppError::not_found("photo not found"))?;
         use std::io::Read;
         let mut bytes = Vec::with_capacity(item.size.min(64 * 1024 * 1024) as usize);
         file.read_to_end(&mut bytes)
@@ -746,7 +776,8 @@ pub async fn raw(State(node): State<Arc<Node>>, Query(q): Query<RawQuery>) -> Ap
     if !allowed || !is_image(&canonical) {
         return Err(AppError::forbidden("photo is outside configured folders"));
     }
-    let bytes = std::fs::read(&canonical).map_err(|e| AppError::internal(format!("read photo: {e}")))?;
+    let bytes =
+        std::fs::read(&canonical).map_err(|e| AppError::internal(format!("read photo: {e}")))?;
     let mime = mime_for(&canonical);
     let mut headers = header::HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(mime));
@@ -776,9 +807,15 @@ mod tests {
 
         // Аудио меньше 1 МБ пропускается, от 1 МБ индексируется.
         assert_eq!(media_kind(Path::new("song.mp3"), MIN_AUDIO_BYTES - 1), None);
-        assert_eq!(media_kind(Path::new("song.mp3"), MIN_AUDIO_BYTES), Some("audio"));
+        assert_eq!(
+            media_kind(Path::new("song.mp3"), MIN_AUDIO_BYTES),
+            Some("audio")
+        );
         assert_eq!(media_kind(Path::new("clip.mp4"), MIN_VIDEO_BYTES - 1), None);
-        assert_eq!(media_kind(Path::new("clip.mp4"), MIN_VIDEO_BYTES), Some("video"));
+        assert_eq!(
+            media_kind(Path::new("clip.mp4"), MIN_VIDEO_BYTES),
+            Some("video")
+        );
 
         // .ts с исходником TypeScript — не медиа, даже большого размера.
         let source = scratch("bundle.ts");
@@ -809,8 +846,19 @@ mod tests {
 
     #[test]
     fn game_folders_are_skipped() {
-        for name in ["steam", "SteamApps", "SteamLibrary", "Epic Games", "GOG Games", "Games", "WindowsApps"] {
-            assert!(should_skip(Path::new("/data").join(name).as_path()), "{name} must be skipped");
+        for name in [
+            "steam",
+            "SteamApps",
+            "SteamLibrary",
+            "Epic Games",
+            "GOG Games",
+            "Games",
+            "WindowsApps",
+        ] {
+            assert!(
+                should_skip(Path::new("/data").join(name).as_path()),
+                "{name} must be skipped"
+            );
         }
         assert!(!should_skip(Path::new("C:/Users/Video/Clips")));
     }

@@ -61,7 +61,11 @@ fn now_days() -> i64 {
 }
 
 /// Собирает самоподписанный X.509 v3 сертификат для ECDSA P-256.
-pub fn build_self_signed_cert(common_name: &str, spki: &[u8], sign: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+pub fn build_self_signed_cert(
+    common_name: &str,
+    spki: &[u8],
+    sign: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let ecdsa_sha256 = seq(&[oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])]);
     let name = seq(&[tlv(
         0x31,
@@ -109,11 +113,23 @@ fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         out.push(T[(b[0] >> 2) as usize] as char);
         out.push(T[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 { T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(b[2] & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -132,7 +148,11 @@ fn load_or_create(data_dir: &Path, common_name: &str) -> AppResult<NodeTls> {
     let key_path = dir.join("key.pkcs8");
     if let (Ok(cert_der), Ok(pkcs8)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
         let fingerprint = crate::crypto::sha256_hex(&cert_der);
-        return Ok(NodeTls { cert_der, pkcs8, fingerprint });
+        return Ok(NodeTls {
+            cert_der,
+            pkcs8,
+            fingerprint,
+        });
     }
     std::fs::create_dir_all(&dir).map_err(|e| AppError::internal(format!("tls dir: {e}")))?;
     let rng = ring::rand::SystemRandom::new();
@@ -150,15 +170,24 @@ fn load_or_create(data_dir: &Path, common_name: &str) -> AppResult<NodeTls> {
     pub_bits.extend_from_slice(&public);
     let spki = seq(&[alg, tlv(0x03, &pub_bits)]);
     let cert_der = build_self_signed_cert(common_name, &spki, |tbs| {
-        key_pair.sign(&rng, tbs).map(|s| s.as_ref().to_vec()).unwrap_or_default()
+        key_pair
+            .sign(&rng, tbs)
+            .map(|s| s.as_ref().to_vec())
+            .unwrap_or_default()
     });
     if cert_der.is_empty() {
         return Err(AppError::internal("tls certificate signing failed"));
     }
-    std::fs::write(&key_path, pkcs8.as_ref()).map_err(|e| AppError::internal(format!("tls key save: {e}")))?;
-    std::fs::write(&cert_path, &cert_der).map_err(|e| AppError::internal(format!("tls cert save: {e}")))?;
+    std::fs::write(&key_path, pkcs8.as_ref())
+        .map_err(|e| AppError::internal(format!("tls key save: {e}")))?;
+    std::fs::write(&cert_path, &cert_der)
+        .map_err(|e| AppError::internal(format!("tls cert save: {e}")))?;
     let fingerprint = crate::crypto::sha256_hex(&cert_der);
-    Ok(NodeTls { cert_der, pkcs8: pkcs8.as_ref().to_vec(), fingerprint })
+    Ok(NodeTls {
+        cert_der,
+        pkcs8: pkcs8.as_ref().to_vec(),
+        fingerprint,
+    })
 }
 
 fn common_name(node: &Arc<Node>) -> String {
@@ -168,7 +197,9 @@ fn common_name(node: &Arc<Node>) -> String {
 pub fn server_config(node: &Arc<Node>) -> AppResult<Arc<rustls::ServerConfig>> {
     let tls = load_or_create(&node.data_dir, &common_name(node))?;
     let cert = rustls::pki_types::CertificateDer::from(tls.cert_der);
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(tls.pkcs8));
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        tls.pkcs8,
+    ));
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -264,7 +295,10 @@ pub const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// Сколько рукопожатий может идти одновременно; сверх этого новые соединения ждут в очереди ОС.
 pub const MAX_PENDING_HANDSHAKES: usize = 256;
 
-type Handshake = Option<(tokio_rustls::server::TlsStream<tokio::net::TcpStream>, std::net::SocketAddr)>;
+type Handshake = Option<(
+    tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    std::net::SocketAddr,
+)>;
 
 /// Принимает TCP-соединения и выполняет TLS-рукопожатие со стороны узла. Рукопожатия идут параллельно и
 /// с пределом времени: молчащий клиент не останавливает приём остальных соединений.
@@ -325,7 +359,8 @@ mod tests {
         use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
         let rng = ring::rand::SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
         let public = kp.public_key().as_ref().to_vec();
         let alg = seq(&[
             oid(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),

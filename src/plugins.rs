@@ -56,8 +56,8 @@ const BUILTIN_CATALOG: &str = r#"[
 
 // Форматы, которые встроенный браузерный плеер проигрывает сам.
 const NATIVE_EXTS: &[&str] = &[
-    "mp4", "m4v", "webm", "ogv", "mp3", "wav", "ogg", "oga", "m4a", "aac", "opus", "flac",
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif",
+    "mp4", "m4v", "webm", "ogv", "mp3", "wav", "ogg", "oga", "m4a", "aac", "opus", "flac", "png",
+    "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +117,9 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id.as_bytes()[0].is_ascii_alphanumeric()
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.')
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.'
+        })
         && !id.contains("..")
 }
 
@@ -132,7 +134,11 @@ fn current_os() -> &'static str {
 fn load_catalog(node: &Node) -> Catalog {
     let mut catalog = Catalog {
         entries: serde_json::from_str(BUILTIN_CATALOG).unwrap_or_default(),
-        public_key: node.get_setting("plugins_public_key").ok().flatten().unwrap_or_default(),
+        public_key: node
+            .get_setting("plugins_public_key")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
     };
     let path = plugins_dir(node).join("index.json");
     if let Ok(raw) = std::fs::read_to_string(&path) {
@@ -204,7 +210,9 @@ fn installed_rows(node: &Node) -> AppResult<Vec<InstalledRow>> {
 }
 
 fn installed_one(node: &Node, id: &str) -> AppResult<Option<InstalledRow>> {
-    Ok(installed_rows(node)?.into_iter().find(|r| r.plugin_id == id))
+    Ok(installed_rows(node)?
+        .into_iter()
+        .find(|r| r.plugin_id == id))
 }
 
 fn row_json(r: &InstalledRow) -> Value {
@@ -277,22 +285,40 @@ fn safe_file_name(entry: &CatalogEntry) -> String {
         .next()
         .unwrap_or("")
         .to_string();
-    let from_local = entry.local_file.replace('\\', "/").rsplit('/').next().unwrap_or("").to_string();
-    let cand = if !from_url.is_empty() { from_url } else { from_local };
+    let from_local = entry
+        .local_file
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let cand = if !from_url.is_empty() {
+        from_url
+    } else {
+        from_local
+    };
     let ok = !cand.is_empty()
         && cand.len() <= 128
         && cand != "."
         && cand != ".."
         && !cand.contains("..")
-        && cand.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_');
-    if ok { cand } else { format!("{}.bin", entry.id) }
+        && cand
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_');
+    if ok {
+        cand
+    } else {
+        format!("{}.bin", entry.id)
+    }
 }
 
 async fn fetch_bytes(node: &Node, entry: &CatalogEntry) -> AppResult<Vec<u8>> {
     if !entry.local_file.is_empty() {
         let rel = &entry.local_file;
         if rel.contains("..") || rel.starts_with('/') || rel.starts_with('\\') {
-            return Err(AppError::bad_request("local_file must stay inside data/plugins"));
+            return Err(AppError::bad_request(
+                "local_file must stay inside data/plugins",
+            ));
         }
         let path = plugins_dir(node).join(rel);
         return tokio::fs::read(&path)
@@ -309,7 +335,10 @@ async fn fetch_bytes(node: &Node, entry: &CatalogEntry) -> AppResult<Vec<u8>> {
         .await
         .map_err(|e| AppError::bad_request(format!("download failed: {e}")))?;
     if !resp.status().is_success() {
-        return Err(AppError::bad_request(format!("download failed: HTTP {}", resp.status().as_u16())));
+        return Err(AppError::bad_request(format!(
+            "download failed: HTTP {}",
+            resp.status().as_u16()
+        )));
     }
     let bytes = resp
         .bytes()
@@ -327,20 +356,32 @@ pub async fn plugins_install(
         return Err(AppError::bad_request("invalid plugin id"));
     }
     let catalog = load_catalog(&node);
-    let entry = find_entry(&catalog, &id).ok_or_else(|| AppError::not_found("plugin not found in catalog"))?;
+    let entry = find_entry(&catalog, &id)
+        .ok_or_else(|| AppError::not_found("plugin not found in catalog"))?;
     if !entry_available(&entry) {
-        return Err(AppError::bad_request("plugin is not published in catalog yet"));
+        return Err(AppError::bad_request(
+            "plugin is not published in catalog yet",
+        ));
     }
     if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::bad_request("plugin manifest must contain sha256"));
     }
-    let sig_msg = format!("{}:{}:{}", entry.id, entry.version, entry.sha256.to_ascii_lowercase());
+    let sig_msg = format!(
+        "{}:{}:{}",
+        entry.id,
+        entry.version,
+        entry.sha256.to_ascii_lowercase()
+    );
     if !entry.signature.is_empty() {
         if catalog.public_key.is_empty() {
-            return Err(AppError::bad_request("plugin is signed, but registry public_key is not configured"));
+            return Err(AppError::bad_request(
+                "plugin is signed, but registry public_key is not configured",
+            ));
         }
         if !crypto::verify(&catalog.public_key, sig_msg.as_bytes(), &entry.signature) {
-            return Err(AppError::bad_request("plugin signature verification failed"));
+            return Err(AppError::bad_request(
+                "plugin signature verification failed",
+            ));
         }
     } else if !catalog.public_key.is_empty() {
         return Err(AppError::bad_request("plugin manifest has no signature"));
@@ -389,7 +430,8 @@ pub async fn plugins_install(
             ],
         )?;
     }
-    let row = installed_one(&node, &id)?.ok_or_else(|| AppError::internal("installed row missing"))?;
+    let row =
+        installed_one(&node, &id)?.ok_or_else(|| AppError::internal("installed row missing"))?;
     Ok(Json(json!({ "ok": true, "plugin": row_json(&row) })))
 }
 
@@ -402,7 +444,10 @@ pub async fn plugins_remove(
     }
     {
         let conn = node.db.lock().expect("db lock");
-        conn.execute("DELETE FROM installed_plugins WHERE plugin_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM installed_plugins WHERE plugin_id = ?1",
+            params![id],
+        )?;
     }
     let dir = plugins_dir(&node).join(&id);
     if dir.exists() {
@@ -436,7 +481,8 @@ pub async fn plugins_toggle(
     if changed == 0 {
         return Err(AppError::not_found("plugin is not installed"));
     }
-    let row = installed_one(&node, &id)?.ok_or_else(|| AppError::internal("installed row missing"))?;
+    let row =
+        installed_one(&node, &id)?.ok_or_else(|| AppError::internal("installed row missing"))?;
     Ok(Json(json!({ "ok": true, "plugin": row_json(&row) })))
 }
 
@@ -458,10 +504,14 @@ pub async fn plugins_resolve(
         q.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
     };
     if ext.is_empty() || ext.len() > 16 || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Ok(Json(json!({ "ext": ext, "native": false, "plugin": Value::Null })));
+        return Ok(Json(
+            json!({ "ext": ext, "native": false, "plugin": Value::Null }),
+        ));
     }
     if NATIVE_EXTS.contains(&ext.as_str()) {
-        return Ok(Json(json!({ "ext": ext, "native": true, "plugin": Value::Null })));
+        return Ok(Json(
+            json!({ "ext": ext, "native": true, "plugin": Value::Null }),
+        ));
     }
     let catalog = load_catalog(&node);
     let installed = installed_rows(&node)?;
@@ -477,7 +527,9 @@ pub async fn plugins_resolve(
             } else if entry_available(e) { "available" } else { "planned" },
         })
     });
-    Ok(Json(json!({ "ext": ext, "native": false, "plugin": plugin })))
+    Ok(Json(
+        json!({ "ext": ext, "native": false, "plugin": plugin }),
+    ))
 }
 
 #[cfg(test)]
@@ -518,7 +570,13 @@ mod tests {
             public_key: String::new(),
         };
         assert!(find_by_ext(&catalog, "mp4").is_none());
-        assert_eq!(find_by_ext(&catalog, "mkv").map(|e| e.id.as_str()), Some("codec-ffmpeg"));
-        assert_eq!(find_by_ext(&catalog, "heic").map(|e| e.id.as_str()), Some("photo-heic"));
+        assert_eq!(
+            find_by_ext(&catalog, "mkv").map(|e| e.id.as_str()),
+            Some("codec-ffmpeg")
+        );
+        assert_eq!(
+            find_by_ext(&catalog, "heic").map(|e| e.id.as_str()),
+            Some("photo-heic")
+        );
     }
 }
