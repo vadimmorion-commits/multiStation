@@ -1,7 +1,7 @@
 /target
 /data/
 /data2/
-/.mlai/tmp/
+/.mlai/
 *.log
 /admin/tmp/
 /admin/

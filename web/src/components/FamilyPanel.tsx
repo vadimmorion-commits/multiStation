@@ -11,6 +11,17 @@ import { NetworkTopologyMap } from './NetworkTopologyMap';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
 import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress, toMapDevices } from '../lib/family';
 
+type AndroidScan = { kind?: string; code?: string };
+let consumedScan = '';
+
+declare global {
+  interface Window {
+    __dppScanner?: { scan?: () => void; scanInvite?: () => void };
+    __dppLastScan?: AndroidScan;
+    __dppOnScan?: ((d: AndroidScan) => void) | null;
+  }
+}
+
 interface FamilyPanelProps {
   lang: Lang;
   family: FamilyState;
@@ -97,6 +108,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   // Несколько неудачных опросов подряд: показываем спокойную подсказку, опрос при этом продолжается.
   const [joinLost, setJoinLost] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [canScanInvite, setCanScanInvite] = useState(false);
   // Код, с которым отправлен запрос: по нему вход завершается сам, когда владелец одобрит устройство.
   const pendingCodeRef = useRef('');
 
@@ -136,6 +148,25 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
     setInvite(null);
     if (networkId && isOwner) void loadInvite();
   }, [networkId, isOwner, loadInvite]);
+
+  // Android-обёртка: кнопка сканера и приём распознанного приглашения (событие dpp:scan, __dppOnScan, __dppLastScan).
+  useEffect(() => {
+    setCanScanInvite(typeof window.__dppScanner?.scanInvite === 'function');
+    const apply = (d: AndroidScan | null | undefined) => {
+      if (!d || d.kind !== 'invite' || !d.code) return;
+      consumedScan = d.code;
+      setJoinCode(d.code);
+    };
+    const onEvent = (e: Event) => apply((e as CustomEvent<AndroidScan>).detail);
+    window.addEventListener('dpp:scan', onEvent);
+    window.__dppOnScan = apply;
+    const last = window.__dppLastScan;
+    if (last && last.kind === 'invite' && last.code && last.code !== consumedScan) apply(last);
+    return () => {
+      window.removeEventListener('dpp:scan', onEvent);
+      if (window.__dppOnScan === apply) window.__dppOnScan = null;
+    };
+  }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -397,9 +428,22 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                 className="ms-input text-xs font-mono"
                 aria-label={ru ? 'Код приглашения' : 'Invite code'}
               />
-              <button type="submit" disabled={!joinCode.trim() || joining} className="ms-btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed">
-                <span>{joining ? (ru ? 'Подключаюсь…' : 'Joining…') : ru ? 'Присоединиться' : 'Join'}</span>
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button type="submit" disabled={!joinCode.trim() || joining} className="ms-btn-secondary text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                  <span>{joining ? (ru ? 'Подключаюсь…' : 'Joining…') : ru ? 'Присоединиться' : 'Join'}</span>
+                </button>
+                {canScanInvite && (
+                  <button
+                    type="button"
+                    data-testid="family-scan"
+                    onClick={() => window.__dppScanner?.scanInvite?.()}
+                    className="ms-btn-secondary text-sm min-h-11"
+                  >
+                    <Icon name="expand-window" size={15} />
+                    <span>{ru ? 'Сканировать QR-код' : 'Scan QR code'}</span>
+                  </button>
+                )}
+              </div>
             </form>
             {joinPending !== null && (
               <div

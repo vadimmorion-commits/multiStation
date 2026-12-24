@@ -2,7 +2,10 @@ plugins {
     id("com.android.application")
 }
 
-val dppVersion = "0.2.4"
+val dppVersion: String = Regex("(?m)^version\\s*=\\s*\"([^\"]+)\"")
+    .find(rootProject.file("../Cargo.toml").readText())
+    ?.groupValues?.get(1)
+    ?: error("version не найден в Cargo.toml")
 
 android {
     namespace = "com.dpp.multistation"

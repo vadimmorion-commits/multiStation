@@ -104,8 +104,11 @@ class DppService : Service() {
     }
 
     private fun pushPowerState(intent: Intent) {
-        val level = intent.getIntExtra("level", -1)
-        val scale = intent.getIntExtra("scale", 100)
+        // Событие режима экономии не несёт уровня заряда: берём его из «липкого» события батареи.
+        val battery = if (intent.hasExtra("level")) intent
+        else registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: intent
+        val level = battery.getIntExtra("level", -1)
+        val scale = battery.getIntExtra("scale", 100)
         val percent = if (level >= 0 && scale > 0) level * 100 / scale else -1
         val power = getSystemService(PowerManager::class.java)
         DppCore.setPowerState(percent, power?.isPowerSaveMode == true)
