@@ -3544,15 +3544,28 @@ async fn local_media_list_shows_the_folder_and_reveal_checks_the_file() {
 }
 
 #[tokio::test]
-async fn background_mode_is_on_by_default_and_switchable() {
+async fn background_mode_is_off_by_default_and_switchable() {
     let n = TestNode::start("N").await;
-    assert_eq!(n.get("/api/app/background").await["background"], true, "по умолчанию закрытие окна оставляет узел в фоне");
-    assert_eq!(n.put("/api/app/background", json!({"background": false})).await["background"], false);
-    assert!(!dpp::desktop::background_enabled(&n.node));
+    assert_eq!(n.get("/api/app/background").await["background"], false, "по умолчанию закрытие окна останавливает узел");
+    assert_eq!(n.get("/api/app/keep-running").await["keep_running_on_close"], false);
     assert_eq!(n.put("/api/app/background", json!({"background": true})).await["background"], true);
     assert!(dpp::desktop::background_enabled(&n.node));
+    assert_eq!(n.put("/api/app/background", json!({"background": false})).await["background"], false);
+    assert!(!dpp::desktop::background_enabled(&n.node));
+    assert_eq!(n.post("/api/app/keep-running", json!({"keep_running_on_close": true})).await["keep_running_on_close"], true);
+    assert!(dpp::desktop::background_enabled(&n.node), "явный выбор пользователя сохраняется");
     let (c, _) = n.put_status("/api/app/background", json!({"background": "yes"})).await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
+
+    // Прежний ключ `desktop_background` читается, если новой настройки ещё нет.
+    let fresh = TestNode::start("N").await;
+    fresh.node.set_setting(dpp::desktop::KEEP_RUNNING_SETTING, "").ok();
+    let conn = fresh.node.db.lock().unwrap();
+    let _ = conn.execute("DELETE FROM settings WHERE key = ?1", rusqlite::params![dpp::desktop::KEEP_RUNNING_SETTING]);
+    drop(conn);
+    assert!(!dpp::desktop::background_enabled(&fresh.node));
+    fresh.node.set_setting(dpp::desktop::BACKGROUND_SETTING, "true").ok();
+    assert!(dpp::desktop::background_enabled(&fresh.node), "прежнее имя настройки учитывается");
 }
 
 /// `DPP_TRASH_DIR` общий для процесса: тесты корзины выполняются по очереди.
@@ -4185,8 +4198,8 @@ async fn autostart_and_keep_running_are_adult_only_and_report_the_real_state() {
     let (c, _) = n.post_status("/api/autostart", json!({"enabled": "да"})).await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
 
-    // Закрытие окна: по умолчанию узел остаётся в фоне; настройка переключается, прежний путь работает.
-    assert_eq!(n.get("/api/app/keep-running").await["keep_running_on_close"], true);
+    // Закрытие окна: по умолчанию узел останавливается; настройка переключается, прежний путь работает.
+    assert_eq!(n.get("/api/app/keep-running").await["keep_running_on_close"], false);
     assert_eq!(n.post("/api/app/keep-running", json!({"keep_running_on_close": false})).await["keep_running_on_close"], false);
     assert_eq!(n.get("/api/app/background").await["background"], false);
     assert!(!dpp::desktop::background_enabled(&n.node));
@@ -4304,4 +4317,113 @@ async fn syshelp_concurrent_apply_keeps_the_original_before_and_failed_restore_s
     let rolled = syshelp::rollback_tweak(&a.node, &ops, "disable_consumer_features", false).unwrap();
     assert_eq!(rolled["rolled_back"], true);
     assert_eq!(ops.inner.reg("HKCU", SYSHELP_CDM, "ContentDeliveryAllowed").as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn tray_shutdown_endpoints_and_clean_stop() {
+    let n = TestNode::start("N").await;
+    let tray = n.get("/api/app/tray").await;
+    assert_eq!(tray["supported"], dpp::tray::supported(), "поддержка трея сообщается вебу");
+    assert_eq!(tray["in_tray"], false);
+    assert_eq!(tray["keep_running_on_close"], false);
+
+    // В cargo test значок отключён (не показывается разработчику, PowerShell не запускается): «Свернуть в трей» без
+    // значка — спокойный отказ 409, окно не закрывается, сессионное решение не меняется.
+    assert!(dpp::tray::disabled_for_tests(), "в тестах значок отключён");
+    assert_eq!(tray["shown"], false);
+    let (c, v) = n.post_status("/api/app/minimize-to-tray", json!({})).await;
+    if dpp::tray::supported() {
+        assert_eq!(c, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "tray_unavailable");
+        let text = v["error"].as_str().unwrap();
+        assert!(!text.contains("error") && !text.contains("код"), "спокойный текст без технических деталей: {text}");
+        assert_eq!(n.get("/api/app/tray").await["in_tray"], false, "без значка узел не уходит в фон");
+        assert_eq!(n.get("/api/app/keep-running").await["keep_running_on_close"], false, "сессионное решение не меняет настройку");
+    } else {
+        assert_eq!(c, StatusCode::BAD_REQUEST);
+    }
+
+    assert!(!n.node.shutdown_requested());
+    let (c, v) = n.post_status("/api/app/shutdown", json!({})).await;
+    assert_eq!(c, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], true);
+    assert!(n.node.shutdown_requested(), "маршрут просит узел остановиться");
+}
+
+#[tokio::test]
+async fn shutdown_endpoint_stops_running_node_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = dpp::server::start(dpp::server::ServeOptions {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        peer_port: 0,
+        name: Some("StopTest".into()),
+        advertise_url: None,
+        open_window: false,
+    })
+    .await
+    .unwrap();
+    let port = running.local_port;
+    let token = running.token.clone();
+    assert!(dir.path().join(dpp::desktop::SESSION_FILE).exists(), "файл сессии создан при запуске");
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://127.0.0.1:{port}/api/app/shutdown"))
+        .header("x-dpp-token", token.clone())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(15), running.wait())
+        .await
+        .expect("узел завершился после shutdown");
+    waited.unwrap();
+    assert!(!dir.path().join(dpp::desktop::SESSION_FILE).exists(), "файл сессии убран при остановке");
+    let again = client.get(format!("http://127.0.0.1:{port}/api/release/status")).send().await;
+    assert!(again.is_err() || !again.unwrap().status().is_success(), "порт больше не отвечает");
+}
+
+#[tokio::test]
+async fn shutdown_with_a_hanging_request_finishes_within_the_grace_period() {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir().unwrap();
+    let running = dpp::server::start(dpp::server::ServeOptions {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        peer_port: 0,
+        name: Some("HangTest".into()),
+        advertise_url: None,
+        open_window: false,
+    })
+    .await
+    .unwrap();
+    let port = running.local_port;
+    let token = running.token.clone();
+    // Висящий запрос: заголовки с токеном и длиной тела, а тело так и не приходит — обработчик ждёт его бесконечно,
+    // и штатная остановка без срока ждала бы это соединение вечно.
+    let mut hanging = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let head = format!(
+        "POST /api/app/keep-running HTTP/1.1\r\nHost: 127.0.0.1\r\nx-dpp-token: {token}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"keep"
+    );
+    hanging.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let resp = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/api/app/shutdown"))
+        .header("x-dpp-token", token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let started = std::time::Instant::now();
+    let limit = dpp::server::SHUTDOWN_GRACE + Duration::from_secs(7);
+    tokio::time::timeout(limit, running.wait())
+        .await
+        .expect("остановка с висящим запросом укладывается в срок")
+        .unwrap();
+    let took = started.elapsed();
+    assert!(took >= dpp::server::SHUTDOWN_GRACE - Duration::from_millis(500), "висящему запросу дан срок: {took:?}");
+    assert!(!dir.path().join(dpp::desktop::SESSION_FILE).exists(), "файл сессии убран");
+    drop(hanging);
 }

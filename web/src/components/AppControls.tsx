@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { fetchAutostart, fetchBackground, quitApp, saveAutostart, saveBackground } from '../api';
+import { fetchAutostart, fetchBackground, fetchTrayInfo, quitApp, saveAutostart, saveBackground } from '../api';
 import { notifyError } from '../lib/notify';
+
+// После выключения узла окно должно закрываться без вопроса «Закрыть приложение?»: охранник снимается навсегда.
+let closeGuardDisarmed = false;
+
+/** Снять охранника закрытия окна (узел выключен или остановлен: спрашивать больше не о чем). */
+export function disarmCloseGuard(): void {
+  closeGuardDisarmed = true;
+}
 
 /** Закрытие окна приложения закрывает и сам узел (если не включена работа в фоне): спрашиваем подтверждение. */
 export function CloseGuard({ lang }: { lang: string }) {
@@ -12,6 +20,7 @@ export function CloseGuard({ lang }: { lang: string }) {
       window.matchMedia?.('(display-mode: window-controls-overlay)').matches;
     if (!isAppWindow) return;
     const handler = (e: BeforeUnloadEvent) => {
+      if (closeGuardDisarmed) return;
       e.preventDefault();
       e.returnValue = lang === 'ru' ? 'Закрыть приложение?' : 'Close the application?';
     };
@@ -70,12 +79,14 @@ export function AppControls({ lang }: { lang: string }) {
   const ru = lang === 'ru';
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState(false);
-  const [background, setBackground] = useState(true);
+  const [background, setBackground] = useState(false);
   const [backgroundKnown, setBackgroundKnown] = useState(false);
   const [backgroundBusy, setBackgroundBusy] = useState(false);
   // Автозапуск: показываем, только если система его поддерживает (на Windows) и вошёл взрослый.
   const [autostart, setAutostart] = useState<{ supported: boolean; enabled: boolean; platform?: string } | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
+  // Кнопки шапки («Свернуть в трей», «Выключить полностью») есть только на Windows: подсказки о них — тоже.
+  const [headerButtons, setHeaderButtons] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -89,6 +100,9 @@ export function AppControls({ lang }: { lang: string }) {
       .catch(() => {});
     fetchAutostart()
       .then((v) => alive && setAutostart(v))
+      .catch(() => {});
+    fetchTrayInfo()
+      .then((v) => alive && setHeaderButtons(v.supported))
       .catch(() => {});
     return () => {
       alive = false;
@@ -125,6 +139,7 @@ export function AppControls({ lang }: { lang: string }) {
     } catch {
       // узел мог закрыться раньше, чем ответил
     }
+    disarmCloseGuard();
     setDone(true);
   };
 
@@ -135,12 +150,20 @@ export function AppControls({ lang }: { lang: string }) {
       {backgroundKnown && (
       <p className="text-xs text-[var(--text-secondary)]" data-testid="app-controls-note">
         {background
-          ? ru
-            ? 'Закрытие окна не останавливает приложение: оно продолжает синхронизацию с семьёй и ответы контактам. Полностью остановить его можно кнопкой «Выйти из приложения».'
-            : 'Closing the window does not stop the app: it keeps syncing with the family and answering contacts. To stop it completely use “Quit the application”.'
-          : ru
-            ? 'Закрытие окна остановит приложение: синхронизация и ответы контактам прекратятся, пока вы не откроете его снова.'
-            : 'Closing the window will stop the app: sync and contact replies pause until you open it again.'}
+          ? headerButtons
+            ? ru
+              ? 'Закрытие окна оставляет приложение работать в фоне: оно продолжает синхронизацию с семьёй и ответы контактам. Полностью остановить его можно кнопкой со значком питания в шапке («Выключить полностью»).'
+              : 'Closing the window keeps the app running in the background: it keeps syncing with the family and answering contacts. To stop it completely use the power button in the header (“Shut down completely”).'
+            : ru
+              ? 'Закрытие окна не останавливает приложение: оно продолжает синхронизацию с семьёй и ответы контактам. Полностью остановить его можно кнопкой «Выйти из приложения».'
+              : 'Closing the window does not stop the app: it keeps syncing with the family and answering contacts. To stop it completely use “Quit the application”.'
+          : headerButtons
+            ? ru
+              ? 'Закрытие окна остановит приложение: синхронизация и ответы контактам прекратятся, пока вы не откроете его снова. Свернуть в трей можно кнопкой в шапке («Свернуть в трей»).'
+              : 'Closing the window will stop the app: sync and contact replies pause until you open it again. To keep it running instead, use the header button “Minimize to tray”.'
+            : ru
+              ? 'Закрытие окна остановит приложение: синхронизация и ответы контактам прекратятся, пока вы не откроете его снова.'
+              : 'Closing the window will stop the app: sync and contact replies pause until you open it again.'}
       </p>
       )}
       {autostart?.supported && (

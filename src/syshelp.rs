@@ -10,6 +10,12 @@
 //! `needs_admin`; остальные твики пакета применяются. Перед изменением
 //! читается настоящее прежнее состояние (значение и тип реестра, тип запуска
 //! службы, состояние гибернации), откат возвращает именно его.
+//!
+//! Если владелец запустил помощника с правами администратора ([`helper`], окно
+//! UAC один раз за сеанс), такие твики идут через него: с проверками внутри
+//! помощника и снимком прежнего состояния перед каждым изменением.
+
+pub mod helper;
 
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
@@ -2420,6 +2426,8 @@ enum StepFail {
     NeedsAdmin,
     /// Цель твика в deny-list: ничего не читается и не меняется.
     Protected,
+    /// Помощник администратора отказал по своему allow-list (цель или данные не из его списка); текст — его, по-русски.
+    NotAllowed(String),
     /// Откат отказан: прежнее состояние неизвестно.
     Refused(String, String),
     Error(String),
@@ -2430,6 +2438,7 @@ impl StepFail {
         match self {
             StepFail::NeedsAdmin => "needs_admin",
             StepFail::Protected => PROTECTED_TARGET_CODE,
+            StepFail::NotAllowed(_) => helper::CODE_NOT_ALLOWED,
             StepFail::Refused(..) => "refused",
             StepFail::Error(_) => "error",
         }
@@ -2439,6 +2448,7 @@ impl StepFail {
         match self {
             StepFail::NeedsAdmin => (NEEDS_ADMIN_RU.to_string(), NEEDS_ADMIN_EN.to_string()),
             StepFail::Protected => (PROTECTED_TARGET_RU.to_string(), PROTECTED_TARGET_EN.to_string()),
+            StepFail::NotAllowed(ru) => (ru.clone(), helper::NOT_ALLOWED_EN.to_string()),
             StepFail::Refused(ru, en) => (ru.clone(), en.clone()),
             StepFail::Error(e) => (
                 format!("Не удалось {}: {e}", if action == "apply" { "применить" } else { "откатить" }),
@@ -2451,6 +2461,9 @@ impl StepFail {
         match self {
             StepFail::NeedsAdmin => AppError::forbidden(NEEDS_ADMIN_RU),
             StepFail::Protected => protected_error(),
+            StepFail::NotAllowed(ru) => {
+                AppError::new(axum::http::StatusCode::UNPROCESSABLE_ENTITY, ru).with_code(helper::CODE_NOT_ALLOWED)
+            }
             StepFail::Refused(ru, _) => AppError::conflict(ru),
             other => AppError::internal(other.messages(action).0),
         }
@@ -2668,6 +2681,29 @@ fn applied_json(tweak: &Tweak, session: &str, journal_id: i64, status: &str, bef
     })
 }
 
+/// Кто выполнит шаг, которому нужны права: `Ok(None)` — сам узел (права не нужны, например HKCU, или узел и так с
+/// правами), `Ok(Some(помощник))` — запущенный и отвечающий помощник, если твик из его allow-list (помощник
+/// проверит это и сам), `Err(NeedsAdmin)` — некому.
+fn admin_route(node: &Arc<Node>, tweak: &Tweak, elevated: bool) -> Result<Option<Arc<helper::HelperClient>>, StepFail> {
+    if !tweak.needs_admin() || elevated {
+        return Ok(None);
+    }
+    if !helper::helper_allows(tweak) {
+        return Err(StepFail::NeedsAdmin);
+    }
+    node.syshelp_helper.ready().map(Some).ok_or(StepFail::NeedsAdmin)
+}
+
+/// Помощник запущен (без обращения к нему): для предпросмотра и оценки длительности пакета.
+fn helper_running(node: &Arc<Node>) -> bool {
+    node.syshelp_helper.current().is_some()
+}
+
+/// Может ли твик, которому нужны права, выполнить запущенный помощник (запущен и твик из его allow-list).
+fn helper_can(tweak: &Tweak, helper_up: bool) -> bool {
+    helper_up && helper::helper_allows(tweak)
+}
+
 /// Один шаг применения: права, чтение «до», запись «до» в журнал, изменение,
 /// проверка. При сбое всё, что успело измениться, возвращается назад.
 fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &str, elevated: bool) -> Result<Value, StepFail> {
@@ -2692,13 +2728,22 @@ fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &st
             return Ok(applied_json(tweak, &old_session, jid, "already_applied", &before, &after));
         }
     }
-    if tweak.needs_admin() && !elevated {
-        return Err(StepFail::NeedsAdmin);
-    }
+    // Без прав — через помощника, если он запущен: те же шаги, но запись идёт его операциями (со снимком).
+    let hops = admin_route(node, tweak, elevated)?.map(|client| helper::HelperOps::new(ops, client));
+    let ops: &dyn SystemOps = match &hops {
+        Some(h) => h,
+        None => ops,
+    };
     let before = capture_before(ops, tweak).map_err(|e| StepFail::Error(format!("не удалось прочитать текущее состояние, ничего не изменено: {e}")))?;
     let after = after_encoded(tweak);
     let journal_id = db_record_apply(node, tweak, session, &before, &after, now_secs()).map_err(StepFail::Error)?;
     if let Err(e) = execute_apply(ops, tweak, &before) {
+        // Помощник (или проверка узла перед ним) отказал по правилам до первого изменения: ничего не изменено,
+        // возвращать нечего; ответ — 422 (`protected_target` или `not_allowed`), а не сбой.
+        if let Some(fail) = hops.as_ref().filter(|h| h.changes() == 0).and_then(|h| h.refusal_fail()) {
+            db_discard_apply(node, tweak, journal_id);
+            return Err(fail);
+        }
         // Возвращаем то, что успело измениться. Запись «применено» убирается, только если возврат удался.
         return match execute_restore(ops, tweak, &before) {
             Ok(_) => {
@@ -2715,7 +2760,7 @@ fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &st
                 db_mark_failed_restore(node, journal_id);
                 let detail = match restore {
                     StepFail::Error(r) => r,
-                    StepFail::Refused(ru, _) => ru,
+                    StepFail::Refused(ru, _) | StepFail::NotAllowed(ru) => ru,
                     StepFail::NeedsAdmin => NEEDS_ADMIN_RU.to_string(),
                     StepFail::Protected => PROTECTED_TARGET_RU.to_string(),
                 };
@@ -2725,7 +2770,22 @@ fn apply_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, session: &st
             }
         };
     }
-    Ok(applied_json(tweak, session, journal_id, "applied", &before, &after))
+    match &hops {
+        None => Ok(applied_json(tweak, session, journal_id, "applied", &before, &after)),
+        Some(h) => {
+            // «До» — то, что помощник прочитал прямо перед изменением; запись журнала подписана ключом узла.
+            let before = helper::attach_to_journal(node, h, journal_id, tweak, session, &before).map_err(|e| {
+                StepFail::Error(format!(
+                    "изменение применено помощником, но запись журнала не дополнена его данными ({e}); откат пойдёт по записи узла"
+                ))
+            })?;
+            let mut v = applied_json(tweak, session, journal_id, "applied", &before, &after);
+            v["via_helper"] = json!(true);
+            v["snapshot"] = json!(h.first_snapshot().map(|s| s.file));
+            v["export"] = json!(h.first_export());
+            Ok(v)
+        }
+    }
 }
 
 /// Один шаг отката: права, возврат записанного «до», пометка в журнале.
@@ -2734,10 +2794,12 @@ fn rollback_step(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, before: &
     if tweak_protected(tweak) {
         return Err(StepFail::Protected);
     }
-    if tweak.needs_admin() && !elevated {
-        return Err(StepFail::NeedsAdmin);
-    }
-    let warnings = execute_restore(ops, tweak, before)?;
+    let warnings = match admin_route(node, tweak, elevated)? {
+        // Через помощника: значение реестра — по снимку страховки (с проверкой подписи журнала), остальное — его
+        // операциями по журналу.
+        Some(client) => helper::rollback_via_helper(node, ops, client, tweak, before)?,
+        None => execute_restore(ops, tweak, before)?,
+    };
     let now = now_secs();
     let conn = node.db.lock().expect("db lock");
     let session: String = conn
@@ -2834,7 +2896,7 @@ pub fn rollback_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str, confirm_b
         }
     };
     let elevated = ops.is_elevated();
-    if tweak.needs_admin() && !elevated {
+    if tweak.needs_admin() && !elevated && !helper_can(tweak, helper_running(node)) {
         return Ok(fail_json(tweak, &StepFail::NeedsAdmin, "rollback", None));
     }
     let reading = current_power(ops);
@@ -2842,7 +2904,12 @@ pub fn rollback_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str, confirm_b
         PowerDecision::Allow | PowerDecision::Warn(_) => {}
         PowerDecision::Block(msg) => return Err(AppError::conflict(msg)),
     }
-    rollback_step(node, ops, tweak, &before, elevated).map_err(|e| e.into_app_error("rollback"))
+    match rollback_step(node, ops, tweak, &before, elevated) {
+        Ok(v) => Ok(v),
+        // Помощник завершился между проверкой и шагом: ответ тот же, что без помощника.
+        Err(StepFail::NeedsAdmin) => Ok(fail_json(tweak, &StepFail::NeedsAdmin, "rollback", None)),
+        Err(e) => Err(e.into_app_error("rollback")),
+    }
 }
 
 fn package_summary(applied: &[Value], failed: &[Value]) -> &'static str {
@@ -2879,10 +2946,11 @@ fn apply_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str], confir
     let _serial = tweak_lock();
     let reading = current_power(ops);
     let elevated = ops.is_elevated();
+    let helper_up = !elevated && helper_running(node);
     let total_duration: u32 = ids
         .iter()
         .filter_map(|id| find_tweak(id))
-        .filter(|t| elevated || !t.needs_admin())
+        .filter(|t| elevated || helper_can(t, helper_up) || !t.needs_admin())
         .map(|t| t.duration_secs)
         .sum();
     let warn = match check_power(Risk::High, total_duration, &reading, confirm_battery) {
@@ -2910,32 +2978,38 @@ fn apply_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str], confir
         "failed": failed,
         "needs_admin": needs_admin,
         "elevated": elevated,
+        "helper_running": helper_up,
         "can_rollback": !applied.is_empty(),
         "warning": warn,
         "power": reading.to_json(),
     }))
 }
 
-/// Предпросмотр одного твика: ничего не пишет и не запускает, только читает.
-fn preview_item(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, elevated: bool) -> Value {
+/// Предпросмотр одного твика: ничего не пишет и не запускает, только читает. `helper` — запущен помощник с правами
+/// администратора (тогда твик с правами из его allow-list тоже можно применить).
+fn preview_item(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, elevated: bool, helper: bool) -> Value {
     let already = tweak_enabled(node, tweak.id);
     let after = after_encoded(tweak);
     let needs_admin = tweak.needs_admin();
+    let via_helper = needs_admin && !elevated && helper_can(tweak, helper);
+    let admin = elevated || via_helper;
     let (before, before_missing, read_error) = match capture_before(ops, tweak) {
         Ok(enc) => (display_state(tweak, enc.as_deref()), enc.is_none(), None),
         Err(e) => (None, false, Some(e)),
     };
     let after_text = display_state(tweak, Some(&after));
     let would_change = read_error.is_none() && !already && (before_missing || before != after_text);
-    let can_apply = read_error.is_none() && (!needs_admin || elevated);
+    let can_apply = read_error.is_none() && (!needs_admin || admin);
     json!({
         "tweak_id": tweak.id,
         "title": tweak.title,
         "title_en": tweak.title_en,
         "dry_run": true,
-        "status": if already { "already_applied" } else if needs_admin && !elevated { "needs_admin" } else if read_error.is_some() { "unreadable" } else { "preview" },
+        "status": if already { "already_applied" } else if needs_admin && !admin { "needs_admin" } else if read_error.is_some() { "unreadable" } else { "preview" },
         "needs_admin": needs_admin,
         "elevated": elevated,
+        "helper_running": helper,
+        "via_helper": via_helper,
         "can_apply": can_apply,
         "already_applied": already,
         "would_change": would_change,
@@ -2948,8 +3022,8 @@ fn preview_item(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak, elevated: 
         "before_missing": before_missing,
         "after": after_text,
         "read_error": read_error,
-        "message": if needs_admin && !elevated { json!(NEEDS_ADMIN_RU) } else { Value::Null },
-        "message_en": if needs_admin && !elevated { json!(NEEDS_ADMIN_EN) } else { Value::Null },
+        "message": if needs_admin && !admin { json!(NEEDS_ADMIN_RU) } else { Value::Null },
+        "message_en": if needs_admin && !admin { json!(NEEDS_ADMIN_EN) } else { Value::Null },
     })
 }
 
@@ -2959,7 +3033,8 @@ pub fn preview_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str) -> AppResu
     refuse_protected_id(id)?;
     require_windows_ops(ops)?;
     let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
-    Ok(preview_item(node, ops, tweak, ops.is_elevated()))
+    let elevated = ops.is_elevated();
+    Ok(preview_item(node, ops, tweak, elevated, !elevated && helper_running(node)))
 }
 
 /// `dry_run` для пакета «слабый ПК».
@@ -2972,17 +3047,19 @@ fn preview_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str]) -> A
     refuse_protected_package(ids)?;
     require_windows_ops(ops)?;
     let elevated = ops.is_elevated();
+    let helper = !elevated && helper_running(node);
     let items: Vec<Value> = ids
         .iter()
         .filter_map(|id| find_tweak(id))
-        .map(|t| preview_item(node, ops, t, elevated))
+        .map(|t| preview_item(node, ops, t, elevated, helper))
         .collect();
-    let blocked = items.iter().filter(|i| i["needs_admin"] == true && !elevated).count();
+    let blocked = items.iter().filter(|i| i["needs_admin"] == true && !elevated && i["via_helper"] != true).count();
     Ok(json!({
         "dry_run": true,
         "package": "weak_pc",
         "session_id": Value::Null,
         "elevated": elevated,
+        "helper_running": helper,
         "needs_admin": blocked > 0,
         "needs_admin_count": blocked,
         "items": items,
@@ -3049,7 +3126,8 @@ pub fn journal(node: &Arc<Node>, limit: i64) -> AppResult<Value> {
     let conn = node.db.lock().expect("db lock");
     let items: Vec<Value> = {
         let mut stmt = conn.prepare(
-            "SELECT id, tweak_id, session_id, action, risk, before_value, after_value, applied_at, rolled_back, status
+            "SELECT id, tweak_id, session_id, action, risk, before_value, after_value, applied_at, rolled_back, status,
+                    via, snapshot_file, snapshot_sha256, export_file
              FROM syshelp_journal ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(rusqlite::params![limit.clamp(1, 500)], |r| {
@@ -3065,6 +3143,12 @@ pub fn journal(node: &Arc<Node>, limit: i64) -> AppResult<Value> {
                 "rolled_back": r.get::<_, i64>(8)? != 0,
                 // `failed_restore`: применение сорвалось и сразу вернуть не удалось; откат доступен.
                 "status": r.get::<_, Option<String>>(9)?,
+                // Изменение через помощника администратора: `via = "helper"`, снимок страховки (путь `<сеанс>/<файл>`
+                // внутри папки помощника `%ProgramData%\MultiStation\syshelp\<SID>`, SHA-256) и выгрузка ветки `.reg`.
+                "via": r.get::<_, Option<String>>(10)?,
+                "snapshot_file": r.get::<_, Option<String>>(11)?,
+                "snapshot_sha256": r.get::<_, Option<String>>(12)?,
+                "export_file": r.get::<_, Option<String>>(13)?,
             }))
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -3405,6 +3489,7 @@ pub fn computer_status(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value
         "last_snapshot_age_secs": last_snapshot.map(|t| (now - t).max(0)),
         "system_changes_available": windows,
         "elevated": ops.is_elevated(),
+        "helper": helper::status_value(node, ops),
     }))
 }
 

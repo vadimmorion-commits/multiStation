@@ -26,10 +26,55 @@ pub struct RunningNode {
     tasks: Vec<JoinHandle<()>>,
 }
 
+/// Срок штатной остановки серверов после запроса остановки: дольше открытые соединения (поток медиа, long-poll,
+/// недописанный запрос) обрываются.
+pub const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+/// Сколько остановка ждёт помощника «Мой ПК» (его идущую операцию не ждём дольше 3 с, см. `HelperSlot::stop`).
+const HELPER_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
 impl RunningNode {
+    /// Ждёт конца работы узла. Первые две задачи — локальный и peer-серверы: по запросу остановки
+    /// (`POST /api/app/shutdown`, «Выйти», меню значка, закрытие окна) они перестают принимать соединения и получают
+    /// [`SHUTDOWN_GRACE`] на текущие запросы, затем оставшиеся соединения обрываются. Дальше — остановка помощника
+    /// «Мой ПК» (не дольше нескольких секунд), снятие фоновых задач, удаление своего файла сеанса и значка в трее
+    /// (только теперь, после фактической остановки). Упорядочивание файлов, если оно шло, обрывается вместе с
+    /// процессом: штатной отмены у него нет, а применение устойчиво к обрыву (разбор при следующем запуске,
+    /// `organizer::startup_recover`). Блокирующие задачи (упорядочивание, ожидание окна UAC) процесс не держат:
+    /// `main` завершает рантайм со сроком и выходит.
     pub async fn wait(mut self) -> AppResult<()> {
-        for task in self.tasks.drain(..) {
-            let _ = task.await;
+        let mut servers: Vec<_> = self.tasks.drain(..2.min(self.tasks.len())).collect();
+        let aborts: Vec<_> = servers.iter().map(|t| t.abort_handle()).collect();
+        let stop = wait_shutdown(self.node.subscribe_shutdown());
+        let all_done = async {
+            for task in servers.iter_mut() {
+                let _ = task.await;
+            }
+        };
+        tokio::pin!(all_done);
+        tokio::select! {
+            _ = &mut all_done => {}
+            _ = async { stop.await; tokio::time::sleep(SHUTDOWN_GRACE).await } => {
+                for a in &aborts {
+                    a.abort();
+                }
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), &mut all_done).await;
+            }
+        }
+        if self.node.shutdown_requested() {
+            let node = Arc::clone(&self.node);
+            let helper = tokio::task::spawn_blocking(move || {
+                let _ = node.syshelp_helper.stop();
+            });
+            let _ = tokio::time::timeout(HELPER_STOP_WAIT, helper).await;
+            for task in &self.tasks {
+                task.abort();
+            }
+            crate::desktop::remove_session(&self.node.data_dir);
+            let _ = tokio::task::spawn_blocking(|| crate::tray::hide_and_wait(std::time::Duration::from_secs(2))).await;
+        } else {
+            for task in self.tasks.drain(..) {
+                let _ = task.await;
+            }
         }
         Ok(())
     }
@@ -100,9 +145,25 @@ pub fn record_peer_bind(node: &Node, dual_stack: bool, fallback_reason: Option<&
 /// `TlsListener` — свой тип, а axum умеет отдавать адрес для своих обёрток, поэтому слушатель оборачивается
 /// пустым `tap_io` (`TapIo<L, F>` реализует `Connected` для `L::Addr = SocketAddr`).
 pub async fn serve_tls(listener: crate::tls::TlsListener, router: axum::Router) {
+    serve_tls_until(listener, router, std::future::pending::<()>()).await;
+}
+
+/// То же, что `serve_tls`, но сервер завершается, когда `shutdown` разрешится (корректная остановка узла).
+pub async fn serve_tls_until(
+    listener: crate::tls::TlsListener,
+    router: axum::Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) {
     use axum::serve::ListenerExt;
     let listener = listener.tap_io(|_io| {});
-    let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+    let _ = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(shutdown)
+        .await;
+}
+
+/// Ждёт запрос остановки узла (`Node::request_shutdown`).
+pub async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
+    let _ = rx.wait_for(|v| *v).await;
 }
 
 pub fn detect_lan_ip() -> String {
@@ -180,21 +241,24 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     crate::discovery::spawn(Arc::clone(&node));
     let mut tasks = Vec::new();
     let local_node = Arc::clone(&node);
+    let local_stop = wait_shutdown(node.subscribe_shutdown());
     tasks.push(tokio::spawn(async move {
         let _ = axum::serve(
             local_listener,
             local_router(local_node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
+        .with_graceful_shutdown(local_stop)
         .await;
     }));
     let peer_node = Arc::clone(&node);
+    let peer_stop = wait_shutdown(node.subscribe_shutdown());
     tasks.push(tokio::spawn(async move {
         // При включённом TLS (POST /api/security/tls {"enabled": true}) peer-порт
         // поднимает TLS-рукопожатие на каждое входящее соединение.
         if crate::tls::is_enabled(&peer_node) {
             if let Ok(config) = crate::tls::server_config(&peer_node) {
                 let listener = crate::tls::TlsListener::new(peer_listener, config);
-                serve_tls(listener, peer_router(peer_node)).await;
+                serve_tls_until(listener, peer_router(peer_node), peer_stop).await;
                 return;
             }
         }
@@ -202,6 +266,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             peer_listener,
             peer_router(peer_node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
+        .with_graceful_shutdown(peer_stop)
         .await;
     }));
     // Смена сети (другой Wi-Fi, кабель, VPN): автоматически определённый адрес пересчитывается раз в 30 с без
@@ -215,8 +280,8 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let profile = data_dir.join("ui-profile");
         let watch_node = Arc::clone(&node);
-        // Закрытие окна оставляет узел работать в фоне; останавливает его только выключенная настройка
-        // `keep_running_on_close` (по умолчанию включена). Полный выход — кнопка «Выйти из приложения».
+        // Закрытие окна по умолчанию останавливает узел; в фоне он остаётся, только если пользователь включил
+        // `keep_running_on_close` или нажал «Свернуть в трей» (тогда показывается значок в трее).
         if crate::desktop::open_and_watch(&local_url, &profile, move |lived_long| {
             if lived_long {
                 crate::desktop::window_closed_local(&watch_node);
@@ -225,7 +290,13 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             println!("  Desktop window opened (app mode)");
         } else {
             println!("  No Chromium/Edge browser found; open the link above manually");
+            // Окна нет совсем: узел виден хотя бы значком.
+            crate::desktop::keep_visible_in_background(&node, local_url.clone(), false);
         }
+    } else {
+        // Запуск без окна (автозапуск, `--no-window`): фоновый процесс не бывает невидимым — значок в трее
+        // (`tray_session = true`, крестик окна потом вернёт узел в трей); значок не появился — окно приложения.
+        crate::desktop::keep_visible_in_background(&node, local_url.clone(), true);
     }
     let backup_node = Arc::clone(&node);
     tokio::spawn(async move {
@@ -303,7 +374,8 @@ pub async fn run_serve(
     advertise_url: Option<String>,
     open_window: bool,
 ) -> AppResult<()> {
-    // Ярлык при уже работающем узле просто открывает его окно (закрытие окна не останавливает узел).
+    // Ярлык при уже работающем узле просто открывает его окно; выключает узел кнопка «Выключить полностью»
+    // (или закрытие окна, если не включена работа в фоне и не выбрано «Свернуть в трей»).
     if open_window && crate::desktop::reuse_running(&data_dir).await {
         return Ok(());
     }
@@ -316,6 +388,8 @@ pub async fn run_serve(
         open_window,
     })
     .await?;
+    // Гарантированный выход: если после запроса остановки что-то зависнет, сторож завершит процесс сам.
+    crate::desktop::spawn_exit_watchdog(&running.node);
     running.wait().await
 }
 

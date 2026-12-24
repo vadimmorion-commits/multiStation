@@ -162,6 +162,9 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/release/status", get(release_status))
         .route("/api/app/quit", post(crate::desktop::quit))
         .route("/api/app/window-closed", post(crate::desktop::window_closed))
+        .route("/api/app/tray", get(crate::desktop::tray_info))
+        .route("/api/app/minimize-to-tray", post(crate::desktop::minimize_to_tray))
+        .route("/api/app/shutdown", post(crate::desktop::shutdown))
         .route("/api/app/background", get(crate::desktop::background_get).put(crate::desktop::background_put))
         .route(
             "/api/app/keep-running",
@@ -264,6 +267,9 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/syshelp/disk/snapshot", post(syshelp_disk_snapshot))
         .route("/api/syshelp/disk/changes", get(syshelp_disk_changes))
         .route("/api/syshelp/drivers", get(syshelp_drivers))
+        .route("/api/syshelp/helper/start", post(syshelp_helper_start))
+        .route("/api/syshelp/helper/status", get(syshelp_helper_status))
+        .route("/api/syshelp/helper/stop", post(syshelp_helper_stop))
         .route("/api/notifications/rules", get(notifications_rules_get).put(notifications_rules_put))
         .route("/api/notifications/emit", post(notifications_emit))
         .route("/api/dashboard/layouts", get(dashboard_layouts_get).put(dashboard_layouts_put))
@@ -2700,6 +2706,23 @@ async fn syshelp_disk_changes(
 async fn syshelp_drivers(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
     Ok(Json(blocking(|| crate::syshelp::driver_recommendations(crate::syshelp::real_ops())).await?))
+}
+
+/// Помощник с правами администратора (волна 5, блок 5): запуск — только по явному действию взрослого (окно UAC,
+/// ожидание ответа до минуты), состояние, остановка. В детском профиле — 403.
+async fn syshelp_helper_start(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(blocking(move || crate::syshelp::helper::start(&node, crate::syshelp::real_ops())).await?))
+}
+
+async fn syshelp_helper_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(blocking(move || crate::syshelp::helper::status(&node, crate::syshelp::real_ops())).await?))
+}
+
+async fn syshelp_helper_stop(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(blocking(move || crate::syshelp::helper::stop(&node)).await?))
 }
 
 async fn blacklist_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {

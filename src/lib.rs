@@ -42,6 +42,7 @@ pub mod release;
 pub mod vault;
 pub mod server;
 pub mod desktop;
+pub mod tray;
 pub mod autostart;
 pub mod chat;
 pub mod media_actions;

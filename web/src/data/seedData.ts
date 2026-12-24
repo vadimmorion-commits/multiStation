@@ -884,13 +884,13 @@ export const HELP_CHAPTERS = [
       '1. В разделе «Сеть и каналы» скопируйте код приглашения dpp://invite/... и передайте на второе устройство семьи.',
       '2. На втором устройстве вставьте код и подтвердите вступление владельцем узла.',
       '3. Выберите удобную тему, шрифт и масштаб в разделе «Настройки» — выбор сохраняется локально.',
-      '4. Закрытие окна не останавливает приложение: оно продолжает работать в фоне, пока вы не нажмёте «Выйти из приложения» (Настройки → Общие).',
+      '4. Закрытие окна полностью останавливает приложение. Чтобы оно продолжало работать, нажмите «Свернуть в трей» в шапке или включите «Продолжать работу в фоне» (Настройки → Общие).',
     ],
     bodyEn: [
       '1. Open Network & Channels, copy your dpp://invite/... code, and send it to a second family device.',
       '2. Paste the code on the second device and approve membership from the owner node.',
       '3. Pick your preferred light/dark theme, typography, and UI scale in Settings—all saved locally.',
-      '4. Closing the window does not stop the app: it keeps running in the background until you press “Quit the application” (Settings → General).',
+      '4. Closing the window stops the app completely. To keep it running, press “Minimize to tray” in the header or turn on “Keep running in the background” (Settings → General).',
     ],
   },
   {

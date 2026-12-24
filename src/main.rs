@@ -139,8 +139,29 @@ fn run_info(data_dir: &std::path::Path) -> AppResult<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Помощник администратора «Мой ПК» (`dpp.exe syshelp-helper --handoff <файл> --sha256 <hex>`, запускает узел через
+    // UAC) — первым делом, до разбора параметров и tokio: он сразу ограничивает поиск DLL папкой System32 и не открывает
+    // ни базу, ни сеть; код выхода — причина завершения.
+    if let Some(code) = dpp::syshelp::helper::early_helper_entry() {
+        std::process::exit(code);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap_or_else(|e| {
+        eprintln!("error: tokio runtime: {e}");
+        std::process::exit(1);
+    });
+    runtime.block_on(async_main());
+    // Гарантированный выход после остановки узла: блокирующие задачи (`spawn_blocking` — упорядочивание файлов,
+    // ожидание ответа в окне UAC) не держат процесс. Упорядочивание устойчиво к обрыву (разбор при следующем запуске),
+    // значок в трее и файл сеанса уже убраны в `RunningNode::wait`.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    std::process::exit(0);
+}
+
+async fn async_main() {
     let _ = crypto::now_unix();
     let cli = Cli::parse();
     let Some(command) = cli.command else {

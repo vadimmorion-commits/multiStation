@@ -656,6 +656,11 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     let _ = conn.execute("ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0", []);
     // Журнал твиков: статус записи (`failed_restore` — применение сорвалось и вернуть сразу не удалось).
     let _ = conn.execute("ALTER TABLE syshelp_journal ADD COLUMN status TEXT", []);
+    // Журнал твиков: изменение через помощника администратора (`via = 'helper'`), снимок страховки, его SHA-256,
+    // подпись записи ключом узла и выгрузка ветки `.reg` (волна 5, блок 5).
+    for col in ["via TEXT", "snapshot_file TEXT", "snapshot_sha256 TEXT", "snapshot_sig TEXT", "export_file TEXT"] {
+        let _ = conn.execute(&format!("ALTER TABLE syshelp_journal ADD COLUMN {col}"), []);
+    }
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN transport TEXT NOT NULL DEFAULT 'remote'", []);
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
@@ -731,6 +736,11 @@ pub struct Node {
     pub tunnel: crate::tunnel::TunnelState,
     /// Состояние фоновой синхронизации семьи (защита от параллельного запуска, серии неудач).
     pub bg_sync: crate::sync::BgSyncState,
+    /// Помощник «Мой ПК» с правами администратора (запускается владельцем через UAC, один на узел).
+    pub syshelp_helper: crate::syshelp::helper::HelperSlot,
+    /// Запрос корректной остановки узла (`POST /api/app/shutdown`, меню значка в трее): серверы и фоновые задачи
+    /// завершаются, `server::RunningNode::wait` возвращает управление, процесс выходит.
+    shutdown: tokio::sync::watch::Sender<bool>,
     /// Замок владельца каталога данных (`.node-owner.lock`): узел, который его держит, отвечает за разбор
     /// упорядочивания после сбоя. `None` — каталог открыт без восстановления (подкоманда `info`, второй процесс).
     owner_lock: Option<std::fs::File>,
@@ -784,6 +794,8 @@ impl Node {
         let owner_lock = if recover { take_owner_lock(&config.data_dir) } else { None };
         if owner_lock.is_some() {
             crate::organizer::startup_recover(&conn, crypto::now_unix());
+            // handoff-файлы помощника «Мой ПК», оставшиеся после сбоя запуска (живой есть только у запускающего узла).
+            crate::syshelp::helper::startup_cleanup(&config.data_dir);
         }
         Ok(Arc::new(Node {
             owner_lock,
@@ -815,8 +827,25 @@ impl Node {
             discovery_state: std::sync::atomic::AtomicU8::new(crate::discovery::STATE_NOT_STARTED),
             tunnel: crate::tunnel::TunnelState::default(),
             bg_sync: crate::sync::BgSyncState::default(),
+            syshelp_helper: crate::syshelp::helper::HelperSlot::default(),
+            shutdown: tokio::sync::watch::channel(false).0,
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))
+    }
+
+    /// Просит узел корректно остановиться: серверы перестают принимать соединения, `RunningNode::wait` завершается.
+    pub fn request_shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
+
+    /// Был ли запрошен останов узла.
+    pub fn shutdown_requested(&self) -> bool {
+        *self.shutdown.borrow()
+    }
+
+    /// Следит за запросом остановки (`true` — пора останавливаться).
+    pub fn subscribe_shutdown(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown.subscribe()
     }
 
     pub fn identity(&self) -> Identity {

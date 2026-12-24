@@ -205,7 +205,12 @@ fn install_verified(
         let data_dir = std::path::PathBuf::from(&node.data_dir);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            let _ = tokio::task::spawn_blocking(move || crate::desktop::close_ui_windows(&data_dir)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::desktop::close_ui_windows(&data_dir);
+                // Значок убирается до выхода (иначе в трее остаётся «призрачный» до наведения мыши).
+                let _ = crate::tray::hide_and_wait(std::time::Duration::from_secs(2));
+            })
+            .await;
             std::process::exit(0);
         });
         Ok(())
