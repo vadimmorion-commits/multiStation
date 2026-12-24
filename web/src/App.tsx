@@ -269,6 +269,10 @@ export default function App() {
 
   // Presence / Activity Mode, Auto-Away, Media Interrupt & Incoming Alerts
   const [activeChatId, setActiveChatId] = useState<string>('');
+  // Чат открыт из уведомления: на телефоне сразу показать переписку, а не список.
+  const [openChatThread, setOpenChatThread] = useState(false);
+  // Чат, переписка которого видна на экране (сообщает ChatsSection): только он отмечается прочитанным сам.
+  const [threadOnScreenId, setThreadOnScreenId] = useState('');
   const [isAutoAway, setIsAutoAway] = useState<boolean>(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCallEvent | null>(null);
   const [incomingAlert, setIncomingAlert] = useState<IncomingMessageAlert | null>(null);
@@ -412,6 +416,7 @@ export default function App() {
     selfName: devices.find((d) => d.isCurrent)?.alias || nodeName || (settings.lang === 'ru' ? 'Я' : 'Me'),
     devices,
     section,
+    threadOnScreenId,
     lang: settings.lang,
     notify: (msg, kind) => showToast(msg, kind),
     onNoteSaved: () => {
@@ -1296,6 +1301,8 @@ export default function App() {
   // Sidebar navigation structure (clean 4 clusters, respecting hiddenSections)
   // Заглушённые чаты не добавляют число в значок раздела «Чаты» (этим они отличаются от обычных).
   const unreadChatsCount = chats.reduce((acc, c) => (isChatMuted(c) ? acc : acc + c.unread), 0);
+  // Мини-плеер прижат к низу экрана: под него нужен отступ.
+  const bottomPlayerOpen = musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music');
   const pendingApprovalsCount = accessRequests.filter((r) => r.status === 'pending').length;
 
   const navGroups: {
@@ -1511,19 +1518,20 @@ export default function App() {
         aria-hidden={mobileMenuOpen || undefined}
       >
         {/* Clean Top Header Bar */}
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Mobile menu button + Section breadcrumb */}
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden ms-btn-ghost p-2 -ml-2"
+              className="lg:hidden ms-btn-ghost p-2 -ml-2 shrink-0"
               aria-label="Menu"
             >
               <Icon name="menu" size={18} />
             </button>
             <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
-              <span className="lg:hidden">MultiStation · </span>
+              {/* На телефоне название программы не помещается вместе с разделом: показываем только раздел. */}
+              <span className="hidden sm:inline lg:hidden">MultiStation · </span>
               {tr(settings.lang, `nav_${section}`)}
             </span>
           </div>
@@ -1532,17 +1540,17 @@ export default function App() {
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="hidden sm:flex items-center justify-between gap-4 w-72 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-xs text-[var(--text-muted)] cursor-pointer transition-colors"
+            className="hidden sm:flex items-center justify-between gap-4 w-56 xl:w-72 shrink min-w-0 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-xs text-[var(--text-muted)] cursor-pointer transition-colors"
           >
             <span className="inline-flex items-center gap-2 truncate">
               <Icon name="search" size={14} />
               <span className="truncate">{tr(settings.lang, 'searchPlaceholder')}</span>
             </span>
-            <kbd className="font-mono text-[10px] opacity-75">Ctrl K</kbd>
+            <kbd className="font-mono text-[10px] opacity-75 shrink-0 whitespace-nowrap">Ctrl K</kbd>
           </button>
 
           {/* Zone 3: Presence Mode Switcher + Notifications */}
-          <div className="flex items-center gap-2 shrink-0 relative">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0 relative">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -1706,17 +1714,31 @@ export default function App() {
 
         {/* Main Viewport Container */}
         <main
-          className={`flex-1 w-full max-w-[1280px] mx-auto ${
+          className={`w-full max-w-[1280px] mx-auto ${
             section === 'chats'
-              ? 'px-0 py-0 pb-[calc(3.5rem+var(--safe-bottom))] lg:px-8 lg:py-6 lg:pb-24'
-              : 'px-4 sm:px-6 lg:px-8 py-6 pb-[calc(7rem+var(--safe-bottom))] lg:pb-24'
+              ? // Чаты занимают ровно экран под шапкой: плашки сверху сжимают окно чата, а не прокручивают страницу.
+                `flex-none h-[calc(100dvh-3.5rem)] flex flex-col px-0 pt-0 lg:px-8 lg:pt-6 ${
+                  bottomPlayerOpen
+                    ? 'pb-[calc(7.75rem+var(--safe-bottom))] lg:pb-24'
+                    : 'pb-[calc(3.5rem+var(--safe-bottom))] lg:pb-6'
+                }`
+              : 'flex-1 px-4 sm:px-6 lg:px-8 py-6 pb-[calc(7rem+var(--safe-bottom))] lg:pb-24'
           }`}
         >
-          <BuildWarning lang={settings.lang} />
-          <CloseGuard lang={settings.lang} />
-          <AnalyticsNotice lang={settings.lang} />
-          <InstallNotice lang={settings.lang} />
-          <div key={section} className="ms-page-enter">
+          <div
+            data-testid="main-notices"
+            className={
+              section === 'chats'
+                ? 'shrink-0 empty:hidden max-h-[35dvh] overflow-y-auto px-3 pt-3 lg:px-0 lg:pt-0 lg:max-h-[35dvh]'
+                : 'empty:hidden'
+            }
+          >
+            <BuildWarning lang={settings.lang} />
+            <CloseGuard lang={settings.lang} />
+            <AnalyticsNotice lang={settings.lang} />
+            <InstallNotice lang={settings.lang} />
+          </div>
+          <div key={section} className={`ms-page-enter${section === 'chats' ? ' flex-1 min-h-0 flex flex-col' : ''}`}>
             {section === 'overview' && (
               <OverviewSection
                 settings={settings}
@@ -1753,7 +1775,9 @@ export default function App() {
                 activeChatId={activeChatId}
                 effectivePresence={effectivePresence}
                 networkCondition={networkCondition}
-                hasMiniPlayer={isMusicPlaying}
+                openThread={openChatThread}
+                onOpenThreadDone={() => setOpenChatThread(false)}
+                onThreadOnScreenChange={setThreadOnScreenId}
                 onSelectChatId={setActiveChatId}
                 peerLink={peerLink}
                 peerStats={peerStats}
@@ -2588,6 +2612,7 @@ export default function App() {
         onOpenChatFromAlert={(chatId) => {
           setIncomingAlert(null);
           setActiveChatId(chatId);
+          setOpenChatThread(true);
           chat.markRead(chatId);
           navigate('chats');
         }}

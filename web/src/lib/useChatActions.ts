@@ -23,6 +23,8 @@ interface Params {
   selfName: string;
   devices: NetworkDevice[];
   section: string;
+  /** Id чата, переписка которого видна на экране; пусто, если её нет (на телефоне открыт только список чатов). */
+  threadOnScreenId: string;
   lang: Lang;
   notify: (msg: string, kind?: ToastKind) => void;
   /** Заметка сохранена: приложению нужно обновить список заметок. */
@@ -222,13 +224,14 @@ export function useChatActions(p: Params) {
   };
 
   // Открытый чат на экране «Чаты»: всё входящее считается прочитанным (одно событие на чат).
+  // Сверяем именно id: после скрытия чата активным становится соседний, но его переписку ещё никто не открыл.
   const activeUnread = p.chats.find((c) => c.id === p.activeChatId)?.unread ?? 0;
   useEffect(() => {
-    if (section !== 'chats' || !p.activeChatId || activeUnread <= 0) return;
+    if (section !== 'chats' || !p.activeChatId || p.threadOnScreenId !== p.activeChatId || activeUnread <= 0) return;
     if (document.visibilityState !== 'visible') return;
     markRead(p.activeChatId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, p.activeChatId, activeUnread]);
+  }, [section, p.threadOnScreenId, p.activeChatId, activeUnread]);
 
   // Сообщения активного чата: загрузка при выборе, затем опрос; список чатов обновляется и вне экрана «Чаты».
   useEffect(() => {
@@ -324,7 +327,8 @@ export function useChatActions(p: Params) {
     }));
   };
 
-  const createChat = (title: string) => {
+  /** Возвращает id созданного (и ставшего активным) чата; пустая строка — создать не удалось. */
+  const createChat = (title: string): Promise<string> =>
     api
       .createChat(title)
       .then((id) =>
@@ -339,10 +343,13 @@ export function useChatActions(p: Params) {
           const target = (id && list.find((c) => c.id === id)) || list[0];
           if (target) setActiveChatId(target.id);
           notifyRef.current(lang === 'ru' ? `Чат «${title}» создан` : `Chat "${title}" created`);
+          return target?.id ?? '';
         })
       )
-      .catch((e: any) => notifyError(e, 'add'));
-  };
+      .catch((e: any) => {
+        notifyError(e, 'add');
+        return '';
+      });
 
   // ---------- действия над сообщениями ----------
 

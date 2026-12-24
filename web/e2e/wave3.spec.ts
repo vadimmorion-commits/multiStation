@@ -206,9 +206,8 @@ async function openMockedChat(page: Page, list: () => any[]) {
   await page.route('**/api/chats/conv-e2e-mute/read', (route) => route.fulfill({ json: { marked: 0 } }));
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
-  // на узком экране чат уже выбран (список заменён полосой чатов), на широком выбираем из списка
-  const item = page.getByTestId('chat-list-item').filter({ hasText: 'Чат для заглушки' });
-  if (await item.first().isVisible().catch(() => false)) await item.first().click();
+  // на телефоне сначала список «Все чаты»: переписка открывается нажатием (чат в подмене один, название может быть пустым)
+  await page.getByTestId('chat-list-item').first().click();
   await expect(page.getByTestId('chat-msg').first()).toBeVisible();
 }
 

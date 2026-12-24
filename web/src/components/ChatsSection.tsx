@@ -24,7 +24,11 @@ interface ChatsSectionProps {
   activeChatId?: string;
   effectivePresence: PresenceMode;
   networkCondition: NetworkCondition;
-  hasMiniPlayer?: boolean;
+  /** Открыть сразу переписку, а не список (чат выбран из уведомления); после этого вызывается onOpenThreadDone. */
+  openThread?: boolean;
+  onOpenThreadDone?: () => void;
+  /** Id чата, переписка которого видна (пусто — на телефоне открыт список): от этого зависит отметка «прочитано». */
+  onThreadOnScreenChange?: (chatId: string) => void;
   onSelectChatId?: (chatId: string) => void;
   onSendMessage: (
     chatId: string,
@@ -33,7 +37,8 @@ interface ChatsSectionProps {
     asVoice?: boolean,
     attachment?: ChatMessage['attachment']
   ) => void;
-  onCreateChat: (title: string) => void;
+  /** Возвращает id созданного чата или пустую строку, если создать не удалось. */
+  onCreateChat: (title: string) => Promise<string>;
   onToggleReaction: (chatId: string, msgId: string, label: string) => void;
   onTogglePinMessage: (chatId: string, msgId: string) => void;
   onEditMessage: (chatId: string, msgId: string, newText: string) => void;
@@ -111,13 +116,57 @@ function getPeerStatusMeta(status: PeerPresenceStatus, lang: 'ru' | 'en'): { col
   };
 }
 
+/** Две буквы для круглого аватара: первые буквы двух первых слов (знаки и эмодзи пропускаются). */
 function getChatInitials(title: string): string {
-  const words = title.trim().split(/\s+/);
-  if (words.length >= 2) {
-    return `${words[0][0] ?? ''}${words[1][0] ?? ''}`.toUpperCase();
-  }
-  return title.slice(0, 2).toUpperCase();
+  const words = title.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const [first, second] = words;
+  if (first && second) return `${[...first][0]}${[...second][0]}`.toUpperCase();
+  if (first) return [...first].slice(0, 2).join('').toUpperCase();
+  return '#';
 }
+
+const AVATAR_TONES = [
+  'rgba(56, 189, 248, 0.22)',
+  'rgba(129, 140, 248, 0.22)',
+  'rgba(52, 211, 153, 0.22)',
+  'rgba(251, 191, 36, 0.22)',
+  'rgba(244, 114, 182, 0.22)',
+  'rgba(45, 212, 191, 0.22)',
+];
+
+/** Цвет аватара постоянный для чата: зависит только от его id. */
+function getAvatarTone(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
+}
+
+type ChatFilter = 'all' | 'unread' | 'direct' | 'group';
+/** Та же граница, что у `lg:` в Tailwind: с неё чаты в две колонки. */
+const WIDE_QUERY = '(min-width: 1024px)';
+
+const ChatAvatar: React.FC<{
+  id: string;
+  title: string;
+  status: { color: string; label: string } | null;
+  size: 'lg' | 'sm';
+}> = ({ id, title, status, size }) => (
+  <span
+    aria-hidden="true"
+    className={`relative rounded-full border border-[var(--border-hairline)] font-bold text-[var(--text-primary)] flex items-center justify-center shrink-0 ${
+      size === 'lg' ? 'w-11 h-11 text-sm' : 'w-9 h-9 text-xs'
+    }`}
+    style={{ backgroundColor: getAvatarTone(id) }}
+  >
+    {getChatInitials(title)}
+    {status && (
+      <span
+        className={`absolute bottom-0 right-0 rounded-full border-2 border-[var(--bg-surface)] ${size === 'lg' ? 'w-3 h-3' : 'w-2.5 h-2.5'}`}
+        style={{ backgroundColor: status.color }}
+      />
+    )}
+  </span>
+);
 
 /** Выбор чата для пересылки сообщения. */
 const ForwardDialog: React.FC<{
@@ -172,7 +221,9 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   activeChatId,
   effectivePresence,
   networkCondition,
-  hasMiniPlayer = false,
+  openThread = false,
+  onOpenThreadDone,
+  onThreadOnScreenChange,
   onSelectChatId,
   onSendMessage,
   onCreateChat,
@@ -204,7 +255,10 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const [inChatQuery, setInChatQuery] = useState('');
   const [showInChatSearch, setShowInChatSearch] = useState(false);
   const [showNewChatForm, setShowNewChatForm] = useState(false);
-  const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
+  // На телефоне два экрана: список чатов и переписка; на широком экране видны оба сразу.
+  const [mobileView, setMobileView] = useState<'list' | 'thread'>(openThread ? 'thread' : 'list');
+  const starredFromRef = useRef<'list' | 'thread'>('list');
   const [openPickerMsgId, setOpenPickerMsgId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -230,12 +284,81 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     }
   }, [activeChatId]);
 
-  const activeChat = chats.find((c) => c.id === selectedId) ?? chats[0];
-  const filteredChats = chats.filter((c) =>
-    c.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  // Чат открыт из уведомления: сразу переписка, даже если раздел уже был открыт на списке.
+  useEffect(() => {
+    if (!openThread) return;
+    setShowStarred(false);
+    setMobileView('thread');
+    onOpenThreadDone?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openThread]);
+
+  // Широкий экран (lg): список и переписка видны одновременно.
+  const [wide, setWide] = useState(() => window.matchMedia?.(WIDE_QUERY).matches ?? true);
+  useEffect(() => {
+    const mq = window.matchMedia?.(WIDE_QUERY);
+    if (!mq) return;
+    const on = () => setWide(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  const threadOnScreen = wide || (mobileView === 'thread' && !showStarred);
+  // Выбранного чата может уже не быть в списке (его только что скрыли): тогда на экране ничего своего нет.
+  const threadOnScreenId = threadOnScreen && chats.some((c) => c.id === selectedId) ? selectedId : '';
+  useEffect(() => {
+    onThreadOnScreenChange?.(threadOnScreenId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadOnScreenId]);
+  useEffect(
+    () => () => onThreadOnScreenChange?.(''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   );
 
+  // Открытый чат скрыт или удалён (здесь или на другом устройстве): на телефоне возвращаемся к списку.
+  useEffect(() => {
+    if (mobileView === 'thread' && !showStarred && selectedId && !chats.some((c) => c.id === selectedId)) {
+      setMobileView('list');
+    }
+  }, [chats, selectedId, mobileView, showStarred]);
+
+  const activeChat = chats.find((c) => c.id === selectedId) ?? chats[0];
+
+  // Ответ, правка, поиск, меню и диалоги относятся к одному чату: сбрасываем их при смене чата, каким бы путём она
+  // ни произошла. Возврат к списку и повторное открытие того же чата ничего не сбрасывают.
+  useEffect(() => {
+    setReplyTo(null);
+    setEditingMsgId(null);
+    setEditDraft('');
+    setShowInChatSearch(false);
+    setInChatQuery('');
+    setOpenPickerMsgId(null);
+    setShowComposerEmoji(false);
+    setMenuMsgId(null);
+    setDeleteMsgId(null);
+    setForwardMsgId(null);
+    setChatMenuOpen(false);
+    setChatDialog(null);
+  }, [activeChat?.id]);
+
+  // Поиск в списке только по названию: сообщения грузятся по чату, искать текст можно внутри открытого чата.
+  const listQuery = searchQuery.trim().toLowerCase();
+  const filteredChats = chats.filter((c) => {
+    if (listQuery && !c.title.toLowerCase().includes(listQuery)) return false;
+    if (chatFilter === 'unread') return c.unread > 0;
+    if (chatFilter === 'direct') return c.kind === 'direct';
+    if (chatFilter === 'group') return c.kind === 'group';
+    return true;
+  });
+
   const totalUnread = chats.reduce((acc, c) => acc + c.unread, 0);
+  // Как в счётчике меню: заглушённые чаты в общий счётчик не входят.
+  const loudUnread = chats.reduce((acc, c) => (isChatMuted(c) ? acc : acc + c.unread), 0);
+  const otherUnread = chats.reduce(
+    (acc, c) => (c.id === activeChat?.id || isChatMuted(c) ? acc : acc + c.unread),
+    0
+  );
   const totalMissedCalls = chats.reduce((acc, c) => acc + (c.missedCalls ?? 0), 0);
 
   const visibleMessages = activeChat
@@ -255,6 +378,13 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
       stickRef.current = true;
     }
   }, [activeChat?.id, activeChat?.messages.length]);
+
+  // На телефоне лента загружается, пока виден только список (скрытую не прокрутить): при открытии переписки — вниз.
+  useEffect(() => {
+    if (!threadOnScreen || !feedRef.current) return;
+    feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    stickRef.current = true;
+  }, [threadOnScreen]);
 
   const pinnedMsg =
     activeChat?.pinnedMessageId
@@ -308,14 +438,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const handleSelectChat = (id: string) => {
     setSelectedId(id);
     onSelectChatId?.(id);
-    setReplyTo(null);
-    setOpenPickerMsgId(null);
-    setMobileListOpen(false);
-    setShowInChatSearch(false);
-    setInChatQuery('');
+    setMobileView('thread');
     setShowStarred(false);
-    setMenuMsgId(null);
-    setEditingMsgId(null);
     onMarkChatRead(id);
   };
 
@@ -335,10 +459,24 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newChatName.trim()) return;
-    onCreateChat(newChatName.trim());
+    // Созданный чат открывается, как только узел вернул его id; при неудаче остаёмся там, где были.
+    void onCreateChat(newChatName.trim()).then((id) => {
+      if (!id) return;
+      setSelectedId(id);
+      setMobileView('thread');
+    });
     setNewChatName('');
     setShowNewChatForm(false);
-    setMobileListOpen(false);
+  };
+
+  const openStarred = () => {
+    starredFromRef.current = mobileView;
+    setShowStarred(true);
+    setMobileView('thread');
+  };
+  const closeStarred = () => {
+    setShowStarred(false);
+    setMobileView(starredFromRef.current);
   };
 
   // ---------- меню сообщения, удаление, пересылка, меню чата ----------
@@ -496,7 +634,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         icon: 'star',
         onSelect: () => {
           close();
-          setShowStarred(true);
+          openStarred();
         },
       },
       {
@@ -676,6 +814,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
       return;
     }
     setShowStarred(false);
+    setMobileView('thread');
     if (chatId !== activeChat?.id) handleSelectChat(chatId);
     setJumpTo({ chatId, msgId });
   };
@@ -799,64 +938,152 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     );
   };
 
+  const renderLastLine = (chat: ChatThread) => {
+    const lastMsg = chat.messages[chat.messages.length - 1];
+    if (lastMsg) {
+      if (lastMsg.deleted) return tr(lang, 'chat_last_deleted');
+      const who = lastMsg.isMe ? (lang === 'ru' ? 'Вы: ' : 'You: ') : lastMsg.isSystem ? '' : `${lastMsg.senderName}: `;
+      return `${who}${lastMsg.text}`;
+    }
+    if (chat.lastDeleted) return tr(lang, 'chat_last_deleted');
+    if (chat.lastBody) return `${chat.lastSender ? `${chat.lastSender}: ` : ''}${chat.lastBody}`;
+    return lang === 'ru' ? 'Нет сообщений' : 'No messages';
+  };
+
+  const renderFilterTabs = () => {
+    const items: { id: ChatFilter; label: string; count?: number }[] = [
+      { id: 'all', label: tr(lang, 'chat_filter_all'), count: chats.length },
+      { id: 'unread', label: tr(lang, 'chat_filter_unread'), count: chats.filter((c) => c.unread > 0).length },
+      { id: 'direct', label: tr(lang, 'chat_filter_direct') },
+      { id: 'group', label: tr(lang, 'chat_filter_group') },
+    ];
+    return (
+      <div
+        role="group"
+        aria-label={tr(lang, 'chat_filters')}
+        data-testid="chat-filters"
+        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 pb-2.5 shrink-0"
+      >
+        {items.map((item) => {
+          const active = chatFilter === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`chat-filter-${item.id}`}
+              aria-pressed={active}
+              onClick={() => setChatFilter(item.id)}
+              className={`px-2.5 py-1 min-h-8 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1 border ${
+                active
+                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] border-transparent font-semibold'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-hairline)]'
+              }`}
+            >
+              <span>{item.label}</span>
+              {typeof item.count === 'number' && item.count > 0 && (
+                <span className={`text-[10px] tabular-nums ${active ? 'opacity-85' : 'text-[var(--text-muted)]'}`}>
+                  {item.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderChatListRows = () => (
-    <div className="divide-y divide-[var(--border-hairline)] overflow-y-auto flex-1">
+    <div className="divide-y divide-[var(--border-hairline)] overflow-y-auto flex-1 min-h-0" data-testid="chat-list">
+      {filteredChats.length === 0 && (
+        <div className="p-6 text-center space-y-2" data-testid="chat-list-empty">
+          <div className="text-xs font-medium text-[var(--text-secondary)]">
+            {tr(lang, chats.length === 0 ? 'chat_list_empty' : 'chat_list_not_found')}
+          </div>
+          {chats.length === 0 && (
+            <div className="text-[11px] text-[var(--text-muted)]">{tr(lang, 'chat_list_empty_hint')}</div>
+          )}
+          {chats.length > 0 && (listQuery || chatFilter !== 'all') && (
+            <button
+              type="button"
+              data-testid="chat-filter-reset"
+              onClick={() => {
+                setSearchQuery('');
+                setChatFilter('all');
+              }}
+              className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer min-h-9"
+            >
+              {tr(lang, 'chat_filter_reset')}
+            </button>
+          )}
+        </div>
+      )}
       {filteredChats.map((chat) => {
-        const lastMsg = chat.messages[chat.messages.length - 1];
         const isSelected = activeChat?.id === chat.id;
         const statusMeta = getPeerStatusMeta(chat.peerStatus, lang);
+        const muted = isChatMuted(chat);
         return (
           <button
             key={chat.id}
             type="button"
             data-testid="chat-list-item"
+            aria-current={isSelected ? 'true' : undefined}
             onClick={() => handleSelectChat(chat.id)}
-            className={`w-full text-left p-3.5 transition-colors cursor-pointer flex items-start justify-between gap-3 ${
+            className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer flex items-center gap-3 ${
               isSelected
-                ? 'bg-[var(--bg-active)]'
-                : 'hover:bg-[var(--bg-hover)]'
+                ? 'lg:bg-[var(--bg-active)] hover:bg-[var(--bg-hover)]'
+                : 'hover:bg-[var(--bg-hover)] active:bg-[var(--bg-active)]'
             }`}
           >
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-1.5">
-                {statusMeta && (
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: statusMeta.color }}
-                    title={statusMeta.label}
-                  />
-                )}
-                {chat.pinned && (
-                  <Icon name="pin" size={12} className="text-[var(--text-muted)] shrink-0" />
-                )}
-                <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                  {chat.title}
-                </span>
-                {isChatMuted(chat) && (
-                  <span
-                    role="img"
-                    data-testid="chat-muted-icon"
-                    title={chat.mutedUntil ? tr(lang, 'chat_muted_until').replace('{time}', new Date(chat.mutedUntil).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : tr(lang, 'chat_muted_badge')}
-                    aria-label={tr(lang, 'chat_muted_badge')}
-                    className="shrink-0 text-[var(--text-muted)] inline-flex"
-                  >
-                    <Icon name="volume-mute" size={13} />
-                  </span>
-                )}
+            <ChatAvatar id={chat.id} title={chat.title} status={statusMeta} size="lg" />
+
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {chat.pinned && <Icon name="pin" size={12} className="text-[var(--text-muted)] shrink-0" />}
+                  <span className="font-semibold text-sm text-[var(--text-primary)] truncate">{chat.title}</span>
+                  {muted && (
+                    <span
+                      role="img"
+                      data-testid="chat-muted-icon"
+                      title={chat.mutedUntil ? tr(lang, 'chat_muted_until').replace('{time}', new Date(chat.mutedUntil).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : tr(lang, 'chat_muted_badge')}
+                      aria-label={tr(lang, 'chat_muted_badge')}
+                      className="shrink-0 text-[var(--text-muted)] inline-flex"
+                    >
+                      <Icon name="volume-mute" size={13} />
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">{chat.lastTime}</span>
               </div>
-              <div className="text-xs text-[var(--text-secondary)] truncate">
-                {lastMsg
-                  ? lastMsg.deleted
-                    ? tr(lang, 'chat_last_deleted')
-                    : `${lastMsg.isMe ? (lang === 'ru' ? 'Вы: ' : 'You: ') : lastMsg.isSystem ? '' : `${lastMsg.senderName}: `}${lastMsg.text}`
-                  : chat.lastDeleted
-                    ? tr(lang, 'chat_last_deleted')
-                    : chat.lastBody
-                      ? `${chat.lastSender ? `${chat.lastSender}: ` : ''}${chat.lastBody}`
-                      : lang === 'ru'
-                        ? 'Нет сообщений'
-                        : 'No messages'}
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs text-[var(--text-secondary)] truncate">{renderLastLine(chat)}</div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {(chat.missedCalls ?? 0) > 0 && (
+                    <span
+                      className="h-5 px-1.5 rounded-full bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-[10px] font-semibold inline-flex items-center gap-0.5 tabular-nums"
+                      title={lang === 'ru' ? 'Пропущенные звонки' : 'Missed calls'}
+                    >
+                      <Icon name="phone-off" size={10} />
+                      {chat.missedCalls}
+                    </span>
+                  )}
+                  {chat.unread > 0 && (
+                    <span
+                      data-testid="chat-unread-badge"
+                      data-muted={muted ? 'true' : undefined}
+                      className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums ${
+                        muted
+                          ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
+                          : 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      }`}
+                    >
+                      {chat.unread}
+                    </span>
+                  )}
+                </div>
               </div>
+
               {(statusMeta || chat.deviceLabel) && (
                 <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1.5">
                   {statusMeta && <span style={{ color: statusMeta.color }}>{statusMeta.label}</span>}
@@ -864,36 +1091,6 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   {chat.deviceLabel && <span className="truncate">{chat.deviceLabel}</span>}
                 </div>
               )}
-            </div>
-
-            <div className="flex flex-col items-end gap-1.5 shrink-0">
-              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                {chat.lastTime}
-              </span>
-              <div className="flex items-center gap-1">
-                {(chat.missedCalls ?? 0) > 0 && (
-                  <span
-                    className="h-5 px-1.5 rounded-md bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-[10px] font-semibold inline-flex items-center gap-1 tabular-nums"
-                    title={lang === 'ru' ? 'Пропущенные звонки' : 'Missed calls'}
-                  >
-                    <Icon name="phone-off" size={11} />
-                    {chat.missedCalls}
-                  </span>
-                )}
-                {chat.unread > 0 && (
-                  <span
-                    data-testid="chat-unread-badge"
-                    data-muted={isChatMuted(chat) ? 'true' : undefined}
-                    className={`min-w-[20px] h-5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center tabular-nums ${
-                      isChatMuted(chat)
-                        ? 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
-                        : 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                    }`}
-                  >
-                    {chat.unread}
-                  </span>
-                )}
-              </div>
             </div>
           </button>
         );
@@ -904,16 +1101,16 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   return (
     <>
     <div
-      className={`${
-        hasMiniPlayer ? 'h-[calc(100dvh-11.25rem-var(--safe-bottom))]' : 'h-[calc(100dvh-7rem-var(--safe-bottom))]'
-      } lg:h-auto flex flex-col lg:space-y-4`}
+      data-testid="chats-root"
+      data-mobile-view={mobileView}
+      className="flex-1 min-h-0 flex flex-col lg:gap-4"
       onClick={() => {
         if (openPickerMsgId) setOpenPickerMsgId(null);
       }}
     >
-      {/* Desktop Section Header (hidden on mobile to maximize live chat screen space) */}
-      <div className="hidden lg:flex sm:items-center justify-between gap-3">
-        <div>
+      {/* Заголовок раздела на широком экране (на телефоне место отдано переписке) */}
+      <div className="hidden lg:flex items-center justify-between gap-3 shrink-0">
+        <div className="min-w-0">
           <h1 className="text-xl font-semibold text-[var(--text-primary)]">
             {tr(lang, 'chatsTitle')}
           </h1>
@@ -924,14 +1121,14 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         <button
           type="button"
           onClick={() => setShowNewChatForm((v) => !v)}
-          className="ms-btn-secondary text-sm self-start"
+          className="ms-btn-secondary text-sm self-start shrink-0"
         >
           <Icon name="plus" size={16} />
-          <span>{lang === 'ru' ? 'Новый чат' : 'New Chat'}</span>
+          <span>{tr(lang, 'chat_new_chat')}</span>
         </button>
       </div>
 
-      {/* Silent DND Accumulation Notice (compact on mobile, card on desktop) */}
+      {/* «Не беспокоить» и пропущенные звонки (узкая строка на телефоне, карточка на широком экране) */}
       {(effectivePresence === 'dnd' || totalMissedCalls > 0) && (
         <div className="px-3 py-2 lg:ms-card lg:px-4 lg:py-3 flex flex-wrap items-center justify-between gap-2 border-b lg:border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shrink-0">
           <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] min-w-0">
@@ -966,28 +1163,28 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         </div>
       )}
 
-      {/* New Chat Form (works on both desktop and mobile) */}
+      {/* Новый чат (на телефоне форма открывается из списка) */}
       {showNewChatForm && (
         <form
           onSubmit={handleCreate}
-          className="p-3 lg:ms-card lg:p-4 flex items-center gap-2 border-b lg:border border-[var(--border-hairline)] bg-[var(--bg-surface)] shrink-0"
+          className={`${mobileView === 'list' ? 'flex' : 'hidden lg:flex'} p-3 lg:ms-card lg:p-4 items-center gap-2 border-b lg:border border-[var(--border-hairline)] bg-[var(--bg-surface)] shrink-0`}
         >
           <input
             type="text"
-            className="ms-input py-1.5 text-sm"
+            className="ms-input py-1.5 text-sm min-w-0"
             value={newChatName}
             onChange={(e) => setNewChatName(e.target.value)}
             placeholder={tr(lang, 'newChatPlaceholder')}
             autoFocus
           />
-          <button type="submit" className="ms-btn-primary text-xs py-2 px-3">
+          <button type="submit" className="ms-btn-primary text-xs py-2 px-3 shrink-0">
             <Icon name="plus" size={14} />
             <span>{tr(lang, 'createChat')}</span>
           </button>
           <button
             type="button"
             onClick={() => setShowNewChatForm(false)}
-            className="ms-btn-ghost p-2"
+            className="ms-btn-ghost p-2 shrink-0"
             aria-label={tr(lang, 'close')}
           >
             <Icon name="x" size={15} />
@@ -995,139 +1192,74 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         </form>
       )}
 
-      {/* MOBILE INSTANT 1-TAP CHAT SWITCHER BAR (< lg only) */}
-      <div className="lg:hidden shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] px-2.5 py-2 flex items-center gap-2">
-        {/* Horizontal 1-tap switcher chips — switch any chat immediately without scrolling */}
-        <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {chats.map((chat) => {
-            const isSelected = activeChat?.id === chat.id;
-            const statusMeta = getPeerStatusMeta(chat.peerStatus, lang);
-            const shortTitle = chat.title.split(' (')[0];
-            return (
-              <button
-                key={chat.id}
-                type="button"
-                onClick={() => handleSelectChat(chat.id)}
-                className={`shrink-0 flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-xl border text-xs transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-[var(--bg-active)] border-[var(--accent)]/60 text-[var(--text-primary)] font-semibold'
-                    : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                }`}
-              >
-                <span className="relative w-6 h-6 rounded-lg bg-[var(--bg-subtle)] text-[10px] font-bold text-[var(--text-primary)] flex items-center justify-center shrink-0">
-                  {getChatInitials(shortTitle)}
-                  {statusMeta && (
-                    <span
-                      className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-surface)]"
-                      style={{ backgroundColor: statusMeta.color }}
-                    />
-                  )}
+      {/* Телефон: два экрана («Все чаты» → переписка). Широкий экран: карточка в две колонки. */}
+      <div className="relative flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] lg:ms-card lg:overflow-hidden lg:min-h-[400px]">
+        {/* Список чатов */}
+        <aside
+          data-testid="chat-list-pane"
+          className={`${
+            mobileView === 'list' ? 'flex' : 'hidden'
+          } lg:flex lg:col-span-4 lg:border-r border-[var(--border-hairline)] flex-col min-h-0 flex-1 bg-[var(--bg-surface)] lg:bg-transparent`}
+        >
+          {/* Шапка «Все чаты» на телефоне */}
+          <div className="lg:hidden px-3.5 pt-3 pb-2 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-base font-bold text-[var(--text-primary)] truncate">
+                {tr(lang, 'chat_all_chats')}
+              </h2>
+              {loudUnread > 0 && (
+                <span
+                  data-testid="chat-total-unread"
+                  className="min-w-[20px] h-5 px-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-bold flex items-center justify-center tabular-nums"
+                >
+                  {loudUnread}
                 </span>
-                <span className="max-w-[92px] truncate">{shortTitle}</span>
-                {chat.unread > 0 && (
-                  <span className="min-w-[16px] h-4 px-1 rounded bg-[var(--accent)] text-[var(--accent-ink)] text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {chat.unread}
-                  </span>
-                )}
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="chat-starred-btn-mobile"
+                onClick={openStarred}
+                className="ms-btn-ghost p-2"
+                title={tr(lang, 'chat_starred_open_btn')}
+                aria-label={tr(lang, 'chat_starred_open_btn')}
+              >
+                <Icon name="star" size={16} />
               </button>
-            );
-          })}
-        </div>
-
-        {/* Full Chat List / Search Toggle + New Chat */}
-        <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--border-hairline)]">
-          <button
-            type="button"
-            onClick={() => setMobileListOpen((v) => !v)}
-            className={`p-2 rounded-lg transition-colors cursor-pointer ${
-              mobileListOpen
-                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-            }`}
-            title={lang === 'ru' ? 'Все чаты и поиск' : 'All chats & search'}
-            aria-label={lang === 'ru' ? 'Все чаты и поиск' : 'All chats & search'}
-          >
-            <Icon name={mobileListOpen ? 'x' : 'search'} size={15} />
-          </button>
-          <button
-            type="button"
-            data-testid="chat-starred-btn-mobile"
-            onClick={() => {
-              setShowStarred(true);
-              setMobileListOpen(false);
-            }}
-            className="p-2 rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
-            title={tr(lang, 'chat_starred_open_btn')}
-            aria-label={tr(lang, 'chat_starred_open_btn')}
-          >
-            <Icon name="star" size={15} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowNewChatForm((v) => !v);
-              setMobileListOpen(false);
-            }}
-            className="p-2 rounded-lg bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
-            title={lang === 'ru' ? 'Новый чат' : 'New chat'}
-            aria-label={lang === 'ru' ? 'Новый чат' : 'New chat'}
-          >
-            <Icon name="plus" size={15} />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Messenger Container: Full-Height Single-Pane on Mobile, 2-Column Card on Desktop */}
-      <div className="relative flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 lg:ms-card lg:overflow-hidden lg:min-h-[620px] lg:max-h-[760px]">
-        {/* Mobile Slide-Down Full Chat Directory Overlay (when user taps Search/All Chats) */}
-        {mobileListOpen && (
-          <div className="lg:hidden absolute inset-0 z-20 bg-[var(--bg-surface)] flex flex-col">
-            <div className="p-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
-              <div className="relative flex-1">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
-                  <Icon name="search" size={15} />
-                </span>
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={lang === 'ru' ? 'Поиск чатов...' : 'Filter chats...'}
-                  className="ms-input pl-9 py-2 text-sm"
-                  autoFocus
-                />
-              </div>
               <button
                 type="button"
-                onClick={() => setMobileListOpen(false)}
-                className="ms-btn-secondary text-xs py-2 px-3"
+                data-testid="chat-new-mobile"
+                onClick={() => setShowNewChatForm((v) => !v)}
+                className="ms-btn-primary text-xs py-1.5 px-3"
+                aria-label={tr(lang, 'chat_new_chat')}
               >
-                {tr(lang, 'close')}
+                <Icon name="plus" size={14} />
+                <span>{tr(lang, 'chat_new_short')}</span>
               </button>
             </div>
-            {renderChatListRows()}
           </div>
-        )}
 
-        {/* Desktop Left Sidebar: Chat List (hidden on mobile because mobile has the instant top strip + overlay) */}
-        <aside className="hidden lg:flex lg:col-span-4 lg:border-r border-[var(--border-hairline)] flex-col min-h-0">
-          <div className="p-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
-            <div className="relative flex-1">
+          <div className="px-3 pb-2.5 lg:pt-3 flex items-center gap-2 shrink-0">
+            <div className="relative flex-1 min-w-0">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
                 <Icon name="search" size={15} />
               </span>
               <input
                 type="search"
+                data-testid="chat-list-search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={lang === 'ru' ? 'Поиск чатов...' : 'Filter chats...'}
+                placeholder={tr(lang, 'chat_search_titles')}
+                aria-label={tr(lang, 'chat_search_titles')}
                 className="ms-input pl-9 py-2 text-sm"
               />
             </div>
             <button
               type="button"
               data-testid="chat-starred-btn"
-              onClick={() => setShowStarred(true)}
-              className={`ms-btn-ghost p-2 ${showStarred ? 'text-[var(--accent)]' : ''}`}
+              onClick={openStarred}
+              className={`hidden lg:inline-flex ms-btn-ghost p-2 ${showStarred ? 'text-[var(--accent)]' : ''}`}
               title={tr(lang, 'chat_starred_open_btn')}
               aria-label={tr(lang, 'chat_starred_open_btn')}
             >
@@ -1135,64 +1267,100 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
             </button>
           </div>
 
-          {renderChatListRows()}
+          {renderFilterTabs()}
+          <div className="border-t border-[var(--border-hairline)] flex-1 min-h-0 flex flex-col">
+            {renderChatListRows()}
+          </div>
         </aside>
 
-        {/* Active Conversation Pane (Always immediately visible on both Mobile & Desktop!) */}
-        <section className="flex-1 min-h-0 lg:col-span-8 flex flex-col bg-[var(--bg-elevated)]/40">
+        {/* Переписка (на телефоне — отдельный экран со стрелкой «назад») */}
+        <section
+          data-testid="chat-thread-pane"
+          className={`${
+            mobileView === 'thread' ? 'flex' : 'hidden'
+          } lg:flex flex-1 min-h-0 lg:col-span-8 flex-col bg-[var(--bg-elevated)]/40`}
+        >
           {showStarred ? (
             <ChatStarredPanel
               lang={lang}
               onOpen={openStarredMessage}
               onUnstar={(item: StarredMessage) => onToggleStar(item.chatId, item.id, false)}
-              onClose={() => setShowStarred(false)}
+              onClose={closeStarred}
             />
           ) : activeChat ? (
             <>
-              {/* Compact Adaptive Chat Header */}
-              <div className="px-3 py-2.5 lg:px-5 lg:py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                      {activeChat.title}
-                    </span>
-                    {isChatMuted(activeChat) && (
+              {/* Шапка переписки */}
+              <div className="px-2 py-2 lg:px-5 lg:py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    data-testid="chat-back"
+                    onClick={() => setMobileView('list')}
+                    className="lg:hidden inline-flex items-center gap-0.5 p-1.5 min-h-10 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-primary)] cursor-pointer shrink-0"
+                    title={tr(lang, 'chat_back_to_list')}
+                    aria-label={
+                      otherUnread > 0
+                        ? tr(lang, 'chat_back_unread').replace('{n}', String(otherUnread))
+                        : tr(lang, 'chat_back_to_list')
+                    }
+                  >
+                    <Icon name="chevron-left" size={20} />
+                    {otherUnread > 0 && (
                       <span
-                        role="img"
-                        data-testid="chat-header-muted"
-                        title={tr(lang, 'chat_muted_badge')}
-                        aria-label={tr(lang, 'chat_muted_badge')}
-                        className="shrink-0 text-[var(--text-muted)] inline-flex"
+                        data-testid="chat-back-unread"
+                        className="min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-[10px] font-bold flex items-center justify-center tabular-nums"
                       >
-                        <Icon name="volume-mute" size={13} />
+                        {otherUnread}
                       </span>
                     )}
-                    {headerStatus && (
-                      <span
-                        className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
-                        style={{ color: headerStatus.color }}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: headerStatus.color }} />
-                        <span className="hidden sm:inline">{headerStatus.label}</span>
+                  </button>
+
+                  <ChatAvatar id={activeChat.id} title={activeChat.title} status={headerStatus} size="sm" />
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-sm text-[var(--text-primary)] truncate" data-testid="chat-header-title">
+                        {activeChat.title}
                       </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate" data-testid="chat-header-sub">
-                    {headerStatus && <span className="sm:hidden">{headerStatus.label} · </span>}
-                    {[activeChat.members.join(' · '), headerPeers].filter(Boolean).join(' · ')}
+                      {isChatMuted(activeChat) && (
+                        <span
+                          role="img"
+                          data-testid="chat-header-muted"
+                          title={tr(lang, 'chat_muted_badge')}
+                          aria-label={tr(lang, 'chat_muted_badge')}
+                          className="shrink-0 text-[var(--text-muted)] inline-flex"
+                        >
+                          <Icon name="volume-mute" size={13} />
+                        </span>
+                      )}
+                      {headerStatus && (
+                        <span
+                          className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
+                          style={{ color: headerStatus.color }}
+                        >
+                          {headerStatus.label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate" data-testid="chat-header-sub">
+                      {headerStatus && <span className="sm:hidden">{headerStatus.label} · </span>}
+                      {[activeChat.members.join(' · '), headerPeers].filter(Boolean).join(' · ')}
+                    </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1 sm:gap-2 shrink-0">
                   <button
                     type="button"
+                    data-testid="chat-search-btn"
                     onClick={() => {
                       setShowInChatSearch((v) => !v);
                       setInChatQuery('');
                     }}
                     className={`ms-btn-ghost p-2 ${showInChatSearch ? 'text-[var(--accent)]' : ''}`}
-                    title={lang === 'ru' ? 'Поиск в чате' : 'Search in chat'}
-                    aria-label={lang === 'ru' ? 'Поиск в чате' : 'Search in chat'}
+                    title={tr(lang, 'chat_search_in_chat')}
+                    aria-label={tr(lang, 'chat_search_in_chat')}
+                    aria-pressed={showInChatSearch}
                   >
                     <Icon name="search" size={15} />
                   </button>
