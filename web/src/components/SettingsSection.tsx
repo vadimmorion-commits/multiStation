@@ -2,6 +2,7 @@ import { AnalyticsPanel } from './AnalyticsPanel';
 import { AppLogPanel } from './AppLogPanel';
 import { ReleaseBadge } from './ReleaseBadge';
 import { OfflineUpdate, updateError as updateErrorText } from './OfflineUpdate';
+import { InstallStatus, installerRunText, useInstallerRun } from './InstallNotice';
 import { AppControls } from './AppControls';
 import { ParentPanel } from './ParentPanel';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
@@ -83,6 +84,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string>('');
   const [updateApplying, setUpdateApplying] = useState(false);
+  /** Установленная в Program Files программа обновляется установщиком: ждём ответа в окне UAC. */
+  const { run: installerRun, watch: watchInstaller } = useInstallerRun();
+  const installerText = installerRunText(installerRun, lang === 'ru');
+  const installerBusy = installerRun?.state === 'waiting' || installerRun?.state === 'installing';
   /** Проверка обновлений ходит в интернет: при сбое спокойно объясняем причину, без кодов. */
   const updateMessage = (err: unknown): string => {
     if (err instanceof ApiError && err.status === 0) return errorText(err, 'update');
@@ -700,6 +705,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             </span>
           </div>
 
+          <InstallStatus lang={lang} />
+
           <OfflineUpdate lang={lang} onNotify={onNotify} />
 
           <div className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-3">
@@ -728,12 +735,18 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 {updateInfo?.available && (
                   <button
                     type="button"
-                    disabled={updateApplying}
+                    disabled={updateApplying || installerBusy}
                     onClick={() => {
                       setUpdateApplying(true);
                       setUpdateError('');
                       applyUpdate()
-                        .then(() => {
+                        .then((r) => {
+                          if (r && r.installer) {
+                            // Установщик ждёт подтверждения в окне UAC; отмена оставляет приложение работать.
+                            setUpdateApplying(false);
+                            watchInstaller();
+                            return;
+                          }
                           onNotify(
                             lang === 'ru'
                               ? 'Обновление загружено. Приложение перезапускается…'
@@ -759,7 +772,11 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             {updateInfo && (
               <p className="text-xs text-[var(--text-secondary)]">
                 {updateInfo.available
-                  ? lang === 'ru'
+                  ? updateInfo.via_installer
+                    ? lang === 'ru'
+                      ? `Доступна новая версия v${updateInfo.latest} (текущая v${updateInfo.current}). Нажмите «Обновить» — скачается установщик, Windows попросит подтверждение, потом приложение откроется снова.`
+                      : `New version v${updateInfo.latest} is available (current v${updateInfo.current}). Click Update — the installer is downloaded, Windows asks for confirmation, then the app opens again.`
+                    : lang === 'ru'
                     ? `Доступна новая версия v${updateInfo.latest} (текущая v${updateInfo.current}). Нажмите «Обновить» — файл скачается, приложение само перезапустится.`
                     : `New version v${updateInfo.latest} is available (current v${updateInfo.current}). Click Update — it downloads and restarts the app automatically.`
                   : lang === 'ru'
@@ -768,6 +785,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 {updateInfo.available && updateInfo.notes ? `\n${updateInfo.notes.slice(0, 400)}` : ''}
               </p>
             )}
+            {installerText && <SoftNotice kind="info">{installerText}</SoftNotice>}
             {updateError && <SoftNotice>{updateError}</SoftNotice>}
           </div>
 

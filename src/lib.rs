@@ -20,6 +20,7 @@ pub mod error;
 pub mod events;
 pub mod extras;
 pub mod files;
+pub mod install_mode;
 pub mod integrations;
 pub mod knocks;
 pub mod location;

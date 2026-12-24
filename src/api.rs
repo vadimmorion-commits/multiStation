@@ -148,6 +148,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/photos/raw", get(crate::photos::raw))
         .route("/api/update/check", get(crate::update::check_update))
         .route("/api/update/apply", post(crate::update::apply_update))
+        .route(
+            "/api/update/installer",
+            get(crate::install_mode::installer_status),
+        )
         .route("/api/update/stage", post(crate::update::stage_file))
         .route(
             "/api/update/verify-staged",
@@ -329,6 +333,14 @@ pub fn local_router(node: Arc<Node>) -> Router {
             post(crate::desktop::minimize_to_tray),
         )
         .route("/api/app/shutdown", post(crate::desktop::shutdown))
+        .route(
+            "/api/app/install",
+            get(crate::install_mode::install_info).post(crate::install_mode::install_app),
+        )
+        .route(
+            "/api/app/install/notice-seen",
+            post(crate::install_mode::notice_seen),
+        )
         .route(
             "/api/app/background",
             get(crate::desktop::background_get).put(crate::desktop::background_put),

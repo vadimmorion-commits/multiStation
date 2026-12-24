@@ -135,7 +135,8 @@ fn installed_bundle(node: &Node) -> Option<Bundle> {
         }
         let parsed: Value = serde_json::from_slice(&manifest).ok()?;
         let asset = std::fs::read(&exe).ok()?;
-        let asset_name = crate::update::platform_asset_name(&parsed)?;
+        // Отдаётся работающая программа (`dpp-windows-x64.exe` / APK), а не установщик — в любом режиме установки.
+        let asset_name = crate::update::platform_asset_in(&parsed, cfg!(target_os = "android"))?;
         let expected = parsed["assets"][asset_name.as_str()].as_str()?;
         if !expected.eq_ignore_ascii_case(&crate::crypto::sha256_hex(&asset)) {
             return None;

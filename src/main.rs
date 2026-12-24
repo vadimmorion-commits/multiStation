@@ -20,9 +20,10 @@ struct Cli {
 enum Commands {
     /// Run a local node: web UI/API on localhost and peer API for other nodes
     Serve {
-        /// Data directory (SQLite database, blobs, backups)
-        #[arg(long, default_value = "data")]
-        data_dir: PathBuf,
+        /// Data directory (SQLite database, blobs, backups). Default: `data` in the current folder; for the program
+        /// installed into Program Files — `%LOCALAPPDATA%\MultiStation\data`
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         /// Local web UI/API port (bound to 127.0.0.1 only)
         #[arg(long, default_value_t = 3900)]
         port: u16,
@@ -41,9 +42,10 @@ enum Commands {
     },
     /// Run the node and open its interface in a dedicated app window (desktop client)
     Ui {
-        /// Data directory (SQLite database, blobs, backups)
-        #[arg(long, default_value = "data")]
-        data_dir: PathBuf,
+        /// Data directory (SQLite database, blobs, backups). Default: `data` in the current folder; for the program
+        /// installed into Program Files — `%LOCALAPPDATA%\MultiStation\data`
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         /// Local web UI/API port (bound to 127.0.0.1 only)
         #[arg(long, default_value_t = 3900)]
         port: u16,
@@ -107,9 +109,59 @@ enum Commands {
     },
     /// Print identity and network summary for a data directory
     Info {
-        #[arg(long, default_value = "data")]
-        data_dir: PathBuf,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
     },
+    /// Installer: move an old per-user installation (%LOCALAPPDATA%\MultiStation, 0.2.x) to this installed copy
+    #[command(hide = true)]
+    MigrateLegacy,
+    /// Installer: start the node again after a silent update with the arguments it had before
+    #[command(hide = true)]
+    Relaunch {
+        #[arg(long)]
+        args_hex: String,
+    },
+}
+
+fn data_dir_or_default(dir: Option<PathBuf>) -> PathBuf {
+    dir.unwrap_or_else(dpp::install_mode::default_data_dir)
+}
+
+async fn run_node_command(command: Commands) -> AppResult<()> {
+    match command {
+        Commands::Serve {
+            data_dir,
+            port,
+            peer_port,
+            name,
+            advertise_url,
+            demo,
+        } => {
+            if demo {
+                std::env::set_var("DPP_DEMO", "1");
+            }
+            let data_dir = data_dir_or_default(data_dir);
+            dpp::install_mode::migrate_on_start(&data_dir).await;
+            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false).await
+        }
+        Commands::Ui {
+            data_dir,
+            port,
+            peer_port,
+            name,
+            advertise_url,
+            no_window,
+            demo,
+        } => {
+            if demo {
+                std::env::set_var("DPP_DEMO", "1");
+            }
+            let data_dir = data_dir_or_default(data_dir);
+            dpp::install_mode::migrate_on_start(&data_dir).await;
+            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, !no_window).await
+        }
+        _ => Err(dpp::AppError::bad_request("not a node command")),
+    }
 }
 
 fn run_info(data_dir: &std::path::Path) -> AppResult<()> {
@@ -174,42 +226,44 @@ async fn async_main() {
     let _ = crypto::now_unix();
     let cli = Cli::parse();
     let Some(command) = cli.command else {
-        // Запуск без параметров (двойной щелчок по загруженному файлу): установка или открытие окна.
-        if let Err(e) = dpp::desktop::default_launch() {
+        // Запуск без параметров (двойной щелчок): окно приложения. Программа себя больше не копирует (блок 28):
+        // установленная берёт данные из профиля, прежняя и portable — из `data` рядом с exe.
+        if cfg!(windows) && dpp::install_mode::open_installed_instead() {
+            return;
+        }
+        let result = if cfg!(windows) {
+            let data_dir = dpp::install_mode::launch_data_dir();
+            dpp::install_mode::migrate_on_start(&data_dir).await;
+            dpp::server::run_serve(data_dir, 3900, 4000, None, None, true).await
+        } else {
+            Err(dpp::AppError::bad_request(
+                "no command given: run `dpp ui` or `dpp serve`",
+            ))
+        };
+        if let Err(e) = result {
             eprintln!("error: {}", e.message);
             std::process::exit(1);
         }
         return;
     };
     let result = match command {
-        Commands::Serve {
-            data_dir,
-            port,
-            peer_port,
-            name,
-            advertise_url,
-            demo,
-        } => {
-            if demo {
-                std::env::set_var("DPP_DEMO", "1");
+        c @ (Commands::Serve { .. } | Commands::Ui { .. }) => run_node_command(c).await,
+        Commands::Relaunch { args_hex } => match dpp::install_mode::decode_relaunch(&args_hex) {
+            Ok(args) => match Cli::try_parse_from(std::iter::once("dpp".to_string()).chain(args)) {
+                Ok(Cli {
+                    command: Some(c @ (Commands::Serve { .. } | Commands::Ui { .. })),
+                }) => Box::pin(run_node_command(c)).await,
+                _ => Err(dpp::AppError::bad_request("bad relaunch arguments")),
+            },
+            Err(e) => Err(dpp::AppError::bad_request(e)),
+        },
+        Commands::MigrateLegacy => {
+            for line in dpp::install_mode::migrate_legacy().await {
+                println!("{line}");
             }
-            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false).await
+            Ok(())
         }
-        Commands::Ui {
-            data_dir,
-            port,
-            peer_port,
-            name,
-            advertise_url,
-            no_window,
-            demo,
-        } => {
-            if demo {
-                std::env::set_var("DPP_DEMO", "1");
-            }
-            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, !no_window).await
-        }
-        Commands::Info { data_dir } => run_info(&data_dir),
+        Commands::Info { data_dir } => run_info(&data_dir_or_default(data_dir)),
         Commands::ReleaseKeygen { out } => dpp::release::keygen(&out).map(|pk| {
             println!("public key (put into OFFICIAL_PUBLIC_KEYS): {pk}");
             println!(

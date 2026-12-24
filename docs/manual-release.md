@@ -42,6 +42,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Resume     # пр�
 | Git Bash | `C:\Program Files\Git\bin\bash.exe` |
 | Android SDK, NDK, JDK 17 | `%LOCALAPPDATA%\Android\Sdk`, `...\Android\jdk17` (скрипты находят сами) |
 | `gh` (GitHub CLI), вход через `gh auth login` | один раз |
+| Inno Setup 6.5 или новее (`winget install JRSoftware.InnoSetup`) | находится сам; иначе путь к `ISCC.exe` в переменной `ISCC` |
 
 Важно: в PowerShell команда `bash` запускает заглушку WSL, а не Git Bash. Скрипты `.sh` запускайте только из Git Bash (меню «Пуск» → Git Bash) или так:
 
@@ -92,7 +93,7 @@ scripts/build_android_apk.sh
 powershell -ExecutionPolicy Bypass -File scripts/build_installer.ps1
 ```
 
-Скрипт запускает проверку типов, собирает веб-часть и `dpp.exe`, делает zip и установщик в `dist\`, подписывает `release-manifest.json` и `release-status.json` вашим ключом `release.key`. Адреса зеркал для манифеста берутся из `scripts/mirrors.txt`. APK из шага 1 входит в манифест автоматически, если лежит в `dist\` с тем же номером версии.
+Скрипт запускает проверку типов, собирает веб-часть и `dpp.exe`, кладёт в `dist\` установщик `MultiStation-Setup-<версия>.exe` (собирает Inno Setup) и переносимый `dpp-windows-x64.exe`, подписывает `release-manifest.json` и `release-status.json` вашим ключом `release.key`. Адреса зеркал для манифеста берутся из `scripts/mirrors.txt`. APK из шага 1 входит в манифест автоматически, если лежит в `dist\` с тем же номером версии.
 
 Без файла `release.key` релиз остаётся неподписанным, и автообновление его отклонит.
 
@@ -123,7 +124,7 @@ cargo build --release --offline --features dev-unofficial
 
 ```
 gh release create vX.Y.Z --repo vadimmorion-commits/multiStation --latest --target master --title "MultiStation X.Y.Z" --notes "Описание" ^
-  dist\MultiStation-X.Y.Z-windows-x64.zip dist\MultiStation-X.Y.Z-setup-x64.exe dist\dpp-windows-x64.exe ^
+  dist\MultiStation-Setup-X.Y.Z.exe dist\dpp-windows-x64.exe ^
   dist\release-manifest.json dist\release-manifest.sig.json dist\release-status.json dist\release-status.sig.json ^
   dist\MultiStation-X.Y.Z-android.apk
 ```

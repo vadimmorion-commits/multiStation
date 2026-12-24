@@ -921,6 +921,8 @@ export interface UpdateInfo {
   asset_url: string | null;
   asset_name: string | null;
   sha256: string | null;
+  /** Установленная в Program Files программа: обновление ставится установщиком (окно UAC). */
+  via_installer?: boolean;
 }
 
 export async function checkUpdate(): Promise<UpdateInfo> {
@@ -932,8 +934,55 @@ export async function stageUpdateFile(kind: string, file: File): Promise<void> {
   await request(`/api/update/stage?kind=${encodeURIComponent(kind)}`, { method: 'POST', body: file });
 }
 
-export async function applyUpdate(): Promise<void> {
-  await fetchJson('/api/update/apply', 'POST', {});
+/** Ответ на установку обновления: `installer` — запущен подписанный установщик (программа в Program Files, окно UAC). */
+export interface ApplyUpdateResult {
+  ok: boolean;
+  restarting?: boolean;
+  installing?: boolean;
+  installer?: boolean;
+  version?: string;
+}
+
+export async function applyUpdate(): Promise<ApplyUpdateResult> {
+  return fetchJson('/api/update/apply', 'POST', {});
+}
+
+// ---------- Режим установки (блок 28) ----------
+
+export interface InstallInfo {
+  mode: 'installed' | 'legacy' | 'portable' | 'other';
+  windows: boolean;
+  notice: boolean;
+  message: string;
+  message_en: string;
+  can_install: boolean;
+  update_via_installer: boolean;
+  exe_dir: string | null;
+  data_dir: string;
+}
+
+export interface InstallerRun {
+  state: 'none' | 'waiting' | 'installing' | 'cancelled' | 'failed' | 'finished';
+  version?: string;
+  silent?: boolean;
+  exit_code?: number | null;
+}
+
+export async function fetchInstallInfo(): Promise<InstallInfo> {
+  return fetchJson('/api/app/install');
+}
+
+export async function installNoticeSeen(): Promise<InstallInfo> {
+  return fetchJson('/api/app/install/notice-seen', 'POST', {});
+}
+
+/** Скачать последний подписанный установщик и запустить мастер установки (portable и прежняя установка). */
+export async function installApp(): Promise<void> {
+  await fetchJson('/api/app/install', 'POST', {});
+}
+
+export async function fetchInstallerRun(): Promise<InstallerRun> {
+  return fetchJson('/api/update/installer');
 }
 
 // ---------- Сеть ----------

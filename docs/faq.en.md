@@ -23,17 +23,21 @@ In-app updates are checked separately: the update manifest is signed with the pr
 
 ## Where is my data stored?
 
-Only on your device. The installer puts the program in `%LOCALAPPDATA%\MultiStation`; user data lives in the `data` subfolder next to it. The database and device key are stored on disk unencrypted and rely on OS protection (backups can be password-protected). Data does not go to third-party servers, except anonymized statistics (see below).
+Only on your device. The installer puts the program in `%ProgramFiles%\MultiStation`, and each Windows user’s data lives in `%LOCALAPPDATA%\MultiStation\data`. When run without installing (portable), data is in the `data` folder next to the exe. The database and device key are stored on disk unencrypted and rely on OS protection (backups can be password-protected). Data does not go to third-party servers, except anonymized statistics (see below).
 
 ## Do I need administrator rights?
 
-The installer installs to the current user's folder (`%LOCALAPPDATA%`), so administrator rights should not be needed to install. Some features may need them, for example allowing inbound traffic in the firewall for communication between devices on a local network.
+Yes, to install and update: the installer `MultiStation-Setup-<version>.exe` installs the program for all users into `%ProgramFiles%\MultiStation` (Windows shows a UAC prompt). This way ordinary programs cannot change the program folder, and the “My PC” helper with administrator rights becomes available. Updates from the app also go through the signed installer with a UAC prompt. Each user's data is kept in `%LOCALAPPDATA%\MultiStation\data`.
+
+You can also run `dpp-windows-x64.exe` without installing (portable): the program works, its data is kept in the `data` folder next to the exe, but the “My PC” helper with administrator rights is not available (the program calmly tells you so once).
 
 ## How do I update and uninstall?
 
-Update: the program checks for updates itself and installs them with your consent; you can also download a new installer and run it over the old version.
+Update: the program checks for updates itself and installs them with your consent (through the signed installer, Windows asks for confirmation); you can also download a new installer and run it over the old version.
 
-Uninstall: run `uninstall.cmd` from `%LOCALAPPDATA%\MultiStation`. It closes the program and removes shortcuts and program files. Your data (`%LOCALAPPDATA%\MultiStation\data`) is kept: delete it manually if you no longer need it, after backing up anything you want to keep.
+Uninstall: “Settings → Apps → MultiStation → Uninstall”. The program closes, shortcuts and program files are removed. Your data (`%LOCALAPPDATA%\MultiStation\data`) is kept by default; the uninstaller asks whether to delete it too (the default button is “No”). Back up anything you want to keep before deleting the data.
+
+If the program was installed the old way (versions 0.2.x, `%LOCALAPPDATA%\MultiStation`), the installer moves it itself: the data stays where it is, the old exe, shortcuts and the Apps entry are removed.
 
 ## How is contact with relatives different from messengers?
 
@@ -46,11 +50,11 @@ Caveats. An intermediary technically sees passing requests: the path and size, b
 
 ## What about Mac, Linux and iPhone?
 
-Only Windows is supported for now. There are no versions for Mac, Linux or iPhone.
+Windows 10 and 11 (64-bit) and Android are supported for now. There are no versions for Mac, Linux or iPhone.
 
 ## What about Android?
 
-The Android app is in development. There is no ready APK to download yet.
+There is an app for Android 8.0 and newer: the `MultiStation-<version>-android.apk` file is on the release page and the download page. It is installed outside an app store: the phone asks you to allow installing from this source.
 
 ## What is collected about my usage?
 
