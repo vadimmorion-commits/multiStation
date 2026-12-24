@@ -194,6 +194,7 @@ fn common_name(node: &Arc<Node>) -> String {
     format!("MultiStation {}", node.identity().device_id)
 }
 
+#[allow(deprecated)] // ring выбран явно; смена криптопровайдера — отдельное решение
 pub fn server_config(node: &Arc<Node>) -> AppResult<Arc<rustls::ServerConfig>> {
     let tls = load_or_create(&node.data_dir, &common_name(node))?;
     let cert = rustls::pki_types::CertificateDer::from(tls.cert_der);
@@ -210,6 +211,7 @@ pub fn server_config(node: &Arc<Node>) -> AppResult<Arc<rustls::ServerConfig>> {
     Ok(Arc::new(config))
 }
 
+#[allow(deprecated)] // ring выбран явно; смена криптопровайдера — отдельное решение
 pub fn client_config() -> AppResult<Arc<rustls::ClientConfig>> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)

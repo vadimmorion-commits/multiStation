@@ -605,7 +605,7 @@ pub mod testdata {
         let ifd0 = 8usize;
         let ifd0_len = 2 + 4 * 12 + 4;
         let exif_off = ifd0 + ifd0_len;
-        let exif_len = 2 + 1 * 12 + 4;
+        let exif_len = 2 + 12 + 4;
         let gps_off = exif_off + exif_len;
         let gps_len = 2 + 4 * 12 + 4;
         let data_off = gps_off + gps_len;

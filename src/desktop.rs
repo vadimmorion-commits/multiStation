@@ -529,6 +529,7 @@ fn install_dir() -> AppResult<PathBuf> {
     Ok(PathBuf::from(base).join("MultiStation"))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn same_path(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
@@ -541,7 +542,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 pub fn default_launch() -> AppResult<()> {
     #[cfg(windows)]
     {
-        return setup_windows();
+        setup_windows()
     }
     #[cfg(not(windows))]
     {

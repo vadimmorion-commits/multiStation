@@ -84,10 +84,11 @@ pub fn chunk_count_for(size: u64) -> u64 {
     if size == 0 {
         0
     } else {
-        (size + CHUNK_SIZE as u64 - 1) / CHUNK_SIZE as u64
+        size.div_ceil(CHUNK_SIZE as u64)
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn file_meta_payload(node: &Node, file_id: &str) -> AppResult<Value> {
     let conn = node.db.lock().expect("db lock");
     let row: Option<(String, String, String, i64, String, String, i64, String)> = conn
@@ -283,8 +284,8 @@ pub async fn pull_file(
         .unwrap_or(0)
     };
     let limit = max_chunks.unwrap_or(total).min(total - next_chunk);
-    let mut fetched = 0u64;
-    for idx in next_chunk..next_chunk + limit {
+    let start = next_chunk;
+    for idx in start..start + limit {
         let url = format!("{peer_address}/api/peer/files/{file_id}/chunks/{idx}");
         let response = crate::sync::signed_get(node, &url).await?;
         let status = response.status();
@@ -322,7 +323,6 @@ pub async fn pull_file(
             )?;
         }
         next_chunk = idx + 1;
-        fetched += 1;
         throttle(node, bytes.len()).await;
         let now = crypto::now_rfc3339();
         {
@@ -335,7 +335,6 @@ pub async fn pull_file(
                 params![hash, peer_device_id, next_chunk as i64, total as i64, now],
             )?;
         }
-        let _ = fetched;
     }
 
     let mut complete = false;
@@ -492,6 +491,7 @@ pub async fn swarm_pull_file(
     }
 
     let window = concurrency.clamp(1, 8);
+    #[allow(clippy::type_complexity)]
     let mut set: tokio::task::JoinSet<(u64, Option<String>, Result<Vec<u8>, String>)> =
         tokio::task::JoinSet::new();
     let mut queue = std::collections::VecDeque::from(missing.clone());

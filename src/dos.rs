@@ -216,10 +216,12 @@ impl DosGuard {
     }
 
     /// Проверяет, не заблокирован ли IP (для IPv6 — его /64) и есть ли у него токен. Возвращает Err(()) при отказе.
+    #[allow(clippy::result_unit_err)]
     pub fn allow(&self, ip: IpAddr, peer: bool) -> Result<(), ()> {
         self.allow_at(ip, peer, now_secs())
     }
 
+    #[allow(clippy::result_unit_err)]
     pub fn allow_at(&self, ip: IpAddr, peer: bool, now: f64) -> Result<(), ()> {
         let limits = limits_for(peer);
         let mut table = self.table(peer).lock().map_err(|_| ())?;

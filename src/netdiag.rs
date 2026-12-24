@@ -3164,7 +3164,7 @@ mod tests {
         };
         assert_eq!(
             fw_verdict(
-                &[allow_one.clone()],
+                std::slice::from_ref(&allow_one),
                 6,
                 4061,
                 Category::Private,

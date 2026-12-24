@@ -546,7 +546,7 @@ pub async fn backup_schedule_set(
     Json(body): Json<ScheduleRequest>,
 ) -> AppResult<Json<Value>> {
     let hours = body.interval_hours.unwrap_or(0);
-    if hours < 0 || hours > 24 * 30 {
+    if !(0..=24 * 30).contains(&hours) {
         return Err(AppError::bad_request(
             "interval_hours must be between 0 and 720",
         ));

@@ -1529,7 +1529,7 @@ fn key_protected(cand: &[String]) -> bool {
     }
     cand.len() >= 5
         && has_prefix(&services_key(), cand)
-        && service_norm(&cand[4]).map_or(true, |n| idx.services.contains(&n))
+        && service_norm(&cand[4]).is_none_or(|n| idx.services.contains(&n))
 }
 
 /// Закрыто ли значение `name` (уже нормализованное, `None` — любое) в разделе `c` независимо от данных.
@@ -1559,7 +1559,7 @@ fn start_value_changeable(v: &RegValue) -> bool {
 /// Значение `Start` раздела службы (для непонятного пути — тоже «да», запись туда и так закрыта).
 fn is_service_start_target(hive: &str, path: &str, name: &str) -> bool {
     value_norm(name).is_some_and(|n| n == "start")
-        && reg_candidates(hive, path).map_or(true, |cands| cands.iter().any(|c| is_service_root(c)))
+        && reg_candidates(hive, path).is_none_or(|cands| cands.iter().any(|c| is_service_root(c)))
 }
 
 /// Защищено ли значение `value` (или раздел целиком, если `None`) в разделе `hive\path` — без учёта данных: значения,
@@ -2289,7 +2289,7 @@ fn parse_numeric_query_value(kind: &str, data: &str) -> Result<Option<RegValue>,
         ))),
         "REG_BINARY" => {
             let hex = data.trim().to_ascii_uppercase();
-            if hex.len() % 2 != 0 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            if !hex.len().is_multiple_of(2) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err("не удалось разобрать двоичное значение".to_string());
             }
             Ok(Some(RegValue::new(RegKind::Binary, hex)))
@@ -4040,7 +4040,7 @@ pub fn scan_disk(root: &Path, max_entries: usize) -> AppResult<Vec<DiskEntry>> {
 
 pub fn largest(entries: &[DiskEntry], limit: usize) -> Vec<Value> {
     let mut sorted: Vec<&DiskEntry> = entries.iter().collect();
-    sorted.sort_by(|a, b| b.size.cmp(&a.size));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.size));
     sorted
         .into_iter()
         .take(limit)
@@ -4096,7 +4096,7 @@ pub fn recommendations(entries: &[DiskEntry], min_size: u64, limit: usize) -> Ve
         .filter_map(|p| p.as_str().map(str::to_string))
         .collect();
     let mut sorted: Vec<&DiskEntry> = entries.iter().filter(|e| e.size >= min_size).collect();
-    sorted.sort_by(|a, b| b.size.cmp(&a.size));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.size));
     sorted
         .into_iter()
         .take(limit)
@@ -4611,14 +4611,8 @@ mod tests {
             ServiceStart::System
         );
         assert!(parse_sc_qc("nothing here").is_err());
-        assert_eq!(
-            parse_sc_query_running("        STATE              : 4  RUNNING \n").unwrap(),
-            true
-        );
-        assert_eq!(
-            parse_sc_query_running("        STATE              : 1  STOPPED \n").unwrap(),
-            false
-        );
+        assert!(parse_sc_query_running("        STATE              : 4  RUNNING \n").unwrap());
+        assert!(!parse_sc_query_running("        STATE              : 1  STOPPED \n").unwrap());
         assert!(parse_sc_query_running("x").is_err());
     }
 

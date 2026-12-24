@@ -484,7 +484,7 @@ mod tests {
             "DPP_RELEASE_MIRRORS",
             "https://a.example/dpp/, https://b.example",
         );
-        sign_release("0.2.5", &[exe.clone()], &key_file, &dir).unwrap();
+        sign_release("0.2.5", std::slice::from_ref(&exe), &key_file, &dir).unwrap();
         std::env::remove_var("DPP_RELEASE_MIRRORS");
         let manifest = std::fs::read(dir.join(MANIFEST_FILE)).unwrap();
         let parsed: Value = serde_json::from_slice(&manifest).unwrap();
@@ -518,20 +518,20 @@ mod tests {
         let t = [pk.as_str()];
         // без манифеста
         assert_eq!(
-            self_check_with(&exe, &[dir.clone()], &t, 1)["state"],
+            self_check_with(&exe, std::slice::from_ref(&dir), &t, 1)["state"],
             "unofficial"
         );
         let key_file = dir.join("k");
         std::fs::write(&key_file, &seed).unwrap();
-        sign_release("0.2.4", &[exe.clone()], &key_file, &dir).unwrap();
+        sign_release("0.2.4", std::slice::from_ref(&exe), &key_file, &dir).unwrap();
         assert_eq!(
-            self_check_with(&exe, &[dir.clone()], &t, 1)["state"],
+            self_check_with(&exe, std::slice::from_ref(&dir), &t, 1)["state"],
             "official"
         );
         // файл изменён после подписания
         std::fs::write(&exe, b"binary-patched").unwrap();
         assert_eq!(
-            self_check_with(&exe, &[dir.clone()], &t, 1)["state"],
+            self_check_with(&exe, std::slice::from_ref(&dir), &t, 1)["state"],
             "modified"
         );
         // старый манифест рядом, свежий проверенный в другой папке: подходит второй
@@ -545,7 +545,7 @@ mod tests {
         let (m_old, s_old) = (old_dir.join(MANIFEST_FILE), old_dir.join(SIGNATURE_FILE));
         let old_exe = dir.join("old.exe");
         std::fs::write(&old_exe, b"binary-v0").unwrap();
-        sign_release("0.2.3", &[old_exe.clone()], &key_file, &old_dir).unwrap();
+        sign_release("0.2.3", std::slice::from_ref(&old_exe), &key_file, &old_dir).unwrap();
         assert!(m_old.exists() && s_old.exists());
         // exe от версии 0.2.4, рядом манифест 0.2.3 (старый), в trusted — манифест 0.2.4
         let renamed = dir.join("dpp.exe");
@@ -554,7 +554,7 @@ mod tests {
             "official"
         );
         assert_eq!(
-            self_check_with(&renamed, &[old_dir.clone()], &t, 1)["state"],
+            self_check_with(&renamed, std::slice::from_ref(&old_dir), &t, 1)["state"],
             "unofficial"
         );
         std::fs::write(&exe, b"binary-patched").unwrap();
@@ -565,7 +565,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            self_check_with(&exe, &[dir.clone()], &t, 1)["state"],
+            self_check_with(&exe, std::slice::from_ref(&dir), &t, 1)["state"],
             "unofficial"
         );
         let _ = std::fs::remove_dir_all(&dir);

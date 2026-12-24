@@ -456,7 +456,7 @@ fn long_paths_over_300_chars_work() {
         "path is {} chars",
         dst.as_os_str().len()
     );
-    let guard = PathGuard::new(&[root.clone()], None).unwrap();
+    let guard = PathGuard::new(std::slice::from_ref(&root), None).unwrap();
     let checked = guard.check_target(&dst).unwrap();
     let created = ensure_dir(checked.parent().unwrap()).unwrap();
     assert_eq!(created.len(), 6);
@@ -516,7 +516,7 @@ fn path_guard_rejects_escapes_system_and_service_paths() {
     write_file(&root.join("a.mp3"), b"a");
     write_file(&outside.join("secret.txt"), b"s");
     write_file(&data_dir.join("platform.db"), b"db");
-    let guard = PathGuard::new(&[root.clone()], Some(&data_dir)).unwrap();
+    let guard = PathGuard::new(std::slice::from_ref(&root), Some(&data_dir)).unwrap();
     let canon_root = guard.roots()[0].clone();
 
     assert_eq!(
@@ -597,7 +597,7 @@ fn path_guard_rejects_escapes_system_and_service_paths() {
     assert!(PathGuard::new(&[root.join("missing")], None).is_err());
     assert!(PathGuard::new(&[root.join("a.mp3")], None).is_err());
     assert!(PathGuard::new(&[], None).is_err());
-    assert!(PathGuard::new(&[data_dir.clone()], Some(&data_dir)).is_err());
+    assert!(PathGuard::new(std::slice::from_ref(&data_dir), Some(&data_dir)).is_err());
 }
 
 /// Ссылка или junction внутри корня, ведущие наружу, отклоняются после каноникализации.
@@ -608,7 +608,7 @@ fn links_leading_outside_the_root_are_rejected() {
     let outside = t.path().join("Private");
     write_file(&root.join("a.mp3"), b"a");
     write_file(&outside.join("secret.txt"), b"s");
-    let guard = PathGuard::new(&[root.clone()], None).unwrap();
+    let guard = PathGuard::new(std::slice::from_ref(&root), None).unwrap();
     let mut checked = 0;
 
     #[cfg(windows)]
@@ -678,7 +678,7 @@ fn links_leading_outside_the_root_are_rejected() {
 
 #[test]
 fn sanitize_windows_names() {
-    assert!(!io::NFC_NORMALIZED);
+    const { assert!(!io::NFC_NORMALIZED) };
     assert_eq!(sanitize_segment("CON"), "_CON");
     assert_eq!(sanitize_segment("con.txt"), "_con.txt");
     assert_eq!(sanitize_segment("Nul"), "_Nul");

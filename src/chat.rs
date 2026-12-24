@@ -1489,6 +1489,7 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
     // Роль читается до блокировки БД (current_role сам берёт ту же блокировку).
     let adult = is_adult(&node);
     let conn = node.db.lock().expect("db lock");
+    #[allow(clippy::type_complexity)]
     let chats: Vec<(
         String,
         String,

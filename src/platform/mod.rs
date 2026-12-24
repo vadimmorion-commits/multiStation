@@ -116,12 +116,12 @@ impl Autostart for DesktopPlatform {
                 return None;
             }
             let text = String::from_utf8_lossy(&out.stdout).to_string();
-            return text.lines().find_map(|line| {
+            text.lines().find_map(|line| {
                 let line = line.trim();
                 let rest = line.strip_prefix(AUTOSTART_NAME)?;
                 let (_, data) = rest.split_once("REG_SZ")?;
                 Some(data.trim().to_string()).filter(|d| !d.is_empty())
-            });
+            })
         }
         #[cfg(not(windows))]
         None
@@ -161,14 +161,11 @@ impl Autostart for DesktopPlatform {
                 return Ok(());
             }
             let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                if msg.is_empty() {
-                    "reg.exe failed".to_string()
-                } else {
-                    msg
-                },
-            ));
+            Err(std::io::Error::other(if msg.is_empty() {
+                "reg.exe failed".to_string()
+            } else {
+                msg
+            }))
         }
         #[cfg(not(windows))]
         {
