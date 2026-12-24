@@ -719,16 +719,16 @@ mod tests {
             "в cargo test настоящий значок не показывается"
         );
         assert!(is_cargo_test_exe(Path::new(
-            r"C:\w\proj\target\debug\deps\mvp1-0123abcd.exe"
+            r"C:/w/proj/target/debug/deps/mvp1-0123abcd.exe"
         )));
         assert!(is_cargo_test_exe(Path::new(
-            r"C:\w\proj\target\x86_64-pc-windows-msvc\debug\deps\dpp-1.exe"
+            r"C:/w/proj/target/x86_64-pc-windows-msvc/debug/deps/dpp-1.exe"
         )));
         // Установленная программа — не тест, даже если её папка называется странно.
-        let installed = Path::new(r"C:\Users\u\AppData\Local\MultiStation\dpp.exe");
+        let installed = Path::new(r"C:/Users/u/AppData/Local/MultiStation/dpp.exe");
         assert!(!is_cargo_test_exe(installed));
         assert!(!is_cargo_test_exe(Path::new(
-            r"C:\Program Files\MultiStation\dpp.exe"
+            r"C:/Program Files/MultiStation/dpp.exe"
         )));
     }
 
