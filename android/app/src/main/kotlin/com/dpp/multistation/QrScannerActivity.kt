@@ -107,6 +107,13 @@ class QrScannerActivity : Activity(), LifecycleOwner {
         applySystemBarInsets(root)
         root.addView(box)
         setContentView(root)
+        if (savedInstanceState != null) {
+            input.setText(savedInstanceState.getString(STATE_INPUT, ""))
+            input.setSelection(input.text.length)
+            savedInstanceState.getCharSequence(STATE_STATUS)?.let { status.text = it }
+            // Вид кода и сводка выводятся из самого кода заново (заодно перепроверяется срок приглашения).
+            savedInstanceState.getString(STATE_ACCEPTED)?.let { handleText(it) }
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
         } else {
@@ -160,6 +167,15 @@ class QrScannerActivity : Activity(), LifecycleOwner {
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Огромная вставка из буфера не поместится в Bundle (TransactionTooLargeException).
+        val typed = input.text.toString()
+        if (typed.length <= MAX_SAVED_INPUT) outState.putString(STATE_INPUT, typed)
+        outState.putString(STATE_ACCEPTED, accepted)
+        outState.putCharSequence(STATE_STATUS, status.text)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_CAMERA) {
@@ -181,6 +197,7 @@ class QrScannerActivity : Activity(), LifecycleOwner {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 val a = QrAnalyzer { text -> runOnUiThread { onScanned(text) } }
+                a.paused = accepted != null
                 analyzer = a
                 analysis.setAnalyzer(executor, a)
                 provider.unbindAll()
@@ -430,5 +447,9 @@ class QrScannerActivity : Activity(), LifecycleOwner {
         private const val PREFIX = "dppc2."
         private const val NETWORK_KEY_MIN = 16
         private const val REQ_CAMERA = 41
+        private const val STATE_INPUT = "qr_input"
+        private const val STATE_ACCEPTED = "qr_accepted"
+        private const val STATE_STATUS = "qr_status"
+        private const val MAX_SAVED_INPUT = 8192
     }
 }

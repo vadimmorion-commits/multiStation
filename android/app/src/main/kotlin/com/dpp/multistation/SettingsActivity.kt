@@ -43,14 +43,20 @@ class SettingsActivity : Activity() {
         val metered = CheckBox(this).apply {
             text = "Разрешить обмен с устройствами по мобильной сети"
             isChecked = Prefs.allowMetered(this@SettingsActivity)
-            setOnCheckedChangeListener { _, v -> Prefs.setAllowMetered(this@SettingsActivity, v) }
+            setOnCheckedChangeListener { _, v ->
+                Prefs.setAllowMetered(this@SettingsActivity, v)
+                DppService.refreshState(this@SettingsActivity)
+            }
         }
         box.addView(metered)
 
         val saver = CheckBox(this).apply {
             text = "Синхронизировать при экономии трафика/энергии"
             isChecked = Prefs.allowDataSaver(this@SettingsActivity)
-            setOnCheckedChangeListener { _, v -> Prefs.setAllowDataSaver(this@SettingsActivity, v) }
+            setOnCheckedChangeListener { _, v ->
+                Prefs.setAllowDataSaver(this@SettingsActivity, v)
+                DppService.refreshState(this@SettingsActivity)
+            }
         }
         box.addView(saver)
 
@@ -111,8 +117,12 @@ class SettingsActivity : Activity() {
             }
         })
         box.addView(Button(this).apply {
+            text = "Проверить запись в папку"
+            setOnClickListener { verifySaf() }
+        })
+        box.addView(Button(this).apply {
             text = "Очистить выбранную папку"
-            setOnClickListener { setSafFolder(null) }
+            setOnClickListener { clearSafFolder() }
         })
 
         box.addView(TextView(this).apply {
@@ -173,8 +183,16 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun safStatus(): String =
-        Prefs.safFolder(this)?.let { "Папка SAF: $it" } ?: "Папка SAF: не выбрана"
+    private fun safStatus(): String {
+        val uri = Prefs.safFolder(this) ?: return "Папка SAF: не выбрана"
+        val p = contentResolver.persistedUriPermissions.firstOrNull { it.uri.toString() == uri }
+        val access = when {
+            p == null -> "доступ не сохранился — выберите папку заново"
+            p.isWritePermission -> "запись разрешена"
+            else -> "только чтение — выберите папку заново и разрешите запись"
+        }
+        return "Папка SAF: $uri ($access)"
+    }
 
     private fun setSafFolder(uri: String?) {
         Prefs.setSafFolder(this, uri)
@@ -183,6 +201,46 @@ class SettingsActivity : Activity() {
         } catch (_: Throwable) {
         }
         safLabel.text = safStatus()
+    }
+
+    private fun clearSafFolder() {
+        Prefs.safFolder(this)?.let { releaseSafPermission(it) }
+        setSafFolder(null)
+    }
+
+    /** Снимает постоянный доступ ровно с теми правами, которые были сохранены. */
+    private fun releaseSafPermission(uri: String) {
+        val p = contentResolver.persistedUriPermissions.firstOrNull { it.uri.toString() == uri } ?: return
+        var flags = 0
+        if (p.isReadPermission) flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        if (p.isWritePermission) flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            contentResolver.releasePersistableUriPermission(p.uri, flags)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun verifySaf() {
+        val uri = Prefs.safFolder(this)
+        if (uri == null) {
+            safLabel.text = "Папка SAF: не выбрана — сначала выберите папку"
+            return
+        }
+        safLabel.text = "Папка SAF: $uri (проверяется запись…)"
+        val app = applicationContext
+        // Провайдер документов (облако, SD-карта) может отвечать секундами.
+        Thread({
+            val err = SafFolder.writeProbe(app, Uri.parse(uri))
+            runOnUiThread {
+                // Пока шла проверка, экран могли закрыть, а папку — сменить или очистить.
+                if (isDestroyed || Prefs.safFolder(this) != uri) return@runOnUiThread
+                safLabel.text = if (err == null) {
+                    "Папка SAF: $uri (запись проверена)"
+                } else {
+                    "Папка SAF: $uri (запись не работает: $err)"
+                }
+            }
+        }, "dpp-saf-probe").start()
     }
 
     private fun mediaStatus(): String =
@@ -212,16 +270,27 @@ class SettingsActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_SAF && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val granted = data.flags and both
+            var taken = false
             try {
-                contentResolver.takePersistableUriPermission(uri, flags)
+                contentResolver.takePersistableUriPermission(uri, if (granted != 0) granted else both)
+                taken = true
             } catch (_: SecurityException) {
                 try {
                     contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    taken = true
                 } catch (_: SecurityException) {
                 }
             }
+            if (!taken) {
+                safLabel.text = "Папка выбрана, но постоянный доступ не выдан системой"
+                return
+            }
+            // Доступ к прежней папке больше не нужен — не копим разрешения.
+            Prefs.safFolder(this)?.takeIf { it != uri.toString() }?.let { releaseSafPermission(it) }
             setSafFolder(uri.toString())
+            verifySaf()
         }
         if (requestCode == REQ_QR && resultCode == RESULT_OK) {
             val code = data?.getStringExtra(QrScannerActivity.EXTRA_CODE)

@@ -38,8 +38,15 @@ class DppService : Service() {
         override fun onLost(network: Network) = pushNetworkState()
     }
 
+    private val saverReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = pushNetworkState()
+    }
+
     private val batteryReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = pushPowerState(intent)
+        override fun onReceive(context: Context, intent: Intent) {
+            pushPowerState(intent)
+            if (intent.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) pushNetworkState()
+        }
     }
 
     override fun onCreate() {
@@ -74,6 +81,12 @@ class DppService : Service() {
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         })
+        val saverFilter = IntentFilter(ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(saverReceiver, saverFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(saverReceiver, saverFilter)
+        }
         pushNetworkState()
         pushPowerState(Intent(Intent.ACTION_BATTERY_CHANGED))
     }
@@ -97,9 +110,9 @@ class DppService : Service() {
         val cm = connectivity ?: return
         val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
         val metered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        val dataSaver = cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ||
-            (getSystemService(PowerManager::class.java)?.isPowerSaveMode == true && !Prefs.allowDataSaver(this))
-        val allowed = (!metered || Prefs.allowMetered(this)) && !dataSaver
+        val saving = cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ||
+            getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+        val allowed = (!metered || Prefs.allowMetered(this)) && (!saving || Prefs.allowDataSaver(this))
         DppCore.setNetworkState(metered, allowed)
     }
 
@@ -116,6 +129,7 @@ class DppService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification())
+        if (intent?.action == ACTION_REFRESH) pushNetworkState()
         if (worker == null) {
             stopFlag.set(false)
             worker = Thread({
@@ -290,6 +304,10 @@ class DppService : Service() {
             unregisterReceiver(batteryReceiver)
         } catch (_: Throwable) {
         }
+        try {
+            unregisterReceiver(saverReceiver)
+        } catch (_: Throwable) {
+        }
         locationListener?.let {
             runCatching { getSystemService(LocationManager::class.java)?.removeUpdates(it) }
         }
@@ -322,6 +340,17 @@ class DppService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, DppService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        const val ACTION_REFRESH = "com.dpp.multistation.action.REFRESH_STATE"
+
+        fun refreshState(context: Context) {
+            val intent = Intent(context, DppService::class.java).setAction(ACTION_REFRESH)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
