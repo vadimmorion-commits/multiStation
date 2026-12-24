@@ -3,6 +3,7 @@ import { AppSettings, PayloadType, TransportId } from '../types';
 import { tr } from '../i18n';
 import { fetchTransportSettings } from '../api';
 import { Icon } from './Icons';
+import { ScrollTabs } from './ScrollTabs';
 import { planTransportRoute, TRANSPORT_SPECS } from '../data/transports';
 import { LanSetupAssistant } from './LanSetupAssistant';
 import { ContactsPanel } from './ContactsPanel';
@@ -112,7 +113,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
       </div>
       <ChildModeNotice lang={lang} place="network" />
 
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full overflow-x-auto no-scrollbar" role="tablist">
+      <ScrollTabs lang={lang} role="tablist">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -134,7 +135,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
             ) : null}
           </button>
         ))}
-      </div>
+      </ScrollTabs>
 
       {tab === 'family' && (
         <div className="space-y-5">

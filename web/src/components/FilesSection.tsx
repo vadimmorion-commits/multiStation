@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AccessRequest, AppSettings, SharedFileItem } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { ScrollTabs } from './ScrollTabs';
 
 interface FilesSectionProps {
   settings: AppSettings;
@@ -115,7 +116,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       </div>
 
       {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full">
+      <ScrollTabs lang={lang}>
         {(
           [
             { id: 'all', label: tr(lang, 'tabAllFiles') },
@@ -134,8 +135,9 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
           <button
             key={t.id}
             type="button"
+            data-active={tab === t.id}
             onClick={() => setTab(t.id)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -144,7 +146,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
             {t.label}
           </button>
         ))}
-      </div>
+      </ScrollTabs>
 
       {/* Upload Dropzone (visible in All & Projects tabs) */}
       {(tab === 'all' || tab === 'projects') && (

@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Lang, PresenceMode } from '../types';
 import { Icon } from './Icons';
+import { tr } from '../i18n';
 
 interface PresenceMenuProps {
   lang: Lang;
@@ -91,13 +93,36 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
   const [open, setOpen] = useState(false);
   const current = getPresenceMeta(effectiveMode, lang);
 
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // Окно вынесено в document.body: фокус переводим в него сами, а при закрытии возвращаем на кнопку.
   useEffect(() => {
     if (!open) return;
+    const trigger = triggerRef.current;
+    dialogRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
+      const box = dialogRef.current;
+      if (e.key !== 'Tab' || !box) return;
+      const items = box.querySelectorAll<HTMLButtonElement>('button:not([disabled])');
+      const first = items[0];
+      const last = items[items.length - 1];
+      const at = document.activeElement;
+      if (e.shiftKey && (at === first || at === box)) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && at === last) {
+        e.preventDefault();
+        first?.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      const at = document.activeElement;
+      if (!at || at === document.body || dialogRef.current?.contains(at)) trigger?.focus();
+    };
   }, [open]);
 
   const modes: PresenceMode[] = [
@@ -111,7 +136,10 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
   return (
     <div className="relative">
       <button
+        ref={triggerRef}
         type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="ms-btn-secondary py-1.5 px-2.5 text-xs flex items-center gap-2"
         title={
@@ -128,159 +156,166 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
         <Icon name="chevron-down" size={13} className="text-[var(--text-muted)]" />
       </button>
 
-      {open && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-black/45 sm:bg-transparent"
-            onClick={() => setOpen(false)}
-          />
-          <div
-            role="dialog"
-            aria-label={lang === 'ru' ? 'Режим активности' : 'Activity Mode'}
-            className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 sm:top-14 sm:w-[356px] max-h-[calc(100dvh-5rem)] overflow-y-auto z-50 ms-card p-3.5 shadow-2xl space-y-3"
-          >
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  {lang === 'ru' ? 'Режим активности' : 'Activity Mode'}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  {isInLiveCall
-                    ? lang === 'ru'
-                      ? 'Идёт звонок — статус «В звонке» активен автоматически'
-                      : 'Active call — In-Call status applied automatically'
-                    : isAutoAwayActive
+      {open &&
+        createPortal(
+          <>
+            <div
+              data-testid="presence-scrim"
+              className="fixed inset-0 z-[45] bg-black/45 sm:bg-transparent"
+              onClick={() => setOpen(false)}
+            />
+            {/* на телефоне — лист снизу, шире — окно под шапкой */}
+            <div
+              ref={dialogRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-label={lang === 'ru' ? 'Режим активности' : 'Activity Mode'}
+              className="fixed inset-x-0 bottom-0 sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-14 sm:w-[356px] max-h-[82dvh] sm:max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain z-[46] ms-card rounded-b-none rounded-t-2xl sm:rounded-xl p-4 pb-[calc(1rem+var(--safe-bottom))] sm:p-3.5 shadow-2xl space-y-3 outline-none"
+            >
+              <div className="sm:hidden w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto" aria-hidden="true" />
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    {lang === 'ru' ? 'Режим активности' : 'Activity Mode'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {isInLiveCall
                       ? lang === 'ru'
-                        ? 'Авто-переход в «Отошёл» из-за простоя'
-                        : 'Auto-away active due to idle'
-                      : lang === 'ru'
-                        ? 'Управляет поведением звонков, чатов и медиа'
-                        : 'Controls calls, alerts & media behavior'}
+                        ? 'Идёт звонок — статус «В звонке» активен автоматически'
+                        : 'Active call — In-Call status applied automatically'
+                      : isAutoAwayActive
+                        ? lang === 'ru'
+                          ? 'Авто-переход в «Отошёл» из-за простоя'
+                          : 'Auto-away active due to idle'
+                        : lang === 'ru'
+                          ? 'Управляет поведением звонков, чатов и медиа'
+                          : 'Controls calls, alerts & media behavior'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer p-1 shrink-0"
+                  aria-label={tr(lang, 'close')}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+
+              {/* 5 Activity Mode Options */}
+              <div className="space-y-1.5">
+                {modes.map((m) => {
+                  const meta = getPresenceMeta(m, lang);
+                  const selected = effectiveMode === m;
+                  const isBase = configuredMode === m && effectiveMode !== m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        onSelectMode(m);
+                        setOpen(false);
+                      }}
+                      className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer flex items-start gap-2.5 ${
+                        selected
+                          ? 'bg-[var(--bg-active)] border-[var(--accent)]/50'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
+                        style={{ backgroundColor: meta.dotColor }}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                            {meta.label}
+                          </span>
+                          {selected && (
+                            <Icon name="check" size={13} className="text-[var(--accent)] shrink-0" />
+                          )}
+                          {isBase && (
+                            <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                              {lang === 'ru' ? 'базовый' : 'base'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                          {meta.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Auto-Away Idle Timer */}
+              <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  {lang === 'ru' ? 'Авто-«Отошёл» при простое:' : 'Auto-Away idle:'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {[1, 5, 15, 0].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => onChangeAutoAway(mins)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                        autoAwayMinutes === mins
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {mins === 0
+                        ? lang === 'ru'
+                          ? 'Выкл'
+                          : 'Off'
+                        : lang === 'ru'
+                          ? `${mins} м`
+                          : `${mins}m`}
+                    </button>
+                  ))}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer p-1 shrink-0"
-                aria-label="Close"
-              >
-                <Icon name="x" size={14} />
-              </button>
-            </div>
 
-            {/* 5 Activity Mode Options */}
-            <div className="space-y-1.5">
-              {modes.map((m) => {
-                const meta = getPresenceMeta(m, lang);
-                const selected = effectiveMode === m;
-                const isBase = configuredMode === m && effectiveMode !== m;
-                return (
+              {/* Instant Mode Verification Actions */}
+              {showDemo && (
+              <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {lang === 'ru' ? '(демо) ' : '(demo) '}
+                  {lang === 'ru'
+                    ? 'Проверить реакцию режима (в т.ч. при музыке/видео):'
+                    : 'Test current mode behavior (even while media plays):'}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
                   <button
-                    key={m}
                     type="button"
                     onClick={() => {
-                      onSelectMode(m);
                       setOpen(false);
+                      onSimulateIncomingCall();
                     }}
-                    className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer flex items-start gap-2.5 ${
-                      selected
-                        ? 'bg-[var(--bg-active)] border-[var(--accent)]/50'
-                        : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
-                    }`}
+                    className="ms-btn-secondary text-[11px] py-1.5 px-2"
                   >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
-                      style={{ backgroundColor: meta.dotColor }}
-                    />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--text-primary)]">
-                          {meta.label}
-                        </span>
-                        {selected && (
-                          <Icon name="check" size={13} className="text-[var(--accent)] shrink-0" />
-                        )}
-                        {isBase && (
-                          <span className="text-[10px] text-[var(--text-muted)] shrink-0">
-                            {lang === 'ru' ? 'базовый' : 'base'}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                        {meta.desc}
-                      </p>
-                    </div>
+                    <Icon name="phone" size={13} />
+                    <span>{lang === 'ru' ? 'Тест звонка' : 'Test Call'}</span>
                   </button>
-                );
-              })}
-            </div>
-
-            {/* Auto-Away Idle Timer */}
-            <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-secondary)]">
-                {lang === 'ru' ? 'Авто-«Отошёл» при простое:' : 'Auto-Away idle:'}
-              </span>
-              <div className="flex items-center gap-1">
-                {[1, 5, 15, 0].map((mins) => (
                   <button
-                    key={mins}
                     type="button"
-                    onClick={() => onChangeAutoAway(mins)}
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
-                      autoAwayMinutes === mins
-                        ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
+                    onClick={() => {
+                      setOpen(false);
+                      onSimulateIncomingMessage();
+                    }}
+                    className="ms-btn-secondary text-[11px] py-1.5 px-2"
                   >
-                    {mins === 0
-                      ? lang === 'ru'
-                        ? 'Выкл'
-                        : 'Off'
-                      : lang === 'ru'
-                        ? `${mins} м`
-                        : `${mins}m`}
+                    <Icon name="chat" size={13} />
+                    <span>{lang === 'ru' ? 'Тест сообщения' : 'Test Msg'}</span>
                   </button>
-                ))}
+                </div>
               </div>
+              )}
             </div>
-
-            {/* Instant Mode Verification Actions */}
-            {showDemo && (
-            <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
-              <div className="text-[11px] text-[var(--text-muted)]">
-                {lang === 'ru' ? '(демо) ' : '(demo) '}
-                {lang === 'ru'
-                  ? 'Проверить реакцию режима (в т.ч. при музыке/видео):'
-                  : 'Test current mode behavior (even while media plays):'}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onSimulateIncomingCall();
-                  }}
-                  className="ms-btn-secondary text-[11px] py-1.5 px-2"
-                >
-                  <Icon name="phone" size={13} />
-                  <span>{lang === 'ru' ? 'Тест звонка' : 'Test Call'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onSimulateIncomingMessage();
-                  }}
-                  className="ms-btn-secondary text-[11px] py-1.5 px-2"
-                >
-                  <Icon name="chat" size={13} />
-                  <span>{lang === 'ru' ? 'Тест сообщения' : 'Test Msg'}</span>
-                </button>
-              </div>
-            </div>
-            )}
-          </div>
-        </>
+          </>,
+          document.body,
       )}
     </div>
   );

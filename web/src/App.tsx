@@ -4,6 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AccessRequest,
   ActiveCallState,
@@ -1496,7 +1497,7 @@ export default function App() {
         >
           <aside
             onClick={(e) => e.stopPropagation()}
-            className="w-72 max-w-[85vw] h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)]"
+            className="w-72 max-w-[85vw] h-full pb-[var(--safe-bottom)] bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)]"
           >
             {renderSidebarContent()}
           </aside>
@@ -1602,101 +1603,104 @@ export default function App() {
               )}
             </button>
 
-            {/* Notifications Popover */}
-            {notifOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-40 bg-black/35 sm:bg-transparent"
-                  onClick={() => setNotifOpen(false)}
-                />
-                <div className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 sm:top-14 sm:w-80 max-h-[72dvh] overflow-y-auto ms-card p-4 shadow-2xl z-50 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      {tr(settings.lang, 'notifications')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setNotifOpen(false)}
-                      className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      {tr(settings.lang, 'close')}
-                    </button>
-                  </div>
-
-                  {pendingApprovalsCount === 0 && notices.length === 0 ? (
-                    <div className="py-4 text-center text-xs text-[var(--text-muted)]">
-                      {tr(settings.lang, 'noNotifications')}
+            {/* Notifications Popover: в document.body, иначе backdrop-blur шапки запирает в ней и затемнение */}
+            {notifOpen &&
+              createPortal(
+                <>
+                  <div
+                    data-testid="notif-scrim"
+                    className="fixed inset-0 z-[45] bg-black/35 sm:bg-transparent"
+                    onClick={() => setNotifOpen(false)}
+                  />
+                  <div className="fixed inset-x-3 top-16 sm:inset-x-auto sm:right-4 sm:top-14 sm:w-80 max-h-[72dvh] overflow-y-auto ms-card p-4 shadow-2xl z-[46] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                        {tr(settings.lang, 'notifications')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {tr(settings.lang, 'close')}
+                      </button>
                     </div>
-                  ) : (
-                    <div className="divide-y divide-[var(--border-hairline)]">
-                      {accessRequests
-                        .filter((r) => r.status === 'pending')
-                        .map((r) => (
-                          <div key={r.id} className="py-2.5 space-y-1.5">
-                            <div className="text-xs font-semibold text-[var(--text-primary)]">
-                              {r.requesterName}
-                            </div>
-                            <div className="text-[11px] text-[var(--text-secondary)]">
-                              {r.resourceName}
-                            </div>
-                            <div className="flex flex-wrap gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => handleResolveRequest(r.id, 'approved')}
-                                className="ms-btn-primary text-[11px] py-1 px-2.5"
-                              >
-                                {tr(settings.lang, 'approve')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleResolveRequest(r.id, 'denied')}
-                                className="ms-btn-secondary text-[11px] py-1 px-2.5"
-                              >
-                                {tr(settings.lang, 'deny')}
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  )}
 
-                  {notices.length > 0 && (
-                    <div className="space-y-2" data-testid="notice-list">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                          {tr(settings.lang, 'msg_notices_title')}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => clearNotices()}
-                          className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                        >
-                          {tr(settings.lang, 'msg_notices_clear')}
-                        </button>
+                    {pendingApprovalsCount === 0 && notices.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-[var(--text-muted)]">
+                        {tr(settings.lang, 'noNotifications')}
                       </div>
-                      <ul className="divide-y divide-[var(--border-hairline)]">
-                        {notices.map((n) => (
-                          <li key={n.id} className="py-2 flex items-start gap-2">
-                            <Icon
-                              name={n.kind === 'warn' ? 'alert' : 'info'}
-                              size={13}
-                              className={`mt-0.5 shrink-0 ${n.kind === 'warn' ? 'text-[var(--status-warn)]' : 'text-[var(--text-secondary)]'}`}
-                            />
-                            <div className="min-w-0 text-xs">
-                              <div className="text-[var(--text-primary)] break-words">{n.text}</div>
-                              {n.hint && <div className="text-[11px] text-[var(--text-muted)] break-words">{n.hint}</div>}
-                              <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
-                                {new Date(n.at).toLocaleTimeString(settings.lang === 'ru' ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit' })}
+                    ) : (
+                      <div className="divide-y divide-[var(--border-hairline)]">
+                        {accessRequests
+                          .filter((r) => r.status === 'pending')
+                          .map((r) => (
+                            <div key={r.id} className="py-2.5 space-y-1.5">
+                              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                                {r.requesterName}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-secondary)]">
+                                {r.resourceName}
+                              </div>
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleResolveRequest(r.id, 'approved')}
+                                  className="ms-btn-primary text-[11px] py-1 px-2.5"
+                                >
+                                  {tr(settings.lang, 'approve')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleResolveRequest(r.id, 'denied')}
+                                  className="ms-btn-secondary text-[11px] py-1 px-2.5"
+                                >
+                                  {tr(settings.lang, 'deny')}
+                                </button>
                               </div>
                             </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
+                          ))}
+                      </div>
+                    )}
+
+                    {notices.length > 0 && (
+                      <div className="space-y-2" data-testid="notice-list">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            {tr(settings.lang, 'msg_notices_title')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => clearNotices()}
+                            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            {tr(settings.lang, 'msg_notices_clear')}
+                          </button>
+                        </div>
+                        <ul className="divide-y divide-[var(--border-hairline)]">
+                          {notices.map((n) => (
+                            <li key={n.id} className="py-2 flex items-start gap-2">
+                              <Icon
+                                name={n.kind === 'warn' ? 'alert' : 'info'}
+                                size={13}
+                                className={`mt-0.5 shrink-0 ${n.kind === 'warn' ? 'text-[var(--status-warn)]' : 'text-[var(--text-secondary)]'}`}
+                              />
+                              <div className="min-w-0 text-xs">
+                                <div className="text-[var(--text-primary)] break-words">{n.text}</div>
+                                {n.hint && <div className="text-[11px] text-[var(--text-muted)] break-words">{n.hint}</div>}
+                                <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                  {new Date(n.at).toLocaleTimeString(settings.lang === 'ru' ? 'ru-RU' : 'en-GB', { hour: '2-digit', minute: '2-digit' })}
+                                </div>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                </>,
+                document.body,
+              )}
           </div>
         </header>
 
@@ -1704,566 +1708,568 @@ export default function App() {
         <main
           className={`flex-1 w-full max-w-[1280px] mx-auto ${
             section === 'chats'
-              ? 'px-0 py-0 pb-14 lg:px-8 lg:py-6 lg:pb-24'
-              : 'px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-24'
+              ? 'px-0 py-0 pb-[calc(3.5rem+var(--safe-bottom))] lg:px-8 lg:py-6 lg:pb-24'
+              : 'px-4 sm:px-6 lg:px-8 py-6 pb-[calc(7rem+var(--safe-bottom))] lg:pb-24'
           }`}
         >
           <BuildWarning lang={settings.lang} />
           <CloseGuard lang={settings.lang} />
           <AnalyticsNotice lang={settings.lang} />
           <InstallNotice lang={settings.lang} />
-          {section === 'overview' && (
-            <OverviewSection
-              settings={settings}
-              devices={devices}
-              chats={viewChats}
-              accessRequests={accessRequests}
-              videos={videos}
-              tracks={tracks}
-              nodeInfo={{ name: nodeName, deviceId: myDeviceId, host: networkName }}
-              photosCount={photos.length}
-              filesCount={files.length}
-              networkCondition={networkCondition}
-              conditionSource={conditionSource}
-              onChangeCondition={chooseCondition}
-              onNavigate={navigate}
-              onStartCall={handleStartCall}
-              onResolveRequest={handleResolveRequest}
-              onPlayTrack={(trackId) => {
-                setCurrentTrackId(trackId);
-                setIsMusicPlaying(true);
-                navigate('media', 'music');
-              }}
-              onOpenVideo={(videoId) => {
-                setActiveVideoId(videoId);
-                navigate('media', 'video');
-              }}
-            />
-          )}
-
-          {section === 'chats' && (
-            <ChatsSection
-              settings={settings}
-              chats={viewChats}
-              activeChatId={activeChatId}
-              effectivePresence={effectivePresence}
-              networkCondition={networkCondition}
-              hasMiniPlayer={isMusicPlaying}
-              onSelectChatId={setActiveChatId}
-              peerLink={peerLink}
-              peerStats={peerStats}
-              onRetryMessage={chat.retryMessage}
-              onSendMessage={chat.sendMessage}
-              onCreateChat={chat.createChat}
-              onToggleReaction={chat.toggleReaction}
-              onTogglePinMessage={chat.togglePin}
-              onEditMessage={chat.editMessage}
-              onDeleteMessage={chat.deleteMessage}
-              onToggleStar={chat.toggleStar}
-              onForwardMessage={(msg, targetChatId) => chat.forwardMessage(msg, targetChatId)}
-              onSaveToNotes={chat.saveToNotes}
-              onClearChat={chat.clearChat}
-              onDeleteChat={chat.deleteChat}
-              onMuteChat={chat.muteChat}
-              onMarkChatRead={chat.markRead}
-              onMarkAllRead={() => {
-                chat.markAllRead();
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Все чаты отмечены прочитанными'
-                    : 'All chats marked as read'
-                );
-              }}
-              onStartCall={handleStartCall}
-              onOpenPhotoLightbox={(src) => {
-                const idx = photos.findIndex((p) => p.src === src);
-                setLightboxIdx(idx >= 0 ? idx : 0);
-              }}
-              onNotify={showToast}
-            />
-          )}
-
-          {section === 'media' && (
-            <MediaSection
-              settings={settings}
-              audioDevices={audioDevices}
-              activeTab={mediaTab}
-              onChangeTab={handleChangeMediaTab}
-              photos={photos}
-              videos={videos}
-              tracks={tracks}
-              queueOrder={queueOrder}
-              streams={streams}
-              plugins={plugins}
-              currentTrackId={currentTrackId}
-              isMusicPlaying={isMusicPlaying}
-              musicProgressSec={musicProgressSec}
-              musicShuffle={musicShuffle}
-              musicRepeat={musicRepeat}
-              activeVideoId={activeVideoId}
-              videoPlaying={videoPlaying}
-              videoPosSec={activeVideoPosSec}
-              videoPositions={videoPositions}
-              eqPreset={eqPreset}
-              bassBoost={bassBoost}
-              hasBottomMiniPlayer={musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music')}
-              scan={
-                scanStatus
-                  ? {
-                      running: scanStatus.running,
-                      found: scanStatus.found,
-                      indexed: scanStatus.indexed,
-                      total: scanStatus.total,
-                      error: scanStatus.error || '',
-                    }
-                  : null
-              }
-              onScan={startScan}
-              onShare={handleShareMedia}
-              onMarkDocuments={handleMarkDocuments}
-              onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
-              onOpenVideo={handleOpenVideoModal}
-              onOpenPhoto={(idx) => setLightboxIdx(idx)}
-              onTogglePhotoShare={(id) => {
-                setPhotos((prev) =>
-                  prev.map((p) => (p.id === id ? { ...p, sharedWithFamily: !p.sharedWithFamily } : p)),
-                );
-                showToast(
-                  settings.lang === 'ru' ? 'Права семейного доступа к фото обновлены' : 'Photo family sharing updated',
-                );
-              }}
-              onDeleteItems={handleDeleteMediaItems}
-              onToggleMusicPlay={(trackId) => {
-                setInterruptedReason(null);
-                setResumePrompt(null);
-                setMusicBarOpen(true);
-                if (trackId && trackId !== currentTrackId) {
+          <div key={section} className="ms-page-enter">
+            {section === 'overview' && (
+              <OverviewSection
+                settings={settings}
+                devices={devices}
+                chats={viewChats}
+                accessRequests={accessRequests}
+                videos={videos}
+                tracks={tracks}
+                nodeInfo={{ name: nodeName, deviceId: myDeviceId, host: networkName }}
+                photosCount={photos.length}
+                filesCount={files.length}
+                networkCondition={networkCondition}
+                conditionSource={conditionSource}
+                onChangeCondition={chooseCondition}
+                onNavigate={navigate}
+                onStartCall={handleStartCall}
+                onResolveRequest={handleResolveRequest}
+                onPlayTrack={(trackId) => {
                   setCurrentTrackId(trackId);
-                  setMusicProgressSec(0);
                   setIsMusicPlaying(true);
-                } else {
-                  setIsMusicPlaying((p) => !p);
-                }
-              }}
-              onSeekMusic={seekMusic}
-              onNextTrack={() => {
-                setCurrentTrackId(getNextTrackId(currentTrackId));
-                setMusicProgressSec(0);
-                setMusicBarOpen(true);
-              }}
-              onPrevTrack={() => {
-                setCurrentTrackId(getPrevTrackId(currentTrackId));
-                setMusicProgressSec(0);
-                setMusicBarOpen(true);
-              }}
-              onToggleShuffle={() => setMusicShuffle((v) => !v)}
-              onCycleRepeat={() => setMusicRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
-              onReorderQueue={handleReorderQueue}
-              onOpenAudioSettings={() => navigate('settings')}
-              onOpenOrganizer={(dom) => {
-                setOrganizerDomain(dom);
-                setOrganizerOpen(true);
-              }}
-              onAddStream={(title, url) => {
-                addMediaSource(title, url)
-                  .then((src) => {
-                    setStreams((prev) => [mapStream(src), ...prev]);
-                    showToast(
-                      settings.lang === 'ru'
-                        ? `Поток «${title}» добавлен`
-                        : `Stream "${title}" added`
-                    );
-                  })
-                  .catch((err) => notifyError(err, 'add'));
-              }}
-              onDeleteStream={(id) => {
-                deleteMediaSource(id)
-                  .then(() => setStreams((prev) => prev.filter((s) => s.id !== id)))
-                  .catch((err) => notifyError(err, 'delete'));
-              }}
-              onTogglePlugin={(id) => {
-                const target = plugins.find((pl) => pl.id === id);
-                if (!target) return;
-                const installing = target.status !== 'installed';
-                (installing ? installPlugin(id) : removePlugin(id))
-                  .then(() => fetchPlugins())
-                  .then((catalog) => {
-                    setPlugins(
-                      (catalog || []).filter((p) => p.status !== 'planned').map(mapPlugin)
-                    );
-                    showToast(
-                      settings.lang === 'ru'
-                        ? installing
-                          ? 'Компонент кодека установлен'
-                          : 'Компонент кодека удалён'
-                        : installing
-                          ? 'Codec plugin installed'
-                          : 'Codec plugin removed'
-                    );
-                  })
-                  .catch((err) => notifyError(err, installing ? 'install' : 'delete'));
-              }}
-              onUpdateMediaSettings={updateSettings}
-              onNotify={showToast}
-            />
-          )}
+                  navigate('media', 'music');
+                }}
+                onOpenVideo={(videoId) => {
+                  setActiveVideoId(videoId);
+                  navigate('media', 'video');
+                }}
+              />
+            )}
 
-          {section === 'files' && (
-            <FilesSection
-              settings={settings}
-              files={files}
-              accessRequests={accessRequests}
-              onAddFile={(name, sizeLabel, folder, shared) => {
-                setFiles((prev) => [
-                  {
-                    id: `f-${Date.now()}`,
-                    name,
-                    category: 'document',
-                    projectFolder: folder,
-                    sizeBytes: 2516582,
-                    sizeLabel,
-                    updatedAt: 'Только что',
-                    ownerDevice: 'Мой ПК',
-                    storagePolicy: 'keep',
-                    sharedScope: shared ? 'family' : 'private',
-                    chunksTotal: 10,
-                    chunksSynced: 10,
-                    sha256: 'e91a40b7d3c812f6a094c2e17b85d304',
-                  },
-                  ...prev,
-                ]);
-                showToast(
-                  settings.lang === 'ru'
-                    ? `Файл «${name}» разбит на чанки 256 КБ и сохранён`
-                    : `File "${name}" chunked (256 KB) and stored on node`
-                );
-              }}
-              onUploadFile={(file, shared) => {
-                apiUploadFile(file, shared)
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.files.length) setFiles(d.files);
-                  })
-                  .catch((e) => notifyError(e, 'upload'));
-                showToast(
-                  settings.lang === 'ru'
-                    ? `Файл «${file.name}» загружается на узел…`
-                    : `Uploading "${file.name}" to node…`
-                );
-              }}
-              onDeleteFile={(id) => {
-                // Файл убираем сразу, но «удалён» говорим только после ответа узла; при ошибке возвращаем файл на место.
-                const removed = files.find((f) => f.id === id);
-                const idx = files.findIndex((f) => f.id === id);
-                setFiles((prev) => prev.filter((f) => f.id !== id));
-                apiDeleteFile(id)
-                  .then(() => showToast(settings.lang === 'ru' ? 'Файл удалён с узла' : 'File deleted'))
-                  .catch((e) => {
-                    if (removed) {
-                      setFiles((prev) =>
-                        prev.some((f) => f.id === id) ? prev : [...prev.slice(0, Math.max(idx, 0)), removed, ...prev.slice(Math.max(idx, 0))]
-                      );
-                    }
-                    notifyError(e, 'delete');
-                  });
-              }}
-              onTogglePolicy={(id) =>
-                setFiles((prev) =>
-                  prev.map((f) =>
-                    f.id === id
-                      ? {
-                          ...f,
-                          storagePolicy:
-                            f.storagePolicy === 'keep' ? 'on_demand' : 'keep',
-                        }
-                      : f
-                  )
-                )
-              }
-              onCycleScope={(id) => {
-                const cur = files.find((f) => f.id === id);
-                if (cur) {
-                  const nextScope =
-                    cur.sharedScope === 'private'
-                      ? 'family'
-                      : cur.sharedScope === 'family'
-                        ? 'approved_guests'
-                        : 'private';
-                  apiSetFileShare(id, nextScope === 'private' ? 'private' : 'network_read').catch(
-                    () => {}
+            {section === 'chats' && (
+              <ChatsSection
+                settings={settings}
+                chats={viewChats}
+                activeChatId={activeChatId}
+                effectivePresence={effectivePresence}
+                networkCondition={networkCondition}
+                hasMiniPlayer={isMusicPlaying}
+                onSelectChatId={setActiveChatId}
+                peerLink={peerLink}
+                peerStats={peerStats}
+                onRetryMessage={chat.retryMessage}
+                onSendMessage={chat.sendMessage}
+                onCreateChat={chat.createChat}
+                onToggleReaction={chat.toggleReaction}
+                onTogglePinMessage={chat.togglePin}
+                onEditMessage={chat.editMessage}
+                onDeleteMessage={chat.deleteMessage}
+                onToggleStar={chat.toggleStar}
+                onForwardMessage={(msg, targetChatId) => chat.forwardMessage(msg, targetChatId)}
+                onSaveToNotes={chat.saveToNotes}
+                onClearChat={chat.clearChat}
+                onDeleteChat={chat.deleteChat}
+                onMuteChat={chat.muteChat}
+                onMarkChatRead={chat.markRead}
+                onMarkAllRead={() => {
+                  chat.markAllRead();
+                  showToast(
+                    settings.lang === 'ru'
+                      ? 'Все чаты отмечены прочитанными'
+                      : 'All chats marked as read'
                   );
+                }}
+                onStartCall={handleStartCall}
+                onOpenPhotoLightbox={(src) => {
+                  const idx = photos.findIndex((p) => p.src === src);
+                  setLightboxIdx(idx >= 0 ? idx : 0);
+                }}
+                onNotify={showToast}
+              />
+            )}
+
+            {section === 'media' && (
+              <MediaSection
+                settings={settings}
+                audioDevices={audioDevices}
+                activeTab={mediaTab}
+                onChangeTab={handleChangeMediaTab}
+                photos={photos}
+                videos={videos}
+                tracks={tracks}
+                queueOrder={queueOrder}
+                streams={streams}
+                plugins={plugins}
+                currentTrackId={currentTrackId}
+                isMusicPlaying={isMusicPlaying}
+                musicProgressSec={musicProgressSec}
+                musicShuffle={musicShuffle}
+                musicRepeat={musicRepeat}
+                activeVideoId={activeVideoId}
+                videoPlaying={videoPlaying}
+                videoPosSec={activeVideoPosSec}
+                videoPositions={videoPositions}
+                eqPreset={eqPreset}
+                bassBoost={bassBoost}
+                hasBottomMiniPlayer={musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music')}
+                scan={
+                  scanStatus
+                    ? {
+                        running: scanStatus.running,
+                        found: scanStatus.found,
+                        indexed: scanStatus.indexed,
+                        total: scanStatus.total,
+                        error: scanStatus.error || '',
+                      }
+                    : null
                 }
-                setFiles((prev) =>
-                  prev.map((f) => {
-                    if (f.id !== id) return f;
-                    const next =
-                      f.sharedScope === 'private'
+                onScan={startScan}
+                onShare={handleShareMedia}
+                onMarkDocuments={handleMarkDocuments}
+                onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
+                onOpenVideo={handleOpenVideoModal}
+                onOpenPhoto={(idx) => setLightboxIdx(idx)}
+                onTogglePhotoShare={(id) => {
+                  setPhotos((prev) =>
+                    prev.map((p) => (p.id === id ? { ...p, sharedWithFamily: !p.sharedWithFamily } : p)),
+                  );
+                  showToast(
+                    settings.lang === 'ru' ? 'Права семейного доступа к фото обновлены' : 'Photo family sharing updated',
+                  );
+                }}
+                onDeleteItems={handleDeleteMediaItems}
+                onToggleMusicPlay={(trackId) => {
+                  setInterruptedReason(null);
+                  setResumePrompt(null);
+                  setMusicBarOpen(true);
+                  if (trackId && trackId !== currentTrackId) {
+                    setCurrentTrackId(trackId);
+                    setMusicProgressSec(0);
+                    setIsMusicPlaying(true);
+                  } else {
+                    setIsMusicPlaying((p) => !p);
+                  }
+                }}
+                onSeekMusic={seekMusic}
+                onNextTrack={() => {
+                  setCurrentTrackId(getNextTrackId(currentTrackId));
+                  setMusicProgressSec(0);
+                  setMusicBarOpen(true);
+                }}
+                onPrevTrack={() => {
+                  setCurrentTrackId(getPrevTrackId(currentTrackId));
+                  setMusicProgressSec(0);
+                  setMusicBarOpen(true);
+                }}
+                onToggleShuffle={() => setMusicShuffle((v) => !v)}
+                onCycleRepeat={() => setMusicRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
+                onReorderQueue={handleReorderQueue}
+                onOpenAudioSettings={() => navigate('settings')}
+                onOpenOrganizer={(dom) => {
+                  setOrganizerDomain(dom);
+                  setOrganizerOpen(true);
+                }}
+                onAddStream={(title, url) => {
+                  addMediaSource(title, url)
+                    .then((src) => {
+                      setStreams((prev) => [mapStream(src), ...prev]);
+                      showToast(
+                        settings.lang === 'ru'
+                          ? `Поток «${title}» добавлен`
+                          : `Stream "${title}" added`
+                      );
+                    })
+                    .catch((err) => notifyError(err, 'add'));
+                }}
+                onDeleteStream={(id) => {
+                  deleteMediaSource(id)
+                    .then(() => setStreams((prev) => prev.filter((s) => s.id !== id)))
+                    .catch((err) => notifyError(err, 'delete'));
+                }}
+                onTogglePlugin={(id) => {
+                  const target = plugins.find((pl) => pl.id === id);
+                  if (!target) return;
+                  const installing = target.status !== 'installed';
+                  (installing ? installPlugin(id) : removePlugin(id))
+                    .then(() => fetchPlugins())
+                    .then((catalog) => {
+                      setPlugins(
+                        (catalog || []).filter((p) => p.status !== 'planned').map(mapPlugin)
+                      );
+                      showToast(
+                        settings.lang === 'ru'
+                          ? installing
+                            ? 'Компонент кодека установлен'
+                            : 'Компонент кодека удалён'
+                          : installing
+                            ? 'Codec plugin installed'
+                            : 'Codec plugin removed'
+                      );
+                    })
+                    .catch((err) => notifyError(err, installing ? 'install' : 'delete'));
+                }}
+                onUpdateMediaSettings={updateSettings}
+                onNotify={showToast}
+              />
+            )}
+
+            {section === 'files' && (
+              <FilesSection
+                settings={settings}
+                files={files}
+                accessRequests={accessRequests}
+                onAddFile={(name, sizeLabel, folder, shared) => {
+                  setFiles((prev) => [
+                    {
+                      id: `f-${Date.now()}`,
+                      name,
+                      category: 'document',
+                      projectFolder: folder,
+                      sizeBytes: 2516582,
+                      sizeLabel,
+                      updatedAt: 'Только что',
+                      ownerDevice: 'Мой ПК',
+                      storagePolicy: 'keep',
+                      sharedScope: shared ? 'family' : 'private',
+                      chunksTotal: 10,
+                      chunksSynced: 10,
+                      sha256: 'e91a40b7d3c812f6a094c2e17b85d304',
+                    },
+                    ...prev,
+                  ]);
+                  showToast(
+                    settings.lang === 'ru'
+                      ? `Файл «${name}» разбит на чанки 256 КБ и сохранён`
+                      : `File "${name}" chunked (256 KB) and stored on node`
+                  );
+                }}
+                onUploadFile={(file, shared) => {
+                  apiUploadFile(file, shared)
+                    .then(() => hydrate())
+                    .then((d) => {
+                      if (d.files.length) setFiles(d.files);
+                    })
+                    .catch((e) => notifyError(e, 'upload'));
+                  showToast(
+                    settings.lang === 'ru'
+                      ? `Файл «${file.name}» загружается на узел…`
+                      : `Uploading "${file.name}" to node…`
+                  );
+                }}
+                onDeleteFile={(id) => {
+                  // Файл убираем сразу, но «удалён» говорим только после ответа узла; при ошибке возвращаем файл на место.
+                  const removed = files.find((f) => f.id === id);
+                  const idx = files.findIndex((f) => f.id === id);
+                  setFiles((prev) => prev.filter((f) => f.id !== id));
+                  apiDeleteFile(id)
+                    .then(() => showToast(settings.lang === 'ru' ? 'Файл удалён с узла' : 'File deleted'))
+                    .catch((e) => {
+                      if (removed) {
+                        setFiles((prev) =>
+                          prev.some((f) => f.id === id) ? prev : [...prev.slice(0, Math.max(idx, 0)), removed, ...prev.slice(Math.max(idx, 0))]
+                        );
+                      }
+                      notifyError(e, 'delete');
+                    });
+                }}
+                onTogglePolicy={(id) =>
+                  setFiles((prev) =>
+                    prev.map((f) =>
+                      f.id === id
+                        ? {
+                            ...f,
+                            storagePolicy:
+                              f.storagePolicy === 'keep' ? 'on_demand' : 'keep',
+                          }
+                        : f
+                    )
+                  )
+                }
+                onCycleScope={(id) => {
+                  const cur = files.find((f) => f.id === id);
+                  if (cur) {
+                    const nextScope =
+                      cur.sharedScope === 'private'
                         ? 'family'
-                        : f.sharedScope === 'family'
+                        : cur.sharedScope === 'family'
                           ? 'approved_guests'
                           : 'private';
-                    return { ...f, sharedScope: next };
-                  })
-                );
-              }}
-              onBoostSwarm={(id) => {
-                setFiles((prev) =>
-                  prev.map((f) =>
-                    f.id === id ? { ...f, chunksSynced: f.chunksTotal } : f
-                  )
-                );
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Рой-загрузка завершена: все блоки проверены по SHA-256'
-                    : 'Swarm sync completed: all blocks SHA-256 verified'
-                );
-              }}
-              onResolveRequest={handleResolveRequest}
-              onOpenOrganizer={(dom) => {
-                setOrganizerDomain(dom);
-                setOrganizerOpen(true);
-              }}
-              onNotify={showToast}
-            />
-          )}
-
-          {section === 'workspace' && (
-            <WorkspaceSection
-              settings={settings}
-              notes={notes}
-              tasks={tasks}
-              events={events}
-              library={library}
-              onSaveNote={(id, title, body) => {
-                apiSaveNote(id.startsWith('n-') ? null : id, title, body)
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.notes.length) setNotes(d.notes);
-                  })
-                  .catch((e) => notifyError(e, 'save'));
-                setNotes((prev) =>
-                  prev.map((n) =>
-                    n.id === id ? { ...n, title, body, updatedAt: 'Только что' } : n
-                  )
-                );
-              }}
-              onCreateNote={() =>
-                setNotes((prev) => [
-                  {
-                    id: `n-${Date.now()}`,
-                    title: settings.lang === 'ru' ? 'Новая заметка' : 'Untitled Note',
-                    body: '',
-                    updatedAt: 'Только что',
-                    authorDevice: 'Мой ПК',
-                  },
-                  ...prev,
-                ])
-              }
-              onResolveConflict={(id, strategy) => {
-                setNotes((prev) =>
-                  prev.map((n) => {
-                    if (n.id !== id || !n.conflictVersion) return n;
-                    const nextBody =
-                      strategy === 'local'
-                        ? n.body
-                        : strategy === 'remote'
-                          ? n.conflictVersion.body
-                          : `${n.body}\n\n--- ${n.conflictVersion.authorDevice} ---\n${n.conflictVersion.body}`;
-                    return { ...n, body: nextBody, conflictVersion: undefined };
-                  })
-                );
-                showToast(
-                  settings.lang === 'ru'
-                    ? 'Конфликт версий заметки разрешён'
-                    : 'Note conflict resolved'
-                );
-              }}
-              onAddTask={(title, dueDate, priority) => {
-                apiSaveTask(null, { title, done: false, dueDate, note: '' })
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.tasks.length) setTasks(d.tasks);
-                  })
-                  .catch((e) => notifyError(e, 'save'));
-                setTasks((prev) => [
-                  { id: `t-${Date.now()}`, title, dueDate, priority, done: false, note: '' },
-                  ...prev,
-                ]);
-              }}
-              onToggleTask={(id) => {
-                const found = tasks.find((t) => t.id === id);
-                if (found) {
-                  apiToggleTask(id, {
-                    title: found.title,
-                    done: found.done,
-                    dueDate: found.dueDate || '',
-                    note: found.note || '',
-                  }).catch((e) => notifyError(e, 'save'));
-                }
-                setTasks((prev) =>
-                  prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
-                );
-              }}
-              onAddEvent={(title, day, time, note) => {
-                apiCreateEvent(title, day, time, note)
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.events.length) setEvents(d.events);
-                  })
-                  .catch((e) => notifyError(e, 'save'));
-                setEvents((prev) => [
-                  { id: `ev-${Date.now()}`, title, day, time, reminderMin: 15, note, done: false },
-                  ...prev,
-                ]);
-              }}
-              onToggleEvent={(id) => {
-                const found = events.find((e) => e.id === id);
-                if (found) apiToggleEvent(id, !found.done).catch((e) => notifyError(e, 'save'));
-                setEvents((prev) =>
-                  prev.map((e) => (e.id === id ? { ...e, done: !e.done } : e))
-                );
-              }}
-              onAddLibrary={(title, kind, status, rating) => {
-                apiSaveLibrary(null, { title, kind, status, rating, note: '' })
-                  .then(() => hydrate())
-                  .then((d) => {
-                    if (d.library.length) setLibrary(d.library);
-                  })
-                  .catch((e) => notifyError(e, 'save'));
-                setLibrary((prev) => [
-                  { id: `lib-${Date.now()}`, title, kind, status, rating, note: '' },
-                  ...prev,
-                ]);
-              }}
-            />
-          )}
-
-          {section === 'network' && (
-            <NetworkSection
-              settings={settings}
-              onFamilyChanged={() => {
-                hydrate()
-                  .then((d) => {
-                    setNetworkName(d.networkName);
-                    if (d.devices.length) setDevices(d.devices);
-                  })
-                  .catch(() => {});
-              }}
-              onStartCall={handleStartCall}
-              enabledTransports={enabledTransports}
-              onToggleTransport={(name, enabled) => {
-                const next = enabled
-                  ? [...new Set([...enabledTransports, name])]
-                  : enabledTransports.filter((t) => t !== name);
-                if (next.length === 0) return;
-                setEnabledTransports(next);
-                apiSaveTransportSettings(next)
-                  .then(() => {
-                    showToast(
-                      settings.lang === 'ru'
-                        ? 'Разрешённые сети сохранены'
-                        : 'Allowed networks saved'
+                    apiSetFileShare(id, nextScope === 'private' ? 'private' : 'network_read').catch(
+                      () => {}
                     );
-                  })
-                  .catch((err) => notifyError(err, 'save'));
-              }}
-              onNotify={showToast}
-            />
-          )}
+                  }
+                  setFiles((prev) =>
+                    prev.map((f) => {
+                      if (f.id !== id) return f;
+                      const next =
+                        f.sharedScope === 'private'
+                          ? 'family'
+                          : f.sharedScope === 'family'
+                            ? 'approved_guests'
+                            : 'private';
+                      return { ...f, sharedScope: next };
+                    })
+                  );
+                }}
+                onBoostSwarm={(id) => {
+                  setFiles((prev) =>
+                    prev.map((f) =>
+                      f.id === id ? { ...f, chunksSynced: f.chunksTotal } : f
+                    )
+                  );
+                  showToast(
+                    settings.lang === 'ru'
+                      ? 'Рой-загрузка завершена: все блоки проверены по SHA-256'
+                      : 'Swarm sync completed: all blocks SHA-256 verified'
+                  );
+                }}
+                onResolveRequest={handleResolveRequest}
+                onOpenOrganizer={(dom) => {
+                  setOrganizerDomain(dom);
+                  setOrganizerOpen(true);
+                }}
+                onNotify={showToast}
+              />
+            )}
 
-          {section === 'backups' && (
-            <BackupsSection
-              settings={settings}
-              backups={backups}
-              onCreateBackup={(pass, kind) => {
-                if (kind === 'snapshot') {
-                  apiCreateBackup(pass || undefined)
-                    .then((b) => {
-                      const created = b?.backup || b;
-                      setBackups((prev) => [
-                        {
-                          id: created?.backup_id || `snapshot-${Date.now()}`,
-                          createdAt: 'Только что',
-                          size: '—',
-                          encrypted: Boolean(created?.encrypted),
-                          eventsCount: Number(created?.events_count) || 0,
-                          verified: false,
-                          kind: 'snapshot' as const,
-                        },
-                        ...prev,
-                      ]);
+            {section === 'workspace' && (
+              <WorkspaceSection
+                settings={settings}
+                notes={notes}
+                tasks={tasks}
+                events={events}
+                library={library}
+                onSaveNote={(id, title, body) => {
+                  apiSaveNote(id.startsWith('n-') ? null : id, title, body)
+                    .then(() => hydrate())
+                    .then((d) => {
+                      if (d.notes.length) setNotes(d.notes);
                     })
                     .catch((e) => notifyError(e, 'save'));
+                  setNotes((prev) =>
+                    prev.map((n) =>
+                      n.id === id ? { ...n, title, body, updatedAt: 'Только что' } : n
+                    )
+                  );
+                }}
+                onCreateNote={() =>
+                  setNotes((prev) => [
+                    {
+                      id: `n-${Date.now()}`,
+                      title: settings.lang === 'ru' ? 'Новая заметка' : 'Untitled Note',
+                      body: '',
+                      updatedAt: 'Только что',
+                      authorDevice: 'Мой ПК',
+                    },
+                    ...prev,
+                  ])
                 }
-                const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-                setBackups((prev) => [
-                  {
-                    id: `${kind}-${stamp}-${prev.length + 1}`,
-                    createdAt: 'Только что',
-                    size: kind === 'bundle' ? '168.4 МБ' : '49.2 МБ',
-                    encrypted: Boolean(pass) || true,
-                    eventsCount: 1495,
-                    verified: true,
-                    kind,
-                  },
-                  ...prev,
-                ]);
-                showToast(
-                  kind === 'bundle'
-                    ? settings.lang === 'ru'
-                      ? 'Офлайн-пакет .dpp-bundle готов к переносу на USB'
-                      : 'Offline .dpp-bundle exported for USB transfer'
-                    : settings.lang === 'ru'
-                      ? 'Зашифрованный снимок AES-256-GCM создан'
-                      : 'Encrypted AES-256-GCM snapshot created'
-                );
-              }}
-              onUpdateInterval={(hours) => {
-                updateSettings({ backupIntervalHours: hours });
-                showToast(
-                  settings.lang === 'ru'
-                    ? `Расписание авто-копий: каждые ${hours} ч.`
-                    : `Auto-backup schedule: every ${hours}h`
-                );
-              }}
-              onNotify={showToast}
-            />
-          )}
+                onResolveConflict={(id, strategy) => {
+                  setNotes((prev) =>
+                    prev.map((n) => {
+                      if (n.id !== id || !n.conflictVersion) return n;
+                      const nextBody =
+                        strategy === 'local'
+                          ? n.body
+                          : strategy === 'remote'
+                            ? n.conflictVersion.body
+                            : `${n.body}\n\n--- ${n.conflictVersion.authorDevice} ---\n${n.conflictVersion.body}`;
+                      return { ...n, body: nextBody, conflictVersion: undefined };
+                    })
+                  );
+                  showToast(
+                    settings.lang === 'ru'
+                      ? 'Конфликт версий заметки разрешён'
+                      : 'Note conflict resolved'
+                  );
+                }}
+                onAddTask={(title, dueDate, priority) => {
+                  apiSaveTask(null, { title, done: false, dueDate, note: '' })
+                    .then(() => hydrate())
+                    .then((d) => {
+                      if (d.tasks.length) setTasks(d.tasks);
+                    })
+                    .catch((e) => notifyError(e, 'save'));
+                  setTasks((prev) => [
+                    { id: `t-${Date.now()}`, title, dueDate, priority, done: false, note: '' },
+                    ...prev,
+                  ]);
+                }}
+                onToggleTask={(id) => {
+                  const found = tasks.find((t) => t.id === id);
+                  if (found) {
+                    apiToggleTask(id, {
+                      title: found.title,
+                      done: found.done,
+                      dueDate: found.dueDate || '',
+                      note: found.note || '',
+                    }).catch((e) => notifyError(e, 'save'));
+                  }
+                  setTasks((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
+                  );
+                }}
+                onAddEvent={(title, day, time, note) => {
+                  apiCreateEvent(title, day, time, note)
+                    .then(() => hydrate())
+                    .then((d) => {
+                      if (d.events.length) setEvents(d.events);
+                    })
+                    .catch((e) => notifyError(e, 'save'));
+                  setEvents((prev) => [
+                    { id: `ev-${Date.now()}`, title, day, time, reminderMin: 15, note, done: false },
+                    ...prev,
+                  ]);
+                }}
+                onToggleEvent={(id) => {
+                  const found = events.find((e) => e.id === id);
+                  if (found) apiToggleEvent(id, !found.done).catch((e) => notifyError(e, 'save'));
+                  setEvents((prev) =>
+                    prev.map((e) => (e.id === id ? { ...e, done: !e.done } : e))
+                  );
+                }}
+                onAddLibrary={(title, kind, status, rating) => {
+                  apiSaveLibrary(null, { title, kind, status, rating, note: '' })
+                    .then(() => hydrate())
+                    .then((d) => {
+                      if (d.library.length) setLibrary(d.library);
+                    })
+                    .catch((e) => notifyError(e, 'save'));
+                  setLibrary((prev) => [
+                    { id: `lib-${Date.now()}`, title, kind, status, rating, note: '' },
+                    ...prev,
+                  ]);
+                }}
+              />
+            )}
 
-          {section === 'devices' && <DevicesSection settings={settings} onNotify={showToast} />}
+            {section === 'network' && (
+              <NetworkSection
+                settings={settings}
+                onFamilyChanged={() => {
+                  hydrate()
+                    .then((d) => {
+                      setNetworkName(d.networkName);
+                      if (d.devices.length) setDevices(d.devices);
+                    })
+                    .catch(() => {});
+                }}
+                onStartCall={handleStartCall}
+                enabledTransports={enabledTransports}
+                onToggleTransport={(name, enabled) => {
+                  const next = enabled
+                    ? [...new Set([...enabledTransports, name])]
+                    : enabledTransports.filter((t) => t !== name);
+                  if (next.length === 0) return;
+                  setEnabledTransports(next);
+                  apiSaveTransportSettings(next)
+                    .then(() => {
+                      showToast(
+                        settings.lang === 'ru'
+                          ? 'Разрешённые сети сохранены'
+                          : 'Allowed networks saved'
+                      );
+                    })
+                    .catch((err) => notifyError(err, 'save'));
+                }}
+                onNotify={showToast}
+              />
+            )}
 
-          {section === 'settings' && (
-            <SettingsSection
-              settings={settings}
-              audioDevices={audioDevices}
-              eqBands={eqBands}
-              eqPreset={eqPreset}
-              bassBoost={bassBoost}
-              normalizeAudio={normalizeAudio}
-              onChangeEqBand={(idx, value) => {
-                setEqPreset('Custom');
-                setEqBands((prev) => prev.map((v, i) => (i === idx ? value : v)));
-              }}
-              onSelectEqPreset={(preset) => {
-                setEqPreset(preset);
-                if (EQ_PRESETS[preset]) setEqBands(EQ_PRESETS[preset]);
-              }}
-              onToggleBassBoost={() => setBassBoost((b) => !b)}
-              onToggleNormalize={() => setNormalizeAudio((n) => !n)}
-              onUpdate={updateSettings}
-              onScanDevices={handleScanAudioDevices}
-              onTestSpeaker={handleTestSpeaker}
-              onNotify={showToast}
-              onSetPassword={(pw) => apiSetPassword('', pw).then(() => updateSettings({ passwordEnabled: true }))}
-              onDisablePassword={() => apiDisablePassword('').then(() => updateSettings({ passwordEnabled: false }))}
-              onEnableTotp={(code) =>
-                apiSetupTotp('').then(() => apiEnableTotp(code)).then(() => updateSettings({ twoFactorEnabled: true }))
-              }
-              onDisableTotp={() => apiDisableTotp('').then(() => updateSettings({ twoFactorEnabled: false }))}
-            />
-          )}
+            {section === 'backups' && (
+              <BackupsSection
+                settings={settings}
+                backups={backups}
+                onCreateBackup={(pass, kind) => {
+                  if (kind === 'snapshot') {
+                    apiCreateBackup(pass || undefined)
+                      .then((b) => {
+                        const created = b?.backup || b;
+                        setBackups((prev) => [
+                          {
+                            id: created?.backup_id || `snapshot-${Date.now()}`,
+                            createdAt: 'Только что',
+                            size: '—',
+                            encrypted: Boolean(created?.encrypted),
+                            eventsCount: Number(created?.events_count) || 0,
+                            verified: false,
+                            kind: 'snapshot' as const,
+                          },
+                          ...prev,
+                        ]);
+                      })
+                      .catch((e) => notifyError(e, 'save'));
+                  }
+                  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                  setBackups((prev) => [
+                    {
+                      id: `${kind}-${stamp}-${prev.length + 1}`,
+                      createdAt: 'Только что',
+                      size: kind === 'bundle' ? '168.4 МБ' : '49.2 МБ',
+                      encrypted: Boolean(pass) || true,
+                      eventsCount: 1495,
+                      verified: true,
+                      kind,
+                    },
+                    ...prev,
+                  ]);
+                  showToast(
+                    kind === 'bundle'
+                      ? settings.lang === 'ru'
+                        ? 'Офлайн-пакет .dpp-bundle готов к переносу на USB'
+                        : 'Offline .dpp-bundle exported for USB transfer'
+                      : settings.lang === 'ru'
+                        ? 'Зашифрованный снимок AES-256-GCM создан'
+                        : 'Encrypted AES-256-GCM snapshot created'
+                  );
+                }}
+                onUpdateInterval={(hours) => {
+                  updateSettings({ backupIntervalHours: hours });
+                  showToast(
+                    settings.lang === 'ru'
+                      ? `Расписание авто-копий: каждые ${hours} ч.`
+                      : `Auto-backup schedule: every ${hours}h`
+                  );
+                }}
+                onNotify={showToast}
+              />
+            )}
 
-          {section === 'help' && <HelpSection settings={settings} />}
+            {section === 'devices' && <DevicesSection settings={settings} onNotify={showToast} />}
+
+            {section === 'settings' && (
+              <SettingsSection
+                settings={settings}
+                audioDevices={audioDevices}
+                eqBands={eqBands}
+                eqPreset={eqPreset}
+                bassBoost={bassBoost}
+                normalizeAudio={normalizeAudio}
+                onChangeEqBand={(idx, value) => {
+                  setEqPreset('Custom');
+                  setEqBands((prev) => prev.map((v, i) => (i === idx ? value : v)));
+                }}
+                onSelectEqPreset={(preset) => {
+                  setEqPreset(preset);
+                  if (EQ_PRESETS[preset]) setEqBands(EQ_PRESETS[preset]);
+                }}
+                onToggleBassBoost={() => setBassBoost((b) => !b)}
+                onToggleNormalize={() => setNormalizeAudio((n) => !n)}
+                onUpdate={updateSettings}
+                onScanDevices={handleScanAudioDevices}
+                onTestSpeaker={handleTestSpeaker}
+                onNotify={showToast}
+                onSetPassword={(pw) => apiSetPassword('', pw).then(() => updateSettings({ passwordEnabled: true }))}
+                onDisablePassword={() => apiDisablePassword('').then(() => updateSettings({ passwordEnabled: false }))}
+                onEnableTotp={(code) =>
+                  apiSetupTotp('').then(() => apiEnableTotp(code)).then(() => updateSettings({ twoFactorEnabled: true }))
+                }
+                onDisableTotp={() => apiDisableTotp('').then(() => updateSettings({ twoFactorEnabled: false }))}
+              />
+            )}
+
+            {section === 'help' && <HelpSection settings={settings} />}
+          </div>
         </main>
 
         {/* Настоящий <audio> в корне приложения: не размонтируется при смене страницы */}
@@ -2403,7 +2409,7 @@ export default function App() {
         {/* Compact Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile Navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-[var(--bg-sidebar)]/95 backdrop-blur-md border-t border-[var(--border-hairline)] grid grid-cols-5"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-[calc(3.5rem+var(--safe-bottom))] pb-[var(--safe-bottom)] bg-[var(--bg-sidebar)]/95 backdrop-blur-md border-t border-[var(--border-hairline)] grid grid-cols-5"
         >
           {(
             [
@@ -2593,7 +2599,7 @@ export default function App() {
           id="toast"
           role="status"
           data-kind={toast.kind}
-          className={`fixed bottom-16 lg:bottom-6 left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 ms-card px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl flex items-center gap-2 ${
+          className={`fixed bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(1.5rem+var(--safe-bottom))] left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 ms-card px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl flex items-center gap-2 ${
             toast.kind === 'success'
               ? 'border-[var(--accent)]/40'
               : toast.kind === 'info'

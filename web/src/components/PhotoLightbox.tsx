@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Lang, PhotoItem } from '../types';
 import { Icon } from './Icons';
+import { tr } from '../i18n';
 
 interface PhotoLightboxProps {
   photos: PhotoItem[];
@@ -23,6 +24,12 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
 }) => {
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+
+  // текущая миниатюра всегда видна в ленте (листать можно и стрелками)
+  useEffect(() => {
+    stripRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [index]);
 
   useEffect(() => {
     setZoom(1);
@@ -52,11 +59,13 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       className="fixed inset-0 z-50 bg-black/92 backdrop-blur-sm flex flex-col"
     >
       {/* Top Bar */}
-      <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 text-white">
-        <div className="min-w-0">
+      <div className="px-3.5 sm:px-5 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-white">
+        <div className="min-w-0 flex-1 basis-48">
           <div className="text-sm font-semibold truncate">{photo.title}</div>
-          <div className="text-xs text-slate-400 tabular-nums">
-            {index + 1} / {photos.length} · {photo.album} · {photo.date} · {photo.dimensions} · {photo.size}
+          <div className="text-xs text-slate-300 tabular-nums truncate">
+            {[`${index + 1} / ${photos.length}`, photo.album, photo.date, photo.dimensions, photo.size]
+              .filter(Boolean)
+              .join(' · ')}
           </div>
         </div>
 
@@ -65,18 +74,20 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
             type="button"
             onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(2))))}
             className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title="Zoom out"
+            title={`${tr(lang, 'photoZoomOut')} (-)`}
+            aria-label={tr(lang, 'photoZoomOut')}
           >
             <Icon name="zoom-out" size={16} />
           </button>
-          <span className="px-2 text-xs tabular-nums text-slate-200">
+          <span className="px-1.5 min-w-[42px] text-center text-xs tabular-nums text-slate-200">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(3, Number((z + 0.5).toFixed(2))))}
             className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title="Zoom in"
+            title={`${tr(lang, 'photoZoomIn')} (+)`}
+            aria-label={tr(lang, 'photoZoomIn')}
           >
             <Icon name="zoom-in" size={16} />
           </button>
@@ -84,24 +95,21 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
             type="button"
             onClick={() => setRotation((r) => (r + 90) % 360)}
             className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title="Rotate"
+            title={tr(lang, 'photoRotate')}
+            aria-label={tr(lang, 'photoRotate')}
           >
             <Icon name="rotate" size={16} />
           </button>
           <button
             type="button"
             onClick={() => onToggleShare(photo.id)}
-            className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-2.5 sm:px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            title={tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
+            aria-label={tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
           >
             <Icon name="share" size={15} />
-            <span>
-              {photo.sharedWithFamily
-                ? lang === 'ru'
-                  ? 'Открыто семье'
-                  : 'Shared'
-                : lang === 'ru'
-                  ? 'Поделиться'
-                  : 'Share'}
+            <span className="hidden sm:inline">
+              {tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
             </span>
           </button>
           <button
@@ -114,7 +122,8 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
               )
             }
             className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title="Download"
+            title={tr(lang, 'download')}
+            aria-label={tr(lang, 'download')}
           >
             <Icon name="download" size={16} />
           </button>
@@ -122,7 +131,8 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
             type="button"
             onClick={onClose}
             className="p-2 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer ml-1"
-            aria-label="Close"
+            aria-label={tr(lang, 'close')}
+            title={`${tr(lang, 'close')} (Esc)`}
           >
             <Icon name="x" size={16} />
           </button>
@@ -130,12 +140,12 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       </div>
 
       {/* Center Image Stage */}
-      <div className="flex-1 relative flex items-center justify-center overflow-hidden p-4 sm:p-8">
+      <div className="flex-1 relative flex items-center justify-center overflow-hidden p-3 sm:p-8">
         <button
           type="button"
           onClick={() => onChangeIndex((index - 1 + photos.length) % photos.length)}
-          className="absolute left-3 sm:left-6 z-10 w-11 h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
-          aria-label="Previous photo"
+          className="absolute left-2 sm:left-6 z-10 w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
+          aria-label={tr(lang, 'photoPrev')}
         >
           <Icon name="chevron-left" size={20} />
         </button>
@@ -151,23 +161,25 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
         <button
           type="button"
           onClick={() => onChangeIndex((index + 1) % photos.length)}
-          className="absolute right-3 sm:right-6 z-10 w-11 h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
-          aria-label="Next photo"
+          className="absolute right-2 sm:right-6 z-10 w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
+          aria-label={tr(lang, 'photoNext')}
         >
           <Icon name="chevron-right" size={20} />
         </button>
       </div>
 
       {/* Bottom Thumbnail Filmstrip */}
-      <div className="px-5 py-3 border-t border-white/10 flex items-center justify-between gap-4 text-xs text-slate-400">
-        <span>{photo.camera}</span>
-        <div className="flex items-center gap-2">
+      <div className="px-3.5 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] border-t border-white/10 flex items-center justify-between gap-3 text-xs text-slate-300">
+        <span className="hidden sm:inline truncate">{photo.camera}</span>
+        <div ref={stripRef} data-testid="photo-strip" className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar ml-auto">
           {photos.map((p, i) => (
             <button
               key={p.id}
               type="button"
               onClick={() => onChangeIndex(i)}
-              className={`w-12 h-9 rounded-md overflow-hidden border-2 cursor-pointer transition-opacity ${
+              aria-label={p.title}
+              aria-current={i === index ? 'true' : undefined}
+              className={`w-12 h-9 shrink-0 rounded-md overflow-hidden border-2 cursor-pointer transition-opacity ${
                 i === index
                   ? 'border-[var(--accent)] opacity-100'
                   : 'border-transparent opacity-50 hover:opacity-85'

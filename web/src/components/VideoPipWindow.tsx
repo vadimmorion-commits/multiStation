@@ -99,7 +99,9 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
       aria-label={ru ? 'Видео в мини-окне (картинка в картинке)' : 'Video Picture-in-Picture'}
       className={`fixed right-3 sm:right-4 z-40 w-[290px] sm:w-[380px] rounded-2xl overflow-hidden bg-[var(--bg-surface)] border shadow-2xl transition-all ${
         isDuringCall || interruptedByCall ? 'border-[var(--accent)]/70' : 'border-[var(--border-strong)]'
-      } ${hasBottomMiniPlayer ? 'bottom-[9.25rem] lg:bottom-[5.75rem]' : 'bottom-[4.25rem] lg:bottom-4'}`}
+      } ${hasBottomMiniPlayer
+        ? 'bottom-[calc(9.25rem+var(--safe-bottom))] lg:bottom-[calc(5.75rem+var(--safe-bottom))]'
+        : 'bottom-[calc(4.25rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom))]'}`}
     >
       <div ref={stageRef} className="relative aspect-[16/9] bg-black overflow-hidden group select-none">
         {video.videoUrl ? (
