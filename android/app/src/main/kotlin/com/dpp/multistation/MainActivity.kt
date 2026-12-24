@@ -36,11 +36,13 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -58,6 +60,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
+    private var chromiumMajor = 0
+    private var retryButton: Button? = null
     private var pageReady = false
     private var pendingScan: Pair<String, String>? = null
 
@@ -74,10 +78,16 @@ class MainActivity : Activity() {
             val error = NodeState.error
             when {
                 url != null -> {
-                    status.visibility = android.view.View.GONE
-                    if (!loaded) {
-                        loaded = true
-                        webView?.loadUrl(url)
+                    // 0 — версию определить не удалось: не запираем приложение из-за этого.
+                    if (chromiumMajor == 0 || chromiumMajor >= MIN_CHROMIUM_MAJOR) {
+                        status.visibility = android.view.View.GONE
+                        retryButton?.visibility = android.view.View.GONE
+                        if (!loaded) {
+                            loaded = true
+                            webView?.loadUrl(url)
+                        }
+                    } else {
+                        showOldWebView()
                     }
                 }
                 error != null -> {
@@ -89,6 +99,15 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Старый Android System WebView (Chromium < 111) не разбирает современный JS веб-интерфейса. */
+    private fun showOldWebView() {
+        status.text = "Веб-интерфейсу MultiStation нужен современный Android System WebView " +
+            "(Chromium $MIN_CHROMIUM_MAJOR или новее).\n\nСейчас установлен Chromium $chromiumMajor.\n\n" +
+            "Обновите «Android System WebView» или «Chrome» в Google Play, затем нажмите «Проверить снова»."
+        status.visibility = android.view.View.VISIBLE
+        retryButton?.visibility = android.view.View.VISIBLE
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -98,6 +117,7 @@ class MainActivity : Activity() {
         createDownloadChannel()
         val container = FrameLayout(this)
         val web = WebView(this)
+        chromiumMajor = webViewChromiumMajor(this)
         web.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         )
@@ -201,7 +221,21 @@ class MainActivity : Activity() {
             alpha = 0.75f
             setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
         }
-        container.addView(settingsButton, FrameLayout.LayoutParams(
+        val retry = Button(this).apply {
+            text = "Проверить снова"
+            textSize = 12f
+            alpha = 0.75f
+            visibility = android.view.View.GONE
+            setOnClickListener { recreate() }
+        }
+        retryButton = retry
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(retry)
+            addView(settingsButton)
+        }
+        container.addView(buttons, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END
         ).apply { setMargins(24, 24, 24, 24) })
@@ -727,6 +761,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val MIN_CHROMIUM_MAJOR = 111
         private const val REQ_NOTIFICATIONS = 11
         private const val REQ_FILE_CHOOSER = 12
         private const val REQ_WEB_PERMISSION = 13
@@ -759,3 +794,7 @@ internal fun applySystemBarInsets(root: android.view.View) {
         insets
     }
 }
+
+/** Мажорная версия Chromium встроенного WebView (0, если определить не удалось). */
+private fun webViewChromiumMajor(context: Context): Int =
+    Regex("Chrome/(\\d+)").find(WebSettings.getDefaultUserAgent(context))?.groupValues?.get(1)?.toIntOrNull() ?: 0
