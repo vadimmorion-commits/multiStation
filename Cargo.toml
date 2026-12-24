@@ -2,6 +2,7 @@
 name = "dpp"
 version = "0.2.9"
 edition = "2021"
+license = "GPL-3.0-only"
 description = "Distributed Personal Platform — MVP1 node (Rust + SQLite)"
 
 [dependencies]

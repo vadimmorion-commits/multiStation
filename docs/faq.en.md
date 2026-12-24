@@ -8,7 +8,7 @@ MultiStation (also called DPP in code and docs) is a distributed personal platfo
 
 ## Is it free?
 
-The terms and license will be given in the `LICENSE` file. Until that file is added, the repository has no definitive answer.
+Yes. The program is free and its source code is open under the GNU GPL version 3 (the `LICENSE` file): modified copies that are passed on must stay open too. The code license does not grant the MultiStation name or the program icon.
 
 ## Is it safe? Why does Windows show a SmartScreen window?
 

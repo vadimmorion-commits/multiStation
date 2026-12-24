@@ -101,3 +101,8 @@ tests/mvp1.rs   интеграционные тесты на реальных HT
 ```
 
 Документация: `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, архитектурные решения в `docs/architecture/`, требования владельца из чата — `docs/plans/owner-changes-from-chat.md`, статус рекомендаций AI Studio — `docs/plans/aistudio-recommendations-status.md`, план доработок — `docs/plans/remaining-roadmap-and-ui-fixes.md`, текущий статус для продолжения — `docs/plans/session-status.md`.
+
+## Лицензия / License
+
+GNU GPL v3.0 — см. [LICENSE](LICENSE). Название MultiStation и значок программы лицензия на код не передаёт.
+GNU GPL v3.0, see [LICENSE](LICENSE). The code license does not grant the MultiStation name or icon.

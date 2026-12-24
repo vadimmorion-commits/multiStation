@@ -696,8 +696,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               <ReleaseBadge lang={lang} />
               <p className="text-xs text-[var(--text-secondary)]">
                 {lang === 'ru'
-                  ? 'Локальный узел Rust + SQLite · Офлайн-первая архитектура · MIT / Apache-2.0'
-                  : 'Local Rust + SQLite Node · Offline-First Architecture · MIT / Apache-2.0'}
+                  ? 'Локальный узел Rust + SQLite · Офлайн-первая архитектура · GPL-3.0'
+                  : 'Local Rust + SQLite Node · Offline-First Architecture · GPL-3.0'}
               </p>
             </div>
             <span className="text-xs font-mono text-[var(--accent)]">
