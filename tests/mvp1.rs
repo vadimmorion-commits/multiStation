@@ -186,6 +186,15 @@ async fn create_network(a: &TestNode) -> String {
     res["network_id"].as_str().unwrap().to_string()
 }
 
+/// Отказ установки из файла: на Windows — по проверке подписи и отзыву, на Linux функции нет вовсе.
+fn install_refusal() -> StatusCode {
+    if cfg!(windows) {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::BAD_REQUEST
+    }
+}
+
 async fn invite_code(a: &TestNode) -> String {
     a.post("/api/network/invite", json!({})).await["invite_code"]
         .as_str()
@@ -5027,7 +5036,7 @@ async fn staged_update_rejects_foreign_files_and_children() {
     let (c, v) = a.post_status("/api/update/verify-staged", json!({})).await;
     assert_eq!(c, StatusCode::FORBIDDEN, "{v}");
     let (c, _) = a.post_status("/api/update/install-staged", json!({})).await;
-    assert_eq!(c, StatusCode::FORBIDDEN);
+    assert_eq!(c, install_refusal());
     let log = a.get("/api/applog?important=1").await.to_string();
     assert!(log.contains("Файл обновления не прошёл проверку"));
 
@@ -5471,7 +5480,7 @@ async fn release_status_revokes_versions_and_spreads_through_the_family() {
     let (c, _) = a1
         .post_status("/api/update/install-staged", json!({}))
         .await;
-    assert_eq!(c, StatusCode::FORBIDDEN);
+    assert_eq!(c, install_refusal());
 }
 
 #[tokio::test]

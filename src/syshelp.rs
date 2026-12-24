@@ -3591,9 +3591,10 @@ pub fn apply_tweak(
 ) -> AppResult<Value> {
     require_adult(node)?;
     refuse_protected_id(id)?;
+    // Неизвестный id — «не найдено» на любой платформе, до проверки Windows.
+    let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
-    let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
     let reading = current_power(ops);
     let warn = match check_power(tweak.risk, tweak.duration_secs, &reading, confirm_battery) {
         PowerDecision::Allow => None,
@@ -3627,9 +3628,10 @@ pub fn rollback_tweak(
 ) -> AppResult<Value> {
     require_adult(node)?;
     refuse_protected_id(id)?;
+    // Неизвестный id — «не найдено» на любой платформе, до проверки Windows.
+    let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
-    let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
     let before: Option<String> = {
         let conn = node.db.lock().expect("db lock");
         let row: Option<(i64, i64)> = conn

@@ -1346,7 +1346,8 @@ async fn clear_upto_is_validated() {
         )
         .await;
     assert!(res["upto"].as_str().unwrap() <= dpp::crypto::now_rfc3339().as_str());
-    // Сообщение после очистки у меня видно.
+    // Сообщение после очистки у меня видно (метки с точностью до миллисекунды — ждём следующую).
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let fresh = b.send_message(&chat, "новое").await;
     sync_both(&a, &b).await;
     assert_eq!(
