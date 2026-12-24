@@ -175,9 +175,15 @@ for (const size of SIZES) {
         expect(Math.abs(bar.height - (3.5 * rem + 34))).toBeLessThanOrEqual(1);
         expect(toast.y + toast.height).toBeLessThanOrEqual(bar.y + 1);
         await go(page, 'Чаты и звонки');
-        // окно чатов занимает ровно то, что осталось между шапкой и нижним меню с отступом
-        const chats = (await page.locator('.ms-page-enter > div').first().boundingBox())!;
-        expect(Math.abs(chats.height - (size.height - 7 * rem - 34))).toBeLessThanOrEqual(1);
+        // окно чатов заканчивается ровно над нижним меню с отступом, страница не прокручивается
+        // (ждём конца анимации появления раздела: она на долю секунды сдвигает окно)
+        await expect
+          .poll(async () => {
+            const chats = (await page.getByTestId('chats-root').boundingBox())!;
+            return Math.abs(chats.y + chats.height - (size.height - 3.5 * rem - 34));
+          })
+          .toBeLessThanOrEqual(1);
+        expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(1);
       } else {
         await expect(nav).toBeHidden();
         expect(toast.y + toast.height).toBeLessThanOrEqual(size.height - 34);

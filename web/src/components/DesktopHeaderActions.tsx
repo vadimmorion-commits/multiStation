@@ -200,7 +200,7 @@ export function DesktopHeaderActions({ lang }: { lang: string }) {
         className={btn}
       >
         <Icon name="minimize" size={16} />
-        <span className="hidden lg:inline text-xs">{trayLabel}</span>
+        <span className="hidden xl:inline text-xs">{trayLabel}</span>
       </button>
       <button
         type="button"
@@ -212,7 +212,7 @@ export function DesktopHeaderActions({ lang }: { lang: string }) {
         className={btn}
       >
         <Icon name="power" size={16} />
-        <span className="hidden lg:inline text-xs">{offLabel}</span>
+        <span className="hidden xl:inline text-xs">{offLabel}</span>
       </button>
 
       {ask && !done && <ShutdownConfirm ru={ru} busy={busy} onCancel={() => setAsk(false)} onConfirm={shutdown} />}

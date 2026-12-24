@@ -76,7 +76,7 @@ test('чат на 390 px: правка не откатывается, удале
   page,
 }) => {
   test.setTimeout(120_000);
-  await openFreshChat(page);
+  const title = await openFreshChat(page);
   const toast = page.locator('#toast');
   const polls = await delayMessagePolls(page, 2500);
 
@@ -142,15 +142,21 @@ test('чат на 390 px: правка не откатывается, удале
   await expect(page.getByTestId('chat-msg-deleted')).toHaveCount(1);
   await expect(page.getByTestId('chat-msg').filter({ hasText: b })).toHaveCount(0);
 
-  // «Избранные сообщения»
+  // «Избранные сообщения»: на телефоне кнопка в шапке списка «Все чаты», из переписки — стрелка «назад»
+  await page.getByTestId('chat-back').click();
   await page.getByTestId('chat-starred-btn-mobile').click();
   await expect(page.getByTestId('chat-starred-item').filter({ hasText: edited })).toBeVisible();
   await page.getByTestId('chat-starred-open').first().click();
   await expect(page.getByTestId('chat-starred-panel')).toHaveCount(0);
+  await expect(page.getByTestId('chat-msg').filter({ hasText: edited })).toBeVisible();
+  await page.getByTestId('chat-back').click();
   await page.getByTestId('chat-starred-btn-mobile').click();
   await page.getByTestId('chat-starred-remove').first().click();
   await expect(page.getByTestId('chat-starred-empty')).toBeVisible();
+  // закрытие возвращает туда, откуда открыли (к списку)
   await page.getByTestId('chat-starred-close').click();
+  await expect(page.getByTestId('chat-list-pane')).toBeVisible();
+  await page.getByTestId('chat-list-item').filter({ hasText: title }).click();
 
   // открепить
   await page.getByTestId('chat-unpin').click();
