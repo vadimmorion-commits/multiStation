@@ -905,7 +905,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     <>
     <div
       className={`${
-        hasMiniPlayer ? 'h-[calc(100dvh-11.25rem)]' : 'h-[calc(100dvh-7rem)]'
+        hasMiniPlayer ? 'h-[calc(100dvh-11.25rem-var(--safe-bottom))]' : 'h-[calc(100dvh-7rem-var(--safe-bottom))]'
       } lg:h-auto flex flex-col lg:space-y-4`}
       onClick={() => {
         if (openPickerMsgId) setOpenPickerMsgId(null);

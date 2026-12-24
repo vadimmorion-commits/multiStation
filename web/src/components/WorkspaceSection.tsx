@@ -8,6 +8,7 @@ import {
 } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { ScrollTabs } from './ScrollTabs';
 
 interface WorkspaceSectionProps {
   settings: AppSettings;
@@ -103,7 +104,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full">
+      <ScrollTabs lang={lang}>
         {(
           [
             { id: 'notes', icon: 'note' as const, label: tr(lang, 'tabNotes') },
@@ -115,8 +116,9 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
           <button
             key={t.id}
             type="button"
+            data-active={tab === t.id}
             onClick={() => setTab(t.id)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -126,7 +128,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
             <span>{t.label}</span>
           </button>
         ))}
-      </div>
+      </ScrollTabs>
 
       {/* NOTES + CONFLICT RESOLVER */}
       {tab === 'notes' && (

@@ -87,7 +87,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       <div
         role="region"
         aria-label={lang === 'ru' ? 'Свёрнутый звонок' : 'Minimized Call'}
-        className="fixed bottom-16 lg:bottom-5 inset-x-3 sm:inset-x-auto sm:right-5 sm:w-80 z-50 ms-card p-3.5 shadow-2xl border-[var(--accent)]/50 space-y-2.5"
+        className="fixed bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(1.25rem+var(--safe-bottom))] inset-x-3 sm:inset-x-auto sm:right-5 sm:w-80 z-50 ms-card p-3.5 shadow-2xl border-[var(--accent)]/50 space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">

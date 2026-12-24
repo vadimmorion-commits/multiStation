@@ -19,6 +19,7 @@ import { tr } from '../i18n';
 import { nodeApi } from '../api';
 import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
+import { ScrollTabs } from './ScrollTabs';
 import { VideoThumb } from './VideoThumb';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
@@ -2143,11 +2144,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       )}
 
       {/* 2. Always-Pinned Top Tabs (never jump to bottom!) */}
-      <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full overflow-x-auto no-scrollbar">
+      <ScrollTabs lang={lang}>
         {tabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
+            data-active={activeTab === tab.id}
             onClick={() => onChangeTab(tab.id)}
             className={`px-3 sm:px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === tab.id
@@ -2159,7 +2161,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             <span>{tab.label}</span>
           </button>
         ))}
-      </div>
+      </ScrollTabs>
 
       {/* 3. Single Unified Toolbar for Photos / Video / Music */}
       {isLibraryTab && (
@@ -2353,7 +2355,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 className="fixed inset-0 z-40 bg-black/40 sm:bg-transparent"
                 onClick={() => setViewMenuOpen(false)}
               />
-              <div className="fixed inset-x-3 bottom-16 sm:inset-x-auto sm:bottom-auto sm:absolute sm:right-0 sm:top-11 sm:w-72 max-h-[75dvh] overflow-y-auto ms-card p-4 shadow-2xl z-50 space-y-4">
+              <div className="fixed inset-x-3 bottom-[calc(4rem+var(--safe-bottom))] sm:inset-x-auto sm:bottom-auto sm:absolute sm:right-0 sm:top-11 sm:w-72 max-h-[75dvh] overflow-y-auto ms-card p-4 shadow-2xl z-50 space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">
                     {lang === 'ru' ? 'Вид и настройка экрана' : 'View & Layout'}
@@ -3072,8 +3074,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           aria-label={lang === 'ru' ? 'Массовые действия' : 'Bulk actions'}
           className={`fixed inset-x-3 lg:left-[17rem] lg:right-5 z-30 ms-card px-4 py-2.5 shadow-2xl border-[var(--accent)]/50 flex flex-wrap items-center justify-between gap-2.5 ${
             hasBottomMiniPlayer
-              ? 'bottom-[9.5rem] lg:bottom-[5.75rem]'
-              : 'bottom-[4.25rem] lg:bottom-4'
+              ? 'bottom-[calc(9.5rem+var(--safe-bottom))] lg:bottom-[calc(5.75rem+var(--safe-bottom))]'
+              : 'bottom-[calc(4.25rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom))]'
           }`}
         >
           <span className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">

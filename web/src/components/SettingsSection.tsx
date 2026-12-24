@@ -23,6 +23,7 @@ import {
 } from '../types';
 import { THEMES, tr } from '../i18n';
 import { Icon } from './Icons';
+import { ScrollTabs } from './ScrollTabs';
 import { APP_VERSION, CHANGELOG_ENTRIES } from '../data/seedData';
 import { AudioDevicesPanel } from './AudioDevicesPanel';
 import { applyUpdate, checkUpdate, UpdateInfo } from '../api';
@@ -138,13 +139,14 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       <ChildModeNotice lang={lang} place="settings" />
 
       {/* Internal Settings Navigation */}
-      <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full">
+      <ScrollTabs lang={lang}>
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
+            data-active={tab === t.id}
             onClick={() => setTab(t.id)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -153,7 +155,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             {t.label}
           </button>
         ))}
-      </div>
+      </ScrollTabs>
 
       {/* TAB 0: AUDIO & VIDEO DEVICES + EQUALIZER */}
       {tab === 'devices' && (

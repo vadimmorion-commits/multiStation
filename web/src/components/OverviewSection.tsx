@@ -682,13 +682,13 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
         )}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {widgets.map((w, i) => (
           <div
             key={w.id}
             data-widget={w.id}
             style={{ ['--w' as any]: w.w }}
-            className={`xl:[grid-column:span_var(--w)] min-w-0 ${editing ? 'ring-1 ring-[var(--accent)] rounded-xl p-1' : ''}`}
+            className={`lg:[grid-column:span_var(--w)] min-w-0 ${editing ? 'ring-1 ring-[var(--accent)] rounded-xl p-1' : ''}`}
             draggable={editing}
             onDragStart={() => setDragFrom(i)}
             onDragOver={(e) => editing && e.preventDefault()}
