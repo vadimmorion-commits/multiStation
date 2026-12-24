@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
@@ -127,7 +128,7 @@ class SettingsActivity : Activity() {
         })
 
         box.addView(TextView(this).apply {
-            text = "Сканер QR-кода (код контакта dppc2.…): камера, ручной ввод или вставка из буфера."
+            text = "Сканер QR-кода (приглашение в семью dpp://invite/… или код контакта dppc2.…): камера, ручной ввод или вставка из буфера."
             textSize = 12f
             setPadding(0, 32, 0, 0)
         })
@@ -137,6 +138,18 @@ class SettingsActivity : Activity() {
             text = "Открыть сканер QR-кода"
             setOnClickListener {
                 startActivityForResult(Intent(this@SettingsActivity, QrScannerActivity::class.java), REQ_QR)
+            }
+        })
+
+        box.addView(TextView(this).apply {
+            text = "Рекомендации по месту: отчёт о занятом месте, давно не открытые приложения и дубликаты фото, видео и загрузок. Только чтение; удаление — только через системные окна Android."
+            textSize = 12f
+            setPadding(0, 32, 0, 0)
+        })
+        box.addView(Button(this).apply {
+            text = "Открыть «Рекомендации по месту»"
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, StorageAdvisorActivity::class.java))
             }
         })
 
@@ -213,9 +226,20 @@ class SettingsActivity : Activity() {
         if (requestCode == REQ_QR && resultCode == RESULT_OK) {
             val code = data?.getStringExtra(QrScannerActivity.EXTRA_CODE)
             if (code != null) {
+                val kind = data?.getStringExtra(QrScannerActivity.EXTRA_KIND) ?: QrScannerActivity.KIND_CONTACT
+                val invite = kind == QrScannerActivity.KIND_INVITE
                 val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("dppc2", code))
-                qrLabel.text = "Распознан код (скопирован в буфер): ${code.take(48)}…"
+                val clip = ClipData.newPlainText(if (invite) "invite" else "dppc2", code)
+                // Оба кода содержат секрет: Android 13+ не покажет его в предпросмотре буфера.
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                cm?.setPrimaryClip(clip)
+                qrLabel.text = if (invite) {
+                    "Распознано приглашение в семью (скопировано в буфер): ${code.take(48)}…"
+                } else {
+                    "Распознан код (скопирован в буфер): ${code.take(48)}…"
+                }
             }
         }
     }
