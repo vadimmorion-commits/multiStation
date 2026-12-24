@@ -1198,7 +1198,9 @@ fn utf16_of(bytes: &[u8]) -> Result<Vec<u16>, String> {
         return Err("строковое значение нечётной длины".to_string());
     }
     Ok(bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect())
 }

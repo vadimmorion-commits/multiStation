@@ -2304,7 +2304,9 @@ fn parse_numeric_query_value(kind: &str, data: &str) -> Result<Option<RegValue>,
 fn decode_reg_file(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
@@ -2347,7 +2349,9 @@ fn parse_hex_bytes(text: &str) -> Result<Vec<u8>, String> {
 
 fn utf16_units(bytes: &[u8]) -> Vec<u16> {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect()
 }

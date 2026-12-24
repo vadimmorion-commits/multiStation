@@ -1198,10 +1198,7 @@ async fn file_stream_supports_http_range_requests() {
         .await
         .unwrap();
     assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(
-        part.headers()["content-range"],
-        format!("bytes 100-109/2000")
-    );
+    assert_eq!(part.headers()["content-range"], "bytes 100-109/2000");
     let part_bytes = part.bytes().await.unwrap();
     assert_eq!(part_bytes.len(), 10);
     assert_eq!(part_bytes.as_ref(), &bytes[100..110]);
