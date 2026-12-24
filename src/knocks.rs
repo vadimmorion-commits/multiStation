@@ -44,6 +44,9 @@ pub const KNOCK_RETENTION_SECS: i64 = 7 * 86400;
 /// Предел автоматических записей чёрного списка: при превышении вытесняются самые старые автозаписи,
 /// ручные записи владельца не трогаются.
 pub const MAX_AUTO_BLACKLIST: i64 = 5000;
+/// Срок автоматической блокировки: потом источник снова может подключаться (своё устройство со старым ключом
+/// не остаётся отрезанным навсегда). Ручные записи владельца бессрочны.
+pub const AUTO_BLOCK_SECS: i64 = 86_400;
 
 /// Ключ источника для IP: IPv4 (в том числе `::ffff:a.b.c.d` из dual-stack сокета) — сам адрес; глобальный
 /// IPv6 — его сеть в читаемом виде `2001:db8:1:2::/64` (смена адреса внутри /64 не обходит счёт и блок);
@@ -96,11 +99,17 @@ fn blacklist_candidates(source: &str) -> [String; 3] {
 }
 
 pub fn is_blacklisted(node: &Arc<Node>, source: &str) -> bool {
-    let [a, b, c] = blacklist_candidates(source);
     let conn = node.db.lock().expect("db lock");
+    is_blacklisted_conn(&conn, source, now_secs())
+}
+
+/// Действующая запись чёрного списка: ручная — всегда, автоматическая — пока не истёк [`AUTO_BLOCK_SECS`].
+fn is_blacklisted_conn(conn: &rusqlite::Connection, source: &str, now: i64) -> bool {
+    let [a, b, c] = blacklist_candidates(source);
     conn.query_row(
-        "SELECT 1 FROM peer_blacklist WHERE source IN (?1, ?2, ?3) LIMIT 1",
-        rusqlite::params![a, b, c],
+        "SELECT 1 FROM peer_blacklist WHERE source IN (?1, ?2, ?3)
+           AND (reason NOT LIKE 'auto:%' OR created_at > ?4) LIMIT 1",
+        rusqlite::params![a, b, c, now - AUTO_BLOCK_SECS],
         |r| r.get::<_, i64>(0),
     )
     .is_ok()
@@ -113,6 +122,11 @@ pub fn prune_attempts(node: &Arc<Node>, now: i64) -> AppResult<usize> {
 }
 
 fn prune_attempts_conn(conn: &rusqlite::Connection, now: i64) -> AppResult<usize> {
+    // Истёкшие автоматические блокировки убираются вместе со старыми попытками.
+    conn.execute(
+        "DELETE FROM peer_blacklist WHERE reason LIKE 'auto:%' AND created_at <= ?1",
+        rusqlite::params![now - AUTO_BLOCK_SECS],
+    )?;
     Ok(conn.execute(
         "DELETE FROM knock_attempts WHERE created_at < ?1",
         rusqlite::params![now - KNOCK_RETENTION_SECS],
@@ -167,9 +181,10 @@ pub fn unblacklist(node: &Arc<Node>, source: &str) -> AppResult<bool> {
 pub fn list_blacklist(node: &Arc<Node>) -> AppResult<Vec<Value>> {
     let conn = node.db.lock().expect("db lock");
     let mut stmt = conn.prepare(
-        "SELECT source, reason, created_at FROM peer_blacklist ORDER BY created_at DESC",
+        "SELECT source, reason, created_at FROM peer_blacklist
+         WHERE reason NOT LIKE 'auto:%' OR created_at > ?1 ORDER BY created_at DESC",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([now_secs() - AUTO_BLOCK_SECS], |r| {
         Ok(json!({
             "source": r.get::<_, String>(0)?,
             "reason": r.get::<_, String>(1)?,
@@ -246,7 +261,11 @@ pub fn record_knock(node: &Arc<Node>, source: &str, action: &str) -> AppResult<V
     }))
 }
 
-/// Локальные и loopback-адреса никогда не попадают в автоблокировку.
+/// Освобождён от учёта попыток и чёрного списка только сам компьютер (loopback, в том числе `::ffff:127.0.0.1`).
+/// Адреса своей сети (LAN, link-local, ULA) не освобождаются: в общей сети (гостиница, кафе, гостевой Wi‑Fi,
+/// заражённое устройство дома) перебор идёт именно из «локальных» адресов, а при выключенном «Доступе снаружи»
+/// других источников у peer API и нет. Чтобы своё устройство (например, после смены ключа) не оставалось
+/// отрезанным, автоматическая блокировка действует [`AUTO_BLOCK_SECS`] и снимается вручную в любой момент.
 pub fn is_exempt(ip: &std::net::IpAddr) -> bool {
     let ip = ip.to_canonical();
     ip.is_loopback() || ip.is_unspecified()
@@ -277,6 +296,38 @@ mod tests {
         // Dual-stack: IPv4 loopback, пришедший как IPv4-mapped IPv6, тоже освобождён; внешний — нет.
         assert!(is_exempt(&"::ffff:127.0.0.1".parse().unwrap()));
         assert!(!is_exempt(&"::ffff:203.0.113.9".parse().unwrap()));
+        // Адреса своей сети учитываются (блокировка у них временная, см. `auto_block_expires`).
+        assert!(!is_exempt(&"192.168.1.20".parse().unwrap()));
+        assert!(!is_exempt(&"fe80::1".parse().unwrap()));
+        assert!(!is_exempt(&"fd00::5".parse().unwrap()));
+    }
+
+    #[test]
+    fn auto_block_expires_and_manual_block_stays() {
+        let conn = mem_db();
+        let now = 50_000_000;
+        conn.execute(
+            "INSERT INTO peer_blacklist(source, reason, created_at) VALUES('192.168.1.20', 'auto: knock limit', ?1),
+                                                                         ('192.168.1.21', 'owner', ?2)",
+            rusqlite::params![now - 10, now - AUTO_BLOCK_SECS - 10],
+        )
+        .unwrap();
+        assert!(is_blacklisted_conn(&conn, "192.168.1.20", now));
+        assert!(!is_blacklisted_conn(
+            &conn,
+            "192.168.1.20",
+            now + AUTO_BLOCK_SECS
+        ));
+        assert!(is_blacklisted_conn(
+            &conn,
+            "192.168.1.21",
+            now + 10 * AUTO_BLOCK_SECS
+        ));
+        prune_attempts_conn(&conn, now + AUTO_BLOCK_SECS).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM peer_blacklist", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1, "истёкшая автоблокировка убрана, ручная осталась");
     }
 
     #[test]

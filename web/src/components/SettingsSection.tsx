@@ -11,6 +11,8 @@ import { ApiError } from '../api';
 import { errorText, techDetailsOn } from '../lib/humanError';
 import { notifyError, ToastKind } from '../lib/notify';
 import { SoftNotice } from './SoftNotice';
+import { ChildModeNotice } from './ChildModeNotice';
+import { useDeviceRole } from '../lib/deviceRole';
 import {
   AppSettings,
   AudioDeviceOption,
@@ -79,6 +81,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
 }) => {
   const { lang } = settings;
   const [tab, setTab] = useState<SettingsTab>('devices');
+  /** Детский профиль: обновление и прочее «взрослое» узел всё равно не выполнит, кнопку не показываем. */
+  const childProfile = useDeviceRole().child;
   const [proxyDraft, setProxyDraft] = useState(settings.proxyUrl);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -131,6 +135,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           {tr(lang, 'setDesc')}
         </p>
       </div>
+      <ChildModeNotice lang={lang} place="settings" />
 
       {/* Internal Settings Navigation */}
       <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full">
@@ -707,7 +712,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
 
           <InstallStatus lang={lang} />
 
-          <OfflineUpdate lang={lang} onNotify={onNotify} />
+          {!childProfile && <OfflineUpdate lang={lang} onNotify={onNotify} />}
 
           <div className="p-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -732,7 +737,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                     ? lang === 'ru' ? 'Проверяем…' : 'Checking…'
                     : lang === 'ru' ? 'Проверить обновления' : 'Check for updates'}
                 </button>
-                {updateInfo?.available && (
+                {updateInfo?.available && !childProfile && (
                   <button
                     type="button"
                     disabled={updateApplying || installerBusy}

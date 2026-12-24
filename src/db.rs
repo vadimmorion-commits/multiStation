@@ -534,6 +534,31 @@ CREATE TABLE IF NOT EXISTS role_blocks (
     created_at TEXT NOT NULL
 );
 
+-- Роли устройств семьи из журнала (событие `device_role/set`, подписано самим устройством): роль на момент
+-- события устройства с номером seq — последняя запись этого устройства с меньшим seq.
+CREATE TABLE IF NOT EXISTS device_role_history (
+    device_id  TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    role       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (device_id, seq)
+);
+
+-- Вычищенные события, пришедшие от других устройств, чья причина (удаление, правка, очистка) ещё не
+-- подтвердилась своим событием: заглушка не подписана, поэтому узел просит у семьи исходное событие.
+CREATE TABLE IF NOT EXISTS redaction_claims (
+    event_id    TEXT PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    op          TEXT NOT NULL,
+    entity_id   TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    scope_id    TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS location_shares (
     device_id          TEXT PRIMARY KEY,
     enabled            INTEGER NOT NULL DEFAULT 0,

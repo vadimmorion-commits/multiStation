@@ -20,6 +20,8 @@ import { nodeApi } from '../api';
 import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
 import { VideoThumb } from './VideoThumb';
+import { ChildModeNotice } from './ChildModeNotice';
+import { useDeviceRole } from '../lib/deviceRole';
 import {
   FolderTreePanel,
   buildFolderTreeKey,
@@ -215,6 +217,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   onNotify,
 }) => {
   const { lang, showTechDetails } = settings;
+  // В детском профиле папки для поиска выбирает взрослый: кнопки поиска нет, вместо неё подсказка.
+  const role = useDeviceRole();
+  const childProfile = role.child;
 
   const [prefs, setPrefs] = useState<MediaSectionPrefs>(loadMediaPrefs);
   const [mediaQuery, setMediaQuery] = useState('');
@@ -655,11 +660,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
         <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">{desc}</p>
       </div>
+      {childProfile && <ChildModeNotice lang={lang} place="media" />}
       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-        <button type="button" onClick={triggerScan} disabled={scanningProgress !== null} className="ms-btn-primary text-xs">
-          <Icon name="sync" size={14} className={scanningProgress !== null ? 'animate-spin' : ''} />
-          <span>{lang === 'ru' ? 'Найти файлы на этом компьютере' : 'Scan this computer'}</span>
-        </button>
+        {!childProfile && (
+          <button type="button" onClick={triggerScan} disabled={scanningProgress !== null} className="ms-btn-primary text-xs">
+            <Icon name="sync" size={14} className={scanningProgress !== null ? 'animate-spin' : ''} />
+            <span>{lang === 'ru' ? 'Найти файлы на этом компьютере' : 'Scan this computer'}</span>
+          </button>
+        )}
         {(mediaQuery || selectedFolderTree !== '__all__') && (
           <button
             type="button"
@@ -2002,25 +2010,27 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               <span>{lang === 'ru' ? 'Фоторамка' : 'Photo frame'}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={triggerScan}
-            disabled={scanningProgress !== null}
-            className="ms-btn-secondary text-xs"
-          >
-            <Icon
-              name="sync"
-              size={14}
-              className={scanningProgress !== null ? 'animate-spin' : ''}
-            />
-            <span className="hidden sm:inline">
-              {scanningProgress !== null
-                ? `${scanningProgress}%`
-                : lang === 'ru'
-                  ? 'Сканировать'
-                  : 'Scan'}
-            </span>
-          </button>
+          {!childProfile && (
+            <button
+              type="button"
+              onClick={triggerScan}
+              disabled={scanningProgress !== null}
+              className="ms-btn-secondary text-xs"
+            >
+              <Icon
+                name="sync"
+                size={14}
+                className={scanningProgress !== null ? 'animate-spin' : ''}
+              />
+              <span className="hidden sm:inline">
+                {scanningProgress !== null
+                  ? `${scanningProgress}%`
+                  : lang === 'ru'
+                    ? 'Сканировать'
+                    : 'Scan'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowLocalSettings((v) => !v)}
@@ -2987,14 +2997,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                     <Icon name="play" size={14} />
                     <span>{tr(lang, 'stream')}</span>
                   </button>
-                  <button
+                  {role.restrictions.allowFileDelete && <button
                     type="button"
                     onClick={() => onDeleteStream(st.id)}
                     className="ms-btn-ghost p-2"
                     aria-label={lang === 'ru' ? 'Удалить поток' : 'Delete stream'}
                   >
                     <Icon name="trash" size={14} />
-                  </button>
+                  </button>}
                 </div>
               </div>
             ))}
@@ -3036,7 +3046,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 </div>
               </div>
 
-              <button
+              {!childProfile && <button
                 type="button"
                 onClick={() => onTogglePlugin(pl.id)}
                 className={
@@ -3049,7 +3059,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 <span>
                   {pl.status === 'installed' ? tr(lang, 'remove') : tr(lang, 'install')}
                 </span>
-              </button>
+              </button>}
             </div>
           ))}
         </div>
@@ -3108,14 +3118,15 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               <Icon name="share" size={13} />
               <span>{lang === 'ru' ? 'Поделиться' : 'Share'}</span>
             </button>
-            <button
+            {/* В корзину узел перемещает файлы только для взрослого. */}
+            {!childProfile && <button
               type="button"
               onClick={() => setConfirmTrashOpen(true)}
               className="px-2.5 py-1.5 rounded-lg bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Icon name="trash" size={13} />
               <span>{lang === 'ru' ? 'В корзину' : 'Trash'}</span>
-            </button>
+            </button>}
             <button
               type="button"
               onClick={() => setSelectedIds([])}
@@ -3229,7 +3240,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 setConfirmTrashOpen(true);
               },
             },
-          ].map((item) => (
+          ]
+            .filter((item) => !(childProfile && item.icon === 'trash'))
+            .map((item) => (
             <button
               key={item.label}
               type="button"

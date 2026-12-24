@@ -7040,3 +7040,252 @@ async fn shutdown_with_a_hanging_request_finishes_within_the_grace_period() {
     );
     drop(hanging);
 }
+
+#[tokio::test]
+async fn network_firewall_helper_rejects_unknown_rule_and_child() {
+    // Живой помощник здесь не запускается (это окно UAC): проверяем только отказы до него.
+    let a = TestNode::start("A").await;
+    let (code, v) = a
+        .post_status(
+            "/api/network/firewall/helper",
+            json!({"rule": "everything"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("lan or external"),
+        "{v}"
+    );
+    // Лишнее поле из запроса (например, путь программы) отклоняется разбором тела.
+    let (code, _) = a
+        .post_status(
+            "/api/network/firewall/helper",
+            json!({"rule": "lan", "program": "C:\\evil.exe"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    // Ребёнку — 403 на любое правило, до помощника.
+    a.post("/api/parent/password", json!({"password": "parent-pass"}))
+        .await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+    let (code, _) = a
+        .post_status("/api/network/firewall/helper", json!({"rule": "lan"}))
+        .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = a
+        .post_status(
+            "/api/network/firewall/helper",
+            json!({"rule": "external", "enabled": false}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+}
+
+/// Детский профиль: закрытые маршруты отвечают 403 `child_forbidden` и записываются в журнал отказов, даже если
+/// запрос идёт в обход интерфейса; открытые ребёнку (чтение, синхронизация) работают.
+#[tokio::test]
+async fn child_profile_closes_adult_routes_on_the_server() {
+    let a = TestNode::start("A").await;
+    create_network(&a).await;
+    a.post("/api/parent/password", json!({"password": "parent-pass"}))
+        .await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+    a.post("/api/parent/lock", json!({})).await;
+
+    let closed: &[(&str, &str, Value)] = &[
+        ("POST", "/api/network/join", json!({"invite_code": "x"})),
+        ("POST", "/api/network/invite", json!({})),
+        ("POST", "/api/network/create", json!({"name": "Другая"})),
+        ("POST", "/api/backups", json!({})),
+        ("POST", "/api/backups/b1/restore", json!({})),
+        ("POST", "/api/update/apply", json!({})),
+        (
+            "POST",
+            "/api/security/password",
+            json!({"password": "123456"}),
+        ),
+        ("POST", "/api/security/tls", json!({"enabled": false})),
+        ("POST", "/api/media/local/scan", json!({})),
+        ("POST", "/api/photos/folders", json!({"folders": []})),
+        ("POST", "/api/proxy", json!({"url": ""})),
+        ("PUT", "/api/sync/settings", json!({})),
+        ("POST", "/api/media/local/cleanup", json!({})),
+        ("GET", "/api/photos/scan-suggest", Value::Null),
+    ];
+    for (method, path, body) in closed {
+        let mut req = a
+            .client
+            .request(method.parse().unwrap(), format!("{}{}", a.local, path));
+        if !body.is_null() {
+            req = req.json(body);
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {v}");
+        assert_eq!(v["code"], "child_forbidden", "{method} {path}: {v}");
+    }
+    // Обработчик обновления закрыт и сам по себе, до скачивания (на случай, если маршрут переедет).
+    let err = dpp::update::apply_update(axum::extract::State(Arc::clone(&a.node)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+    // Открытое ребёнку работает.
+    a.get("/api/chats").await;
+    a.sync_all().await;
+    let blocks = a.get("/api/roles/blocks").await.to_string();
+    assert!(blocks.contains("/api/update/apply"), "{blocks}");
+
+    // Родитель разрешил подключать устройства: приглашение открывается, удаление файлов — нет.
+    a.post("/api/parent/unlock", json!({"password": "parent-pass"}))
+        .await;
+    a.put(
+        "/api/roles/policy",
+        json!({"role": "child", "restrictions": {"allow_new_devices": true}}),
+    )
+    .await;
+    let (c, v) = a.post_status("/api/network/invite", json!({})).await;
+    assert!(c.is_success(), "{c} {v}");
+    let (c, _) = a.post_status("/api/media/local/cleanup", json!({})).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+}
+
+/// Закрытые родителем папки: файлы оттуда не показываются в списках и не открываются по прямой ссылке.
+#[tokio::test]
+async fn child_profile_hides_files_from_blocked_folders() {
+    let a = TestNode::start("A").await;
+    let root = tempfile::tempdir().unwrap();
+    let open_dir = root.path().join("Open");
+    let closed_dir = root.path().join("Closed");
+    let near_dir = root.path().join("Closed2");
+    for d in [&open_dir, &closed_dir, &near_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let ok_file = open_dir.join("song.mp3");
+    let bad_file = closed_dir.join("secret.mp3");
+    let near_file = near_dir.join("song2.mp3");
+    let ok_photo = open_dir.join("a.jpg");
+    let bad_photo = closed_dir.join("b.jpg");
+    for f in [&ok_file, &bad_file, &near_file, &ok_photo, &bad_photo] {
+        std::fs::write(f, b"data").unwrap();
+    }
+    {
+        let conn = a.node.db.lock().unwrap();
+        for (id, f) in [("ok", &ok_file), ("bad", &bad_file), ("near", &near_file)] {
+            conn.execute(
+                "INSERT INTO local_media(id,title,path,kind,size,mtime,created_at) VALUES(?1,?1,?2,'audio',4,0,'now')",
+                rusqlite::params![id, f.display().to_string()],
+            )
+            .unwrap();
+        }
+    }
+    a.post(
+        "/api/photos/folders",
+        json!({"folders": [root.path().display().to_string()]}),
+    )
+    .await;
+    a.post("/api/parent/password", json!({"password": "parent-pass"}))
+        .await;
+    a.put(
+        "/api/roles/policy",
+        json!({"role": "child", "restrictions": {"blocked_paths": [format!("{}/", closed_dir.display())]}}),
+    )
+    .await;
+
+    let list = a.get("/api/media/local").await;
+    let ids: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"ok") && ids.contains(&"near"), "{ids:?}");
+    assert!(!ids.contains(&"bad"), "{ids:?}");
+
+    let (c, v) = a.get_status("/api/media/local/bad/stream").await;
+    assert_eq!(c, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "child_forbidden");
+    let (c, _) = a.get_status("/api/media/local/bad/download").await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    // id в пути, записанный через %XX, обработчик получает раскодированным: проверка ищет файл так же.
+    let (c, _) = a.get_status("/api/media/local/%62ad/download").await;
+    assert_eq!(c, StatusCode::FORBIDDEN, "%-кодированный id");
+    // HEAD выполняет обработчик GET: проверяется так же.
+    let head = a
+        .client
+        .head(format!("{}/api/media/local/bad/download", a.local))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::FORBIDDEN, "HEAD");
+    let (c, _) = a.get_status("/api/media/local/ok/stream").await;
+    assert!(c.is_success(), "{c}");
+
+    // Много отказов подряд не должно запирать локальный интерфейс (раньше после 30-го приходил 429).
+    for _ in 0..40 {
+        let (c, _) = a.get_status("/api/media/local/bad/download").await;
+        assert_eq!(c, StatusCode::FORBIDDEN);
+    }
+    let (c, v) = a.get_status("/api/status").await;
+    assert_eq!(c, StatusCode::OK, "{v}");
+
+    let frame = a.get("/api/photos/frame").await.to_string();
+    assert!(
+        frame.contains("a.jpg") && !frame.contains("b.jpg"),
+        "{frame}"
+    );
+    let raw = |p: &std::path::Path| {
+        format!(
+            "/api/photos/raw?path={}",
+            p.display()
+                .to_string()
+                .bytes()
+                .map(|b| if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                })
+                .collect::<String>()
+        )
+    };
+    let (c, _) = a.get_status(&raw(&bad_photo)).await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    // Обход через «..» из открытой папки тоже закрыт.
+    let (c, _) = a
+        .get_status(&raw(&open_dir.join("..").join("Closed").join("b.jpg")))
+        .await;
+    assert_eq!(c, StatusCode::FORBIDDEN);
+    let (c, _) = a.get_status(&raw(&ok_photo)).await;
+    assert!(c.is_success(), "{c}");
+}
+
+/// Согласие опекуна на передачу положения — это вход родителя на устройстве, а не флажок в запросе.
+#[tokio::test]
+async fn child_location_consent_needs_the_parent_signed_in() {
+    let a = TestNode::start("A").await;
+    a.post("/api/parent/password", json!({"password": "parent-pass"}))
+        .await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+    a.post("/api/parent/lock", json!({})).await;
+    let (c, v) = a
+        .post_status(
+            "/api/location/share",
+            json!({"enabled": true, "guardian_consent": true}),
+        )
+        .await;
+    assert_eq!(c, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "child_forbidden");
+    a.post("/api/parent/unlock", json!({"password": "parent-pass"}))
+        .await;
+    let (c, v) = a
+        .post_status(
+            "/api/location/share",
+            json!({"enabled": true, "guardian_consent": true}),
+        )
+        .await;
+    assert_eq!(c, StatusCode::CONFLICT, "дальше нужен TLS: {v}");
+}

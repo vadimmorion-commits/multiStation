@@ -51,6 +51,7 @@ import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
 import { InstallNotice } from './components/InstallNotice';
+import { useDeviceRole } from './lib/deviceRole';
 import { BuildWarning } from './components/AppLogPanel';
 import { CloseGuard } from './components/AppControls';
 import { DesktopHeaderActions } from './components/DesktopHeaderActions';
@@ -660,6 +661,19 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Сменили роль или закрытые папки: узел отдаёт другие списки, перечитываем их без перезапуска.
+  const deviceRole = useDeviceRole();
+  const roleKey = deviceRole.loaded ? JSON.stringify([deviceRole.child, deviceRole.restrictions.blockedPaths]) : '';
+  const seenRoleKey = useRef('');
+  useEffect(() => {
+    const before = seenRoleKey.current;
+    seenRoleKey.current = roleKey;
+    if (!before || before === roleKey) return;
+    void reloadLocalMedia();
+    reloadPhotos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roleKey]);
 
   const startScan = async () => {
     const ru = settings.lang === 'ru';

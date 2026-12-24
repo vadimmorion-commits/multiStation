@@ -114,6 +114,10 @@ pub struct PullRequest {
     /// Старые версии поле не шлют.
     #[serde(default)]
     pub caps: Vec<String>,
+    /// Исходные события, которые узел просит вместо неподтверждённых заглушек
+    /// ([`crate::events::wanted_originals`]). Старые версии поле не шлют и не читают.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub want: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -125,6 +129,9 @@ pub struct PullResponse {
     /// Возможности протокола отвечающего узла. У старых версий пусто.
     #[serde(default)]
     pub caps: Vec<String>,
+    /// Исходные (невычищенные) события по списку `want` запроса, если они есть у отвечающего.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub full: Vec<Event>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -538,6 +545,15 @@ pub async fn sync_all(node: &Node) -> AppResult<Vec<SyncPeerResult>> {
     let network_id = node
         .network_id()
         .ok_or_else(|| AppError::bad_request("node is not joined to a network"))?;
+    // Роль устройства (взрослое/детское) уходит семье событием журнала, если изменилась.
+    if let Err(e) = crate::child_mode::publish_role(node) {
+        crate::applog::temp(
+            node,
+            "sync",
+            "Роль устройства не записана в журнал",
+            &e.message,
+        );
+    }
     let peers: Vec<(String, String)> = {
         let conn = node.db.lock().expect("db lock");
         let mut stmt = conn.prepare(
@@ -621,9 +637,12 @@ async fn sync_peer_inner(
     let mut peer_have: BTreeMap<String, u64> = BTreeMap::new();
     let mut peer_redacted_ok = false;
     for _round in 0..100 {
-        let have = {
+        let (have, want) = {
             let conn = node.db.lock().expect("db lock");
-            state_vector(&conn)?
+            (
+                state_vector(&conn)?,
+                crate::events::wanted_originals(&conn)?,
+            )
         };
         let response = peer_json(
             signed_post_json(
@@ -635,6 +654,7 @@ async fn sync_peer_inner(
                     "limit": 200,
                     "listen_url": node.advertise_url(),
                     "caps": [crate::events::CAP_REDACTED],
+                    "want": want,
                 }),
             )
             .await?,
@@ -654,6 +674,10 @@ async fn sync_peer_inner(
         note_direct_address(node, peer_device_id);
         remember_peers(node, &response.peers);
         let applied = events.iter().try_for_each(|event| apply_one(node, event));
+        // Исходные события вместо неподтверждённых заглушек: ошибка одного не мешает остальным.
+        for original in &response.full {
+            restore_one(node, original);
+        }
         // Вычищенное при применении (удалено у всех): вложения и WAL.
         crate::chat::flush_redactions(node);
         applied?;
@@ -752,6 +776,22 @@ fn apply_one(node: &Node, event: &Event) -> AppResult<()> {
         Err(e) => {
             tx.rollback()?;
             Err(e)
+        }
+    }
+}
+
+fn restore_one(node: &Node, event: &Event) {
+    let Ok(key) = crate::e2ee::network_key(node) else {
+        return;
+    };
+    let mut conn = node.db.lock().expect("db lock");
+    let Ok(tx) = conn.transaction() else { return };
+    match crate::events::restore_original(&tx, event, key.as_deref()) {
+        Ok(true) => {
+            let _ = tx.commit();
+        }
+        _ => {
+            let _ = tx.rollback();
         }
     }
 }

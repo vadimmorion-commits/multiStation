@@ -4,10 +4,13 @@ import { notifyError } from '../lib/notify';
 import { techDetailsOn } from '../lib/humanError';
 import { SoftNotice } from './SoftNotice';
 import { ChatConfirmDialog } from './ChatConfirmDialog';
+import { useDeviceRole } from '../lib/deviceRole';
 
 /** Диагностика базы, ремонт на месте и мастер переноса на другой ПК. */
 export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
   const ru = lang === 'ru';
+  /** Ремонт из копии и перенос на другой ПК узел разрешает только взрослому. */
+  const childProfile = useDeviceRole().child;
   const [diag, setDiag] = useState<any>(null);
   const [guide, setGuide] = useState<any>(null);
   const [busy, setBusy] = useState(false);
@@ -47,7 +50,11 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
           </div>
           {!diag.healthy && (
             <SoftNotice kind="warn">
-              {ru
+              {childProfile
+                ? ru
+                  ? 'Нашли неполадки в базе. Покажите это взрослому: он восстановит данные из копии.'
+                  : 'We found problems in the database. Show this to an adult: they can restore the data from a backup.'
+                : ru
                 ? 'Нашли неполадки в базе. Нажмите «Восстановить из копии» — данные вернутся из последней проверенной копии.'
                 : 'We found problems in the database. Press "Repair from backup" to restore from the latest verified copy.'}
               {techDetailsOn() && (diag.issues || []).length > 0 && (
@@ -61,6 +68,7 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
         <button type="button" className="ms-btn-secondary text-xs" disabled={busy} onClick={check}>
           {ru ? 'Проверить базу' : 'Check database'}
         </button>
+        {!childProfile && <>
         <button
           type="button"
           className="ms-btn-secondary text-xs"
@@ -78,6 +86,7 @@ export const RecoveryPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
         >
           {ru ? 'Перенести на другой ПК' : 'Move to another PC'}
         </button>
+        </>}
       </div>
       <p className="text-xs text-[var(--text-secondary)]">
         {ru

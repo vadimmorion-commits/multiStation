@@ -9,6 +9,8 @@ import { ContactsPanel } from './ContactsPanel';
 import { FamilyPanel } from './FamilyPanel';
 import { BlacklistPanel } from './BlacklistPanel';
 import { useFamily } from '../lib/family';
+import { ChildModeNotice } from './ChildModeNotice';
+import { useDeviceRole } from '../lib/deviceRole';
 
 interface NetworkSectionProps {
   settings: AppSettings;
@@ -76,6 +78,8 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
     ? (Object.keys(NODE_TRANSPORT_ID).filter((n) => isReadyName(n, false)).map((n) => NODE_TRANSPORT_ID[n]) as TransportId[])
     : DEFAULT_READY_TRANSPORTS;
 
+  /** Переключатели каналов меняет только взрослый. */
+  const childProfile = useDeviceRole().child;
   const pendingCount = family.devices.filter((d) => d.status === 'pending').length;
 
   const switches = TRANSPORT_SWITCHES.map((s) => ({ ...s, ready: isReadyName(s.name, s.ready) }));
@@ -106,6 +110,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
             : 'Your family, its devices and how they connect to each other.'}
         </p>
       </div>
+      <ChildModeNotice lang={lang} place="network" />
 
       <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full overflow-x-auto no-scrollbar" role="tablist">
         {tabs.map((t) => (
@@ -182,7 +187,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
                         role="switch"
                         aria-checked={isOn}
                         aria-label={ru ? item.labelRu : item.labelEn}
-                        disabled={lastOne}
+                        disabled={lastOne || childProfile}
                         onClick={() => onToggleTransport(item.name, !isOn)}
                         title={lastOne ? (ru ? 'Должен остаться хотя бы один рабочий канал' : 'At least one working channel must stay enabled') : undefined}
                         className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${

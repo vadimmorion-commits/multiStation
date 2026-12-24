@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lang } from '../types';
 import { Icon } from './Icons';
-import { fetchLanInfo, LanInfo, nodeApi } from '../api';
+import { applyFirewallRuleViaHelper, fetchLanInfo, LanInfo, nodeApi } from '../api';
 import { copyText } from '../lib/clipboard';
 import { NetworkCheckPanel } from './NetworkCheckPanel';
+import { useDeviceRole } from '../lib/deviceRole';
+import { safeServerHint } from '../lib/humanError';
 
 interface LanSetupAssistantProps {
   lang: Lang;
@@ -106,6 +108,9 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
 }) => {
   const [scanning, setScanning] = useState(false);
   const [autoRunning, setAutoRunning] = useState(false);
+  const [helperBusy, setHelperBusy] = useState(false);
+  /** Правило через помощника узел разрешает только взрослому. */
+  const childProfile = useDeviceRole().child;
   const [info, setInfo] = useState<LanInfo | null>(null);
   // Запасной источник признака Windows, если узел не прислал is_windows в /api/network/lan-info.
   const [sysWindows, setSysWindows] = useState<boolean | null>(null);
@@ -190,6 +195,38 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
     );
   };
 
+  // Правило брандмауэра руками помощника администратора: явное нажатие → одно окно UAC, если он ещё не запущен.
+  const handleFirewallHelper = async (rule: 'lan' | 'external', enabled = true) => {
+    setHelperBusy(true);
+    try {
+      await applyFirewallRuleViaHelper(rule, enabled);
+      onNotify(
+        rule === 'lan'
+          ? lang === 'ru'
+            ? 'Правило брандмауэра создано через помощника администратора'
+            : 'Firewall rule created via the administrator helper'
+          : enabled
+            ? lang === 'ru'
+              ? 'Доступ снаружи открыт через помощника администратора'
+              : 'Outside access opened via the administrator helper'
+            : lang === 'ru'
+              ? 'Правило доступа снаружи убрано через помощника администратора'
+              : 'Outside access rule removed via the administrator helper'
+      );
+      await load();
+    } catch (e: any) {
+      // Отмена окна UAC и отказ помощника приходят как 400: общая фраза «проверьте введённые данные» тут неверна.
+      const reason = safeServerHint(e?.serverText, lang);
+      onNotify(
+        lang === 'ru'
+          ? `Правило брандмауэра не изменено. ${reason || 'Подтвердите запрос Windows (UAC) или выполните команду вручную.'}`
+          : 'The firewall rule was not changed. Confirm the Windows (UAC) prompt or run the command yourself.'
+      );
+    } finally {
+      setHelperBusy(false);
+    }
+  };
+
   const handleAutoFix = (id: string) => {
     if (id !== 'firewall' || !info?.firewall_command) return;
     void copyWithNotice(
@@ -264,6 +301,18 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                 <span>{lang === 'ru' ? 'Скопировать команду для отмены' : 'Copy cancel command'}</span>
               </button>
             )}
+            {!childProfile && <button
+              type="button"
+              data-testid="lan-external-helper-open"
+              disabled={helperBusy}
+              onClick={() => void handleFirewallHelper('external', true)}
+              className="ms-btn-primary text-xs min-h-[44px] w-full sm:w-auto whitespace-normal text-left"
+            >
+              <Icon name="check" size={14} />
+              <span>
+                {lang === 'ru' ? 'Открыть через помощника (UAC)' : 'Open via helper (UAC)'}
+              </span>
+            </button>}
           </div>
         </>
       ) : (
@@ -274,21 +323,35 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
               : 'Outside access is off now, so this command is not needed. To let relatives connect from the internet, turn it on: Settings → Security & Proxy → "Reachable from outside without intermediaries". The command will appear here afterwards.'}
           </p>
           {removeExternalCmd && (
-            <button
-              type="button"
-              data-testid="lan-external-remove-copy"
-              onClick={() =>
-                void copyWithNotice(
-                  removeExternalCmd,
-                  'Команда отмены скопирована — выполните её в PowerShell от имени администратора',
-                  'Cancel command copied — run it in an elevated PowerShell'
-                )
-              }
-              className="ms-btn-secondary text-xs min-h-[44px] w-full sm:w-auto whitespace-normal text-left"
-            >
-              <Icon name="copy" size={14} />
-              <span>{lang === 'ru' ? 'Скопировать команду для отмены' : 'Copy cancel command'}</span>
-            </button>
+            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="lan-external-remove-copy"
+                onClick={() =>
+                  void copyWithNotice(
+                    removeExternalCmd,
+                    'Команда отмены скопирована — выполните её в PowerShell от имени администратора',
+                    'Cancel command copied — run it in an elevated PowerShell'
+                  )
+                }
+                className="ms-btn-secondary text-xs min-h-[44px] w-full sm:w-auto whitespace-normal text-left"
+              >
+                <Icon name="copy" size={14} />
+                <span>{lang === 'ru' ? 'Скопировать команду для отмены' : 'Copy cancel command'}</span>
+              </button>
+              {!childProfile && <button
+                type="button"
+                data-testid="lan-external-helper-close"
+                disabled={helperBusy}
+                onClick={() => void handleFirewallHelper('external', false)}
+                className="ms-btn-primary text-xs min-h-[44px] w-full sm:w-auto whitespace-normal text-left"
+              >
+                <Icon name="check" size={14} />
+                <span>
+                  {lang === 'ru' ? 'Убрать правило через помощника (UAC)' : 'Remove via helper (UAC)'}
+                </span>
+              </button>}
+            </div>
           )}
         </>
       )}
@@ -535,6 +598,26 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                       {lang === 'ru' ? 'Копировать' : 'Copy'}
                     </button>
                   </div>
+                )}
+                {step.id === 'firewall' && showCommand && !childProfile && (
+                  <button
+                    type="button"
+                    data-testid="lan-firewall-helper"
+                    disabled={helperBusy}
+                    onClick={() => void handleFirewallHelper('lan')}
+                    className="ms-btn-primary text-xs min-h-[44px] w-full sm:w-auto whitespace-normal text-left mt-1.5"
+                  >
+                    <Icon name="check" size={14} />
+                    <span>
+                      {helperBusy
+                        ? lang === 'ru'
+                          ? 'Ждём помощника...'
+                          : 'Waiting for the helper...'
+                        : lang === 'ru'
+                          ? 'Применить через помощника (UAC)'
+                          : 'Apply via helper (UAC)'}
+                    </span>
+                  </button>
                 )}
               </div>
 

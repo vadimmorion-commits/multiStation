@@ -1821,3 +1821,164 @@ async fn muted_chat_is_local_silent_and_still_counts_unread() {
         .await;
     assert_eq!(res["muted"], true);
 }
+
+/// Изменённая программа на детском устройстве шлёт закрепление в обход проверки: семья его не применяет,
+/// потому что роль устройства пришла в журнале (`device_role/set`) раньше этого события.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn family_ignores_pin_from_device_that_published_child_role() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Семья").await;
+    let msg = a.send_message(&chat, "важное").await;
+    sync_both(&a, &b).await;
+    set_child(&b).await;
+    sync_both(&a, &b).await;
+    let known: Option<String> = {
+        let conn = a.node.db.lock().unwrap();
+        conn.query_row(
+            "SELECT role FROM device_role_history WHERE device_id=?1 ORDER BY seq DESC LIMIT 1",
+            [b.id()],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    assert_eq!(known.as_deref(), Some("child"), "роль B дошла до A");
+
+    dpp::events::create_local_event(
+        &b.node,
+        "conversation",
+        "pin",
+        &chat,
+        json!({ "conversation_id": chat, "message_id": msg, "pinned_at": "2026-12-24T10:00:00.000Z" }),
+    )
+    .unwrap();
+    sync_both(&a, &b).await;
+    assert!(
+        a.chat(&chat).await.unwrap()["pinned_message_id"].is_null(),
+        "закрепление от детского устройства не применяется"
+    );
+
+    // Снова взрослый (родитель ещё не вышел): закрепление от B применяется.
+    b.put("/api/roles/policy", json!({ "role": "adult" })).await;
+    b.put(
+        &format!("/api/chats/{chat}/pin"),
+        json!({ "message_id": msg }),
+    )
+    .await;
+    sync_both(&a, &b).await;
+    assert_eq!(
+        a.chat(&chat).await.unwrap()["pinned_message_id"],
+        msg.as_str()
+    );
+}
+
+/// Неподписанная заглушка «удалено» без своего основания (удаления, очистки) не гасит сообщение: узел просит
+/// исходное событие у семьи и возвращает его по подписи v1 и хэшу тела.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_deleted_stub_is_restored_from_family() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Семья").await;
+    let msg = a.send_message(&chat, "обычный текст").await;
+    sync_both(&a, &b).await;
+
+    // На B то же состояние, как если бы чужое устройство прислало вместо события заглушку.
+    {
+        let conn = b.node.db.lock().unwrap();
+        let (event_id, seq): (String, i64) = conn
+            .query_row(
+                "SELECT event_id, seq FROM events WHERE entity_type='message' AND op='create' AND entity_id=?1",
+                [&msg],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let stub = json!({ "redacted": "deleted", "message_id": msg, "conversation_id": chat,
+                           "sender_name": "A", "created_at": "2026-12-24T09:00:00.000Z" });
+        assert!(dpp::events::redact_event_id(&conn, &event_id, &stub).unwrap());
+        conn.execute(
+            "INSERT INTO redaction_claims(event_id, entity_type, op, entity_id, device_id, seq, scope_id, kind, received_at)
+             VALUES(?1, 'message', 'create', ?2, ?3, ?4, ?5, 'deleted', ?6)",
+            rusqlite::params![event_id, msg, a.id(), seq, chat, dpp::crypto::now_rfc3339()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE messages SET body='', deleted_at='2026-12-24T09:00:00.000Z' WHERE message_id=?1",
+            [&msg],
+        )
+        .unwrap();
+    }
+    assert_eq!(b.raw_body(&msg).as_deref(), Some(""));
+
+    b.sync().await;
+    let restored = find(&b.messages(&chat).await, &msg).clone();
+    assert_eq!(restored["body"], "обычный текст", "{restored}");
+    assert_eq!(restored["deleted"], false, "{restored}");
+    {
+        let conn = b.node.db.lock().unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM redaction_claims", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "заявка закрыта");
+    }
+
+    // Настоящее удаление у всех подтверждает вычистку: ничего не возвращается.
+    a.delete(&format!("/api/messages/{msg}?scope=all")).await;
+    sync_both(&a, &b).await;
+    b.sync().await;
+    assert_eq!(b.raw_body(&msg).as_deref(), Some(""));
+}
+
+/// Заглушка с подложным `conversation_id` (удалённый у всех другой чат) не «подтверждается» удалением того чата:
+/// чат сообщения из неподписанной заглушки не берётся, исходное возвращается от семьи.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forged_stub_pointing_to_a_deleted_chat_is_still_restored() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Семья").await;
+    let other = a.new_chat("Старый").await;
+    let msg = a.send_message(&chat, "важный текст").await;
+    sync_both(&a, &b).await;
+    a.delete(&format!("/api/chats/{other}?scope=all")).await;
+    sync_both(&a, &b).await;
+
+    {
+        let conn = b.node.db.lock().unwrap();
+        let (event_id, seq): (String, i64) = conn
+            .query_row(
+                "SELECT event_id, seq FROM events WHERE entity_type='message' AND op='create' AND entity_id=?1",
+                [&msg],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let stub = json!({ "redacted": "deleted", "message_id": msg, "conversation_id": other,
+                           "sender_name": "A", "created_at": "2020-01-01T00:00:00.000Z" });
+        assert!(dpp::events::redact_event_id(&conn, &event_id, &stub).unwrap());
+        conn.execute(
+            "INSERT INTO redaction_claims(event_id, entity_type, op, entity_id, device_id, seq, scope_id, kind, received_at)
+             VALUES(?1, 'message', 'create', ?2, ?3, ?4, ?5, 'deleted', ?6)",
+            rusqlite::params![event_id, msg, a.id(), seq, other, dpp::crypto::now_rfc3339()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE messages SET body='', deleted_at='2026-12-24T09:00:00.000Z' WHERE message_id=?1",
+            [&msg],
+        )
+        .unwrap();
+    }
+    b.sync().await;
+    let restored = find(&b.messages(&chat).await, &msg).clone();
+    assert_eq!(restored["body"], "важный текст", "{restored}");
+
+    // Просроченная заявка снимается, исходное больше не просится.
+    {
+        let conn = b.node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO redaction_claims(event_id, entity_type, op, entity_id, device_id, seq, received_at)
+             VALUES('old-claim', 'message', 'create', 'm-old', ?1, 1, '2020-01-01T00:00:00.000Z')",
+            [a.id()],
+        )
+        .unwrap();
+        assert!(dpp::events::wanted_originals(&conn).unwrap().is_empty());
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM redaction_claims", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+}

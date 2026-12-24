@@ -8,6 +8,7 @@ pub mod applog;
 pub mod autostart;
 pub mod backup;
 pub mod chat;
+pub mod child_mode;
 pub mod contact_enc;
 pub mod contacts;
 pub mod crypto;

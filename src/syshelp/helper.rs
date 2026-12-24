@@ -804,10 +804,23 @@ const SNAPSHOT_OPS: &[&str] = &[
     "service_start",
     "service_stop",
     "hibernation_set",
+    "firewall_lan",
+    "firewall_external",
     "restore_snapshot",
 ];
 
 const SNAPSHOT_SEQ_WIDTH: usize = 4;
+
+/// Состояние правил брандмауэра для своей сети в снимке: оба правила (TCP и UDP) на месте.
+const FIREWALL_LAN_ON: &str = "firewall:lan:on";
+
+fn check_firewall_port(port: u16) -> Result<(), OpError> {
+    if port == 0 {
+        Err(OpError::invalid("порт 0 недопустим"))
+    } else {
+        Ok(())
+    }
+}
 
 pub(crate) fn snapshot_rel(session: &str, seq: u32, op: &str) -> String {
     format!("{session}/{seq:0w$}-{op}.json", w = SNAPSHOT_SEQ_WIDTH)
@@ -1453,6 +1466,85 @@ pub(crate) trait Backend: Send + Sync {
     fn service_stop(&self, name: &str) -> Result<(), String>;
     fn hibernate_enabled(&self) -> Result<bool, String>;
     fn set_hibernation(&self, on: bool) -> Result<(), String>;
+    /// Путь самого помощника (он же узел): им ограничиваются правила брандмауэра.
+    fn self_exe(&self) -> Result<String, String>;
+    /// Создаёт правило брандмауэра; прежнее с тем же именем заменяется.
+    fn firewall_set(&self, rule: &FirewallRule) -> Result<(), String>;
+    /// Есть ли правило брандмауэра с таким именем.
+    fn firewall_exists(&self, name: &str) -> Result<bool, String>;
+    /// Удаляет правило брандмауэра с таким именем; правила нет — не ошибка.
+    fn firewall_remove(&self, name: &str) -> Result<(), String>;
+}
+
+/// Протокол правила брандмауэра Windows, которое создаёт помощник.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirewallProtocol {
+    Tcp,
+    Udp,
+}
+
+/// Откуда правило пускает входящие: только своя подсеть или любой адрес (в том числе интернет).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirewallRemote {
+    LocalSubnet,
+    Any,
+}
+
+/// Профили сети, в которых действует правило.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirewallProfiles {
+    PrivateDomain,
+    All,
+}
+
+/// Входящее правило брандмауэра. Имя, протокол, порт, охват и профили собирает сам помощник по номерам портов
+/// (строк из запроса в правило не попадает, кроме пути программы — это путь самого помощника).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FirewallRule {
+    pub name: String,
+    pub protocol: FirewallProtocol,
+    pub port: u16,
+    pub remote: FirewallRemote,
+    pub profiles: FirewallProfiles,
+    pub program: Option<String>,
+}
+
+impl FirewallRule {
+    /// Своя сеть: TCP peer-порт только из локальной подсети, профили Private,Domain.
+    pub(crate) fn lan_tcp(port: u16, program: Option<String>) -> Self {
+        Self {
+            name: format!("MultiStation LAN TCP {port}"),
+            protocol: FirewallProtocol::Tcp,
+            port,
+            remote: FirewallRemote::LocalSubnet,
+            profiles: FirewallProfiles::PrivateDomain,
+            program,
+        }
+    }
+
+    /// Своя сеть: UDP-обнаружение только из локальной подсети, профили Private,Domain.
+    pub(crate) fn lan_udp(port: u16, program: Option<String>) -> Self {
+        Self {
+            name: format!("MultiStation Discovery UDP {port}"),
+            protocol: FirewallProtocol::Udp,
+            port,
+            remote: FirewallRemote::LocalSubnet,
+            profiles: FirewallProfiles::PrivateDomain,
+            program,
+        }
+    }
+
+    /// Доступ снаружи: TCP peer-порт для любого адреса и всех профилей (имя — как у копируемой команды).
+    pub(crate) fn external_tcp(port: u16, program: Option<String>) -> Self {
+        Self {
+            name: format!("MultiStation external TCP {port}"),
+            protocol: FirewallProtocol::Tcp,
+            port,
+            remote: FirewallRemote::Any,
+            profiles: FirewallProfiles::All,
+            program,
+        }
+    }
 }
 
 /// Папка страховки. Настоящая — `win::WinStore` (`%ProgramData%\MultiStation\syshelp\<SID>`, файлы с ACL), в тестах —
@@ -1602,7 +1694,7 @@ pub(crate) fn sessions_to_prune(
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SnapTarget {
-    /// `registry`, `service` или `hibernation`.
+    /// `registry`, `service`, `hibernation` или `firewall`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive: Option<String>,
@@ -1635,6 +1727,14 @@ impl SnapTarget {
             hive: None,
             path: None,
             name: None,
+        }
+    }
+    fn firewall(name: &str) -> Self {
+        Self {
+            kind: "firewall".into(),
+            hive: None,
+            path: None,
+            name: Some(name.into()),
         }
     }
 }
@@ -1721,6 +1821,20 @@ struct ServiceStartArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HibernationArgs {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirewallLanArgs {
+    peer_port: u16,
+    discovery_port: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirewallExternalArgs {
+    peer_port: u16,
     enabled: bool,
 }
 
@@ -1839,6 +1953,14 @@ impl<'a> HelperCtx<'a> {
             "hibernation_set" => {
                 let a: HibernationArgs = from_args(args)?;
                 self.hibernation_set(a.enabled)
+            }
+            "firewall_lan" => {
+                let a: FirewallLanArgs = from_args(args)?;
+                self.firewall_lan(a.peer_port, a.discovery_port)
+            }
+            "firewall_external" => {
+                let a: FirewallExternalArgs = from_args(args)?;
+                self.firewall_external(a.peer_port, a.enabled)
             }
             "export_registry_branch" => {
                 let a: ExportArgs = from_args(args)?;
@@ -2170,6 +2292,130 @@ impl<'a> HelperCtx<'a> {
             outcome,
             json!({"before": tag(current), "after": tag(enabled), "changed": true}),
         )
+    }
+
+    /// Правило брандмауэра для своей сети (волна 5, блок 3): TCP peer-порт и UDP-обнаружение только из локальной
+    /// подсети и только для программы помощника (она же узел). Порт 0 недопустим; строк из запроса, кроме портов,
+    /// в правило не попадает.
+    fn firewall_lan(&mut self, peer_port: u16, discovery_port: u16) -> Result<Value, OpError> {
+        check_firewall_port(peer_port)?;
+        check_firewall_port(discovery_port)?;
+        let program = self.firewall_program()?;
+        let tcp = FirewallRule::lan_tcp(peer_port, Some(program.clone()));
+        let udp = FirewallRule::lan_udp(discovery_port, Some(program));
+        let before = self.firewall_lan_state(&tcp, &udp)?;
+        let names = vec![tcp.name.clone(), udp.name.clone()];
+        let (file, sha) = self.write_snapshot(
+            "firewall_lan",
+            SnapTarget::firewall("lan"),
+            Some(before.clone()),
+            Some(FIREWALL_LAN_ON.into()),
+            None,
+            None,
+        )?;
+        let outcome = self.firewall_reconcile(&[&tcp, &udp]);
+        self.finish(
+            "firewall_lan",
+            &file,
+            &sha,
+            outcome,
+            json!({"before": before, "after": FIREWALL_LAN_ON, "changed": true, "rules": names}),
+        )
+    }
+
+    /// Правило «доступ снаружи» (волна 5, блок 3): TCP peer-порт для любого адреса и всех профилей, только для
+    /// программы помощника. `enabled: false` удаляет правило; правила нет — `changed: false`, снимок не пишется.
+    fn firewall_external(&mut self, peer_port: u16, enabled: bool) -> Result<Value, OpError> {
+        check_firewall_port(peer_port)?;
+        let program = self.firewall_program()?;
+        let rule = FirewallRule::external_tcp(peer_port, Some(program));
+        let present = self
+            .backend
+            .firewall_exists(&rule.name)
+            .map_err(|e| OpError::failed(format!("правило брандмауэра не проверено: {e}")))?;
+        let tag = |on: bool| {
+            if on {
+                "firewall:external:on"
+            } else {
+                "firewall:external:off"
+            }
+        };
+        if !enabled && !present {
+            return Ok(
+                json!({"before": tag(false), "after": tag(false), "changed": false, "snapshot": null}),
+            );
+        }
+        let (file, sha) = self.write_snapshot(
+            "firewall_external",
+            SnapTarget::firewall("external"),
+            Some(tag(present).into()),
+            Some(tag(enabled).into()),
+            None,
+            None,
+        )?;
+        let outcome = if enabled {
+            self.firewall_reconcile(&[&rule])
+        } else {
+            self.backend
+                .firewall_remove(&rule.name)
+                .and_then(|_| self.backend.firewall_exists(&rule.name))
+                .and_then(|still| {
+                    if still {
+                        Err(format!("правило брандмауэра «{}» не удалено", rule.name))
+                    } else {
+                        Ok(())
+                    }
+                })
+        };
+        let rules = if enabled {
+            vec![rule.name.clone()]
+        } else {
+            Vec::new()
+        };
+        self.finish(
+            "firewall_external",
+            &file,
+            &sha,
+            outcome,
+            json!({"before": tag(present), "after": tag(enabled), "changed": true, "rules": rules}),
+        )
+    }
+
+    fn firewall_program(&self) -> Result<String, OpError> {
+        self.backend
+            .self_exe()
+            .map_err(|e| OpError::failed(format!("путь помощника не определён: {e}")))
+    }
+
+    fn firewall_lan_state(
+        &self,
+        tcp: &FirewallRule,
+        udp: &FirewallRule,
+    ) -> Result<String, OpError> {
+        let tcp_on = self
+            .backend
+            .firewall_exists(&tcp.name)
+            .map_err(|e| OpError::failed(format!("правило брандмауэра не проверено: {e}")))?;
+        let udp_on = self
+            .backend
+            .firewall_exists(&udp.name)
+            .map_err(|e| OpError::failed(format!("правило брандмауэра не проверено: {e}")))?;
+        Ok(match (tcp_on, udp_on) {
+            (true, true) => FIREWALL_LAN_ON,
+            (false, false) => "firewall:lan:off",
+            _ => "firewall:lan:partial",
+        }
+        .to_string())
+    }
+
+    fn firewall_reconcile(&self, rules: &[&FirewallRule]) -> Result<(), String> {
+        for rule in rules {
+            self.backend.firewall_set(rule)?;
+            if !self.backend.firewall_exists(&rule.name)? {
+                return Err(format!("правило брандмауэра «{}» не появилось", rule.name));
+            }
+        }
+        Ok(())
     }
 
     /// Выгрузка ветки в `.reg` (страховка целого раздела) — только разделы значений из allow-list. Защищённые ветки и

@@ -770,6 +770,17 @@ export async function fetchLanInfo(): Promise<LanInfo> {
   return fetchJson('/api/network/lan-info');
 }
 
+/**
+ * Правило брандмауэра Windows через UAC-помощника: узел сам создаёт правило (или убирает внешнее).
+ * Если помощник ещё не запущен, узел запускает его — одно окно UAC.
+ */
+export async function applyFirewallRuleViaHelper(
+  rule: 'lan' | 'external',
+  enabled = true
+): Promise<{ changed?: boolean; rules?: string[] }> {
+  return nodeApi('/api/network/firewall/helper', 'POST', { rule, enabled });
+}
+
 // ---------- Проверка сети и карта связи ----------
 
 const DIAG_STATUSES: DiagStatus[] = ['ok', 'warn', 'fail', 'unknown'];

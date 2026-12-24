@@ -52,32 +52,161 @@ fn canonical_policy(role: &str, input: &Value) -> String {
     .unwrap_or_default()
 }
 
-/// Проверяет, разрешён ли доступ к пути с учётом канонизации и симлинков.
-pub fn path_allowed(policy: &Value, path: &str) -> bool {
-    let blocked: Vec<String> = policy["restrictions"]["blocked_paths"]
+/// Запрещённые родителем папки из политики (пустые строки отброшены).
+pub fn blocked_paths(policy: &Value) -> Vec<String> {
+    policy["restrictions"]["blocked_paths"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str())
-                .map(|s| s.to_string())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default();
-    if blocked.is_empty() {
-        return true;
+        .unwrap_or_default()
+}
+
+/// Путь для сравнения: прямые косые черты, без префиксов `\\?\` и `\\?\UNC\`, без завершающей черты, в нижнем
+/// регистре (на Windows регистр не различается; на других системах это лишь расширяет запрет, а не ослабляет).
+fn normalize_path(p: &str) -> String {
+    let s = p.replace('\\', "/");
+    let s = match s.strip_prefix("//?/UNC/") {
+        Some(rest) => format!("//{rest}"),
+        None => s.strip_prefix("//?/").map(str::to_string).unwrap_or(s),
+    };
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() && s.starts_with('/') {
+        return "/".to_string();
     }
+    trimmed.to_lowercase()
+}
+
+/// Настоящий путь: канонизируется ближайший существующий предок (симлинки, точки соединения, короткие имена 8.3),
+/// несуществующий хвост дописывается как есть. `None` — в хвосте есть `..` (такой путь не проверить).
+fn resolve_path(path: &str) -> Option<String> {
+    use std::path::Component;
     let fs = crate::platform::current();
-    let real = fs
-        .canonicalize(Path::new(path))
-        .unwrap_or_else(|_| std::path::PathBuf::from(path));
-    let real_str = real.to_string_lossy().replace('\\', "/").to_lowercase();
-    !blocked.iter().any(|b| {
-        let b_real = fs
-            .canonicalize(Path::new(b))
-            .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
-            .unwrap_or_else(|_| b.replace('\\', "/").to_lowercase());
-        !b_real.is_empty() && real_str.starts_with(&b_real)
-    })
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = Path::new(path);
+    loop {
+        if let Ok(real) = fs.canonicalize(cur) {
+            let mut out = real;
+            for name in tail.iter().rev() {
+                out.push(name);
+            }
+            return Some(normalize_path(&out.to_string_lossy()));
+        }
+        match cur.components().next_back() {
+            Some(Component::ParentDir) => return None,
+            Some(Component::Normal(name)) => {
+                tail.push(name.to_os_string());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
+                    _ => break,
+                }
+            }
+            Some(Component::CurDir) => match cur.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    if Path::new(path)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    Some(normalize_path(path))
+}
+
+/// `path` лежит в папке `dir` (или совпадает с ней): сравнение по границе имени, `games2` не входит в `games`.
+fn path_under(path: &str, dir: &str) -> bool {
+    if dir.is_empty() {
+        return false;
+    }
+    if dir == "/" {
+        return path.starts_with('/');
+    }
+    path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Разрешён ли доступ к пути: путь не лежит ни в одной запрещённой папке политики. Обе стороны канонизируются
+/// (симлинки, точки соединения, `\\?\`, регистр); путь с `..`, который нельзя разрешить, при непустом списке
+/// запрещён (безопасная сторона).
+pub fn path_allowed(policy: &Value, path: &str) -> bool {
+    BlockedPaths::from_policy(policy).allows(path)
+}
+
+/// Запрещённые папки, канонизированные один раз (для проверки длинных списков файлов).
+pub struct BlockedPaths(Vec<String>);
+
+impl BlockedPaths {
+    pub fn from_policy(policy: &Value) -> Self {
+        Self(
+            blocked_paths(policy)
+                .iter()
+                .map(|b| resolve_path(b).unwrap_or_else(|| normalize_path(b)))
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn allows(&self, path: &str) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let Some(real) = resolve_path(path) else {
+            return false;
+        };
+        !self.0.iter().any(|b| path_under(&real, b))
+    }
+}
+
+/// Действующая политика узла и её состояние: подписанная политика (`policy_ok`); подпись не сходится или базу не
+/// прочитать — детская политика по умолчанию (`policy_not_received`, безопасная сторона); записи нет — взрослая без
+/// ограничений (`not_configured`, решение владельца).
+pub fn effective_policy(node: &crate::db::Node) -> (Value, &'static str) {
+    let key = node.identity().private_key_b64;
+    let stored: Result<Option<(String, String)>, rusqlite::Error> = {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
+            "SELECT policy, signature FROM role_policy WHERE id = 1",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })
+    };
+    match stored {
+        Ok(None) => (unconfigured_policy(), "not_configured"),
+        Ok(Some((policy, signature))) if verify_policy(&key, &policy, &signature) => {
+            match serde_json::from_str::<Value>(&policy) {
+                Ok(v) if v.get("role").and_then(Value::as_str).is_some() => (v, "policy_ok"),
+                _ => (default_policy(), "policy_not_received"),
+            }
+        }
+        _ => (default_policy(), "policy_not_received"),
+    }
+}
+
+/// Действующая роль узла (`adult` или `child`).
+pub fn effective_role(node: &crate::db::Node) -> String {
+    effective_policy(node).0["role"]
+        .as_str()
+        .unwrap_or(ROLE_CHILD)
+        .to_string()
 }
 
 pub fn build_policy(role: &str, input: &Value) -> String {
@@ -142,5 +271,72 @@ mod tests {
         assert!(!path_allowed(&policy, &file.to_string_lossy()));
         assert!(path_allowed(&policy, &dir.to_string_lossy()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocked_paths_compare_by_component_and_resolve_missing_tails() {
+        let dir = std::env::temp_dir().join(format!("dpp-roles-boundary-{}", std::process::id()));
+        let games = dir.join("games");
+        let games2 = dir.join("games2");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::create_dir_all(&games2).unwrap();
+        let policy = json!({"restrictions": {"blocked_paths": [games.to_string_lossy()]}});
+        // Соседняя папка с тем же началом имени не запрещена.
+        assert!(path_allowed(
+            &policy,
+            &games2.join("a.mp4").to_string_lossy()
+        ));
+        // Файл, которого ещё нет, внутри запрещённой папки — запрещён (канонизируется существующий предок).
+        assert!(!path_allowed(
+            &policy,
+            &games.join("new").join("b.mp4").to_string_lossy()
+        ));
+        // Сама папка и разный регистр / обратные черты — тоже.
+        assert!(!path_allowed(&policy, &games.to_string_lossy()));
+        let upper = games.to_string_lossy().replace('/', "\\").to_uppercase();
+        if cfg!(windows) {
+            assert!(!path_allowed(&policy, &upper));
+        }
+        // `..` в несуществующем хвосте разрешить нельзя: при непустом списке путь закрыт.
+        let sneaky = format!(
+            "{}/missing/../../games/c.mp4",
+            games2.to_string_lossy().replace('\\', "/")
+        );
+        assert!(!path_allowed(&policy, &sneaky));
+        // Пустой список ничего не запрещает.
+        assert!(path_allowed(
+            &json!({"restrictions": {"blocked_paths": []}}),
+            &sneaky
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_into_blocked_folder_is_blocked_even_for_new_files() {
+        let dir = std::env::temp_dir().join(format!("dpp-roles-link-{}", std::process::id()));
+        let games = dir.join("games");
+        let open = dir.join("open");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::create_dir_all(&open).unwrap();
+        std::os::unix::fs::symlink(&games, open.join("door")).unwrap();
+        let policy = json!({"restrictions": {"blocked_paths": [games.to_string_lossy()]}});
+        assert!(!path_allowed(
+            &policy,
+            &open.join("door").join("not-yet.mp4").to_string_lossy()
+        ));
+        assert!(path_allowed(&policy, &open.join("x.mp4").to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_strips_verbatim_prefix_and_trailing_slash() {
+        assert_eq!(normalize_path(r"\\?\C:\Games\"), "c:/games");
+        assert_eq!(normalize_path(r"\\?\UNC\srv\share\x"), "//srv/share/x");
+        assert_eq!(normalize_path("/"), "/");
+        assert!(path_under("/home/a", "/"));
+        assert!(path_under("c:/games/x", "c:/games"));
+        assert!(!path_under("c:/games2/x", "c:/games"));
+        assert!(!path_under("c:/x", ""));
     }
 }

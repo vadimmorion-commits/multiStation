@@ -505,6 +505,9 @@ pub fn apply_remote_event_tx(
     }
 
     insert_event_tx_conn(conn, &stored)?;
+    if stored.redacted && stored.payload_hash.is_some() && stored.sig2.is_some() {
+        note_redaction_claim(conn, &stored, &decoded_payload)?;
+    }
     let mut decoded = stored.clone();
     decoded.payload = decoded_payload;
     apply_projection_tx_conn(conn, &decoded, local_device_id)?;
@@ -514,6 +517,269 @@ pub fn apply_remote_event_tx(
         params![event.device_id, event.seq as i64],
     )?;
     Ok(ApplyOutcome::Applied)
+}
+
+// ---------- Неподтверждённые заглушки ----------
+//
+// Заглушка вычищенного события не подписана (подписан только хэш исходного тела, `sig2`), поэтому любое
+// устройство семьи, видевшее событие, может переслать новому устройству заглушку «удалено» вместо чужого
+// сообщения. Чтобы так нельзя было погасить сообщение, пришедшая заглушка записывается как «заявка»: она
+// подтверждается своим подписанным событием (удаление или правка автором, удаление чата — для названия чата,
+// скрытие контакта), а пока не подтверждена, узел при синхронизации просит у семьи исходное событие (`want`).
+// Исходное принимается, только если его подпись v1 верна и хэш тела совпадает с записанным, и применяется обычной
+// проекцией (она сама вычистит его снова, если причина к тому времени пришла). Заявка, которую за
+// [`CLAIM_TTL_DAYS`] не подтвердило основание и не закрыло исходное, снимается: вычистка остаётся.
+
+/// Сколько исходных событий узел просит и отдаёт за один запрос синхронизации.
+pub const MAX_WANTED_ORIGINALS: usize = 100;
+
+/// Срок заявки: столько дней узел просит у семьи исходное событие, потом заглушка остаётся как есть.
+pub const CLAIM_TTL_DAYS: i64 = 30;
+
+fn note_redaction_claim(conn: &Connection, event: &Event, decoded: &Value) -> AppResult<()> {
+    let field = |k: &str| decoded.get(k).and_then(Value::as_str).unwrap_or_default();
+    let scope = match event.entity_type.as_str() {
+        "message" => field("conversation_id"),
+        "contact_message" => field("contact_id"),
+        _ => event.entity_id.as_str(),
+    };
+    conn.execute(
+        "INSERT OR IGNORE INTO redaction_claims(event_id, entity_type, op, entity_id, device_id, seq, scope_id, kind,
+                                                created_at, received_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            event.event_id,
+            event.entity_type,
+            event.op,
+            event.entity_id,
+            event.device_id,
+            event.seq as i64,
+            scope,
+            field("redacted"),
+            field("created_at"),
+            crypto::now_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+struct Claim {
+    event_id: String,
+    entity_type: String,
+    op: String,
+    kind: String,
+    entity_id: String,
+    device_id: String,
+    seq: u64,
+    scope_id: String,
+}
+
+/// Подтверждена ли вычистка своим событием (тогда исходное просить не нужно).
+fn claim_justified(conn: &Connection, c: &Claim) -> AppResult<bool> {
+    let exists = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> AppResult<bool> {
+        Ok(conn.query_row(sql, p, |_| Ok(())).optional()?.is_some())
+    };
+    Ok(match c.entity_type.as_str() {
+        // Основание — только подписанное событие самого автора по этой же сущности: позже удалил сообщение, а
+        // заглушку правки подтверждает и более поздняя правка (правка вычищает прежний текст). Удаление и очистка
+        // чата основанием не считаются: чат сообщения известен только из неподписанной заглушки (её
+        // `conversation_id` может указать на любой удалённый или очищенный чат), а надгробие сообщения ставится по
+        // такому же месту из заглушки. Такие заявки ждут исходное от семьи (его проекция вычистит снова, если чат
+        // удалён или очищен) и снимаются через [`CLAIM_TTL_DAYS`].
+        "message" => exists(
+            "SELECT 1 FROM events WHERE entity_type='message' AND entity_id=?1 AND device_id=?2 AND seq>?3
+               AND (op='delete' OR (op='edit' AND (?4='edit' OR ?5='edited')))",
+            &[&c.entity_id, &c.device_id, &(c.seq as i64), &c.op, &c.kind],
+        )?,
+        "conversation" => db::tombstone_of(conn, "conversation", &c.entity_id)?.is_some()
+            || exists(
+                "SELECT 1 FROM conversations WHERE conversation_id=?1 AND deleted_at IS NOT NULL",
+                &[&c.entity_id],
+            )?,
+        // Скрыть или очистить переписку с контактом может любое устройство семьи своим событием, поэтому контакт из
+        // заглушки не даёт подделке больше, чем подписанное скрытие.
+        "contact_message" => {
+            db::tombstone_of(conn, "contact_message", &c.entity_id)?.is_some()
+                || exists(
+                    "SELECT 1 FROM family_contact_cleared WHERE contact_id=?1",
+                    &[&c.scope_id],
+                )?
+        }
+        _ => true,
+    })
+}
+
+fn load_claims(conn: &Connection, event_id: Option<&str>) -> AppResult<Vec<Claim>> {
+    let mut stmt = conn.prepare(
+        // Порядок случайный: если неподтверждённых заявок больше предела, каждая со временем попадёт в запрос.
+        "SELECT event_id, entity_type, op, kind, entity_id, device_id, seq, scope_id FROM redaction_claims
+         WHERE ?1 IS NULL OR event_id=?1 ORDER BY random() LIMIT 1000",
+    )?;
+    let rows = stmt.query_map(params![event_id], |r| {
+        Ok(Claim {
+            event_id: r.get(0)?,
+            entity_type: r.get(1)?,
+            op: r.get(2)?,
+            kind: r.get(3)?,
+            entity_id: r.get(4)?,
+            device_id: r.get(5)?,
+            seq: r.get::<_, i64>(6)? as u64,
+            scope_id: r.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Неподтверждённые заглушки, исходные события которых стоит попросить у семьи (до [`MAX_WANTED_ORIGINALS`]).
+/// Подтвердившиеся и просроченные ([`CLAIM_TTL_DAYS`]) заявки удаляются.
+pub fn wanted_originals(conn: &Connection) -> AppResult<Vec<String>> {
+    let expired = (chrono::Utc::now() - chrono::Duration::days(CLAIM_TTL_DAYS))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "DELETE FROM redaction_claims WHERE received_at < ?1",
+        params![expired],
+    )?;
+    let mut out = Vec::new();
+    for claim in load_claims(conn, None)? {
+        if claim_justified(conn, &claim)? {
+            conn.execute(
+                "DELETE FROM redaction_claims WHERE event_id=?1",
+                params![claim.event_id],
+            )?;
+            continue;
+        }
+        if out.len() < MAX_WANTED_ORIGINALS {
+            out.push(claim.event_id);
+        }
+    }
+    Ok(out)
+}
+
+/// Исходные (невычищенные) события по списку `want` для другого устройства семьи.
+pub fn originals_for(
+    conn: &Connection,
+    network_id: &str,
+    want: &[String],
+) -> AppResult<Vec<Event>> {
+    let mut out = Vec::new();
+    for id in want.iter().take(MAX_WANTED_ORIGINALS) {
+        let row = conn
+            .query_row(
+                &format!(
+                    "SELECT {EVENT_COLUMNS} FROM events WHERE event_id=?1 AND network_id=?2 AND redacted=0"
+                ),
+                params![id, network_id],
+                event_from_row,
+            )
+            .optional()?;
+        out.extend(row);
+    }
+    Ok(out)
+}
+
+/// Возвращает исходное событие вместо неподтверждённой заглушки. `Ok(true)` — заглушка заменена.
+/// Принимается только событие с верной подписью v1 устройства-автора и тем же хэшем тела, что записан при
+/// получении заглушки (хэш подтверждён подписью v2).
+pub fn restore_original(
+    conn: &Connection,
+    event: &Event,
+    network_key: Option<&str>,
+) -> AppResult<bool> {
+    let Some(claim) = load_claims(conn, Some(&event.event_id))?.into_iter().next() else {
+        return Ok(false);
+    };
+    if event.redacted {
+        return Ok(false);
+    }
+    // Та же запись журнала (автор, seq, сущность), сейчас вычищенная, с хэшем исходного тела.
+    let stored_hash: Option<Option<String>> = conn
+        .query_row(
+            "SELECT payload_hash FROM events WHERE event_id=?1 AND device_id=?2 AND seq=?3 AND entity_type=?4
+               AND op=?5 AND entity_id=?6 AND redacted=1",
+            params![
+                event.event_id,
+                event.device_id,
+                event.seq as i64,
+                event.entity_type,
+                event.op,
+                event.entity_id
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(Some(hash)) = stored_hash else {
+        return Ok(false);
+    };
+    if local_network_id(conn)? != event.network_id {
+        return Ok(false);
+    }
+    let (entity_type, op, entity_id) = (&event.entity_type, &event.op, &event.entity_id);
+    let key: Option<String> = conn
+        .query_row(
+            "SELECT public_key FROM devices WHERE device_id=?1 AND network_id=?2",
+            params![event.device_id, event.network_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(key) = key else { return Ok(false) };
+    if !verify_event(event, &key) || payload_hash_of(&event.payload) != hash {
+        return Ok(false);
+    }
+    if claim_justified(conn, &claim)? {
+        conn.execute(
+            "DELETE FROM redaction_claims WHERE event_id=?1",
+            params![event.event_id],
+        )?;
+        return Ok(false);
+    }
+    let decoded_payload = match event.payload.get("sealed").and_then(Value::as_str) {
+        Some(sealed) => {
+            let Some(k) = network_key else {
+                return Ok(false);
+            };
+            match crate::e2ee::open_payload(sealed, k)? {
+                Some(v) => v,
+                None => return Ok(false),
+            }
+        }
+        None => event.payload.clone(),
+    };
+    conn.execute(
+        "UPDATE events SET payload=?2, redacted=0 WHERE event_id=?1",
+        params![event.event_id, serde_json::to_string(&event.payload)?],
+    )?;
+    conn.execute(
+        "DELETE FROM redaction_claims WHERE event_id=?1",
+        params![event.event_id],
+    )?;
+    let mut decoded = event.clone();
+    decoded.payload = decoded_payload;
+    decoded.redacted = false;
+    match (entity_type.as_str(), op.as_str()) {
+        ("message", "create") => {
+            // Место «сообщение удалено» или пустое сообщение из заглушки уступает настоящему.
+            conn.execute(
+                "DELETE FROM messages WHERE message_id=?1 AND body='' AND edited_at IS NULL",
+                params![entity_id],
+            )?;
+        }
+        ("conversation", "upsert") => {
+            // Чат уже создан другим событием: более раннее переименование не должно затереть название.
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM conversations WHERE conversation_id=?1",
+                    params![entity_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                return Ok(true);
+            }
+        }
+        _ => {}
+    }
+    apply_projection_tx_conn(conn, &decoded, "")?;
+    Ok(true)
 }
 
 // Transaction and Connection variants of the same helpers: rusqlite Transaction
@@ -592,6 +858,7 @@ fn apply_projection_tx_conn(
                 params![payload.device_id, payload.revoked_at],
             )?;
         }
+        ("device_role", "set") => crate::child_mode::project_role(conn, event)?,
         ("note", "upsert") => apply_note_upsert(conn, event)?,
         ("note", "delete") => {
             if tombstone_blocks(conn, "note", &event.entity_id, event)? {

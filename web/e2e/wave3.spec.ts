@@ -379,3 +379,99 @@ test('помощь по сети: старый узел без полей и н�
   await openLanHelp(page);
   await expect(page.getByTestId('lan-external-access')).toHaveCount(0);
 });
+
+test('помощь по сети (390 px): правило брандмауэра применяется через помощника (UAC)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const calls: unknown[] = [];
+  await page.route('**/api/network/lan-info', (route) =>
+    route.fulfill({
+      json: lanInfo({
+        is_windows: true,
+        firewall_command_external: EXTERNAL_CMD,
+        firewall_command_remove_external: REMOVE_EXTERNAL_CMD,
+      }),
+    }),
+  );
+  await page.route('**/api/network/firewall/helper', async (route) => {
+    calls.push(route.request().postDataJSON());
+    await route.fulfill({ json: { changed: true, rules: ['MultiStation LAN TCP 4000'] } });
+  });
+  await openLanHelp(page);
+  const lanBtn = page.getByTestId('lan-firewall-helper');
+  await expect(lanBtn).toBeVisible();
+  expect((await lanBtn.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await lanBtn.click();
+  await expect(page.getByText('Правило брандмауэра создано через помощника администратора')).toBeVisible();
+  await page.getByTestId('lan-external-helper-open').click();
+  await expect(page.getByText('Доступ снаружи открыт через помощника администратора')).toBeVisible();
+  expect(calls).toEqual([
+    { rule: 'lan', enabled: true },
+    { rule: 'external', enabled: true },
+  ]);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('помощь по сети: отмена окна UAC — спокойная фраза, а не «проверьте введённые данные»', async ({ page }) => {
+  await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: lanInfo({ is_windows: true }) }));
+  await page.route('**/api/network/firewall/helper', (route) =>
+    route.fulfill({ status: 400, json: { error: 'Запрос прав отклонён в окне Windows, помощник не запущен.' } }),
+  );
+  await openLanHelp(page);
+  await page.getByTestId('lan-firewall-helper').click();
+  await expect(page.locator('#toast')).toContainText('Правило брандмауэра не изменено. Запрос прав отклонён');
+  await expect(page.locator('#toast')).not.toContainText('введённые данные');
+});
+
+// Детский профиль: интерфейс не предлагает то, в чём узел откажет (src/child_mode.rs). Роль подменяется
+// ответом /api/roles/policy, настоящий узел не меняется.
+for (const width of [390, 1280]) {
+  test(`детский профиль (${width} px): закрытых кнопок нет, отказ без чужой подсказки`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/roles/policy', (route) =>
+      route.fulfill({ json: { state: 'policy_ok', policy: { role: 'child', restrictions: {} } } }),
+    );
+    await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: lanInfo({ is_windows: true }) }));
+    const noOverflow = async () =>
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      ).toBeLessThanOrEqual(0);
+
+    await openLanHelp(page);
+    await expect(page.getByTestId('child-notice-network')).toBeVisible();
+    await expect(page.getByTestId('install-notice-install')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Отключить отправку' })).toHaveCount(0);
+    await expect(page.getByTestId('lan-firewall-command')).toBeVisible();
+    await expect(page.getByTestId('lan-firewall-helper')).toHaveCount(0);
+    await noOverflow();
+
+    await page.goto(process.env.DPP_URL!);
+    await page.waitForLoadState('networkidle');
+    // переход палитрой: на узком экране пункт спрятан в меню «Ещё»
+    const go = async (label: string) => {
+      await page.keyboard.press('Control+K');
+      await page.keyboard.type(label);
+      await page.keyboard.press('Enter');
+    };
+    await go('Резервные копии');
+    await expect(page.getByTestId('child-notice-backups')).toBeVisible();
+    await expect(page.getByTestId('recovery-panel').getByRole('button', { name: 'Проверить базу' })).toBeVisible();
+    await expect(page.getByTestId('recovery-repair')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Перенести на другой ПК|Восстановить|снимок|пакет/i })).toHaveCount(0);
+    await noOverflow();
+
+    await page.route('**/api/security/password', (route) =>
+      route.fulfill({ status: 403, json: { error: 'x', code: 'child_forbidden' } }),
+    );
+    await page.goto(process.env.DPP_URL!);
+    await page.waitForLoadState('networkidle');
+    await go('Настройки');
+    await expect(page.getByTestId('child-notice-settings')).toBeVisible();
+    await page.getByRole('button', { name: /Безопасность/ }).first().click();
+    await page.getByPlaceholder('Новый пароль (мин. 8 символов)').fill('correct-horse-battery');
+    await page.getByRole('button', { name: 'Сохранить пароль' }).click();
+    await expect(page.locator('#toast')).toContainText('В детском профиле это недоступно');
+    await expect(page.locator('#toast')).not.toContainText('только у себя');
+    await noOverflow();
+  });
+}

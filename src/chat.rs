@@ -195,7 +195,9 @@ impl IntoResponse for ChatError {
         if !self.detail.is_empty() {
             body["detail"] = json!(self.detail);
         }
-        (self.status, Json(body)).into_response()
+        let mut res = (self.status, Json(body)).into_response();
+        crate::error::mark_child_refusal(Some(self.code), &mut res);
+        res
     }
 }
 
@@ -676,7 +678,10 @@ fn conversation_clear(conn: &Connection, event: &Event) -> Result<(), AppError> 
         .optional()?;
     // Неизвестный чат: очистку его создателя нельзя проверить, событие остаётся в журнале без проекции.
     let Some(None) = deleted else { return Ok(()) };
-    if !may_moderate(conn, &id, &event.device_id)? {
+    // Детский профиль не модерирует: роль автора события — из журнала (`device_role/set`) на момент события.
+    if !may_moderate(conn, &id, &event.device_id)?
+        || crate::child_mode::was_child(conn, &event.device_id, event.seq)?
+    {
         return Ok(());
     }
     let deps = serde_json::to_string(&event.deps)?;
@@ -759,6 +764,10 @@ fn conversation_delete(conn: &Connection, event: &Event) -> Result<(), AppError>
     let id =
         str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
     let at = str_field(&event.payload, "deleted_at").unwrap_or_else(|| event.created_at.clone());
+    // Удаление чата у всех от устройства, которое тогда было детским, не применяется (и не ждёт создания чата).
+    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+        return Ok(());
+    }
     let exists: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM conversations WHERE conversation_id=?1",
@@ -818,6 +827,10 @@ type PinState = (
 );
 
 fn conversation_pin(conn: &Connection, event: &Event) -> Result<(), AppError> {
+    // Закрепление видит вся семья: от устройства, которое на момент события было детским, оно не применяется.
+    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+        return Ok(());
+    }
     let id =
         str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
     let message_id = str_field(&event.payload, "message_id").filter(|m| !m.is_empty());
