@@ -1096,10 +1096,7 @@ mod tests {
             crate::server::initial_advertise(None, 4061, "192.168.1.5"),
             ("http://192.168.1.5:4061".to_string(), true)
         );
-        assert_eq!(
-            crate::server::initial_advertise(Some("  ".into()), 4061, "10.0.0.2").1,
-            true
-        );
+        assert!(crate::server::initial_advertise(Some("  ".into()), 4061, "10.0.0.2").1);
         assert_eq!(
             crate::server::initial_advertise(
                 Some("https://node.example.org".into()),
@@ -1108,10 +1105,7 @@ mod tests {
             ),
             ("https://node.example.org".to_string(), false)
         );
-        assert!(
-            ADVERTISE_REFRESH_SECS >= 30,
-            "проверка смены сети не чаще раза в 30 с"
-        );
+        const { assert!(ADVERTISE_REFRESH_SECS >= 30) }; // проверка смены сети не чаще раза в 30 с
     }
 
     /// Адрес, заданный владельцем, не перезаписывается никогда — ни функцией, ни фоновой задачей.

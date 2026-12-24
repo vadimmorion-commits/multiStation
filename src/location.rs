@@ -141,6 +141,7 @@ fn require_adult(node: &Arc<Node>) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(clippy::type_complexity)]
 fn share_row(
     conn: &rusqlite::Connection,
     device_id: &str,

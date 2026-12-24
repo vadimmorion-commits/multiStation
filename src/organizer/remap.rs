@@ -42,7 +42,7 @@ pub struct ScanFile {
 }
 
 fn one_u64(conn: &Connection, sql: &str, a: &str, b: &str) -> rusqlite::Result<usize> {
-    conn.execute(sql, params![a, b]).map(|n| n as usize)
+    conn.execute(sql, params![a, b])
 }
 
 /// Переводит всё, что ссылается на путь `old`, на путь `new`: запись `local_media`, избранное, позиции

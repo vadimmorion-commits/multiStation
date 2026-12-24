@@ -364,13 +364,12 @@ fn unc_parts(s: &str) -> Option<(String, String)> {
         .or_else(|| lower.strip_prefix(r"\\?\unc\"))
     {
         r.to_string()
-    } else if let Some(r) = lower.strip_prefix(r"\\") {
+    } else {
+        let r = lower.strip_prefix(r"\\")?;
         if r.starts_with('?') || (r.starts_with('.') && r[1..].starts_with('\\')) {
             return None;
         }
         r.to_string()
-    } else {
-        return None;
     };
     let mut it = rest.split('\\').filter(|x| !x.is_empty());
     let server = it.next()?.to_lowercase();
@@ -866,7 +865,7 @@ pub fn free_space(p: &Path) -> io::Result<u64> {
             .and_then(|l| l.split_whitespace().nth(3))
             .and_then(|v| v.parse::<u64>().ok())
             .map(|kb| kb * 1024)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "cannot read free space"))
+            .ok_or_else(|| io::Error::other("cannot read free space"))
     }
 }
 

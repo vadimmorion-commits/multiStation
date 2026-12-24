@@ -193,11 +193,6 @@ async fn invite_code(a: &TestNode) -> String {
         .to_string()
 }
 
-async fn join(b: &TestNode, code: &str) -> Value {
-    b.post("/api/network/join", json!({ "invite_code": code }))
-        .await
-}
-
 async fn join_with_approval(a: &TestNode, b: &TestNode, code: &str) -> Value {
     let first = b
         .post("/api/network/join", json!({ "invite_code": code }))
@@ -1248,7 +1243,7 @@ async fn file_stream_supports_http_range_requests() {
     // Скачивание остаётся вложением, потоковая отдача — inline.
     let dl = a
         .client
-        .get(&format!("{}/api/files/{file_id}/download", a.local))
+        .get(format!("{}/api/files/{file_id}/download", a.local))
         .send()
         .await
         .unwrap();

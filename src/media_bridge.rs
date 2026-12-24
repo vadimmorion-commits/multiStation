@@ -125,7 +125,7 @@ pub fn images_in(folders: &[String]) -> Vec<StoreItem> {
     let mut out: Vec<StoreItem> = snapshot()
         .images
         .into_iter()
-        .filter(|i| wanted.iter().any(|w| *w == i.bucket.as_str()))
+        .filter(|i| wanted.contains(&i.bucket.as_str()))
         .collect();
     out.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name)));
     out

@@ -99,6 +99,7 @@ pub fn list_aliases(conn: &Connection, owner: &str) -> AppResult<Vec<(String, St
     Ok(rows)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn create_grant(
     conn: &Connection,
     network_id: &str,

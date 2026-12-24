@@ -631,7 +631,7 @@ impl<'a> Walker<'a> {
                 self.walk_dir(&path, root, depth + 1)?;
             } else if ft.is_file() {
                 self.ticks += 1;
-                if self.ticks % 128 == 0 {
+                if self.ticks.is_multiple_of(128) {
                     check_stop(self.cx)?;
                 }
                 self.handle_file(path, &name, root, &e);
@@ -738,12 +738,10 @@ fn gather(e: &Entry) -> Meta {
                     .map(|d| (d, DateSource::Exif));
             }
         }
-        Kind::Video => {
-            if MP4_EXT.contains(&ext.as_str()) {
-                meta_date = exif::read_video(&e.path)
-                    .and_then(|m| m.created)
-                    .map(|d| (d, DateSource::Exif));
-            }
+        Kind::Video if MP4_EXT.contains(&ext.as_str()) => {
+            meta_date = exif::read_video(&e.path)
+                .and_then(|m| m.created)
+                .map(|d| (d, DateSource::Exif));
         }
         _ => {}
     }
