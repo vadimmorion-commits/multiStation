@@ -17,6 +17,22 @@ export type ThemeId =
 export type FontFamilyId = 'sans' | 'serif' | 'mono';
 export type ScaleMode = 'compact' | 'normal' | 'large';
 
+export type AmbientThemeId =
+  | 'tech'
+  | 'botanical'
+  | 'slavic'
+  | 'celtic'
+  | 'runes'
+  | 'winter'
+  | 'march8'
+  | 'autumn'
+  | 'halloween'
+  | 'sea'
+  | 'christmas';
+export type AmbientStyleMode = 'off' | 'engraving' | 'ornament' | 'atmosphere';
+export type AmbientMotionMode = 'static' | 'gentle' | 'interactive';
+export type ChristmasGarlandMode = 'twinkle' | 'chase' | 'alternate' | 'pulse' | 'warm' | 'steady';
+
 export type SectionId =
   | 'overview'
   | 'chats'
@@ -104,6 +120,25 @@ export interface AppSettings {
   // User Activity / Presence Mode
   presenceMode: PresenceMode;
   autoAwayMinutes: number; // 0 = off, 1 | 5 | 15
+  // Декор фона (хранится на этом устройстве)
+  ambientStyle: AmbientStyleMode;
+  ambientTheme: AmbientThemeId;
+  /** Не задано, пока человек не выбрал сам: «плавно», на слабых устройствах «статика». */
+  ambientMotion?: AmbientMotionMode;
+  ambientOpacity: number; // 5..100
+  ambientSpeed: number; // 0.2..2.5
+  ambientDensity: number; // 0..2.5
+  /** Плавающая кнопка быстрого выбора декора. */
+  ambientPanelEnabled: boolean;
+  /** Акцент кнопок в тон декора. */
+  accentFromDecor: boolean;
+  christmasGarlandMode: ChristmasGarlandMode;
+  /** Нажатие по краю экрана переключает режим гирлянды. */
+  garlandEdgeClicks: boolean;
+  /** Подсказка перед праздником. */
+  ambientHolidayHints: boolean;
+  /** Ключ праздника, на подсказку о котором уже ответили. */
+  ambientHintSeen: string;
 }
 
 export type PresenceMode =

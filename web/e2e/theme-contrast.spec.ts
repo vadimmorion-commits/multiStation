@@ -62,6 +62,19 @@ test('контраст токенов: статусы и text-muted во все�
       for (const c of [...cards, '--bg-sidebar']) out.push({ theme, what: 'text-muted', bg: c, ratio: ratio(mu, tok(c)) });
       for (const c of ['--bg-surface', '--bg-elevated', '--bg-subtle']) out.push({ theme, what: 'text-muted', bg: `--bg-active на ${c}`, ratio: ratio(mu, over(act, tok(c))) });
     }
+    // Акцент «в тон декора»: надпись на главной кнопке, обычной и под указателем.
+    const decors = ['tech', 'botanical', 'slavic', 'celtic', 'runes', 'winter', 'march8', 'autumn', 'halloween', 'sea', 'christmas'];
+    for (const mode of ['dark', 'light']) {
+      html.setAttribute('data-mode', mode);
+      html.setAttribute('data-theme', mode === 'dark' ? 'dark-obsidian' : 'light-meadow');
+      for (const d of decors) {
+        html.setAttribute('data-decor-accent', d);
+        const cs = getComputedStyle(html);
+        const ink = parse(cs.getPropertyValue('--accent-ink'));
+        for (const bg of ['--accent', '--accent-hover'])
+          out.push({ theme: `декор ${d} (${mode})`, what: 'надпись на кнопке', bg, ratio: ratio(ink, parse(cs.getPropertyValue(bg))) });
+      }
+    }
     return { themes: [...ids], rows: out };
   });
 

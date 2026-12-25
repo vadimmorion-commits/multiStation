@@ -58,6 +58,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
   thumbnailCacheEnabled: true,
   presenceMode: 'notify_only',
   autoAwayMinutes: 5,
+  ambientStyle: 'off',
+  ambientTheme: 'christmas',
+  ambientOpacity: 55,
+  ambientSpeed: 1,
+  ambientDensity: 1,
+  ambientPanelEnabled: false,
+  accentFromDecor: false,
+  christmasGarlandMode: 'twinkle',
+  garlandEdgeClicks: false,
+  ambientHolidayHints: true,
+  ambientHintSeen: '',
 };
 
 export const DEFAULT_AUDIO_DEVICES: AudioDeviceOption[] = [

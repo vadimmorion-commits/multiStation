@@ -24,6 +24,7 @@ import {
 import { THEMES, tr } from '../i18n';
 import { Icon } from './Icons';
 import { ScrollTabs } from './ScrollTabs';
+import { AmbientSettings } from './ambient/AmbientSettings';
 import { APP_VERSION, CHANGELOG_ENTRIES } from '../data/seedData';
 import { AudioDevicesPanel } from './AudioDevicesPanel';
 import { applyUpdate, checkUpdate, UpdateInfo } from '../api';
@@ -139,7 +140,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       <ChildModeNotice lang={lang} place="settings" />
 
       {/* Internal Settings Navigation */}
-      <ScrollTabs lang={lang}>
+      <ScrollTabs lang={lang} wrapFrom="md">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -217,6 +218,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </button>
             </div>
           </section>
+
+          <AmbientSettings settings={settings} onUpdate={onUpdate} />
 
           {/* 6 Light Themes */}
           <section className="ms-card p-6 space-y-4">

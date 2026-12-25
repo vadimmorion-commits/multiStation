@@ -447,6 +447,66 @@ body {
   overflow-x: hidden;
 }
 
+/* Декор включён: рисунки лежат под страницей, поэтому свой фон остаётся только у <html> */
+html[data-ambient-active="true"] body,
+html[data-ambient-active="true"] .ms-app-root {
+  background-color: transparent;
+}
+
+/* Акцент кнопок в тон декора (Настройки → Внешний вид) */
+[data-mode="dark"][data-decor-accent="autumn"] {
+  --accent: #f59e0b; --accent-hover: #fbbf24; --accent-soft: rgba(245, 158, 11, 0.16); --bg-active: rgba(245, 158, 11, 0.15); --accent-ink: #1f1203;
+}
+[data-mode="light"][data-decor-accent="autumn"] {
+  --accent: #b45309; --accent-hover: #c2410c; --accent-soft: rgba(180, 83, 9, 0.12); --bg-active: rgba(180, 83, 9, 0.12); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="sea"] {
+  --accent: #38bdf8; --accent-hover: #7dd3fc; --accent-soft: rgba(56, 189, 248, 0.16); --bg-active: rgba(56, 189, 248, 0.14); --accent-ink: #062130;
+}
+[data-mode="light"][data-decor-accent="sea"] {
+  --accent: #0277b0; --accent-hover: #0369a1; --accent-soft: rgba(2, 119, 176, 0.12); --bg-active: rgba(2, 119, 176, 0.12); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="march8"] {
+  --accent: #fb7185; --accent-hover: #fda4af; --accent-soft: rgba(251, 113, 133, 0.16); --bg-active: rgba(251, 113, 133, 0.14); --accent-ink: #29070f;
+}
+[data-mode="light"][data-decor-accent="march8"] {
+  --accent: #be123c; --accent-hover: #9f1239; --accent-soft: rgba(190, 18, 60, 0.11); --bg-active: rgba(190, 18, 60, 0.11); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="halloween"] {
+  --accent: #fb923c; --accent-hover: #fdba74; --accent-soft: rgba(251, 146, 60, 0.16); --bg-active: rgba(251, 146, 60, 0.15); --accent-ink: #230f02;
+}
+[data-mode="light"][data-decor-accent="halloween"] {
+  --accent: #c2410c; --accent-hover: #9a3412; --accent-soft: rgba(194, 65, 12, 0.12); --bg-active: rgba(194, 65, 12, 0.12); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="botanical"],
+[data-mode="dark"][data-decor-accent="celtic"] {
+  --accent: #34d399; --accent-hover: #6ee7b7; --accent-soft: rgba(52, 211, 153, 0.15); --bg-active: rgba(52, 211, 153, 0.14); --accent-ink: #052319;
+}
+[data-mode="light"][data-decor-accent="botanical"],
+[data-mode="light"][data-decor-accent="celtic"] {
+  --accent: #047857; --accent-hover: #065f46; --accent-soft: rgba(4, 120, 87, 0.11); --bg-active: rgba(4, 120, 87, 0.11); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="winter"],
+[data-mode="dark"][data-decor-accent="runes"] {
+  --accent: #7dd3fc; --accent-hover: #bae6fd; --accent-soft: rgba(125, 211, 252, 0.15); --bg-active: rgba(125, 211, 252, 0.14); --accent-ink: #082032;
+}
+[data-mode="light"][data-decor-accent="winter"],
+[data-mode="light"][data-decor-accent="runes"] {
+  --accent: #0369a1; --accent-hover: #075985; --accent-soft: rgba(3, 105, 161, 0.11); --bg-active: rgba(3, 105, 161, 0.11); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="slavic"] {
+  --accent: #eab308; --accent-hover: #facc15; --accent-soft: rgba(234, 179, 8, 0.15); --bg-active: rgba(234, 179, 8, 0.14); --accent-ink: #1f1702;
+}
+[data-mode="light"][data-decor-accent="slavic"] {
+  --accent: #a16207; --accent-hover: #854d0e; --accent-soft: rgba(161, 98, 7, 0.11); --bg-active: rgba(161, 98, 7, 0.11); --accent-ink: #ffffff;
+}
+[data-mode="dark"][data-decor-accent="christmas"] {
+  --accent: #f05a5b; --accent-hover: #f87171; --accent-soft: rgba(240, 90, 91, 0.16); --bg-active: rgba(240, 90, 91, 0.15); --accent-ink: #2a0508;
+}
+[data-mode="light"][data-decor-accent="christmas"] {
+  --accent: #b91c1c; --accent-hover: #991b1b; --accent-soft: rgba(185, 28, 28, 0.11); --bg-active: rgba(185, 28, 28, 0.11); --accent-ink: #ffffff;
+}
+
 @layer components {
 /* Tabular numerals for metrics, clocks, sizes, tables */
 .tabular-nums {
@@ -493,6 +553,12 @@ body {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-soft);
+}
+
+/* Рисунки декора чуть просвечивают сквозь карточки страницы; окна и меню поверх неё остаются сплошными.
+   Без backdrop-filter: он сделал бы карточку опорой для вложенных fixed-окон и дорого стоит при движении. */
+html[data-ambient-active="true"] main .ms-card:not(.fixed, .absolute, .shadow-2xl) {
+  background-color: color-mix(in srgb, var(--bg-surface) 90%, transparent);
 }
 
 /* Смена раздела */
