@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AccessRequest,
@@ -65,6 +65,8 @@ import { GlobalMiniPlayer } from './components/GlobalMiniPlayer';
 import { VideoPipWindow } from './components/VideoPipWindow';
 import { VideoModalPlayer } from './components/VideoModalPlayer';
 import { MediaShareDialog } from './components/MediaShareDialog';
+import { ambientConfig } from './components/ambient/meta';
+import { HolidayHint } from './components/ambient/HolidayHint';
 import { mapLocalTrack, mapLocalVideo, mapFramePhotoItem } from './mediaMap';
 import { ONLINE_WINDOW_MS } from './lib/family';
 import { notifyError, onToast, markNoticesSeen, clearNotices, refreshServerNotices, useNotices, ToastKind } from './lib/notify';
@@ -120,6 +122,14 @@ import {
   removePlugin,
   PluginCatalogItem,
 } from './api';
+
+// Декор и его панель загружаются, только когда включены. Не загрузились — приложение работает без них.
+const AmbientDecorLayer = lazy(() =>
+  import('./components/ambient/AmbientDecorLayer').catch(() => ({ default: (() => null) as never })),
+);
+const AmbientPanel = lazy(() =>
+  import('./components/ambient/AmbientPanel').catch(() => ({ default: (() => null) as never })),
+);
 
 const SETTINGS_STORAGE_KEY = 'multistation_dpp_settings_v1';
 
@@ -494,6 +504,10 @@ export default function App() {
     html.setAttribute('data-mode', themeMeta.mode);
     html.setAttribute('data-font', settings.fontFamily);
     html.setAttribute('data-scale', settings.scale);
+    const decor = ambientConfig(settings);
+    html.setAttribute('data-ambient-active', String(decor.style !== 'off'));
+    if (decor.style !== 'off' && settings.accentFromDecor) html.setAttribute('data-decor-accent', decor.theme);
+    else html.removeAttribute('data-decor-accent');
     html.style.setProperty('--app-font-size', `${settings.fontSize}px`);
     html.style.setProperty('--app-line-height', String(settings.lineHeight));
     html.lang = settings.lang;
@@ -905,6 +919,12 @@ export default function App() {
   const updateSettings = (patch: Partial<AppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
+
+  const ambient = ambientConfig(settings);
+  const changeGarlandMode = useCallback(
+    (christmasGarlandMode: AppSettings['christmasGarlandMode']) => setSettings((prev) => ({ ...prev, christmasGarlandMode })),
+    [],
+  );
 
   // Effective presence: live call overrides to 'in_call'; idle overrides to 'away' unless in DND/in_call
   const effectivePresence: PresenceMode = callState.active
@@ -1490,9 +1510,39 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-screen">
+    <div className="ms-app-root min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {ambient.style !== 'off' && (
+        <Suspense fallback={null}>
+          <AmbientDecorLayer
+            theme={ambient.theme}
+            styleMode={ambient.style}
+            motion={ambient.motion}
+            opacity={ambient.opacity}
+            speed={ambient.speed}
+            density={ambient.density}
+            garlandMode={ambient.garland}
+            themeMode={currentTheme.mode}
+            lang={settings.lang}
+            paused={callState.active || Boolean(incomingCall) || videoModalOpen || (videoPipOpen && videoPlaying) || photoFrameOpen || lightboxIdx !== null}
+            raised={section === 'chats' ? 'chat' : bottomPlayerOpen ? 'player' : null}
+            edgeClicks={settings.garlandEdgeClicks}
+            onChangeGarlandMode={changeGarlandMode}
+          />
+        </Suspense>
+      )}
+      {settings.ambientPanelEnabled && (
+        <Suspense fallback={null}>
+          <AmbientPanel
+            settings={settings}
+            hasBottomBar={bottomPlayerOpen}
+            hideOnPhone={section === 'chats'}
+            onUpdate={updateSettings}
+          />
+        </Suspense>
+      )}
+
+      {/* Desktop Sidebar. z-20: снег и листья декора (z-18) летят над страницей, но не над меню */}
+      <aside className="hidden lg:block w-64 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-screen z-20">
         {renderSidebarContent()}
       </aside>
 
@@ -1739,6 +1789,7 @@ export default function App() {
             <InstallNotice lang={settings.lang} />
           </div>
           <div key={section} className={`ms-page-enter${section === 'chats' ? ' flex-1 min-h-0 flex flex-col' : ''}`}>
+            {section === 'overview' && <HolidayHint settings={settings} onUpdate={updateSettings} onNotify={showToast} />}
             {section === 'overview' && (
               <OverviewSection
                 settings={settings}

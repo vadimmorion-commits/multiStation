@@ -1,0 +1,174 @@
+/* Движение декора. Загружается вместе с самим декором; классы ставятся, только когда движение разрешено. */
+
+/* Окно скрыто: рисунки замирают */
+.ms-ambient-root[data-suspended="true"] * {
+  animation-play-state: paused !important;
+}
+
+/* Ambient seasonal decoration animations */
+@keyframes ms-twinkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.18); }
+}
+
+@keyframes ms-glow-eyes {
+  0%, 100% { opacity: 0.65; }
+  45%, 55% { opacity: 1; }
+}
+
+@keyframes ms-aurora-drift {
+  0%, 100% { transform: translateX(-3%) translateY(0) scaleX(1.04); opacity: 0.75; }
+  50% { transform: translateX(3%) translateY(6px) scaleX(1.1); opacity: 1; }
+}
+
+@keyframes ms-sway {
+  0%, 100% { transform: rotate(-1.2deg); }
+  50% { transform: rotate(1.2deg); }
+}
+
+@keyframes ms-spark-pop {
+  0% { opacity: 0.95; transform: scale(0.4); }
+  100% { opacity: 0; transform: scale(1.85); }
+}
+
+@keyframes ms-botanical-sway {
+  0%, 100% { transform: rotate(-2.4deg); }
+  50% { transform: rotate(2.4deg); }
+}
+
+@keyframes ms-botanical-sway-alt {
+  0%, 100% { transform: rotate(1.8deg) skewX(-0.8deg); }
+  50% { transform: rotate(-1.8deg) skewX(0.8deg); }
+}
+
+@keyframes ms-shimmer-glow {
+  0%, 100% { opacity: 0.42; }
+  50% { opacity: 0.95; }
+}
+
+@keyframes ms-shimmer-halo {
+  0%, 100% { opacity: 0.08; transform: scale(0.95); }
+  50% { opacity: 0.24; transform: scale(1.06); }
+}
+
+.ms-ambient-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-twinkle 2.8s ease-in-out infinite;
+}
+
+.ms-ambient-eyes {
+  animation: ms-glow-eyes 3.6s ease-in-out infinite;
+}
+
+.ms-ambient-aurora {
+  animation: ms-aurora-drift 16s ease-in-out infinite;
+}
+
+.ms-ambient-sway {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: ms-sway 7s ease-in-out infinite;
+}
+
+.ms-ambient-botanical-sway {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-botanical-sway 6.5s ease-in-out infinite;
+}
+
+.ms-ambient-botanical-corner {
+  transform-box: fill-box;
+  transform-origin: top left;
+  animation: ms-botanical-sway-alt 8.5s ease-in-out infinite;
+}
+
+.ms-ambient-shimmer {
+  animation: ms-shimmer-glow 4.6s ease-in-out infinite;
+}
+
+.ms-ambient-shimmer-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-shimmer-halo 5.2s ease-in-out infinite;
+}
+
+@keyframes ms-sunbeam-sway {
+  0%, 100% { opacity: 0.48; transform: rotate(-1.5deg); }
+  50% { opacity: 0.92; transform: rotate(1.5deg); }
+}
+
+@keyframes ms-ghost-bob {
+  0%, 100% { transform: translateY(0px) rotate(-2deg); }
+  50% { transform: translateY(-7px) rotate(2deg); }
+}
+
+@keyframes ms-gull-drift {
+  0%, 100% { transform: translateX(0px) translateY(0px); }
+  50% { transform: translateX(18px) translateY(-6px); }
+}
+
+@keyframes ms-sun-rays-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.ms-ambient-sunbeam {
+  transform-box: fill-box;
+  transform-origin: top right;
+  animation: ms-sunbeam-sway 7.5s ease-in-out infinite;
+}
+
+.ms-ambient-ghost {
+  animation: ms-ghost-bob 5.5s ease-in-out infinite;
+}
+
+.ms-ambient-gull {
+  animation: ms-gull-drift 9s ease-in-out infinite;
+}
+
+.ms-ambient-sun-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sun-rays-spin 42s linear infinite;
+}
+
+.ms-ambient-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-spark-pop 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Огоньки букета в углу; сама гирлянда — garlandCanvas.ts */
+@keyframes ms-led-twinkle {
+  0%, 100% { opacity: 0.32; transform: scale(0.84); }
+  50% { opacity: 1; transform: scale(1.16); }
+}
+
+@keyframes ms-led-pulse {
+  0%, 100% { opacity: 0.36; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+@keyframes ms-bauble-sway {
+  0%, 100% { transform: rotate(-2.2deg); }
+  50% { transform: rotate(2.2deg); }
+}
+
+.ms-led-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-led-twinkle 2.2s ease-in-out infinite;
+}
+
+.ms-led-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-led-pulse 3.2s ease-in-out infinite;
+}
+
+.ms-bauble-sway {
+  transform-box: fill-box;
+  transform-origin: top center;
+  animation: ms-bauble-sway 5.8s ease-in-out infinite;
+}

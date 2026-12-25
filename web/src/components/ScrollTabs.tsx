@@ -9,26 +9,40 @@ interface ScrollTabsProps {
   className?: string;
   /** Роль самой полосы, например `tablist`. */
   role?: string;
+  /** С какой ширины экрана переносить пункты на новую строку вместо прокрутки. */
+  wrapFrom?: 'md';
 }
 
 /** Место под стрелкой: активный или сфокусированный пункт не должен под неё прятаться. */
-const ARROW_PAD = 40;
+const ARROW_PAD = 44;
+
+/** Сдвиг мыши, после которого нажатие считается перетаскиванием полосы, а не выбором вкладки. */
+const DRAG_THRESHOLD = 6;
 
 /**
- * Полоса вкладок в одну строку. Если пункты не помещаются, у переполненного края появляются
- * затухание и стрелка ‹ или ›. Активный пункт (`data-active` / `aria-selected`) прокручивается в видимую часть.
+ * Полоса вкладок в одну строку. Если пункты не помещаются, переполненный край плавно растворяется, у него появляется
+ * стрелка ‹ или ›, а снизу — тонкий указатель положения. Прокручивается стрелками, колесом, перетаскиванием и пальцем.
+ * Активный пункт (`data-active` / `aria-selected`) прокручивается в видимую часть.
  */
-export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, className = '', role }) => {
+export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, className = '', role, wrapFrom }) => {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const shownActive = useRef<Element | null>(null);
+  const drag = useRef({ active: false, moved: false, startX: 0, startScroll: 0 });
   const [canLeft, setCanLeft] = useState(false);
   const [canRight, setCanRight] = useState(false);
+  const [thumb, setThumb] = useState({ left: 0, width: 100 });
+  const [dragging, setDragging] = useState(false);
 
   const update = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    setCanLeft(el.scrollLeft > 4);
-    setCanRight(el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
+    const max = el.scrollWidth - el.clientWidth;
+    setCanLeft(max > 4 && el.scrollLeft > 4);
+    setCanRight(max - el.scrollLeft > 4);
+    if (max <= 4) return;
+    const width = Math.max(18, Math.round((el.clientWidth / el.scrollWidth) * 100));
+    const left = Math.round((el.scrollLeft / max) * (100 - width));
+    setThumb((prev) => (prev.left === left && prev.width === width ? prev : { left, width }));
   }, []);
 
   const revealActive = useCallback(() => {
@@ -58,10 +72,20 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
       update();
     });
     ro.observe(el);
+    // Колесо двигает полосу, пока есть куда; у края прокручивается страница. Обработчик не пассивный, поэтому не через React.
+    const onWheel = (e: WheelEvent) => {
+      const max = el.scrollWidth - el.clientWidth;
+      if (e.ctrlKey || max <= 4 || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      if (e.deltaY < 0 ? el.scrollLeft <= 1 : el.scrollLeft >= max - 1) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 32 : e.deltaY;
+    };
     el.addEventListener('scroll', update, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       ro.disconnect();
       el.removeEventListener('scroll', update);
+      el.removeEventListener('wheel', onWheel);
     };
   }, [revealActive, update]);
 
@@ -72,34 +96,90 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
     el.scrollBy({ left: dir * Math.max(140, Math.round(el.clientWidth * 0.65)), behavior: reduced ? 'auto' : 'smooth' });
   };
 
+  const startDrag = (e: React.PointerEvent) => {
+    const el = scrollerRef.current;
+    const active = e.pointerType === 'mouse' && e.button === 0 && !!el && el.scrollWidth > el.clientWidth + 4;
+    drag.current = { active, moved: false, startX: e.clientX, startScroll: el?.scrollLeft ?? 0 };
+  };
+
+  const moveDrag = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d.active || !scrollerRef.current) return;
+    const dx = e.clientX - d.startX;
+    if (!d.moved && Math.abs(dx) > DRAG_THRESHOLD) {
+      d.moved = true;
+      setDragging(true);
+    }
+    if (d.moved) scrollerRef.current.scrollLeft = d.startScroll - dx;
+  };
+
+  const stopDrag = () => {
+    drag.current.active = false;
+    setDragging(false);
+  };
+
+  /** Отпускание после перетаскивания — не выбор вкладки. */
+  const swallowDragClick = (e: React.MouseEvent) => {
+    if (!drag.current.moved || e.detail === 0) return;
+    drag.current.moved = false;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   const arrow = (dir: -1 | 1) => (
-    <div
-      className={`absolute inset-y-0 z-10 flex items-center pointer-events-none ${
-        dir < 0 ? 'left-0 pl-1 pr-4 rounded-l-xl' : 'right-0 pr-1 pl-4 rounded-r-xl'
+    // вне порядка Tab: с клавиатуры пункты прокручиваются сами при фокусе
+    <button
+      type="button"
+      tabIndex={-1}
+      data-scroll-arrow={dir < 0 ? 'left' : 'right'}
+      onClick={() => step(dir)}
+      aria-label={tr(lang, dir < 0 ? 'scrollTabsLeft' : 'scrollTabsRight')}
+      className={`absolute top-1/2 -translate-y-1/2 z-10 w-7 h-7 rounded-full bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] shadow-md flex items-center justify-center cursor-pointer transition-colors ${
+        dir < 0 ? 'left-1.5' : 'right-1.5'
       }`}
-      style={{ background: `linear-gradient(${dir < 0 ? 90 : 270}deg, var(--bg-subtle) 60%, transparent)` }}
     >
-      {/* вне порядка Tab: с клавиатуры пункты прокручиваются сами при фокусе */}
-      <button
-        type="button"
-        tabIndex={-1}
-        data-scroll-arrow={dir < 0 ? 'left' : 'right'}
-        onClick={() => step(dir)}
-        aria-label={tr(lang, dir < 0 ? 'scrollTabsLeft' : 'scrollTabsRight')}
-        className="pointer-events-auto w-6 h-7 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] shadow-sm flex items-center justify-center cursor-pointer"
-      >
-        <Icon name={dir < 0 ? 'chevron-left' : 'chevron-right'} size={13} />
-      </button>
-    </div>
+      <Icon name={dir < 0 ? 'chevron-left' : 'chevron-right'} size={14} />
+    </button>
   );
 
+  const overflowing = canLeft || canRight;
+  const maskImage = overflowing
+    ? `linear-gradient(90deg, ${canLeft ? 'transparent 0, black 44px' : 'black 0'}, ${
+        canRight ? 'black calc(100% - 44px), transparent 100%' : 'black 100%'
+      })`
+    : undefined;
+
   return (
-    <div data-scroll-tabs className={`relative rounded-xl bg-[var(--bg-subtle)] w-fit max-w-full min-w-0 ${className}`}>
+    <div
+      data-scroll-tabs
+      className={`relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] w-fit max-w-full min-w-0 ${className}`}
+    >
       {canLeft && arrow(-1)}
-      <div ref={scrollerRef} role={role} className="flex items-center gap-1 p-1 overflow-x-auto no-scrollbar scroll-px-10">
+      <div
+        ref={scrollerRef}
+        role={role}
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={stopDrag}
+        onPointerCancel={stopDrag}
+        onPointerLeave={stopDrag}
+        onClickCapture={swallowDragClick}
+        style={{ maskImage, WebkitMaskImage: maskImage }}
+        className={`flex items-center gap-1 p-1 overflow-x-auto no-scrollbar scroll-px-11 select-none ${
+          dragging ? 'cursor-grabbing' : overflowing ? 'cursor-grab' : ''
+        } ${wrapFrom === 'md' ? 'md:flex-wrap' : ''}`}
+      >
         {children}
       </div>
       {canRight && arrow(1)}
+      {overflowing && (
+        <div aria-hidden="true" className="h-[2.5px] mx-2 mb-1 rounded-full bg-[var(--border-hairline)] overflow-hidden pointer-events-none">
+          <div
+            className="h-full rounded-full bg-[var(--accent)]/65"
+            style={{ width: `${thumb.width}%`, marginLeft: `${thumb.left}%` }}
+          />
+        </div>
+      )}
     </div>
   );
 };
