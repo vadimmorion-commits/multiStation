@@ -28,6 +28,8 @@ socket2 = "0.6"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.6", default-features = false, features = ["cors"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+# Свой проигрыватель музыки на ПК: декодеры без внешних программ (MPL-2.0, совместима с GPL-3.0).
+symphonia = { version = "0.5", default-features = false, features = ["flac", "wav", "aiff", "mp3", "aac", "alac", "isomp4", "ogg", "vorbis", "pcm", "adpcm"] }
 
 # Реестр Windows в диагностике сети (правила брандмауэра, включён ли он) и помощник «Мой ПК» с правами администратора
 # (именованный канал, токены и SID, ACL файлов страховки, реестр и службы через WinAPI, запуск через UAC). Уже в vendor/
@@ -35,7 +37,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
@@ -47,6 +51,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Controls",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

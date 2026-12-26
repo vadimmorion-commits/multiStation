@@ -75,18 +75,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               }
             }}
             placeholder={
-              lang === 'ru'
-                ? 'Поиск по разделам, чатам, файлам, медиа и заметкам...'
-                : 'Search sections, chats, files, media, and notes...'
+              // На узком экране длинная подсказка обрезается.
+              window.matchMedia('(max-width: 639px)').matches
+                ? lang === 'ru' ? 'Поиск по всему…' : 'Search everything…'
+                : lang === 'ru'
+                  ? 'Поиск по разделам, чатам, файлам, медиа и заметкам...'
+                  : 'Search sections, chats, files, media, and notes...'
             }
-            className="flex-1 bg-transparent border-none outline-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            className="flex-1 min-w-0 bg-transparent border-none outline-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
           />
           <button
             type="button"
             onClick={onClose}
-            className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            aria-label={lang === 'ru' ? 'Закрыть поиск' : 'Close search'}
+            className="shrink-0 min-h-[32px] min-w-[32px] text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            Esc
+            <span className="hidden sm:inline">Esc</span>
+            <span className="sm:hidden" aria-hidden="true">✕</span>
           </button>
         </div>
 

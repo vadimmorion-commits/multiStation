@@ -8,6 +8,11 @@ export default defineConfig({
   globalSetup: './e2e/global-setup.ts',
   globalTeardown: './e2e/global-teardown.ts',
   reporter: [['list']],
-  use: { browserName: 'chromium', screenshot: 'only-on-failure' },
+  use: {
+    browserName: 'chromium',
+    screenshot: 'only-on-failure',
+    // подсказка о размере интерфейса при первом запуске сдвигает страницу: в остальных тестах она уже отвечена
+    storageState: { cookies: [], origins: [{ origin: 'http://127.0.0.1:3951', localStorage: [{ name: 'multistation_scale_chosen_v1', value: '1' }] }] },
+  },
   outputDir: './e2e/.results',
 });

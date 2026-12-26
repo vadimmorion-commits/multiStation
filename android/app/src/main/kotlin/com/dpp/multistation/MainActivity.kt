@@ -1,17 +1,22 @@
 package com.dpp.multistation
 
+import androidx.core.content.FileProvider
+import android.provider.Settings
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -20,11 +25,17 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.text.InputType
 import android.util.Base64
+import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -32,6 +43,7 @@ import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -44,6 +56,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -52,6 +66,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Главный экран: локальный интерфейс узла в WebView. */
@@ -62,8 +77,26 @@ class MainActivity : Activity() {
     private var loaded = false
     private var chromiumMajor = 0
     private var retryButton: Button? = null
+    private var settingsButton: Button? = null
     private var pageReady = false
+    @Volatile
+    private var pageUrl: String? = null
     private var pendingScan: Pair<String, String>? = null
+
+    private var containerView: FrameLayout? = null
+    private var fullscreenView: View? = null
+    private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var savedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var savedSystemUiVisibility = 0
+    private val externalRequestBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var externalCancelCount = 0
+    @Volatile
+    private var externalCooldownUntil = 0L
+    @Volatile
+    private var externalBlockedUntilReload = false
+    private var backCallback: OnBackInvokedCallback? = null
+    private var backProbePending = false
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var permissionRequest: PermissionRequest? = null
@@ -74,6 +107,7 @@ class MainActivity : Activity() {
 
     private val waitForNode = object : Runnable {
         override fun run() {
+            if (webView == null) return
             val url = NodeState.url
             val error = NodeState.error
             when {
@@ -106,16 +140,29 @@ class MainActivity : Activity() {
             "Обновите «Android System WebView» или «Chrome» в Google Play, затем нажмите «Проверить снова»."
         status.visibility = android.view.View.VISIBLE
         retryButton?.visibility = android.view.View.VISIBLE
+        settingsButton?.visibility = View.VISIBLE
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback {
+                Log.i(TAG, "back: OnBackInvokedCallback")
+                if (!handleBackNavigation()) finish()
+            }
+            backCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback
+            )
+        }
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
         askNotificationPermission()
         createDownloadChannel()
         val container = FrameLayout(this)
+        container.setBackgroundColor(Color.parseColor(DEFAULT_CHROME_COLOR))
         val web = WebView(this)
         chromiumMajor = webViewChromiumMajor(this)
         web.layoutParams = FrameLayout.LayoutParams(
@@ -128,8 +175,16 @@ class MainActivity : Activity() {
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val uri = request.url
+                val uri = request.url ?: return true
                 if (isNodeUrl(uri)) return false
+                val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                if (!request.isForMainFrame) {
+                    // Вложенный фрейм никогда не запускает внешние приложения: http/https грузится в нём, прочее блокируется.
+                    return scheme != "http" && scheme != "https"
+                }
+                // Из главной страницы внешнее приложение открывается только по жесту пользователя и только http/https.
+                if (!request.hasGesture()) return true
+                if (scheme != "http" && scheme != "https") return true
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
                 } catch (_: Throwable) {
@@ -137,12 +192,35 @@ class MainActivity : Activity() {
                 return true
             }
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                pageUrl = url
+                if (fullscreenView == null) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                externalCancelCount = 0
+                externalCooldownUntil = 0L
+                externalBlockedUntilReload = false
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                pageUrl = url
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
+                if (url != null) pageUrl = url
                 view.evaluateJavascript(DOWNLOAD_NAME_HOOK, null)
+                view.evaluateJavascript(CHROME_HOOK_JS, null)
                 pageReady = true
+                if (url != null && isNodeUrl(Uri.parse(url))) settingsButton?.visibility = View.GONE
                 val scan = pendingScan
                 pendingScan = null
                 if (scan != null) deliverScan(scan.first, scan.second)
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                if (view !== webView) return true
+                handleRenderProcessGone(view)
+                return true
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -198,9 +276,19 @@ class MainActivity : Activity() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 handlePermissionRequest(request)
             }
+
+            override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+                enterFullscreen(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                exitFullscreen()
+            }
         }
         web.addJavascriptInterface(BlobDownloadBridge(), "__dppDownload")
         web.addJavascriptInterface(ScannerBridge(), "__dppScanner")
+        web.addJavascriptInterface(MediaBridge(), "__dppMedia")
+        web.addJavascriptInterface(ChromeBridge(), "__dppChrome")
         web.setDownloadListener(DownloadListener { url, _userAgent, contentDisposition, mimetype, contentLength ->
             handleDownload(url, contentDisposition, mimetype, contentLength)
         })
@@ -215,7 +303,8 @@ class MainActivity : Activity() {
             )
         }
         container.addView(status)
-        val settingsButton = Button(this).apply {
+        // Только пока интерфейс не загрузился: дальше эти настройки открываются из его раздела «Настройки».
+        val settings = Button(this).apply {
             text = "Настройки"
             textSize = 12f
             alpha = 0.75f
@@ -229,19 +318,22 @@ class MainActivity : Activity() {
             setOnClickListener { recreate() }
         }
         retryButton = retry
+        settingsButton = settings
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             addView(retry)
-            addView(settingsButton)
+            addView(settings)
         }
         container.addView(buttons, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END
         ).apply { setMargins(24, 24, 24, 24) })
-        applySystemBarInsets(container)
+        applySystemBarInsets(container) { fullscreenView != null }
         setContentView(container)
+        containerView = container
         webView = web
+        applyChromeColor(DEFAULT_CHROME_COLOR)
         DppService.start(this)
         // При пересоздании экрана та же ссылка-приглашение повторно не подставляется.
         if (savedInstanceState == null) handleDeepLink(intent)
@@ -323,7 +415,41 @@ class MainActivity : Activity() {
 
     // --- Сканер QR (приглашение в семью dpp://invite/… и код контакта dppc2.…) ---
 
+    /** Пользователь ушёл включать «Доступ ко всем файлам»: по возвращении сообщить странице. */
+    private var awaitingFilesAccess = false
+
+    private inner class ChromeBridge {
+        /** Цвет фона страницы (--bg-canvas темы) — им красятся поля под системными полосами. */
+        @JavascriptInterface
+        fun setBackground(color: String) {
+            runOnUiThread { applyChromeColor(color) }
+        }
+    }
+
+    private fun applyChromeColor(value: String) {
+        val color = try {
+            Color.parseColor(value.trim())
+        } catch (_: Throwable) {
+            return
+        }
+        containerView?.setBackgroundColor(color)
+        try {
+            window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))
+        } catch (_: Throwable) {
+        }
+        val luminance = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
+        applySystemBarIcons(window, luminance > 0.55)
+    }
+
     private inner class ScannerBridge {
+        /** Системные настройки приложения (автозапуск, батарея, папка, разрешения). Только для интерфейса узла. */
+        @JavascriptInterface
+        fun openSettings() {
+            val page = pageUrl ?: return
+            if (!isNodeUrl(Uri.parse(page))) return
+            runOnUiThread { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
+        }
+
         @JavascriptInterface
         fun scan() {
             runOnUiThread { openScanner(null) }
@@ -449,6 +575,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
+            REQ_SCAN_ACCESS -> publishAccess()
             REQ_WEB_PERMISSION -> {
                 val req = permissionRequest
                 permissionRequest = null
@@ -740,6 +867,321 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun enterFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (fullscreenView != null) exitFullscreen()
+        fullscreenView = view
+        fullscreenCallback = callback
+        savedOrientation = requestedOrientation
+        @Suppress("DEPRECATION")
+        savedSystemUiVisibility =
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) window.decorView.systemUiVisibility else 0
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        hideSystemBars()
+        view.setBackgroundColor(android.graphics.Color.BLACK)
+        containerView?.setPadding(0, 0, 0, 0)
+        containerView?.addView(
+            view,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    private fun exitFullscreen() {
+        val view = fullscreenView ?: return
+        val callback = fullscreenCallback
+        fullscreenView = null
+        fullscreenCallback = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        containerView?.requestApplyInsets()
+        restoreKeepScreenAfterFullscreen()
+        showSystemBars()
+        requestedOrientation = savedOrientation
+        if (callback != null) {
+            try {
+                callback.onCustomViewHidden()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val controller = window.insetsController ?: return
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsets.Type.systemBars())
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+    }
+
+    private fun showSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.show(WindowInsets.Type.systemBars())
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = savedSystemUiVisibility
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && fullscreenView != null) hideSystemBars()
+    }
+
+    /** WebView снимает KEEP_SCREEN_ON при паузе видео, но в полном экране экран должен оставаться включённым. */
+    override fun onWindowAttributesChanged(params: WindowManager.LayoutParams?) {
+        super.onWindowAttributesChanged(params)
+        if (fullscreenView != null && params != null &&
+            (params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0
+        ) {
+            window.decorView.post {
+                if (fullscreenView != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    /**
+     * После выхода из полного экрана WebView перестаёт сам снимать KEEP_SCREEN_ON при паузе,
+     * поэтому флаг снимается сразу, а дальше им управляет обработчик play/pause/ended в странице.
+     */
+    private fun restoreKeepScreenAfterFullscreen() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        webView?.evaluateJavascript(KEEP_SCREEN_HOOK, null)
+    }
+
+    // --- Доступ к медиа и файлам (кнопки поиска в интерфейсе узла) ---
+
+    private fun fromNodePage(): Boolean = pageUrl?.let { isNodeUrl(Uri.parse(it)) } == true
+
+    private fun canReadAllFiles(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
+        else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun accessJson(): String = JSONObject()
+        .put("media", MediaStoreBridge.hasMediaPermission(this))
+        .put("photos", MediaStoreBridge.canReadPhotos(this))
+        .put("video", MediaStoreBridge.canReadVideo(this))
+        .put("audio", MediaStoreBridge.canReadAudio(this))
+        .put("files", canReadAllFiles())
+        .toString()
+
+    /** Обновляет список медиа в узле и только потом сообщает странице итог. */
+    private fun publishAccess() {
+        Thread {
+            MediaStoreBridge.push(this)
+            runOnUiThread {
+                webView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('dpp:access',{detail:${accessJson()}}))", null
+                )
+            }
+        }.start()
+    }
+
+    private fun prepareAccess(what: String) {
+        if (what == "files" && !canReadAllFiles()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                awaitingFilesAccess = true
+                val own = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")
+                )
+                try {
+                    startActivity(own)
+                } catch (_: Throwable) {
+                    runCatching { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                }
+            } else {
+                requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), REQ_SCAN_ACCESS)
+            }
+            return
+        }
+        val missing = MediaStoreBridge.mediaPermissions()
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val complete = MediaStoreBridge.canReadPhotos(this) && MediaStoreBridge.canReadVideo(this) &&
+            MediaStoreBridge.canReadAudio(this)
+        // Кнопка поиска спрашивает, только пока нет никакого доступа; «media-ask» — явная просьба добрать остальное.
+        val ask = (what == "media" && !MediaStoreBridge.hasMediaPermission(this)) || (what == "media-ask" && !complete)
+        if (ask && missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQ_SCAN_ACCESS)
+        } else {
+            publishAccess()
+        }
+    }
+
+    /** Открывает найденный документ или книгу установленным приложением. */
+    private fun openDocument(id: String) {
+        if (!id.matches(Regex("doc-[0-9a-f]{16}"))) return
+        Thread {
+            var message = "Не удалось открыть файл."
+            try {
+                val conn = URL("http://127.0.0.1:${NodeState.LOCAL_PORT}/api/docs/$id/path")
+                    .openConnection() as HttpURLConnection
+                conn.setRequestProperty("x-dpp-token", NodeState.token ?: "")
+                if (conn.responseCode == 200) {
+                    val info = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val file = File(info.getString("path"))
+                    val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+                    val intent = Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, info.getString("mime"))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    runOnUiThread {
+                        try {
+                            startActivity(intent)
+                        } catch (_: ActivityNotFoundException) {
+                            showOpenFailed(
+                                "На телефоне нет приложения, которое открывает «${file.name}». " +
+                                    "Установите читалку для этого формата и повторите."
+                            )
+                        }
+                    }
+                    return@Thread
+                }
+                message = "Файл не найден. Запустите поиск ещё раз."
+            } catch (_: Throwable) {
+            }
+            runOnUiThread { showOpenFailed(message) }
+        }.start()
+    }
+
+    private fun showOpenFailed(message: String) {
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("Не открылось")
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private inner class MediaBridge {
+        @JavascriptInterface
+        fun accessState(): String = accessJson()
+
+        @JavascriptInterface
+        fun prepareScan(what: String?) {
+            runOnUiThread { if (fromNodePage()) prepareAccess(what ?: "media") }
+        }
+
+        @JavascriptInterface
+        fun openAppSettings() {
+            runOnUiThread {
+                if (fromNodePage()) {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openFile(id: String?) {
+            runOnUiThread { if (fromNodePage() && id != null) openDocument(id) }
+        }
+
+        @JavascriptInterface
+        fun keepScreen(on: Boolean) {
+            handler.post {
+                if (fullscreenView != null) return@post
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+
+        /** Портал кинотеатра: только веб-версия Media Station X и только со страницы своего узла. */
+        @JavascriptInterface
+        fun openPortal(url: String?): Boolean {
+            val page = pageUrl
+            if (page == null || !isNodeUrl(Uri.parse(page))) return false
+            if (url == null || !url.startsWith(PortalActivity.WEB_APP)) return false
+            handler.post {
+                if (!isFinishing && !isDestroyed) {
+                    startActivity(Intent(this@MainActivity, PortalActivity::class.java).putExtra(PortalActivity.EXTRA_URL, url))
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun openExternal(url: String?): Boolean {
+            val page = pageUrl
+            if (page == null || !isNodeUrl(Uri.parse(page))) return false
+            if (externalBlockedUntilReload) return false
+            if (SystemClock.elapsedRealtime() < externalCooldownUntil) return false
+            val link = ExternalLinkPolicy.parse(url, NodeState.token) ?: return false
+            if (!externalRequestBusy.compareAndSet(false, true)) return false
+            handler.post {
+                if (isFinishing || isDestroyed) {
+                    externalRequestBusy.set(false)
+                    return@post
+                }
+                if (externalBlockedUntilReload || SystemClock.elapsedRealtime() < externalCooldownUntil) {
+                    externalRequestBusy.set(false)
+                    return@post
+                }
+                confirmExternalMedia(link)
+            }
+            return true
+        }
+    }
+
+    private fun confirmExternalMedia(link: ValidatedExternalLink) {
+        val shown = link.uri.toString().let { if (it.length > 300) it.take(300) + "…" else it }
+        var opened = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Открыть во внешнем плеере?")
+            .setMessage("Домен: ${link.host}\n$shown\n\nСсылка откроется в другом приложении (например, VLC).")
+            .setPositiveButton("Открыть") { _, _ ->
+                opened = true
+                externalCancelCount = 0
+                externalCooldownUntil = 0L
+                launchExternalMedia(link.uri)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener {
+                externalRequestBusy.set(false)
+                if (!opened) {
+                    val count = externalCancelCount + 1
+                    externalCancelCount = count
+                    if (count >= MAX_EXTERNAL_CANCELS) {
+                        externalBlockedUntilReload = true
+                        externalCooldownUntil = 0L
+                    } else {
+                        externalCooldownUntil = SystemClock.elapsedRealtime() +
+                            if (count == 1) EXTERNAL_CANCEL_PAUSE_1 else EXTERNAL_CANCEL_PAUSE_2
+                    }
+                }
+            }
+            .create()
+        dialog.show()
+    }
+
+    private fun launchExternalMedia(uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, "video/*") }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            showPlayerMissing()
+        } catch (e: Throwable) {
+            AlertDialog.Builder(this)
+                .setTitle("Не удалось открыть плеер")
+                .setMessage(e.message ?: "Система не позволила открыть внешнее приложение.")
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
+    }
+
+    private fun showPlayerMissing() {
+        AlertDialog.Builder(this)
+            .setTitle("Плеер не найден")
+            .setMessage("На устройстве нет приложения для просмотра видео по ссылке. Установите видеоплеер (например, VLC) и повторите.")
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     override fun onPause() {
         handler.removeCallbacks(waitForNode)
         super.onPause()
@@ -748,16 +1190,102 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(waitForNode)
+        if (awaitingFilesAccess) {
+            awaitingFilesAccess = false
+            publishAccess()
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        val web = webView
-        if (web != null && web.canGoBack()) {
-            web.goBack()
-        } else {
-            super.onBackPressed()
+        Log.i(TAG, "back: onBackPressed")
+        if (handleBackNavigation()) return
+        super.onBackPressed()
+    }
+
+    /**
+     * Общая логика «Назад»: выйти из полного экрана, закрыть окно/меню, вернуться на предыдущий раздел,
+     * и только на корне выйти из приложения. WebView.canGoBack() не видит записи history.pushState,
+     * поэтому решение принимает сама страница (BACK_JS).
+     */
+    private fun handleBackNavigation(): Boolean {
+        if (fullscreenView != null) {
+            exitFullscreen()
+            return true
         }
+        val web = webView
+        if (web == null || !pageReady) return false
+        if (web.canGoBack()) {
+            web.goBack()
+            return true
+        }
+        if (backProbePending) return true
+        backProbePending = true
+        web.evaluateJavascript(BACK_JS) { raw ->
+            backProbePending = false
+            val action = raw?.trim()?.trim('"') ?: "exit"
+            Log.i(TAG, "back: page=$action")
+            if (action == "exit" && !isFinishing && !isDestroyed) finish()
+        }
+        return true
+    }
+
+    /**
+     * Падение процесса WebView не должно закрывать приложение и узел: Activity остаётся,
+     * мёртвый WebView уничтожается, показывается сообщение и кнопка «Проверить снова».
+     */
+    private fun handleRenderProcessGone(view: WebView?) {
+        webView = null
+        pageReady = false
+        pageUrl = null
+        handler.removeCallbacks(waitForNode)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (fullscreenView != null) {
+            val callback = fullscreenCallback
+            val fullscreen = fullscreenView
+            fullscreenView = null
+            fullscreenCallback = null
+            (fullscreen?.parent as? ViewGroup)?.removeView(fullscreen)
+            showSystemBars()
+            requestedOrientation = savedOrientation
+            containerView?.requestApplyInsets()
+            if (callback != null) {
+                try {
+                    callback.onCustomViewHidden()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        try {
+            (view?.parent as? ViewGroup)?.removeView(view)
+            view?.destroy()
+        } catch (_: Throwable) {
+        }
+        status.text = "Веб-интерфейс остановился из-за сбоя системного WebView.\n\nУзел продолжает работать. Нажмите «Проверить снова», чтобы открыть его заново."
+        status.visibility = View.VISIBLE
+        retryButton?.visibility = View.VISIBLE
+        settingsButton?.visibility = View.VISIBLE
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+        }
+        backCallback = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val web = webView
+        webView = null
+        pageReady = false
+        if (web != null) {
+            try {
+                (web.parent as? ViewGroup)?.removeView(web)
+                web.stopLoading()
+                web.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+        super.onDestroy()
     }
 
     companion object {
@@ -767,8 +1295,40 @@ class MainActivity : Activity() {
         private const val REQ_WEB_PERMISSION = 13
         private const val REQ_WRITE_DOWNLOAD = 14
         private const val REQ_SCAN = 15
+        private const val REQ_SCAN_ACCESS = 16
+        private const val TAG = "DppMain"
+        /** Закрыть верхнее окно/меню (Escape), иначе шаг назад по разделам SPA, иначе 'exit'. */
+        private const val BACK_JS =
+            "(function(){try{" +
+                "var d=document.querySelector('[role=\"dialog\"],[data-testid=\"shell-picker\"],[data-testid=\"drawer-close\"],[data-testid=\"notif-scrim\"],[data-testid=\"dock-more\"]');" +
+                "if(d){if(d.id!=='call-box')window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return 'overlay';}" +
+                "var s=window.history.state&&window.history.state.ms;" +
+                "if(s&&typeof s.depth==='number'&&s.depth>0){window.history.back();return 'history';}" +
+                "return 'exit';}catch(e){return 'exit';}})()"
+        private const val DEFAULT_CHROME_COLOR = "#0c1017"
+        /** Следит за темой интерфейса (html[data-theme]) и отдаёт в оболочку цвет --bg-canvas. */
+        private const val CHROME_HOOK_JS =
+            "(function(){try{if(window.__dppChromeHook)return;window.__dppChromeHook=true;" +
+                "function send(){try{var c=getComputedStyle(document.documentElement).getPropertyValue('--bg-canvas').trim();" +
+                "if(c&&c!==window.__dppChromeColor&&window.__dppChrome){window.__dppChromeColor=c;window.__dppChrome.setBackground(c);}}catch(e){}}" +
+                "send();new MutationObserver(send).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme','style','class']});}catch(e){}})()"
+        private const val MAX_EXTERNAL_CANCELS = 3
+        private const val EXTERNAL_CANCEL_PAUSE_1 = 1500L
+        private const val EXTERNAL_CANCEL_PAUSE_2 = 4000L
         private const val PROGRESS_STEP = 5
         private const val DOWNLOAD_CHANNEL = "dpp-downloads"
+        // Помимо событий play/pause/ended слушаем emptied/abort/error/loadstart (смена src, load(), ошибка)
+        // и раз в секунду перепроверяем живые <video>: удалённый из DOM элемент не шлёт pause в document.
+        private const val KEEP_SCREEN_HOOK =
+            "(function(){function p(){var v=document.getElementsByTagName('video');" +
+                "for(var i=0;i<v.length;i++){var x=v[i];" +
+                "if(x.paused||x.ended||x.error)continue;" +
+                "if(!(x.currentSrc||x.src||x.srcObject||x.querySelector('source')))continue;return true}return false}" +
+                "function h(){var on=false;try{on=p()}catch(_){on=false}try{window.__dppMedia.keepScreen(on)}catch(_){}}" +
+                "if(!window.__dppKeepScreenHook){window.__dppKeepScreenHook=true;" +
+                "var e=['play','playing','pause','ended','emptied','abort','error','loadstart'];" +
+                "for(var i=0;i<e.length;i++){document.addEventListener(e[i],h,true)}" +
+                "window.__dppKeepScreenTimer=setInterval(h,1000)}h()})();"
         private const val DOWNLOAD_NAME_HOOK =
             "(function(){if(window.__dppNameHook)return;window.__dppNameHook=true;window.__dppBlobs=window.__dppBlobs||{};" +
                 "var _cu=URL.createObjectURL;URL.createObjectURL=function(b){var u=_cu.call(URL,b);try{window.__dppBlobs[u]=b}catch(_){};return u};" +
@@ -781,17 +1341,64 @@ class MainActivity : Activity() {
     }
 }
 
-/** Edge-to-edge (targetSdk 36): нижний отступ под системную полосу навигации. */
-internal fun applySystemBarInsets(root: android.view.View) {
+/**
+ * Edge-to-edge (targetSdk 36): отступы под системные полосы со всех сторон и под клавиатуру (IME),
+ * иначе в портрете шапка уходит под статус-бар, в ландшафте контент — под боковую полосу навигации,
+ * а клавиатура перекрывает нижние поля ввода. В полноэкранном режиме отступов нет.
+ */
+internal fun applySystemBarInsets(root: android.view.View, isFullscreen: () -> Boolean = { false }) {
     root.setOnApplyWindowInsetsListener { v, insets ->
-        val bottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            insets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom
+        val left: Int
+        val top: Int
+        val right: Int
+        val bottom: Int
+        if (isFullscreen()) {
+            left = 0
+            top = 0
+            right = 0
+            bottom = 0
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(
+                android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime()
+            )
+            left = bars.left
+            top = bars.top
+            right = bars.right
+            bottom = bars.bottom
         } else {
             @Suppress("DEPRECATION")
-            insets.systemWindowInsetBottom
+            left = insets.systemWindowInsetLeft
+            @Suppress("DEPRECATION")
+            top = insets.systemWindowInsetTop
+            @Suppress("DEPRECATION")
+            right = insets.systemWindowInsetRight
+            @Suppress("DEPRECATION")
+            bottom = insets.systemWindowInsetBottom
         }
-        v.setPadding(0, 0, 0, bottom)
+        v.setPadding(left, top, right, bottom)
         insets
+    }
+}
+
+/**
+ * Значки системных полос: light = true — тёмные значки на светлом фоне (светлые экраны),
+ * false — светлые значки на тёмном фоне (тема интерфейса). Без этого на Android 15+ (edge-to-edge)
+ * значки остаются белыми на белом фоне и не видны.
+ */
+internal fun applySystemBarIcons(window: android.view.Window?, light: Boolean) {
+    if (window == null) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val controller = window.insetsController ?: return
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        controller.setSystemBarsAppearance(if (light) mask else 0, mask)
+    } else {
+        @Suppress("DEPRECATION")
+        val flags = window.decorView.systemUiVisibility
+        @Suppress("DEPRECATION")
+        val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (light) flags or mask else flags and mask.inv()
     }
 }
 

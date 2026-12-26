@@ -386,6 +386,12 @@ CREATE TABLE IF NOT EXISTS media_positions (
     position   REAL NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+-- Фото, найденные поиском по дискам (на Android фото берутся из MediaStore).
+CREATE TABLE IF NOT EXISTS local_photos (
+    path  TEXT PRIMARY KEY,
+    size  INTEGER NOT NULL DEFAULT 0,
+    mtime INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS playlists (
     playlist_id TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -640,6 +646,14 @@ CREATE TABLE IF NOT EXISTS analytics_monthly (
     UNIQUE(month, install_hash)
 );
 
+-- Свои источники видео этого устройства (`video_sources.rs`): не событие журнала, не синхронизируется.
+CREATE TABLE IF NOT EXISTS video_sources (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    name    TEXT NOT NULL,
+    url     TEXT NOT NULL,
+    url_key TEXT NOT NULL UNIQUE
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
     entity_type UNINDEXED,
     entity_id UNINDEXED,
@@ -672,6 +686,7 @@ pub struct NodeConfig {
 /// копии (старая копия могла быть сделана до появления новых таблиц и столбцов). Повторный вызов безопасен.
 pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::doc_scan::SCHEMA)?;
     // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
     crate::events::migrate(conn)?;
     // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).
@@ -722,6 +737,8 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
         "duration REAL NOT NULL DEFAULT 0",
         "has_cover INTEGER NOT NULL DEFAULT 0",
         "tags_done INTEGER NOT NULL DEFAULT 0",
+        // Папка файла на Android (у content://-адреса её нет в самом пути).
+        "folder TEXT NOT NULL DEFAULT ''",
     ] {
         let _ = conn.execute(&format!("ALTER TABLE local_media ADD COLUMN {col}"), []);
     }
@@ -768,6 +785,8 @@ pub struct Node {
     pub dos: crate::dos::DosGuard,
     pub discovered: Mutex<std::collections::HashMap<String, (String, String, String, i64)>>,
     pub media_scan: crate::photos::MediaScanState,
+    /// Ход поиска документов и книг (тот же вид статуса, что у медиатеки).
+    pub doc_scan: crate::photos::MediaScanState,
     pub demo_mode: bool,
     pub parent: crate::vault::ParentSession,
     pub reach: crate::reach::ReachState,
@@ -869,6 +888,7 @@ impl Node {
             dos: crate::dos::DosGuard::new(),
             discovered: Mutex::new(std::collections::HashMap::new()),
             media_scan: crate::photos::MediaScanState::new(),
+            doc_scan: crate::photos::MediaScanState::new(),
             parent: crate::vault::ParentSession::default(),
             reach: crate::reach::ReachState::default(),
             peer_dual_stack: std::sync::atomic::AtomicBool::new(false),

@@ -5,6 +5,8 @@ import { Icon } from './Icons';
 import { tr } from '../i18n';
 
 interface PresenceMenuProps {
+  /** Только точка статуса и стрелка (размер интерфейса 150 % и крупнее). */
+  compact?: boolean;
   lang: Lang;
   effectiveMode: PresenceMode;
   configuredMode: PresenceMode;
@@ -89,6 +91,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
   onSimulateIncomingCall,
   onSimulateIncomingMessage,
   showDemo = false,
+  compact = false,
 }) => {
   const [open, setOpen] = useState(false);
   const current = getPresenceMeta(effectiveMode, lang);
@@ -141,7 +144,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="ms-btn-secondary py-1.5 px-2.5 text-xs flex items-center gap-2"
+        className="ms-btn-secondary ms-header-btn text-xs gap-2"
         title={
           lang === 'ru'
             ? 'Режим активности и уведомлений'
@@ -152,7 +155,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
           className="w-2 h-2 rounded-full shrink-0"
           style={{ backgroundColor: current.dotColor }}
         />
-        <span className="hidden md:inline max-w-[130px] truncate">{current.label}</span>
+        {!compact && <span className="hidden md:inline max-w-[130px] truncate">{current.label}</span>}
         <Icon name="chevron-down" size={13} className="text-[var(--text-muted)]" />
       </button>
 

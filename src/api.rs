@@ -46,6 +46,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/network/firewall/helper",
             post(network_firewall_helper),
         )
+        .route(
+            "/api/network/firewall/elevated",
+            get(network_firewall_elevated_info).post(network_firewall_elevated),
+        )
         .route("/api/network/diagnose", get(crate::netdiag::diagnose_route))
         .route(
             "/api/network/topology",
@@ -386,6 +390,19 @@ pub fn local_router(node: Arc<Node>) -> Router {
             get(roles_blocks_list).post(roles_block_add),
         )
         .route("/api/media", get(media_list).post(media_add))
+        .route("/api/docs", get(crate::doc_scan::list))
+        .route("/api/docs/scan", post(crate::doc_scan::scan))
+        .route("/api/docs/scan/status", get(crate::doc_scan::status))
+        .route("/api/docs/{id}/kind", post(crate::doc_scan::set_kind))
+        .route("/api/docs/{id}/content", get(crate::doc_scan::content))
+        .route("/api/docs/{id}/path", get(crate::doc_scan::path_of))
+        .route("/api/docs/{id}/open", post(crate::doc_scan::open))
+        .route("/api/docs/{id}/reveal", post(crate::doc_scan::reveal))
+        .route("/api/audio/info", get(crate::audio::api::info))
+        .route("/api/audio/status", get(crate::audio::api::status))
+        .route("/api/audio/play", post(crate::audio::api::play))
+        .route("/api/audio/stop", post(crate::audio::api::stop))
+        .route("/api/audio/volume", post(crate::audio::api::volume))
         .route("/api/media/local", get(local_media_list))
         .route("/api/media/local/scan", post(local_media_scan))
         .route("/api/media/local/scan/status", get(local_media_scan_status))
@@ -600,6 +617,28 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route(
             "/api/security/recovery/regenerate",
             post(security_recovery_regenerate),
+        )
+        .route(
+            "/api/video-sources",
+            get(crate::video_sources::list).post(crate::video_sources::create),
+        )
+        .route(
+            "/api/video-sources/import",
+            post(crate::video_sources::import).layer(DefaultBodyLimit::max(
+                crate::video_sources::IMPORT_BODY_LIMIT,
+            )),
+        )
+        .route(
+            "/api/video-sources/active",
+            axum::routing::put(crate::video_sources::set_active),
+        )
+        .route(
+            "/api/video-sources/{id}/launch",
+            post(crate::msx::launch),
+        )
+        .route(
+            "/api/video-sources/{id}",
+            axum::routing::put(crate::video_sources::update).delete(crate::video_sources::remove),
         )
         .fallback(web_static)
         // Детский профиль: закрытые маршруты и запрещённые папки (после проверки входа).
@@ -1260,6 +1299,100 @@ async fn network_firewall_helper(
     })
     .await?;
     Ok(Json(result))
+}
+
+/// Что знать до нажатия: сработает ли помощник и не общедоступная ли сеть (тогда правило своей сети не действует).
+async fn network_firewall_elevated_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let network_public = crate::netdiag::network_is_public().await;
+    let helper_available = blocking(move || -> AppResult<bool> {
+        Ok(node.syshelp_helper.current().is_some() || crate::syshelp::helper::can_be_started())
+    })
+    .await?;
+    Ok(Json(json!({
+        "is_windows": cfg!(windows),
+        "helper_available": helper_available,
+        "network_public": network_public,
+    })))
+}
+
+/// Команда брандмауэра для запуска с правами администратора: только из своих сборщиков и своих портов.
+fn elevated_firewall_command(
+    body: &FirewallHelperRequest,
+    peer_port: u16,
+    exe: Option<&str>,
+) -> AppResult<String> {
+    match body.rule.as_str() {
+        "lan" => Ok(lan_firewall_command(
+            peer_port,
+            crate::discovery::DISCOVERY_PORT,
+            exe,
+        )),
+        "external" if body.enabled => Ok(external_firewall_command(peer_port, exe)),
+        "external" => Ok(remove_external_firewall_command(peer_port)),
+        _ => Err(AppError::bad_request("rule must be lan or external")),
+    }
+}
+
+fn elevated_firewall_answer(outcome: crate::firewall_elevate::Outcome) -> Value {
+    use crate::firewall_elevate::Outcome;
+    let (status, code, ru, en) = match outcome {
+        Outcome::Done => (
+            "done",
+            Some(0),
+            "Правило брандмауэра изменено.".to_string(),
+            "The firewall rule was changed.".to_string(),
+        ),
+        Outcome::Cancelled => (
+            "cancelled",
+            None,
+            "Запрос Windows отклонён, ничего не изменено.".to_string(),
+            "The Windows prompt was declined; nothing was changed.".to_string(),
+        ),
+        Outcome::Failed(code) => (
+            "failed",
+            Some(code),
+            format!("Windows не выполнила команду (код {code}), правило не изменено."),
+            format!("Windows did not run the command (code {code}); the rule was not changed."),
+        ),
+        Outcome::TimedOut => (
+            "timeout",
+            None,
+            "Команда не закончилась вовремя. Проверьте сеть ещё раз через минуту.".to_string(),
+            "The command did not finish in time. Check the network again in a minute.".to_string(),
+        ),
+        Outcome::NotStarted(why) => (
+            "not_started",
+            None,
+            format!("Не удалось запустить команду: {why}."),
+            "The command could not be started.".to_string(),
+        ),
+    };
+    json!({"ok": status == "done", "status": status, "exit_code": code, "message": ru, "message_en": en})
+}
+
+/// Правило брандмауэра без помощника: окно UAC и системный PowerShell ([`crate::firewall_elevate`]). Только взрослый;
+/// тип сети не меняется.
+async fn network_firewall_elevated(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<FirewallHelperRequest>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+    let command = elevated_firewall_command(&body, node.peer_port, exe.as_deref())?;
+    // Одно окно UAC за раз: повторное нажатие не складывает запросы друг на друга.
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err(AppError::conflict(
+            "a Windows prompt is already waiting for an answer",
+        ));
+    }
+    let outcome = tokio::task::spawn_blocking(move || crate::firewall_elevate::run(&command)).await;
+    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    let outcome =
+        outcome.map_err(|e| AppError::internal(format!("background task failed: {e}")))?;
+    Ok(Json(elevated_firewall_answer(outcome)))
 }
 
 /// Символы, которые PowerShell считает одинарной кавычкой: `'` и типографские U+2018–U+201B.
@@ -1969,16 +2102,21 @@ async fn media_delete(
 
 // Local media library: video/audio files indexed from the disk, streamed with Range support.
 
-async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+async fn local_media_list(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(page): axum::extract::Query<crate::photos::Page>,
+) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     // Полный путь файла наружу не отдаём: он остаётся только в базе узла.
-    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at, path, tag_title, artist, album, year, track, duration, has_cover, mtime, (SELECT position FROM media_positions WHERE media_id=local_media.id) FROM local_media ORDER BY kind, title")?;
+    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at, path, tag_title, artist, album, year, track, duration, has_cover, mtime, (SELECT position FROM media_positions WHERE media_id=local_media.id), folder FROM local_media ORDER BY kind, title")?;
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         // Папка нужна для показа и открытия в проводнике; имя файла уже есть в названии.
         let path: String = r.get(5)?;
-        let folder = if path.starts_with("content:") {
-            String::new()
+        let android = path.starts_with("content:");
+        let video = r.get::<_, String>(2)? == "video";
+        let folder = if android {
+            r.get::<_, String>(15)?
         } else {
             std::path::Path::new(&path).parent().map(|p| p.display().to_string()).unwrap_or_default()
         };
@@ -1997,7 +2135,7 @@ async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value
             "year": r.get::<_, Option<i64>>(9)?,
             "track": r.get::<_, Option<i64>>(10)?,
             "duration": r.get::<_, f64>(11)?,
-            "cover_url": if r.get::<_, i64>(12)? != 0 { Some(format!("/api/media/local/{id}/cover")) } else { None },
+            "cover_url": if r.get::<_, i64>(12)? != 0 || (video && android) { Some(format!("/api/media/local/{id}/cover")) } else { None },
             "mtime": r.get::<_, i64>(13)?,
             "position": r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
         }))
@@ -2037,7 +2175,22 @@ async fn local_media_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     if pending > 0 {
         crate::media_tags::spawn_backfill(Arc::clone(&node));
     }
-    Ok(Json(json!({ "items": items, "tags_pending": pending })))
+    let total = items.len();
+    // Страница режется по каждому виду отдельно: иначе первую целиком заняла бы музыка, и видео ждало бы остатка.
+    let mut seen: std::collections::HashMap<String, usize> = Default::default();
+    let items: Vec<Value> = items
+        .into_iter()
+        .filter(|item| {
+            let n = seen
+                .entry(item["kind"].as_str().unwrap_or_default().to_string())
+                .or_default();
+            *n += 1;
+            *n > page.offset && *n - page.offset <= page.limit.unwrap_or(usize::MAX)
+        })
+        .collect();
+    Ok(Json(
+        json!({ "items": items, "total": total, "tags_pending": pending }),
+    ))
 }
 
 /// Показывает файл в проводнике (Windows) или открывает его папку: копировать файл «себе» не нужно, он уже на этом компьютере.
@@ -2086,6 +2239,44 @@ async fn local_media_reveal(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Заносит в медиатеку всё видео и музыку из снимка MediaStore — любого размера.
+fn index_media_store(node: &Node) -> AppResult<()> {
+    let snap = crate::media_bridge::snapshot();
+    node.media_scan
+        .start_indexing(snap.videos.len() + snap.audios.len());
+    let now = now_str();
+    let conn = conn_lock(node);
+    let items = snap
+        .videos
+        .iter()
+        .map(|i| (i, "video"))
+        .chain(snap.audios.iter().map(|i| (i, "audio")));
+    for (item, kind) in items {
+        if node
+            .media_scan
+            .cancel_flag()
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            break;
+        }
+        let id = format!("lm-{}", &crypto::sha256_hex(item.uri.as_bytes())[..16]);
+        let title = if item.name.is_empty() {
+            &item.uri
+        } else {
+            &item.name
+        };
+        // Теги уже разобраны системой: `tags_done=1`, читать файл по content:// незачем.
+        conn.execute(
+            "INSERT INTO local_media(id, title, path, kind, size, mtime, created_at, tag_title, artist, album, duration, tags_done, folder)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12)
+             ON CONFLICT(path) DO UPDATE SET title=?2, kind=?4, size=?5, mtime=?6, tag_title=?8, artist=?9, album=?10, duration=?11, tags_done=1, folder=?12",
+            params![id, title, item.uri, kind, item.size as i64, item.mtime, now, item.title, item.artist, item.album, item.duration, item.dir],
+        )?;
+        node.media_scan.add_indexed();
+    }
+    Ok(())
+}
+
 /// Запускает скан в фоне и сразу отвечает; прогресс — в `/api/media/local/scan/status`.
 async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     if !node.media_scan.begin() {
@@ -2094,42 +2285,8 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     let worker = Arc::clone(&node);
     tokio::spawn(async move {
         if crate::media_bridge::enabled() {
-            // Android: видео берётся из MediaStore (только чтение), без обхода файловой системы.
-            let items = crate::media_bridge::videos(crate::photos::MIN_VIDEO_BYTES);
-            worker.media_scan.start_indexing(items.len());
-            let now = now_str();
-            let result = (|| -> AppResult<()> {
-                let conn = conn_lock(&worker);
-                for item in &items {
-                    if worker
-                        .media_scan
-                        .cancel_flag()
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                    {
-                        break;
-                    }
-                    let id = format!("lm-{}", &crypto::sha256_hex(item.uri.as_bytes())[..16]);
-                    let title = if item.name.is_empty() {
-                        item.uri.clone()
-                    } else {
-                        item.name.clone()
-                    };
-                    let size = item.size as i64;
-                    let inserted = conn.execute(
-                        "INSERT OR IGNORE INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, 'video', ?4, ?5, ?6)",
-                        params![id, title, item.uri, size, item.mtime, now],
-                    )?;
-                    if inserted == 0 {
-                        conn.execute(
-                            "UPDATE local_media SET title=?2, size=?3, mtime=?4 WHERE path=?1 AND (mtime<>?4 OR size<>?3 OR title<>?2)",
-                            params![item.uri, title, size, item.mtime],
-                        )?;
-                    }
-                    worker.media_scan.add_indexed();
-                }
-                Ok(())
-            })();
-            match result {
+            // Android: видео и музыка берутся из MediaStore (только чтение), без обхода файловой системы.
+            match index_media_store(&worker) {
                 Ok(()) => {
                     let cancelled = worker
                         .media_scan
@@ -2196,6 +2353,14 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
+                if *kind == "photo" {
+                    conn.execute(
+                        "INSERT OR REPLACE INTO local_photos(path, size, mtime) VALUES(?1, ?2, ?3)",
+                        params![path_str, size, mtime],
+                    )?;
+                    worker.media_scan.add_indexed();
+                    continue;
+                }
                 let inserted = conn.execute(
                     "INSERT OR IGNORE INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![id, title, path_str, kind, size, mtime, now],
@@ -2227,8 +2392,11 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 }
 
 async fn local_media_scan_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let total: i64 =
-        conn_lock(&node).query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
+    let total: i64 = conn_lock(&node).query_row(
+        "SELECT (SELECT COUNT(*) FROM local_media) + (SELECT COUNT(*) FROM local_photos)",
+        [],
+        |r| r.get(0),
+    )?;
     Ok(Json(node.media_scan.status(total)))
 }
 
@@ -2259,8 +2427,17 @@ async fn local_media_cleanup(State(node): State<Arc<Node>>) -> AppResult<Json<Va
             removed += conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
         }
     }
+    let photos: Vec<String> = conn
+        .prepare("SELECT path FROM local_photos")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for path in &photos {
+        if !std::path::Path::new(path).is_file() {
+            removed += conn.execute("DELETE FROM local_photos WHERE path=?1", params![path])?;
+        }
+    }
     Ok(Json(
-        json!({ "checked": entries.len(), "removed": removed }),
+        json!({ "checked": entries.len() + photos.len(), "removed": removed }),
     ))
 }
 
@@ -2287,6 +2464,14 @@ fn local_media_lookup(node: &Node, id: &str) -> AppResult<(String, String)> {
     .ok_or_else(|| AppError::not_found("local media not found"))
 }
 
+/// Уменьшенная копия от Android (`content://…#thumb`); читается вне потоков веб-сервера.
+pub(crate) fn read_thumb(uri: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = crate::media_bridge::open(&format!("{uri}#thumb"))?;
+    let mut bytes = Vec::new();
+    (file.read_to_end(&mut bytes).is_ok() && !bytes.is_empty()).then_some(bytes)
+}
+
 /// Обложка из тегов файла (картинка читается из самого файла, на диске отдельно не хранится).
 async fn local_media_cover(
     State(node): State<Arc<Node>>,
@@ -2294,7 +2479,21 @@ async fn local_media_cover(
 ) -> AppResult<Response> {
     let (_, path) = local_media_lookup(&node, &id)?;
     if crate::media_bridge::is_content_uri(&path) {
-        return Err(AppError::not_found("no cover"));
+        // Android: кадр видео готовит сама система (метка `#thumb`), разбирать файл не нужно.
+        let data = tokio::task::spawn_blocking(move || read_thumb(&path))
+            .await
+            .map_err(|e| AppError::internal(format!("cover task: {e}")))?
+            .ok_or_else(|| AppError::not_found("no cover"))?;
+        let mut out = HeaderMap::new();
+        out.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("image/jpeg"),
+        );
+        out.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("private, max-age=86400"),
+        );
+        return Ok((out, data).into_response());
     }
     let cover = tokio::task::spawn_blocking(move || {
         crate::media_tags::read(std::path::Path::new(&path), true).and_then(|t| t.cover)
@@ -4773,6 +4972,53 @@ mod transport_tests {
             device_capabilities("lan", true).as_array().unwrap().len(),
             4
         );
+    }
+
+    #[test]
+    fn elevated_firewall_takes_only_known_rules_and_own_ports() {
+        let request = |v: Value| serde_json::from_value::<FirewallHelperRequest>(v);
+        for bad in [
+            json!({"rule": "lan", "command": "calc"}),
+            json!({"rule": "lan", "port": 1}),
+            json!({}),
+        ] {
+            assert!(request(bad.clone()).is_err(), "{bad}");
+        }
+        let build = |v: Value| elevated_firewall_command(&request(v).unwrap(), 4000, None);
+        for bad in ["everything", "lan; calc", "LAN", ""] {
+            assert!(build(json!({ "rule": bad })).is_err(), "{bad}");
+        }
+        let dport = crate::discovery::DISCOVERY_PORT;
+        assert_eq!(
+            build(json!({"rule": "lan"})).unwrap(),
+            lan_firewall_command(4000, dport, None)
+        );
+        assert_eq!(
+            build(json!({"rule": "external"})).unwrap(),
+            external_firewall_command(4000, None)
+        );
+        assert_eq!(
+            build(json!({"rule": "external", "enabled": false})).unwrap(),
+            remove_external_firewall_command(4000)
+        );
+    }
+
+    #[test]
+    fn elevated_firewall_claims_success_only_for_exit_code_zero() {
+        use crate::firewall_elevate::Outcome;
+        assert_eq!(elevated_firewall_answer(Outcome::Done)["ok"], true);
+        for outcome in [
+            Outcome::Cancelled,
+            Outcome::Failed(1),
+            Outcome::TimedOut,
+            Outcome::NotStarted("x".into()),
+        ] {
+            assert_eq!(
+                elevated_firewall_answer(outcome.clone())["ok"],
+                false,
+                "{outcome:?}"
+            );
+        }
     }
 
     #[test]

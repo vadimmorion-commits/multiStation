@@ -12,6 +12,8 @@ import { BlacklistPanel } from './BlacklistPanel';
 import { useFamily } from '../lib/family';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
+import { NetworkTopologyMap } from './NetworkTopologyMap';
+import { toMapDevices } from '../lib/family';
 
 interface NetworkSectionProps {
   settings: AppSettings;
@@ -23,7 +25,7 @@ interface NetworkSectionProps {
   onFamilyChanged?: () => void;
 }
 
-type NetTab = 'family' | 'lan_help' | 'blacklist' | 'transports';
+type NetTab = 'family' | 'map' | 'lan_help' | 'blacklist' | 'transports';
 
 /** Каналы, которые реально работают в узле сегодня (запасной список, если узел не прислал поле `ready`). */
 const DEFAULT_READY_TRANSPORTS: TransportId[] = ['lan_http', 'https_direct', 'offline_bundle'];
@@ -96,6 +98,7 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
 
   const tabs: { id: NetTab; label: string; badge?: number }[] = [
     { id: 'family', label: ru ? 'Семья и устройства' : 'Family & devices', badge: pendingCount },
+    { id: 'map', label: ru ? 'Карта и устройства' : 'Map & devices' },
     { id: 'lan_help', label: ru ? 'Помощь по локальной сети' : 'Local network help' },
     { id: 'blacklist', label: ru ? 'Чёрный список' : 'Blocklist' },
     { id: 'transports', label: ru ? 'Каналы связи' : 'Channels' },
@@ -151,6 +154,27 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
           />
           {family.network && <ContactsPanel lang={lang} onNotify={onNotify} />}
         </div>
+      )}
+
+      {/* Пока в семье одно устройство, связывать нечего: карту не запрашиваем */}
+      {tab === 'map' && (
+        <section className="ms-card p-4 sm:p-5">
+          {family.devices.filter((d) => d.status === 'active').length >= 2 ? (
+            <NetworkTopologyMap
+              lang={lang}
+              devices={toMapDevices(family.devices, lang)}
+              networkCondition="normal"
+              onStartCall={onStartCall}
+              onOpenLanHelp={() => setTab('lan_help')}
+            />
+          ) : (
+            <p className="text-xs text-[var(--text-secondary)]" data-testid="map-no-devices">
+              {ru
+                ? 'Карта появится, когда в семье будет хотя бы два устройства. Добавить устройство можно на вкладке «Семья и устройства».'
+                : 'The map appears once the family has at least two devices. Add one on the “Family & devices” tab.'}
+            </p>
+          )}
+        </section>
       )}
 
       {tab === 'lan_help' && <LanSetupAssistant lang={lang} onNotify={onNotify} onOpenFamily={() => setTab('family')} />}

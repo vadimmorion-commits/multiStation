@@ -4,7 +4,7 @@ import { useDeviceRole } from '../lib/deviceRole';
 import { SoftNotice } from './SoftNotice';
 
 /** Где показывается подсказка: у каждого раздела своя фраза о том, что меняет взрослый. */
-export type ChildNoticePlace = 'settings' | 'network' | 'backups' | 'media';
+export type ChildNoticePlace = 'settings' | 'network' | 'backups' | 'media' | 'cinema';
 
 /** Сеть, когда родитель разрешил подключать новые устройства. */
 const NETWORK_WITH_DEVICES = {
@@ -24,6 +24,10 @@ const TEXT: Record<ChildNoticePlace, { ru: string; en: string }> = {
   backups: {
     ru: 'Это детский профиль. Резервные копии создаёт и восстанавливает взрослый.',
     en: 'This is a child profile. Backups are created and restored by an adult.',
+  },
+  cinema: {
+    ru: 'Это детский профиль. Раздел «Кинотеатр» и список источников видео открывает взрослый.',
+    en: 'This is a child profile. Cinema and video sources are managed by an adult.',
   },
   media: {
     ru: 'Это детский профиль. Папки для поиска музыки и видео выбирает взрослый.',

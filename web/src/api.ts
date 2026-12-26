@@ -294,7 +294,8 @@ export async function hydrate(): Promise<Hydrated> {
     category: String(f.tags || '').split(',').map((t: string) => t.trim()).includes('document') ? ('document' as const) : ('other' as const),
     sizeBytes: Number(f.size) || 0,
     sizeLabel: fmtSize(Number(f.size) || 0),
-    updatedAt: f.updated_at || '',
+    // Узел хранит у файла только дату добавления
+    updatedAt: f.updated_at || f.created_at || '',
     ownerDevice: f.owner_device_id || '',
     storagePolicy: 'keep' as const,
     sharedScope: 'private' as const,
@@ -313,11 +314,14 @@ export async function hydrate(): Promise<Hydrated> {
   }));
   out.events = (calendar?.events || []).map((e: any) => {
     const d = new Date(String(e.starts_at || ''));
+    const valid = !Number.isNaN(d.getTime());
     return {
       id: e.event_id,
       title: e.title || '',
-      day: Number.isNaN(d.getTime()) ? 1 : d.getDate(),
-      time: Number.isNaN(d.getTime()) ? '' : `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+      day: valid ? d.getDate() : 1,
+      month: valid ? d.getMonth() + 1 : undefined,
+      year: valid ? d.getFullYear() : undefined,
+      time: valid ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : '',
       reminderMin: Number(e.remind_minutes) || 0,
       note: e.notes || '',
       done: Boolean(e.done),
@@ -326,10 +330,19 @@ export async function hydrate(): Promise<Hydrated> {
   return out;
 }
 
-export async function createEvent(title: string, day: number, time: string, note: string): Promise<void> {
+export async function createEvent(
+  title: string,
+  day: number,
+  time: string,
+  note: string,
+  year?: number,
+  month?: number
+): Promise<void> {
   const now = new Date();
+  const y = year ?? now.getFullYear();
+  const m = month ?? now.getMonth() + 1;
   const [hh, mm] = (time || '12:00').split(':');
-  const dt = new Date(now.getFullYear(), now.getMonth(), day, Number(hh) || 12, Number(mm) || 0);
+  const dt = new Date(y, m - 1, day, Number(hh) || 12, Number(mm) || 0);
   await fetchJson('/api/calendar', 'POST', {
     title,
     starts_at: dt.toISOString(),
@@ -439,9 +452,13 @@ export async function listStarred(): Promise<StarredMessage[]> {
 
 // ---------- Заметки ----------
 
-export async function saveNote(id: string | null, title: string, body: string): Promise<void> {
-  if (id && !id.startsWith('n-')) await fetchJson(`/api/notes/${encodeURIComponent(id)}`, 'PATCH', { title, body });
-  else await fetchJson('/api/notes', 'POST', { title, body });
+export async function saveNote(id: string | null, title: string, body: string): Promise<string | null> {
+  if (id && !id.startsWith('n-')) {
+    const res = await fetchJson(`/api/notes/${encodeURIComponent(id)}`, 'PATCH', { title, body });
+    return res?.note_id || id;
+  }
+  const res = await fetchJson('/api/notes', 'POST', { title, body });
+  return res?.note_id || null;
 }
 
 export async function deleteNote(id: string): Promise<void> {
@@ -454,10 +471,17 @@ export async function deleteNote(id: string): Promise<void> {
 export async function saveTask(
   id: string | null,
   task: { title: string; done: boolean; dueDate: string; note: string }
-): Promise<void> {
+): Promise<string | null> {
   const payload = { title: task.title, done: task.done, due_date: task.dueDate || null, notes: task.note };
-  if (id && !id.startsWith('t-')) await fetchJson(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', payload);
-  else if (!id) await fetchJson('/api/tasks', 'POST', payload);
+  if (id && !id.startsWith('t-')) {
+    const res = await fetchJson(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', payload);
+    return res?.task_id || id;
+  }
+  if (!id) {
+    const res = await fetchJson('/api/tasks', 'POST', payload);
+    return res?.task_id || null;
+  }
+  return null;
 }
 
 export async function toggleTask(
@@ -560,8 +584,23 @@ export async function savePhotoFolders(folders: string[]): Promise<string[]> {
   return (data && data.folders) || [];
 }
 
-export async function fetchFramePhotos(): Promise<{ path: string; name: string; size?: number; mtime?: number; document?: boolean }[]> {
-  const data = await fetchJson('/api/photos/frame');
+/** Сначала отдаёт `onFirst` первую страницу большого списка, потом дочитывает остальное. */
+const FIRST_PAGE = 300;
+async function fetchPaged(url: string, key: 'items' | 'photos', onFirst?: (part: any[]) => void): Promise<any> {
+  if (!onFirst) return fetchJson(url);
+  const first = await fetchJson(`${url}?limit=${FIRST_PAGE}`);
+  const head: any[] = (first && first[key]) || [];
+  if (!(first?.total > head.length)) return first;
+  onFirst(head);
+  // Смещение — размер страницы: у медиатеки она считается по каждому виду отдельно.
+  const rest = await fetchJson(`${url}?offset=${FIRST_PAGE}`);
+  return { ...rest, [key]: head.concat((rest && rest[key]) || []) };
+}
+
+type FramePhoto = { path: string; name: string; folder?: string; size?: number; mtime?: number; document?: boolean };
+
+export async function fetchFramePhotos(onFirst?: (part: FramePhoto[]) => void): Promise<FramePhoto[]> {
+  const data = await fetchPaged('/api/photos/frame', 'photos', onFirst);
   return (data && data.photos) || [];
 }
 
@@ -623,10 +662,34 @@ export async function fetchLocalMedia(): Promise<LocalMediaItem[]> {
 }
 
 /** Список с признаком «теги ещё разбираются»: пока он больше нуля, список стоит обновить позже. */
-export async function fetchLocalMediaFull(): Promise<{ items: LocalMediaItem[]; tags_pending: number }> {
-  const data = await fetchJson('/api/media/local');
+export async function fetchLocalMediaFull(onFirst?: (part: LocalMediaItem[]) => void): Promise<{ items: LocalMediaItem[]; tags_pending: number }> {
+  const data = await fetchPaged('/api/media/local', 'items', onFirst);
   return { items: (data && data.items) || [], tags_pending: (data && data.tags_pending) || 0 };
 }
+
+export interface NativeAudioInfo {
+  supported: boolean;
+  devices: { id: string; name: string; default: boolean }[];
+  ffmpeg: boolean;
+}
+
+export interface NativeAudioStatus {
+  state: 'idle' | 'playing' | 'ended' | 'error';
+  session: number;
+  media_id: string;
+  position: number;
+  source: { codec: string; rate: number; bits: number; channels: number; duration: number } | null;
+  output: { device: string; exclusive: boolean; rate: number; bits: number; channels: number; fallback: '' | 'busy' | 'format' } | null;
+  bit_perfect: boolean;
+  error: string;
+}
+
+export const fetchAudioInfo = (): Promise<NativeAudioInfo> => fetchJson('/api/audio/info');
+export const fetchAudioStatus = (wait = false): Promise<NativeAudioStatus> => fetchJson(`/api/audio/status${wait ? '?wait=true' : ''}`);
+export const playNativeAudio = (body: { media_id: string; device_id: string; exclusive: boolean; position: number; volume: number }): Promise<NativeAudioStatus> =>
+  fetchJson('/api/audio/play', 'POST', body);
+export const stopNativeAudio = (): Promise<NativeAudioStatus> => fetchJson('/api/audio/stop', 'POST', {});
+export const setNativeAudioVolume = (volume: number): Promise<unknown> => fetchJson('/api/audio/volume', 'POST', { volume });
 
 export async function saveMediaPosition(id: string, position: number): Promise<void> {
   await fetchJson(`/api/media/${encodeURIComponent(id)}/position`, 'POST', { position });
@@ -779,6 +842,26 @@ export async function applyFirewallRuleViaHelper(
   enabled = true
 ): Promise<{ changed?: boolean; rules?: string[] }> {
   return nodeApi('/api/network/firewall/helper', 'POST', { rule, enabled });
+}
+
+export interface FirewallElevatedInfo {
+  is_windows: boolean;
+  /** Помощник администратора можно запустить (программа установлена для всех пользователей). */
+  helper_available: boolean;
+  /** Windows считает сеть общедоступной; null — неизвестно. */
+  network_public: boolean | null;
+}
+
+export async function fetchFirewallElevatedInfo(): Promise<FirewallElevatedInfo> {
+  return fetchJson('/api/network/firewall/elevated');
+}
+
+/** Правило брандмауэра без помощника: узел показывает запрос Windows (UAC) и отвечает, чем кончился запуск. */
+export async function applyFirewallRuleElevated(
+  rule: 'lan' | 'external',
+  enabled = true
+): Promise<{ ok: boolean; status: string; exit_code: number | null; message: string; message_en: string }> {
+  return nodeApi('/api/network/firewall/elevated', 'POST', { rule, enabled });
 }
 
 // ---------- Проверка сети и карта связи ----------
@@ -1322,3 +1405,43 @@ export const organizerApi = {
   purge: (): Promise<{ purged: number; bytes: number; failed: unknown[] }> =>
     fetchJson('/api/organizer/quarantine/purge', 'POST', {}),
 };
+
+// Документы и книги, найденные на этом устройстве.
+export interface DeviceDoc {
+  id: string;
+  name: string;
+  ext: string;
+  size: number;
+  mtime: number;
+  kind: 'book' | 'document';
+  folder: string;
+}
+
+export async function fetchDeviceDocs(): Promise<{ items: DeviceDoc[]; scanned: boolean }> {
+  const data = await fetchJson('/api/docs');
+  return { items: data?.items || [], scanned: !!data?.scanned };
+}
+
+export async function startDeviceDocsScan(): Promise<void> {
+  await fetchJson('/api/docs/scan', 'POST', {});
+}
+
+export async function fetchDeviceDocsScanStatus(): Promise<{ running: boolean; found: number; error?: string | null }> {
+  return fetchJson('/api/docs/scan/status');
+}
+
+export async function setDeviceDocKind(id: string, kind: 'book' | 'document'): Promise<void> {
+  await fetchJson(`/api/docs/${encodeURIComponent(id)}/kind`, 'POST', { kind });
+}
+
+export async function openDeviceDoc(id: string): Promise<void> {
+  await fetchJson(`/api/docs/${encodeURIComponent(id)}/open`, 'POST', {});
+}
+
+export async function revealDeviceDoc(id: string): Promise<void> {
+  await fetchJson(`/api/docs/${encodeURIComponent(id)}/reveal`, 'POST', {});
+}
+
+export function deviceDocUrl(id: string): string {
+  return `/api/docs/${encodeURIComponent(id)}/content`;
+}

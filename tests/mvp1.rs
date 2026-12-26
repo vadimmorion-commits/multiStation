@@ -7067,10 +7067,32 @@ async fn network_firewall_helper_rejects_unknown_rule_and_child() {
         )
         .await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    // Запуск с правами администратора: те же отказы до окна UAC (до запуска эти запросы не доходят).
+    let (code, v) = a
+        .post_status(
+            "/api/network/firewall/elevated",
+            json!({"rule": "everything"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
+    let (code, _) = a
+        .post_status(
+            "/api/network/firewall/elevated",
+            json!({"rule": "lan", "command": "calc"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
     // Ребёнку — 403 на любое правило, до помощника.
     a.post("/api/parent/password", json!({"password": "parent-pass"}))
         .await;
     a.put("/api/roles/policy", json!({"role": "child"})).await;
+    for body in [
+        json!({"rule": "lan"}),
+        json!({"rule": "external", "enabled": false}),
+    ] {
+        let (code, _) = a.post_status("/api/network/firewall/elevated", body).await;
+        assert_eq!(code, StatusCode::FORBIDDEN);
+    }
     let (code, _) = a
         .post_status("/api/network/firewall/helper", json!({"rule": "lan"}))
         .await;
@@ -7288,4 +7310,265 @@ async fn child_location_consent_needs_the_parent_signed_in() {
         )
         .await;
     assert_eq!(c, StatusCode::CONFLICT, "дальше нужен TLS: {v}");
+}
+
+/// Свои источники видео: добавление, изменение, выбор, удаление, отказы без адреса в тексте ошибки.
+#[tokio::test]
+async fn video_sources_crud_and_validation() {
+    let a = TestNode::start("A").await;
+    let v = a.get("/api/video-sources").await;
+    assert_eq!(v, json!({"sources": [], "active_id": null}));
+
+    let v = a
+        .post(
+            "/api/video-sources",
+            json!({"name": " Дом ", "url": " http://user:s3cret@example.com/list?token=abc "}),
+        )
+        .await;
+    let first = v["sources"][0]["id"].as_i64().unwrap();
+    assert_eq!(v["sources"][0]["name"], "Дом");
+    assert_eq!(
+        v["sources"][0]["url"],
+        "http://user:s3cret@example.com/list?token=abc"
+    );
+    assert_eq!(v["active_id"], Value::Null);
+    let v = a
+        .post(
+            "/api/video-sources",
+            json!({"name": "Дача", "url": "https://example.com/b"}),
+        )
+        .await;
+    let second = v["sources"][1]["id"].as_i64().unwrap();
+
+    let long_url = format!("http://example.com/{}", "a".repeat(2100));
+    for (name, url, code) in [
+        ("x", "ftp://example.com/s3cret", "video_bad_url"),
+        ("x", "example.com/s3cret", "video_bad_url"),
+        ("x", "http:example.com", "video_bad_url"),
+        ("x", "http://example.com/a s3cret", "video_bad_url"),
+        ("x", "http://example.com/a\ns3cret", "video_bad_url"),
+        ("x", "http://", "video_bad_url"),
+        ("  ", "http://example.com/c", "video_bad_name"),
+        ("a\u{7}", "http://example.com/c", "video_bad_name"),
+        (&"я".repeat(101), "http://example.com/c", "video_too_long"),
+        ("x", long_url.as_str(), "video_too_long"),
+        ("x", "HTTPS://EXAMPLE.com:443/b", "video_duplicate"),
+    ] {
+        let (status, v) = a
+            .post_status("/api/video-sources", json!({"name": name, "url": url}))
+            .await;
+        assert!(status.is_client_error(), "{url}: {status} {v}");
+        assert_eq!(v["code"], code, "{url}: {v}");
+        assert!(!v.to_string().contains("s3cret"), "{v}");
+    }
+
+    // Изменение: своё же значение — не повтор, чужое — повтор, несуществующий — 404.
+    let (s, _) = a
+        .put_status(
+            &format!("/api/video-sources/{second}"),
+            json!({"name": "Дача 2", "url": "https://example.com/b"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = a
+        .put_status(
+            &format!("/api/video-sources/{second}"),
+            json!({"name": "Дача", "url": "http://user:s3cret@example.com/list?token=abc"}),
+        )
+        .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("video_duplicate"))
+    );
+    let (s, _) = a
+        .put_status(
+            "/api/video-sources/999",
+            json!({"name": "n", "url": "http://example.com/n"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Выбранный источник: несуществующий не выбирается, удаление выбранного снимает выбор.
+    let (s, _) = a
+        .put_status("/api/video-sources/active", json!({"id": 999}))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v = a
+        .put("/api/video-sources/active", json!({"id": first}))
+        .await;
+    assert_eq!(v["active_id"], first);
+    assert_eq!(a.get("/api/video-sources").await["active_id"], first);
+    let v = a
+        .put("/api/video-sources/active", json!({"id": null}))
+        .await;
+    assert_eq!(v["active_id"], Value::Null);
+    a.put("/api/video-sources/active", json!({"id": first}))
+        .await;
+    let v = a.delete(&format!("/api/video-sources/{first}")).await;
+    assert_eq!(v["active_id"], Value::Null);
+    assert_eq!(v["sources"].as_array().unwrap().len(), 1);
+
+    // Не событие журнала: на другие устройства семьи не уходит. Через peer API не читается.
+    let events = a.get("/api/events").await.to_string();
+    assert!(!events.contains("example.com"), "{events}");
+    let resp = a
+        .client
+        .get(format!("{}/api/video-sources", a.peer))
+        .send()
+        .await
+        .unwrap();
+    assert!(!resp.status().is_success());
+}
+
+/// Импорт источников из файла: JSON и текст, причины пропуска, пределы.
+#[tokio::test]
+async fn video_sources_import_and_limits() {
+    let a = TestNode::start("A").await;
+    let text = "\u{feff}# комментарий\r\n\r\nhttp://example.com/1\r\nКино | https://example.com/2?k=s3cret\r\n\
+                http://example.com/1\r\nне адрес s3cret\r\nhttp://example.com/a|b\r\n";
+    let v = a
+        .post("/api/video-sources/import", json!({"content": text}))
+        .await;
+    assert_eq!(v["added"], 3, "{v}");
+    assert_eq!(
+        v["skipped"],
+        json!([{"n": 5, "reason": "duplicate"}, {"n": 6, "reason": "bad_url"}])
+    );
+    assert_eq!(v["sources"][0]["name"], "example.com");
+    assert_eq!(v["sources"][1]["name"], "Кино");
+
+    let file = json!([
+        {"name": "J", "url": "http://example.com/j"},
+        {"url": "http://user:s3cret@example.com/k"},
+        {"name": 5, "url": "http://example.com/l"},
+        {"name": "без адреса"},
+        "http://example.com/m",
+        {"name": "J2", "url": "http://example.com/j"},
+    ])
+    .to_string();
+    let v = a
+        .post("/api/video-sources/import", json!({"content": file}))
+        .await;
+    assert_eq!(v["added"], 2, "{v}");
+    let reasons: Vec<&str> = v["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, ["bad_item", "bad_item", "bad_item", "duplicate"]);
+    // Имя из адреса — только сервер, без логина и пароля.
+    assert_eq!(v["sources"][4]["name"], "example.com");
+
+    for (content, code) in [
+        (
+            "[{\"url\": \"http://example.com/s3cret\"".to_string(),
+            "video_file_bad_json",
+        ),
+        (
+            "{\"url\": \"http://example.com/\"}".to_string(),
+            "video_file_bad_json",
+        ),
+        (
+            "#EXTM3U\n#EXTINF:-1,x\nhttp://example.com/s\n".to_string(),
+            "video_file_playlist",
+        ),
+        ("a".repeat(256 * 1024 + 1), "video_file_too_large"),
+        ("http://example.com/x\n".repeat(1001), "video_file_too_many"),
+    ] {
+        let (status, v) = a
+            .post_status("/api/video-sources/import", json!({"content": content}))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{code}: {v}");
+        assert_eq!(v["code"], code, "{v}");
+        assert!(!v.to_string().contains("s3cret"), "{v}");
+    }
+    // Тело больше предела маршрута не читается: 413, а если сервер уже закрыл соединение, отправка обрывается.
+    let sent = a
+        .client
+        .post(format!("{}/api/video-sources/import", a.local))
+        .json(&json!({"content": "a".repeat(3 * 1024 * 1024)}))
+        .send()
+        .await;
+    if let Ok(resp) = sent {
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    // Предел списка: лишнее пропускается с причиной, отклонённые файлы ничего не добавили.
+    let many: String = (0..210)
+        .map(|i| format!("http://example.com/n{i}\n"))
+        .collect();
+    let v = a
+        .post("/api/video-sources/import", json!({"content": many}))
+        .await;
+    assert_eq!(v["added"], 195, "{}", v["added"]);
+    assert_eq!(v["sources"].as_array().unwrap().len(), 200);
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 15);
+    assert_eq!(v["skipped"][0]["reason"], "limit");
+    let (status, v) = a
+        .post_status(
+            "/api/video-sources",
+            json!({"name": "ещё", "url": "http://example.com/more"}),
+        )
+        .await;
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("video_limit"))
+    );
+}
+
+/// Детский профиль не читает и не меняет источники видео ни одним запросом.
+#[tokio::test]
+async fn video_sources_are_closed_to_the_child_profile() {
+    let a = TestNode::start("A").await;
+    let v = a
+        .post(
+            "/api/video-sources",
+            json!({"name": "n", "url": "http://example.com/s3cret"}),
+        )
+        .await;
+    let id = v["sources"][0]["id"].as_i64().unwrap();
+    a.post("/api/parent/password", json!({"password": "parent-pass"}))
+        .await;
+    a.put("/api/roles/policy", json!({"role": "child"})).await;
+    a.post("/api/parent/lock", json!({})).await;
+
+    let item = format!("/api/video-sources/{id}");
+    let body = json!({"name": "m", "url": "http://example.com/m"});
+    for (method, path, body) in [
+        ("GET", "/api/video-sources", None),
+        ("HEAD", "/api/video-sources", None),
+        ("POST", "/api/video-sources", Some(body.clone())),
+        (
+            "POST",
+            "/api/video-sources/import",
+            Some(json!({"content": "http://example.com/i"})),
+        ),
+        ("PUT", "/api/video-sources/active", Some(json!({"id": id}))),
+        ("PUT", item.as_str(), Some(body.clone())),
+        ("DELETE", item.as_str(), None),
+    ] {
+        let mut req = a
+            .client
+            .request(method.parse().unwrap(), format!("{}{}", a.local, path));
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        let text = resp.text().await.unwrap();
+        assert!(!text.contains("s3cret"), "{method} {path}: {text}");
+        if method != "HEAD" {
+            assert!(text.contains("child_forbidden"), "{method} {path}: {text}");
+        }
+    }
+    let blocks = a.get("/api/roles/blocks").await.to_string();
+    assert!(blocks.contains("/api/video-sources"), "{blocks}");
+    assert!(!blocks.contains("s3cret"), "{blocks}");
+
+    a.post("/api/parent/unlock", json!({"password": "parent-pass"}))
+        .await;
+    a.put("/api/roles/policy", json!({"role": "adult"})).await;
+    let v = a.get("/api/video-sources").await;
+    assert_eq!(v["sources"].as_array().unwrap().len(), 1, "{v}");
 }

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -10,10 +10,28 @@ export const STATE = path.join(tmpdir(), 'dpp-e2e-state.json');
 
 export default async function globalSetup() {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dpp-e2e-'));
+  // Поиск фото, музыки, видео, документов и книг идёт только по этим образцам, а не по дискам владельца.
+  const scanDir = path.join(dataDir, 'scan');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpkIQAAAABJRU5ErkJggg==', 'base64');
+  const samples: Record<string, string | Buffer> = {
+    'Pictures/Отпуск/sea.png': png,
+    'Music/song.mp3': 'x',
+    'Videos/clip.mp4': 'x',
+    'Книги/roman.pdf': '%PDF-1.4 << /Type /Pages /Count 3 >>',
+    'Downloads/story.epub': 'x',
+    'Documents/contract.pdf': '%PDF-1.4 << /Type /Pages /Count 2 >>',
+    'Documents/letter.docx': 'x',
+    'Downloads/big-scan.pdf': '%PDF-1.4 << /Type /Pages /Count 300 >>',
+  };
+  for (const [name, body] of Object.entries(samples)) {
+    const file = path.join(scanDir, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, body);
+  }
   const child = spawn(
     process.env.DPP_EXE || EXE,
     ['serve', '--data-dir', dataDir, '--port', '3951', '--peer-port', '4051', '--name', 'E2E', '--advertise-url', 'http://127.0.0.1:4051'],
-    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DPP_ALLOW_UNOFFICIAL: '1' } },
+    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, DPP_ALLOW_UNOFFICIAL: '1', DPP_SCAN_ROOTS: scanDir } },
   );
   const url = await new Promise<string>((resolve, reject) => {
     let buf = '';

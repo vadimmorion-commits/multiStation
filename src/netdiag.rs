@@ -750,6 +750,24 @@ mod win_profile {
     }
 }
 
+/// Считает ли Windows сеть к роутеру общедоступной (только чтение, кэш диагностики). `None` — неизвестно.
+pub(crate) async fn network_is_public() -> Option<bool> {
+    let candidates: Vec<IpAddr> = [
+        crate::server::detect_lan_ip().parse::<IpAddr>().ok(),
+        crate::discovery::local_ip().and_then(|s| s.parse::<IpAddr>().ok()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(usable)
+    .collect();
+    match read_profile().await {
+        ProfileFacts::Read(info) => current_category(&info, &candidates)
+            .ok()
+            .map(|c| c == Category::Public),
+        _ => None,
+    }
+}
+
 async fn read_profile() -> ProfileFacts {
     #[cfg(windows)]
     {

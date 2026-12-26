@@ -115,23 +115,32 @@ class StorageAdvisorActivity : Activity() {
             setBackgroundColor(COLOR_BG)
         }
         root.setOnApplyWindowInsetsListener { _, insets ->
+            val left: Int
             val top: Int
+            val right: Int
             val bottom: Int
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+                left = bars.left
                 top = bars.top
+                right = bars.right
                 bottom = bars.bottom
             } else {
                 @Suppress("DEPRECATION")
+                left = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
                 top = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                right = insets.systemWindowInsetRight
                 @Suppress("DEPRECATION")
                 bottom = insets.systemWindowInsetBottom
             }
-            box.setPadding(dp(16), dp(16) + top, dp(16), dp(24) + bottom)
+            box.setPadding(dp(16) + left, dp(16) + top, dp(16) + right, dp(24) + bottom)
             insets
         }
         root.addView(box)
         setContentView(root)
+        applySystemBarIcons(window, true)
         root.requestApplyInsets()
     }
 

@@ -39,7 +39,7 @@ const AmbientPanel: React.FC<{
   }, [open]);
 
   const desktopPlace = `lg:left-[17rem] ${
-    hasBottomBar ? 'lg:bottom-[calc(5rem+var(--safe-bottom))]' : 'lg:bottom-[calc(0.75rem+var(--safe-bottom))]'
+    hasBottomBar ? 'lg:bottom-[calc(5.75rem+var(--safe-bottom)+var(--dock-space))]' : 'lg:bottom-[calc(0.75rem+var(--safe-bottom)+var(--dock-space))]'
   }`;
   const phone = hideOnPhone ? 'max-lg:hidden' : '';
 
@@ -56,7 +56,7 @@ const AmbientPanel: React.FC<{
         } ${desktopPlace} ${phone} z-[38] ms-card px-2.5 py-1.5 shadow-lg text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] inline-flex items-center gap-1.5 cursor-pointer`}
       >
         <Icon name="sparkles" size={13} className="text-[var(--accent)]" />
-        <span className="hidden sm:inline">{ru ? 'Декор' : 'Decor'}</span>
+        <span className="ms-decor-label hidden sm:inline">{ru ? 'Декор' : 'Decor'}</span>
       </button>
     );
   }

@@ -1,8 +1,57 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AccessRequest, AppSettings, SharedFileItem } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { DeviceDocsPanel } from './DeviceDocsPanel';
 import { ScrollTabs } from './ScrollTabs';
+import { FolderTreePanel, buildFolderTreeKey, matchesFolderPrefix } from './FolderTreePanel';
+
+const FILES_PREFS_KEY = 'multistation_files_prefs_v1';
+
+type FilesViewMode = 'list' | 'table';
+type FilesGroupMode = 'flat' | 'folder' | 'tree';
+type FilesSortBy = 'name' | 'folder' | 'size' | 'updated';
+
+interface FilesPrefs {
+  viewMode: FilesViewMode;
+  groupMode: FilesGroupMode;
+  sortBy: FilesSortBy;
+  sortDir: 'asc' | 'desc';
+}
+
+const DEFAULT_FILES_PREFS: FilesPrefs = {
+  viewMode: 'table',
+  groupMode: 'flat',
+  sortBy: 'name',
+  sortDir: 'asc',
+};
+
+function loadFilesPrefs(): FilesPrefs {
+  try {
+    const raw = localStorage.getItem(FILES_PREFS_KEY);
+    if (!raw) return DEFAULT_FILES_PREFS;
+    const parsed = JSON.parse(raw) as Partial<FilesPrefs>;
+    return {
+      viewMode: parsed.viewMode === 'list' ? 'list' : 'table',
+      groupMode:
+        parsed.groupMode === 'folder' || parsed.groupMode === 'tree'
+          ? parsed.groupMode
+          : 'flat',
+      sortBy:
+        parsed.sortBy === 'folder' ||
+        parsed.sortBy === 'size' ||
+        parsed.sortBy === 'updated'
+          ? parsed.sortBy
+          : 'name',
+      sortDir: parsed.sortDir === 'desc' ? 'desc' : 'asc',
+    };
+  } catch {
+    return DEFAULT_FILES_PREFS;
+  }
+}
+
+/** Дата узла без секунд и часового пояса; прочие подписи («Только что») как есть. */
+const dateText = (s: string) => (/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(s) ? s.slice(0, 16).replace('T', ' ') : s);
 
 interface FilesSectionProps {
   settings: AppSettings;
@@ -39,7 +88,10 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   const [tab, setTab] = useState<FilesTab>('all');
   const [query, setQuery] = useState('');
   const [confirmDelId, setConfirmDelId] = useState<string | null>(null);
-  const [sortBy, setSortBy] = useState<'name' | 'size'>('name');
+  const ru = lang === 'ru';
+  const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs());
+  const [selectedTreePath, setSelectedTreePath] = useState<string>('__all__');
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
   const [newFileName, setNewFileName] = useState('');
   const [newFileFolder, setNewFileFolder] = useState('Ремонт дачи');
@@ -52,21 +104,84 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   );
   const pendingCount = accessRequests.filter((r) => r.status === 'pending').length;
 
-  const filtered = files
-    .filter((f) => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(FILES_PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore storage errors
+    }
+  }, [prefs]);
+
+  const folderKey = (f: SharedFileItem) =>
+    buildFolderTreeKey(f.projectFolder ?? '', undefined, false) || (ru ? 'Без папки' : 'Unfiled');
+
+  const treePaths = useMemo(
+    () => files.map((f) => folderKey(f)),
+    [files, ru]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = files.filter((f) => {
       if (tab === 'documents' && f.category !== 'document') return false;
       if (tab === 'projects' && selectedFolder !== 'all' && f.projectFolder !== selectedFolder) {
         return false;
       }
-      if (!query.trim()) return true;
+      if (
+        prefs.groupMode === 'tree' &&
+        selectedTreePath !== '__all__' &&
+        !matchesFolderPrefix(
+          folderKey(f),
+          selectedTreePath
+        )
+      ) {
+        return false;
+      }
+      if (!q) return true;
       return (
-        f.name.toLowerCase().includes(query.toLowerCase()) ||
-        (f.projectFolder ?? '').toLowerCase().includes(query.toLowerCase())
+        f.name.toLowerCase().includes(q) ||
+        (f.projectFolder ?? '').toLowerCase().includes(q)
       );
-    })
-    .sort((a, b) =>
-      sortBy === 'name' ? a.name.localeCompare(b.name) : b.sizeBytes - a.sizeBytes
+    });
+    const dir = prefs.sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (prefs.sortBy === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
+      if (prefs.sortBy === 'folder') {
+        return (a.projectFolder ?? '').localeCompare(b.projectFolder ?? '') * dir;
+      }
+      if (prefs.sortBy === 'updated') {
+        return a.updatedAt.localeCompare(b.updatedAt) * dir;
+      }
+      return a.name.localeCompare(b.name) * dir;
+    });
+  }, [files, tab, selectedFolder, selectedTreePath, query, prefs.groupMode, prefs.sortBy, prefs.sortDir, ru]);
+
+  const groupedFiles = useMemo(() => {
+    if (prefs.groupMode !== 'folder') {
+      return [{ key: '__flat__', label: '', items: filtered }];
+    }
+    const map = new Map<string, SharedFileItem[]>();
+    filtered.forEach((f) => {
+      const label = f.projectFolder?.trim() || (ru ? 'Без папки' : 'Unfiled');
+      if (!map.has(label)) map.set(label, []);
+      map.get(label)!.push(f);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([label, items]) => ({ key: label, label, items }));
+  }, [filtered, prefs.groupMode, ru]);
+
+  const handleSort = (col: FilesSortBy) => {
+    setPrefs((prev) =>
+      prev.sortBy === col
+        ? { ...prev, sortDir: prev.sortDir === 'asc' ? 'desc' : 'asc' }
+        : { ...prev, sortBy: col, sortDir: col === 'size' ? 'desc' : 'asc' }
     );
+  };
+
+  const toggleFolderCollapsed = (key: string) => {
+    setCollapsedFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const handleSimulatedUpload = (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,6 +207,221 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
     if (scope === 'family') return lang === 'ru' ? 'Семья' : 'Family';
     return lang === 'ru' ? 'По подтверждению' : 'Approved guests';
   };
+
+  const renderSortHeader = (col: FilesSortBy, label: string, alignRight = false) => {
+    const active = prefs.sortBy === col;
+    return (
+      <th className={`py-2.5 px-3 ${alignRight ? 'text-right' : 'text-left'}`}>
+        <button
+          type="button"
+          onClick={() => handleSort(col)}
+          className={`inline-flex items-center gap-1 cursor-pointer hover:text-[var(--text-primary)] transition-colors ${
+            active ? 'text-[var(--accent)] font-semibold' : ''
+          }`}
+        >
+          <span>{label}</span>
+          {active && <span className="text-[10px]">{prefs.sortDir === 'asc' ? '↑' : '↓'}</span>}
+        </button>
+      </th>
+    );
+  };
+
+  const renderFileActions = (f: SharedFileItem) => (
+    <div className="flex items-center justify-end gap-1">
+      <button
+        type="button"
+        onClick={() =>
+          onNotify(
+            ru
+              ? `Загрузка файла «${f.name}» по локальному каналу`
+              : `Downloading "${f.name}" over local transport`
+          )
+        }
+        className="ms-btn-ghost p-1.5"
+        title={tr(lang, 'download')}
+      >
+        <Icon name="download" size={15} />
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          onNotify(
+            ru
+              ? `Ссылка-приглашение для «${f.name}» скопирована`
+              : `Share link copied for "${f.name}"`
+          )
+        }
+        className="ms-btn-ghost p-1.5"
+        title={tr(lang, 'share')}
+      >
+        <Icon name="share" size={15} />
+      </button>
+      {confirmDelId === f.id ? (
+        <span
+          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]"
+          role="group"
+          aria-label={tr(lang, 'msg_confirm_delete')}
+        >
+          {tr(lang, 'msg_confirm_delete')}
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmDelId(null);
+              onDeleteFile(f.id);
+            }}
+            className="ms-btn-ghost p-1 text-[var(--status-danger)]"
+            aria-label={tr(lang, 'msg_confirm_yes')}
+            title={tr(lang, 'msg_confirm_yes')}
+          >
+            <Icon name="check" size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmDelId(null)}
+            className="ms-btn-ghost p-1"
+            aria-label={tr(lang, 'msg_confirm_no')}
+            title={tr(lang, 'msg_confirm_no')}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setConfirmDelId(f.id)}
+          className="ms-btn-ghost p-1.5 hover:text-[var(--status-danger)]"
+          title={tr(lang, 'delete')}
+        >
+          <Icon name="trash" size={15} />
+        </button>
+      )}
+    </div>
+  );
+
+  const renderTableRows = (items: SharedFileItem[]) => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse">
+        <thead>
+          <tr className="border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)]">
+            {renderSortHeader('name', ru ? 'Файл' : 'File')}
+            {renderSortHeader('folder', ru ? 'Папка' : 'Folder')}
+            {renderSortHeader('size', ru ? 'Размер' : 'Size', true)}
+            {renderSortHeader('updated', ru ? 'Добавлен' : 'Added')}
+            <th className="py-2.5 px-3">{ru ? 'Хранение' : 'Storage'}</th>
+            <th className="py-2.5 px-3">{ru ? 'Доступ' : 'Access'}</th>
+            <th className="py-2.5 px-4 text-right">{ru ? 'Действия' : 'Actions'}</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border-hairline)] text-sm">
+          {items.map((f) => (
+            <tr key={f.id} className="hover:bg-[var(--bg-hover)] transition-colors">
+              <td className="py-3 px-3 min-w-[200px]">
+                <div className="font-medium text-[var(--text-primary)]">{f.name}</div>
+                <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                  {f.ownerDevice}
+                  {showTechDetails ? ` · SHA-256 ${f.sha256.slice(0, 12)}` : ''}
+                </div>
+              </td>
+              <td className="py-3 px-3 text-xs text-[var(--text-secondary)]">
+                {f.projectFolder ?? '—'}
+              </td>
+              <td className="py-3 px-3 text-xs text-right tabular-nums text-[var(--text-primary)] whitespace-nowrap">
+                {f.sizeLabel}
+              </td>
+              <td className="py-3 px-3 text-xs tabular-nums text-[var(--text-muted)] whitespace-nowrap">
+                {dateText(f.updatedAt)}
+              </td>
+              <td className="py-3 px-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onTogglePolicy(f.id)}
+                  className="text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap"
+                >
+                  {f.storagePolicy === 'keep'
+                    ? ru
+                      ? 'Хранить локально'
+                      : 'Keep locally'
+                    : ru
+                      ? 'По требованию'
+                      : 'On demand'}
+                </button>
+              </td>
+              <td className="py-3 px-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onCycleScope(f.id)}
+                  className="font-medium cursor-pointer whitespace-nowrap"
+                  style={{
+                    color:
+                      f.sharedScope === 'private'
+                        ? 'var(--text-muted)'
+                        : f.sharedScope === 'family'
+                          ? 'var(--status-ok)'
+                          : 'var(--accent)',
+                  }}
+                >
+                  {scopeText(f.sharedScope)}
+                </button>
+              </td>
+              <td className="py-3 px-4">{renderFileActions(f)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  const renderListRows = (items: SharedFileItem[]) => (
+    <div className="divide-y divide-[var(--border-hairline)]">
+      {items.map((f) => (
+        <div
+          key={f.id}
+          className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[var(--bg-hover)] transition-colors"
+        >
+          <div className="min-w-0 flex-1 basis-56 space-y-0.5">
+            <div className="text-sm font-medium text-[var(--text-primary)] break-words">{f.name}</div>
+            <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>{f.projectFolder ?? (ru ? 'Без папки' : 'Unfiled')}</span>
+              <span>· {f.sizeLabel}</span>
+              <span>· {f.ownerDevice}</span>
+              <span>· {dateText(f.updatedAt)}</span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onTogglePolicy(f.id)}
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap"
+            >
+              {f.storagePolicy === 'keep'
+                ? ru
+                  ? 'Локально'
+                  : 'Local'
+                : ru
+                  ? 'По требованию'
+                  : 'On demand'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onCycleScope(f.id)}
+              className="text-xs font-medium cursor-pointer whitespace-nowrap"
+              style={{
+                color:
+                  f.sharedScope === 'private'
+                    ? 'var(--text-muted)'
+                    : f.sharedScope === 'family'
+                      ? 'var(--status-ok)'
+                      : 'var(--accent)',
+              }}
+            >
+              {scopeText(f.sharedScope)}
+            </button>
+            {renderFileActions(f)}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 
   return (
     <div className="space-y-5">
@@ -269,181 +599,172 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
         </div>
       )}
 
-      {/* FILES TABLE (All & Projects) */}
+      {tab === 'documents' && <DeviceDocsPanel lang={lang} kind="document" />}
+
+      {/* FILES TABLE / LIST / FOLDER TREE */}
       {(tab === 'all' || tab === 'projects' || tab === 'documents') && (
-        <div className="ms-card overflow-hidden">
-          <div className="p-3.5 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
-                <Icon name="search" size={14} />
-              </span>
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={lang === 'ru' ? 'Фильтр файлов и папок...' : 'Filter files & folders...'}
-                className="ms-input pl-9 py-1.5 text-xs"
+        <div className="flex flex-col lg:flex-row gap-4 items-start">
+          {prefs.groupMode === 'tree' && (
+            <div className="w-full lg:w-64 shrink-0">
+              <FolderTreePanel
+                lang={lang}
+                paths={treePaths}
+                selectedPath={selectedTreePath}
+                onSelectPath={setSelectedTreePath}
+                totalCount={treePaths.length}
               />
             </div>
+          )}
 
-            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-              <span>{lang === 'ru' ? 'Сортировка:' : 'Sort:'}</span>
-              <button
-                type="button"
-                onClick={() => setSortBy('name')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  sortBy === 'name'
-                    ? 'text-[var(--accent)] font-semibold'
-                    : 'hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {lang === 'ru' ? 'По имени' : 'Name'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSortBy('size')}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  sortBy === 'size'
-                    ? 'text-[var(--accent)] font-semibold'
-                    : 'hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {lang === 'ru' ? 'По размеру' : 'Size'}
-              </button>
+          <div className="ms-card overflow-hidden flex-1 w-full min-w-0">
+            <div className="p-3.5 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="relative flex-1 min-w-[180px] max-w-sm">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
+                  <Icon name="search" size={14} />
+                </span>
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={ru ? 'Фильтр файлов и папок...' : 'Filter files & folders...'}
+                  className="ms-input pl-9 py-1.5 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* В списке нет заголовков колонок: сортировка выбирается здесь */}
+                {prefs.viewMode === 'list' && (
+                  <div className="flex items-center gap-1">
+                    <select
+                      data-testid="files-sort"
+                      aria-label={ru ? 'Сортировка' : 'Sort by'}
+                      value={prefs.sortBy}
+                      onChange={(e) => setPrefs((prev) => ({ ...prev, sortBy: e.target.value as FilesSortBy }))}
+                      className="ms-select w-32 py-1 text-xs"
+                    >
+                      <option value="name">{ru ? 'По имени' : 'Name'}</option>
+                      <option value="folder">{ru ? 'По папке' : 'Folder'}</option>
+                      <option value="size">{ru ? 'По размеру' : 'Size'}</option>
+                      <option value="updated">{ru ? 'По дате' : 'Added'}</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setPrefs((prev) => ({ ...prev, sortDir: prev.sortDir === 'asc' ? 'desc' : 'asc' }))}
+                      aria-label={prefs.sortDir === 'asc' ? (ru ? 'По возрастанию' : 'Ascending') : ru ? 'По убыванию' : 'Descending'}
+                      className="ms-btn-ghost px-2 py-1 text-xs"
+                    >
+                      {prefs.sortDir === 'asc' ? '↑' : '↓'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Grouping switcher: flat / folders / tree */}
+                <div
+                  className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]"
+                  role="group"
+                  aria-label={ru ? 'Группировка' : 'Grouping'}
+                >
+                  {(
+                    [
+                      { id: 'flat', icon: 'list', label: ru ? 'Все' : 'Flat' },
+                      { id: 'folder', icon: 'folder', label: ru ? 'Папки' : 'Folders' },
+                      { id: 'tree', icon: 'folder-tree', label: ru ? 'Дерево' : 'Tree' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPrefs((prev) => ({ ...prev, groupMode: opt.id }))}
+                      aria-pressed={prefs.groupMode === opt.id}
+                      title={opt.label}
+                      aria-label={opt.label}
+                      className={`px-2 py-1 rounded-md text-xs inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                        prefs.groupMode === opt.id
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon name={opt.icon} size={13} />
+                      <span className="hidden sm:inline">{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* View switcher: list / table */}
+                <div
+                  className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]"
+                  role="group"
+                  aria-label={ru ? 'Вид списка' : 'View mode'}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPrefs((prev) => ({ ...prev, viewMode: 'list' }))}
+                    aria-pressed={prefs.viewMode === 'list'}
+                    title={ru ? 'Простой список' : 'Simple list'}
+                    aria-label={ru ? 'Простой список' : 'Simple list'}
+                    className={`p-1.5 rounded-md cursor-pointer ${
+                      prefs.viewMode === 'list'
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon name="list" size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrefs((prev) => ({ ...prev, viewMode: 'table' }))}
+                    aria-pressed={prefs.viewMode === 'table'}
+                    title={ru ? 'Таблица' : 'Table'}
+                    aria-label={ru ? 'Таблица' : 'Table'}
+                    className={`p-1.5 rounded-md cursor-pointer ${
+                      prefs.viewMode === 'table'
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon name="table" size={14} />
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)]">
-                  <th className="py-2.5 px-4">{lang === 'ru' ? 'Файл' : 'File'}</th>
-                  <th className="py-2.5 px-3">{lang === 'ru' ? 'Папка' : 'Folder'}</th>
-                  <th className="py-2.5 px-3 text-right">{lang === 'ru' ? 'Размер' : 'Size'}</th>
-                  <th className="py-2.5 px-3">{lang === 'ru' ? 'Хранение' : 'Storage'}</th>
-                  <th className="py-2.5 px-3">{lang === 'ru' ? 'Доступ' : 'Access'}</th>
-                  <th className="py-2.5 px-4 text-right">{lang === 'ru' ? 'Действия' : 'Actions'}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)] text-sm">
-                {filtered.map((f) => (
-                  <tr key={f.id} className="hover:bg-[var(--bg-hover)] transition-colors">
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-[var(--text-primary)]">{f.name}</div>
-                      <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                        {f.ownerDevice} · {f.updatedAt}
-                        {showTechDetails ? ` · SHA-256 ${f.sha256.slice(0, 12)}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-xs text-[var(--text-secondary)]">
-                      {f.projectFolder ?? '—'}
-                    </td>
-                    <td className="py-3 px-3 text-xs text-right tabular-nums text-[var(--text-primary)]">
-                      {f.sizeLabel}
-                    </td>
-                    <td className="py-3 px-3 text-xs">
+            {filtered.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                {ru ? 'Файлы не найдены' : 'No files found'}
+              </div>
+            ) : prefs.groupMode === 'folder' ? (
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {groupedFiles.map((group) => {
+                  const collapsed = Boolean(collapsedFolders[group.key]);
+                  return (
+                    <div key={group.key}>
                       <button
                         type="button"
-                        onClick={() => onTogglePolicy(f.id)}
-                        className="text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer whitespace-nowrap"
+                        onClick={() => toggleFolderCollapsed(group.key)}
+                        className="w-full px-4 py-2.5 flex items-center justify-between gap-2 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer transition-colors"
                       >
-                        {f.storagePolicy === 'keep'
-                          ? lang === 'ru'
-                            ? 'Хранить локально'
-                            : 'Keep locally'
-                          : lang === 'ru'
-                            ? 'По требованию'
-                            : 'On demand'}
+                        <span className="inline-flex items-center gap-2">
+                          <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={14} />
+                          <Icon name="folder" size={14} className="text-[var(--accent)]" />
+                          <span>{group.label}</span>
+                        </span>
+                        <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
+                          {group.items.length}
+                        </span>
                       </button>
-                    </td>
-                    <td className="py-3 px-3 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => onCycleScope(f.id)}
-                        className="font-medium cursor-pointer whitespace-nowrap"
-                        style={{
-                          color:
-                            f.sharedScope === 'private'
-                              ? 'var(--text-muted)'
-                              : f.sharedScope === 'family'
-                                ? 'var(--status-ok)'
-                                : 'var(--accent)',
-                        }}
-                      >
-                        {scopeText(f.sharedScope)}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onNotify(
-                              lang === 'ru'
-                                ? `Загрузка файла «${f.name}» по локальному каналу`
-                                : `Downloading "${f.name}" over local transport`
-                            )
-                          }
-                          className="ms-btn-ghost p-1.5"
-                          title={tr(lang, 'download')}
-                        >
-                          <Icon name="download" size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onNotify(
-                              lang === 'ru'
-                                ? `Ссылка-приглашение для «${f.name}» скопирована`
-                                : `Share link copied for "${f.name}"`
-                            )
-                          }
-                          className="ms-btn-ghost p-1.5"
-                          title={tr(lang, 'share')}
-                        >
-                          <Icon name="share" size={15} />
-                        </button>
-                        {confirmDelId === f.id ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]" role="group" aria-label={tr(lang, 'msg_confirm_delete')}>
-                            {tr(lang, 'msg_confirm_delete')}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDelId(null);
-                                onDeleteFile(f.id);
-                              }}
-                              className="ms-btn-ghost p-1 text-[var(--status-danger)]"
-                              aria-label={tr(lang, 'msg_confirm_yes')}
-                              title={tr(lang, 'msg_confirm_yes')}
-                            >
-                              <Icon name="check" size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDelId(null)}
-                              className="ms-btn-ghost p-1"
-                              aria-label={tr(lang, 'msg_confirm_no')}
-                              title={tr(lang, 'msg_confirm_no')}
-                            >
-                              <Icon name="x" size={14} />
-                            </button>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelId(f.id)}
-                            className="ms-btn-ghost p-1.5 hover:text-[var(--status-danger)]"
-                            title={tr(lang, 'delete')}
-                          >
-                            <Icon name="trash" size={15} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      {!collapsed &&
+                        (prefs.viewMode === 'table'
+                          ? renderTableRows(group.items)
+                          : renderListRows(group.items))}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : prefs.viewMode === 'table' ? (
+              renderTableRows(filtered)
+            ) : (
+              renderListRows(filtered)
+            )}
           </div>
         </div>
       )}
@@ -451,8 +772,12 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       {/* SWARM 256 KB CHUNK TRANSFER */}
       {tab === 'swarm' && (
         <div className="ms-card divide-y divide-[var(--border-hairline)]">
+          {files.length === 0 && (
+            <div className="p-8 text-center text-xs text-[var(--text-muted)]">{ru ? 'Нет файлов для докачки' : 'No files available'}</div>
+          )}
           {files.map((f) => {
-            const pct = Math.round((f.chunksSynced / f.chunksTotal) * 100);
+            const hasChunkInfo = f.chunksTotal > 0;
+            const pct = hasChunkInfo ? Math.round((f.chunksSynced / f.chunksTotal) * 100) : 0;
             return (
               <div key={f.id} className="p-5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -461,15 +786,18 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                       {f.name}
                     </div>
                     <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                      {f.chunksSynced} / {f.chunksTotal}{' '}
-                      {lang === 'ru' ? 'чанков по 256 КБ · SHA-256' : 'chunks × 256 KB · SHA-256'}
+                      {hasChunkInfo
+                        ? `${f.chunksSynced} / ${f.chunksTotal} ${ru ? 'чанков по 256 КБ · SHA-256' : 'chunks × 256 KB · SHA-256'}`
+                        : ru
+                          ? 'Данные о частях появятся при передаче'
+                          : 'Chunk info appears during transfer'}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                      {pct}%
+                      {hasChunkInfo ? `${pct}%` : '—'}
                     </span>
-                    {pct < 100 ? (
+                    {!hasChunkInfo ? null : pct < 100 ? (
                       <button
                         type="button"
                         onClick={() => onBoostSwarm(f.id)}
@@ -500,6 +828,9 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       {/* APPROVAL-GATED ACCESS REQUESTS */}
       {tab === 'approvals' && (
         <div className="ms-card divide-y divide-[var(--border-hairline)]">
+          {accessRequests.length === 0 && (
+            <div className="p-8 text-center text-xs text-[var(--text-muted)]">{ru ? 'Запросов доступа пока нет' : 'No access requests yet'}</div>
+          )}
           {accessRequests.map((req) => (
             <div
               key={req.id}

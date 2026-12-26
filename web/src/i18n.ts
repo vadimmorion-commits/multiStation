@@ -119,9 +119,11 @@ const dict: Record<Lang, Record<string, string>> = {
     navGroupPersonal: 'Личное',
     navGroupSystem: 'Сеть и система',
 
+    nav_home: 'Домашний экран',
     nav_overview: 'Обзор',
     nav_chats: 'Чаты и звонки',
     nav_media: 'Медиа',
+    nav_cinema: 'Кинотеатр',
     nav_files: 'Файлы и документы',
     nav_workspace: 'Заметки и дела',
     nav_network: 'Сеть и каналы',
@@ -705,9 +707,11 @@ const dict: Record<Lang, Record<string, string>> = {
     navGroupPersonal: 'Personal',
     navGroupSystem: 'Network & System',
 
+    nav_home: 'Home screen',
     nav_overview: 'Overview',
     nav_chats: 'Chats & Calls',
     nav_media: 'Media',
+    nav_cinema: 'Cinema',
     nav_files: 'Files & Docs',
     nav_workspace: 'Notes & Tasks',
     nav_network: 'Network & Channels',

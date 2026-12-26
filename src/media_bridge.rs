@@ -15,12 +15,20 @@ pub struct StoreItem {
     pub mime: String,
     pub size: u64,
     pub mtime: i64,
+    /// Длительность в секундах и теги из MediaStore (видео и музыка).
+    pub duration: f64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Папка относительно памяти телефона: `DCIM/Camera`.
+    pub dir: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub images: Vec<StoreItem>,
     pub videos: Vec<StoreItem>,
+    pub audios: Vec<StoreItem>,
 }
 
 static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
@@ -33,6 +41,16 @@ pub fn enabled() -> bool {
 
 pub fn is_content_uri(path: &str) -> bool {
     path.starts_with("content://")
+}
+
+/// Строковое поле; «<unknown>» — так MediaStore пишет отсутствующий тег.
+fn text(v: &Value, key: &str) -> String {
+    let s = v.get(key).and_then(Value::as_str).unwrap_or_default();
+    if s == "<unknown>" {
+        String::new()
+    } else {
+        s.to_string()
+    }
 }
 
 fn parse_items(list: Option<&Value>) -> Vec<StoreItem> {
@@ -63,6 +81,11 @@ fn parse_items(list: Option<&Value>) -> Vec<StoreItem> {
                             .to_string(),
                         size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
                         mtime: v.get("mtime").and_then(Value::as_i64).unwrap_or(0),
+                        duration: v.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+                        title: text(v, "title"),
+                        artist: text(v, "artist"),
+                        album: text(v, "album"),
+                        dir: text(v, "dir"),
                     })
                 })
                 .collect()
@@ -75,6 +98,7 @@ pub fn parse_snapshot(json: &str) -> Option<Snapshot> {
     Some(Snapshot {
         images: parse_items(root.get("images")),
         videos: parse_items(root.get("videos")),
+        audios: parse_items(root.get("audios")),
     })
 }
 
@@ -113,32 +137,10 @@ pub fn image_buckets() -> Vec<(String, usize)> {
     map.into_iter().collect()
 }
 
-/// Изображения из выбранных корзин-папок (`mediastore:<bucket>`), новые сверху.
-pub fn images_in(folders: &[String]) -> Vec<StoreItem> {
-    let wanted: Vec<&str> = folders
-        .iter()
-        .filter_map(|f| f.strip_prefix(BUCKET_PREFIX))
-        .collect();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let mut out: Vec<StoreItem> = snapshot()
-        .images
-        .into_iter()
-        .filter(|i| wanted.contains(&i.bucket.as_str()))
-        .collect();
+/// Все фото телефона, новые сверху. Фоторамка выбирает из них уже на экране.
+pub fn images() -> Vec<StoreItem> {
+    let mut out = snapshot().images;
     out.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.name.cmp(&b.name)));
-    out
-}
-
-/// Видео из MediaStore не меньше порога (как `MIN_VIDEO_BYTES` на ПК).
-pub fn videos(min_size: u64) -> Vec<StoreItem> {
-    let mut out: Vec<StoreItem> = snapshot()
-        .videos
-        .into_iter()
-        .filter(|v| v.size >= min_size)
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
@@ -203,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_snapshot_and_filters_buckets_and_video_size() {
+    fn parses_snapshot_and_counts_buckets() {
         let json = serde_json::json!({
             "images": [
                 item("content://media/external/images/media/1", "Camera", 100, 10),
@@ -228,13 +230,7 @@ mod tests {
             vec![("Camera".to_string(), 2), ("Downloads".to_string(), 1)]
         );
 
-        let cam = images_in(&[bucket_key("Camera")]);
-        assert_eq!(cam.len(), 2);
-        assert_eq!(cam[0].uri, "content://media/external/images/media/2");
-
-        let vids = videos(5 * 1024 * 1024);
-        assert_eq!(vids.len(), 1);
-        assert_eq!(vids[0].uri, "content://media/external/video/media/4");
+        assert_eq!(images()[0].uri, "content://media/external/images/media/3");
 
         assert!(image_by_uri("content://media/external/images/media/3").is_some());
         assert!(image_by_uri("content://media/external/images/media/99").is_none());

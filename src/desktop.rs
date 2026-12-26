@@ -83,6 +83,9 @@ pub async fn reuse_running(data_dir: &Path) -> bool {
         return false;
     };
     let profile = data_dir.join("ui-profile");
+    if focus_existing_window(&profile) {
+        return true;
+    }
     let Some(mut child) = spawn_window(&url, &profile) else {
         return open_in_default_browser(&url);
     };
@@ -142,6 +145,94 @@ fn find_app_browser() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// Процесс Edge/Chrome с этим профилем окна. Браузер держит скрытое окно `Chrome_MessageWindow`, заголовок
+/// которого — полный путь папки профиля.
+#[cfg(windows)]
+fn profile_browser_pid(profile_dir: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE,
+    };
+
+    let class: Vec<u16> = "Chrome_MessageWindow\0".encode_utf16().collect();
+    let title: Vec<u16> = profile_dir
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: строки завершены нулём и живут до конца вызовов.
+    unsafe {
+        let owner = FindWindowExW(
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            class.as_ptr(),
+            title.as_ptr(),
+        );
+        if owner.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(owner, &mut pid);
+        (pid != 0).then_some(pid)
+    }
+}
+
+/// Уже открытое окно программы выводит вперёд вместо второго такого же.
+#[cfg(windows)]
+fn focus_existing_window(profile_dir: &Path) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    struct Search {
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
+        // SAFETY: `param` — указатель на `Search` из вызывающей функции, живой всё время перебора.
+        let search = &mut *(param as *mut Search);
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut title = [0u16; 64];
+        let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+        if pid == search.pid
+            && IsWindowVisible(hwnd) != 0
+            && String::from_utf16_lossy(&title[..len]).starts_with("MultiStation")
+        {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let Some(pid) = profile_browser_pid(profile_dir) else {
+        return false;
+    };
+    let mut search = Search {
+        pid,
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: `search` живёт дольше перебора; найденный дескриптор окна только передаётся обратно в WinAPI.
+    unsafe {
+        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
+        if search.found.is_null() {
+            return false;
+        }
+        if IsIconic(search.found) != 0 {
+            ShowWindow(search.found, SW_RESTORE);
+        }
+        SetForegroundWindow(search.found);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn focus_existing_window(_profile_dir: &Path) -> bool {
+    false
+}
+
 /// Запускает окно приложения и возвращает процесс браузера (если запустился).
 fn spawn_window(url: &str, profile_dir: &Path) -> Option<std::process::Child> {
     let _ = std::fs::create_dir_all(profile_dir);
@@ -163,6 +254,12 @@ fn spawn_window(url: &str, profile_dir: &Path) -> Option<std::process::Child> {
     None
 }
 
+/// Окно стороннего портала (кинотеатр): отдельный профиль браузера, без токена и доступа к узлу.
+/// `false` — подходящего браузера нет, адрес открывает сам интерфейс.
+pub fn open_portal_window(url: &str, profile_dir: &Path) -> bool {
+    !cfg!(test) && spawn_window(url, profile_dir).is_some()
+}
+
 fn open_in_default_browser(url: &str) -> bool {
     let opener = if cfg!(target_os = "windows") {
         "explorer"
@@ -181,6 +278,9 @@ pub fn open_and_watch(
     profile_dir: &Path,
     on_close: impl FnOnce(bool) + Send + 'static,
 ) -> bool {
+    if focus_existing_window(profile_dir) {
+        return true;
+    }
     match spawn_window(url, profile_dir) {
         Some(mut child) => {
             // Builder::spawn: при `panic = "abort"` сбой `thread::spawn` уронил бы весь узел. Без потока окно открыто,
@@ -201,34 +301,34 @@ pub fn open_and_watch(
     }
 }
 
-/// Закрывает все окна приложения (браузер с профилем `ui-profile`): перед перезапуском после обновления,
-/// чтобы новое окно не открывалось поверх старого, уже мёртвого.
+/// Закрывает все окна приложения (процесс браузера с профилем `ui-profile`): при сворачивании в трей, выходе и
+/// перед перезапуском после обновления. Напрямую через WinAPI: запуск PowerShell для этого занимал 2–3 секунды.
 pub fn close_ui_windows(data_dir: &Path) {
-    // Тесты cargo не запускают PowerShell и не трогают браузеры разработчика.
+    // Тесты cargo не трогают браузеры разработчика.
     if crate::tray::disabled_for_tests() {
         return;
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let profile = data_dir
-            .join("ui-profile")
-            .display()
-            .to_string()
-            .replace('\'', "''");
-        let script = format!(
-            "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -in 'msedge.exe','chrome.exe' -and $_.CommandLine -like '*{profile}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
-        );
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &script,
-            ])
-            .creation_flags(0x0800_0000)
-            .status();
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
+        };
+
+        let Some(pid) = profile_browser_pid(&data_dir.join("ui-profile")) else {
+            return;
+        };
+        // SAFETY: дескриптор проверяется на ноль и закрывается здесь же.
+        unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                return;
+            }
+            TerminateProcess(process, 0);
+            WaitForSingleObject(process, 2000);
+            CloseHandle(process);
+        }
     }
     #[cfg(not(windows))]
     let _ = data_dir;

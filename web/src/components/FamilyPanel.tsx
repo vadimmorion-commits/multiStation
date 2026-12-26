@@ -4,20 +4,18 @@ import { useDeviceRole } from '../lib/deviceRole';
 import { errorText } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
 import { copyText } from '../lib/clipboard';
-import { NetworkDevice } from '../types';
 import { Icon } from './Icons';
 import { SoftNotice } from './SoftNotice';
 import { QrCode } from './QrCode';
-import { NetworkTopologyMap } from './NetworkTopologyMap';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
-import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress, toMapDevices } from '../lib/family';
+import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress } from '../lib/family';
 
 type AndroidScan = { kind?: string; code?: string };
 let consumedScan = '';
 
 declare global {
   interface Window {
-    __dppScanner?: { scan?: () => void; scanInvite?: () => void };
+    __dppScanner?: { scan?: () => void; scanInvite?: () => void; openSettings?: () => void };
     __dppLastScan?: AndroidScan;
     __dppOnScan?: ((d: AndroidScan) => void) | null;
   }
@@ -508,7 +506,6 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const active = devices.filter((d) => d.status === 'active');
   const pending = devices.filter((d) => d.status === 'pending');
   const revoked = devices.filter((d) => d.status === 'revoked');
-  const mapDevices: NetworkDevice[] = toMapDevices(devices, lang);
   const qrFits = !!invite?.code && fitsInQr(invite.code);
   const inviteUrl = invite?.code ? inviteAddress(invite.code) : null;
   // Для localhost и 127.x подсказка про сеть не нужна: такой код всё равно не откроют с другого устройства.
@@ -693,19 +690,6 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
           </div>
         )}
       </section>
-
-      {/* Карта */}
-      {active.length >= 2 && (
-        <section className="ms-card p-4 sm:p-5">
-          <NetworkTopologyMap
-            lang={lang}
-            devices={mapDevices}
-            networkCondition="normal"
-            onStartCall={onStartCall}
-            onOpenLanHelp={onOpenLanHelp}
-          />
-        </section>
-      )}
 
       {/* Устройства */}
       <section className="space-y-3" data-testid="family-devices">

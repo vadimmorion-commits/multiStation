@@ -19,8 +19,12 @@ import { tr } from '../i18n';
 import { nodeApi } from '../api';
 import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
+import { PhoneAccessNotice } from './PhoneAccessNotice';
+import { isPhone } from '../lib/nativeAccess';
 import { ScrollTabs } from './ScrollTabs';
 import { VideoThumb } from './VideoThumb';
+import { NativeAudioSettings } from './NativeAudioSettings';
+import { Chunked } from './Chunked';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
 import {
@@ -153,7 +157,7 @@ interface MediaSectionProps {
   onScan: () => void;
   onShare: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
   onMarkDocuments: (ids: string[], on: boolean) => void;
-  onOpenPhotoFrame: () => void;
+  onOpenPhotoFrame: (ids: string[]) => void;
   onDeleteStream: (id: string) => void;
   onToggleMusicPlay: (trackId?: string) => void;
   onSeekMusic: (sec: number) => void;
@@ -412,14 +416,19 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     );
   };
 
-  const toggleFolderCollapsed = (key: string) => {
-    setCollapsedFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggleFolderCollapsed = (key: string, collapsed: boolean) => {
+    setCollapsedFolders((prev) => ({ ...prev, [key]: !collapsed }));
   };
 
   const triggerScan = () => {
     if (scan?.running) return;
     onScan();
   };
+
+  // Готовой миниатюры нет (система не умеет такой формат): кадр берётся из самого видео.
+  const [badPosters, setBadPosters] = useState<Record<string, boolean>>({});
+  const markBadPoster = (id: string) => setBadPosters((prev) => ({ ...prev, [id]: true }));
+  const photoIndex = useMemo(() => new Map(photos.map((p, i) => [p.id, i])), [photos]);
 
   // Ordered queue tracks for Music
   const orderedTracks = useMemo(() => {
@@ -659,14 +668,24 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       </div>
       <div className="space-y-1">
         <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
-        <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">{desc}</p>
+        <p className="text-xs text-[var(--text-secondary)] max-w-sm mx-auto">
+          {isPhone()
+            ? lang === 'ru'
+              ? 'Всё, что есть на телефоне, появляется здесь после сканирования. Выбирать файлы не нужно.'
+              : 'Everything on the phone appears here after a scan. No need to pick files.'
+            : desc}
+        </p>
       </div>
       {childProfile && <ChildModeNotice lang={lang} place="media" />}
       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
         {!childProfile && (
           <button type="button" onClick={triggerScan} disabled={scanningProgress !== null} className="ms-btn-primary text-xs">
             <Icon name="sync" size={14} className={scanningProgress !== null ? 'animate-spin' : ''} />
-            <span>{lang === 'ru' ? 'Найти файлы на этом компьютере' : 'Scan this computer'}</span>
+            <span>
+              {isPhone()
+                ? lang === 'ru' ? 'Найти файлы на этом телефоне' : 'Scan this phone'
+                : lang === 'ru' ? 'Найти файлы на этом компьютере' : 'Scan this computer'}
+            </span>
           </button>
         )}
         {(mediaQuery || selectedFolderTree !== '__all__') && (
@@ -714,13 +733,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     return (
       <div className="space-y-4">
         {groups.map((grp) => {
-          const isCollapsed = Boolean(collapsedFolders[grp.key]);
+          // В большой библиотеке сначала виден список папок (как альбомы в галерее), а не одна бесконечная лента.
+          const isCollapsed = collapsedFolders[grp.key] ?? (groups.length > 1 && items.length > 120);
           return (
             <div key={grp.key} className="space-y-2.5">
               {grp.label && (
                 <button
                   type="button"
-                  onClick={() => toggleFolderCollapsed(grp.key)}
+                  onClick={() => toggleFolderCollapsed(grp.key, isCollapsed)}
                   className="w-full flex items-center justify-between gap-2 px-1 py-1 text-left group cursor-pointer"
                   title={
                     showTechDetails
@@ -745,8 +765,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
               {!isCollapsed &&
                 (currentView === 'grid' ? (
-                  <div className={`grid ${videoGridClass}`}>
-                    {grp.items.map((v) => {
+                  <div className="flex flex-col gap-2.5">
+                    <Chunked items={grp.items} className={`grid ${videoGridClass}`}>
+                      {(v) => {
                       const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
                       const pct = Math.min(100, (pos / Math.max(1, v.durationSec)) * 100);
                       const isSelected = selectedIds.includes(v.id);
@@ -776,11 +797,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                               className="w-full h-full cursor-pointer block"
                               aria-label={v.title}
                             >
-                              {v.poster || !v.videoUrl ? (
+                              {(v.poster && !badPosters[v.id]) || !v.videoUrl ? (
                                 <img
                                   src={v.poster}
                                   alt={v.title}
+                                  loading="lazy"
+                                  decoding="async"
                                   referrerPolicy="no-referrer"
+                                  onError={() => markBadPoster(v.id)}
                                   className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                                 />
                               ) : (
@@ -861,7 +885,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </div>
                         </article>
                       );
-                    })}
+                    }}
+                    </Chunked>
                   </div>
                 ) : currentView === 'table' ? (
                   <div className="ms-card overflow-x-auto">
@@ -907,8 +932,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border-hairline)]">
-                        {grp.items.map((v) => {
+                      <Chunked items={grp.items} tag="tbody" className="divide-y divide-[var(--border-hairline)]">
+                        {(v) => {
                           const pos =
                             v.id === activeVideoId
                               ? videoPosSec
@@ -1012,13 +1037,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                               </td>
                             </tr>
                           );
-                        })}
-                      </tbody>
+                        }}
+                      </Chunked>
                     </table>
                   </div>
                 ) : (
                   <div className="ms-card divide-y divide-[var(--border-hairline)] overflow-hidden">
-                    {grp.items.map((v) => {
+                    <Chunked items={grp.items} className="divide-y divide-[var(--border-hairline)]">
+                      {(v) => {
                       const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
                       const isSelected = selectedIds.includes(v.id);
                       const isFav = favoriteIds.includes(v.id);
@@ -1090,7 +1116,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </button>
                         </div>
                       );
-                    })}
+                    }}
+                    </Chunked>
                   </div>
                 ))}
             </div>
@@ -1106,13 +1133,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     return (
       <div className="space-y-4">
         {groups.map((grp) => {
-          const isCollapsed = Boolean(collapsedFolders[grp.key]);
+          // В большой библиотеке сначала виден список папок (как альбомы в галерее), а не одна бесконечная лента.
+          const isCollapsed = collapsedFolders[grp.key] ?? (groups.length > 1 && items.length > 120);
           return (
             <div key={grp.key} className="space-y-2.5">
               {grp.label && (
                 <button
                   type="button"
-                  onClick={() => toggleFolderCollapsed(grp.key)}
+                  onClick={() => toggleFolderCollapsed(grp.key, isCollapsed)}
                   className="w-full flex items-center gap-2 px-1 py-1 text-left cursor-pointer"
                 >
                   <Icon
@@ -1136,9 +1164,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
               {!isCollapsed &&
                 (currentView === 'grid' ? (
-                  <div className={`grid ${photoGridClass}`}>
-                    {grp.items.map((photo) => {
-                      const globalIdx = photos.findIndex((p) => p.id === photo.id);
+                  <div className="flex flex-col gap-2.5">
+                    <Chunked items={grp.items} className={`grid ${photoGridClass}`}>
+                      {(photo) => {
+                      const globalIdx = photoIndex.get(photo.id) ?? -1;
                       const isSelected = selectedIds.includes(photo.id);
                       return (
                         <article
@@ -1167,8 +1196,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                             aria-label={photo.title}
                           >
                             <img
-                              src={photo.src}
+                              src={photo.thumb || photo.src}
                               alt={photo.title}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                             />
@@ -1231,7 +1262,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           )}
                         </article>
                       );
-                    })}
+                    }}
+                    </Chunked>
                   </div>
                 ) : currentView === 'table' ? (
                   <div className="ms-card overflow-x-auto">
@@ -1275,9 +1307,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border-hairline)]">
-                        {grp.items.map((photo) => {
-                          const globalIdx = photos.findIndex((p) => p.id === photo.id);
+                      <Chunked items={grp.items} tag="tbody" className="divide-y divide-[var(--border-hairline)]">
+                        {(photo) => {
+                          const globalIdx = photoIndex.get(photo.id) ?? -1;
                           const isSelected = selectedIds.includes(photo.id);
                           return (
                             <tr
@@ -1367,14 +1399,15 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                               </td>
                             </tr>
                           );
-                        })}
-                      </tbody>
+                        }}
+                      </Chunked>
                     </table>
                   </div>
                 ) : (
                   <div className="ms-card divide-y divide-[var(--border-hairline)] overflow-hidden">
-                    {grp.items.map((photo) => {
-                      const globalIdx = photos.findIndex((p) => p.id === photo.id);
+                    <Chunked items={grp.items} className="divide-y divide-[var(--border-hairline)]">
+                      {(photo) => {
+                      const globalIdx = photoIndex.get(photo.id) ?? -1;
                       const isSelected = selectedIds.includes(photo.id);
                       return (
                         <div
@@ -1440,7 +1473,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </button>
                         </div>
                       );
-                    })}
+                    }}
+                    </Chunked>
                   </div>
                 ))}
             </div>
@@ -1456,13 +1490,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     return (
       <div className="space-y-4">
         {groups.map((grp) => {
-          const isCollapsed = Boolean(collapsedFolders[grp.key]);
+          // В большой библиотеке сначала виден список папок (как альбомы в галерее), а не одна бесконечная лента.
+          const isCollapsed = collapsedFolders[grp.key] ?? (groups.length > 1 && items.length > 120);
           return (
             <div key={grp.key} className="space-y-2">
               {grp.label && (
                 <button
                   type="button"
-                  onClick={() => toggleFolderCollapsed(grp.key)}
+                  onClick={() => toggleFolderCollapsed(grp.key, isCollapsed)}
                   className="w-full flex items-center gap-2 px-1 py-1 text-left cursor-pointer"
                   title={showTechDetails ? grp.items[0]?.fullPath : grp.label}
                 >
@@ -1493,8 +1528,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
               {!isCollapsed &&
                 (currentView === 'grid' ? (
-                  <div className={`grid ${musicGridClass}`}>
-                    {grp.items.map((track) => {
+                  <div className="flex flex-col gap-2.5">
+                    <Chunked items={grp.items} className={`grid ${musicGridClass}`}>
+                      {(track) => {
                       const isCurrent = track.id === currentTrackId;
                       const isSelected = selectedIds.includes(track.id);
                       const artistLabel =
@@ -1567,7 +1603,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </div>
                         </article>
                       );
-                    })}
+                    }}
+                    </Chunked>
                   </div>
                 ) : currentView === 'table' ? (
                   <div className="ms-card overflow-x-auto">
@@ -1611,8 +1648,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[var(--border-hairline)]">
-                        {grp.items.map((track) => {
+                      <Chunked items={grp.items} tag="tbody" className="divide-y divide-[var(--border-hairline)]">
+                        {(track) => {
                           const isCurrent = track.id === currentTrackId;
                           const isSelected = selectedIds.includes(track.id);
                           const isFav = favoriteIds.includes(track.id);
@@ -1722,13 +1759,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                               </td>
                             </tr>
                           );
-                        })}
-                      </tbody>
+                        }}
+                      </Chunked>
                     </table>
                   </div>
                 ) : (
                   <div className="ms-card divide-y divide-[var(--border-hairline)] overflow-hidden">
-                    {grp.items.map((track) => {
+                    <Chunked items={grp.items} className="divide-y divide-[var(--border-hairline)]">
+                      {(track) => {
                       const isCurrent = track.id === currentTrackId;
                       const isSelected = selectedIds.includes(track.id);
                       const isFav = favoriteIds.includes(track.id);
@@ -1807,7 +1845,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </button>
                         </div>
                       );
-                    })}
+                    }}
+                    </Chunked>
                   </div>
                 ))}
             </div>
@@ -1847,8 +1886,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   className="ms-card p-2 flex items-center gap-3 w-[280px] sm:w-[320px] shrink-0 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
                 >
                   <div className="relative w-24 aspect-[16/9] rounded-lg overflow-hidden bg-black shrink-0">
-                    {v.poster || !v.videoUrl ? (
-                      <img src={v.poster} alt={v.title} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    {(v.poster && !badPosters[v.id]) || !v.videoUrl ? (
+                      <img src={v.poster} alt={v.title} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => markBadPoster(v.id)} className="w-full h-full object-cover" />
                     ) : (
                       <VideoThumb id={v.id} src={v.videoUrl} />
                     )}
@@ -1993,6 +2032,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         if (contextMenuItem) setContextMenuItem(null);
       }}
     >
+      {!childProfile && <PhoneAccessNotice lang={lang} onScan={triggerScan} />}
+
       {/* 1. Compact Unified Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
@@ -2006,7 +2047,20 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
         <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
           {activeTab === 'photos' && (
-            <button type="button" onClick={onOpenPhotoFrame} className="ms-btn-secondary text-xs">
+            <button
+              type="button"
+              onClick={() =>
+                // Отмеченные фото, иначе то, что сейчас отобрано папкой или поиском.
+                onOpenPhotoFrame(
+                  selectedIds.length > 0
+                    ? selectedIds
+                    : filteredPhotos.length < photos.length
+                      ? filteredPhotos.map((p) => p.id)
+                      : [],
+                )
+              }
+              className="ms-btn-secondary text-xs"
+            >
               <Icon name="photo" size={14} />
               <span>{lang === 'ru' ? 'Фоторамка' : 'Photo frame'}</span>
             </button>
@@ -2090,34 +2144,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               <option value="ask">{tr(lang, 'openAsk')}</option>
             </select>
           </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-[var(--text-secondary)] block">
-              {tr(lang, 'outputDeviceShort')}
-            </label>
-            <select
-              value={settings.outputDeviceId}
-              onChange={(e) => {
-                onUpdateMediaSettings({ outputDeviceId: e.target.value });
-                const dev = audioDevices.find((d) => d.id === e.target.value);
-                if (dev) {
-                  onNotify(
-                    lang === 'ru'
-                      ? `Вывод звука: ${dev.label}`
-                      : `Output device: ${dev.label}`
-                  );
-                }
-              }}
-              className="ms-select text-xs"
-            >
-              {audioDevices
-                .filter((d) => d.kind === 'audiooutput')
-                .map((dev) => (
-                  <option key={dev.id} value={dev.id}>
-                    {dev.label}
-                  </option>
-                ))}
-            </select>
-          </div>
+          <NativeAudioSettings lang={lang} settings={settings} onUpdate={onUpdateMediaSettings} />
           <div className="flex flex-wrap items-end gap-2">
             <button
               type="button"
@@ -2714,7 +2741,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                     )}
                     {activeTrack.isLocalFile && (
                       <span className="text-[var(--text-muted)]">
-                        · {lang === 'ru' ? 'Файл с ПК' : 'Local PC'}
+                        · {isPhone() ? (lang === 'ru' ? 'На телефоне' : 'On the phone') : lang === 'ru' ? 'Файл с ПК' : 'Local PC'}
                       </span>
                     )}
                   </div>
@@ -2860,7 +2887,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             </div>
 
             <div className="divide-y divide-[var(--border-hairline)]">
-              {orderedTracks.map((track, idx) => {
+              <Chunked items={orderedTracks} className="divide-y divide-[var(--border-hairline)]">
+                {(track, idx) => {
                 const isCurrent = track.id === activeTrack.id;
                 return (
                   <div
@@ -2941,7 +2969,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                     </div>
                   </div>
                 );
-              })}
+              }}
+              </Chunked>
             </div>
           </aside>
         </div>
@@ -3074,8 +3103,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           aria-label={lang === 'ru' ? 'Массовые действия' : 'Bulk actions'}
           className={`fixed inset-x-3 lg:left-[17rem] lg:right-5 z-30 ms-card px-4 py-2.5 shadow-2xl border-[var(--accent)]/50 flex flex-wrap items-center justify-between gap-2.5 ${
             hasBottomMiniPlayer
-              ? 'bottom-[calc(9.5rem+var(--safe-bottom))] lg:bottom-[calc(5.75rem+var(--safe-bottom))]'
-              : 'bottom-[calc(4.25rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom))]'
+              ? 'bottom-[calc(9.5rem+var(--safe-bottom))] lg:bottom-[calc(5.75rem+var(--safe-bottom)+var(--dock-space))]'
+              : 'bottom-[calc(4.25rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom)+var(--dock-space))]'
           }`}
         >
           <span className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">

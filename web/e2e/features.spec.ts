@@ -409,7 +409,7 @@ test('фото: скан можно отправить в «Документы»
     await page.getByRole('button', { name: 'Медиа' }).first().click();
     await page.getByRole('button', { name: 'Фото', exact: true }).first().click();
     await expect(page.locator(`button[aria-label="${name}"]`).first()).toBeVisible({ timeout: 15_000 });
-    await page.getByRole('checkbox').first().check();
+    await page.getByRole('checkbox', { name: /scan-e2e-passport/ }).first().check();
     await page.getByTestId('photos-to-documents').click();
     await expect(page.getByText('Документ', { exact: true }).first()).toBeVisible({ timeout: 10_000 });
     // во вкладке «Документы» раздела файлов лежит копия

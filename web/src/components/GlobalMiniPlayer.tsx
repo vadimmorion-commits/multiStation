@@ -1,3 +1,4 @@
+import { isPhone } from '../lib/nativeAccess';
 import React, { useState } from 'react';
 import {
   ActiveCallState,
@@ -160,7 +161,7 @@ export const GlobalMiniPlayer: React.FC<GlobalMiniPlayerProps> = ({
     return (
       <div
         role="status"
-        className="fixed bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom))] inset-x-3 lg:left-[17rem] lg:right-5 z-30 ms-card px-4 py-3 shadow-2xl border-[var(--accent)]/50 flex flex-wrap items-center justify-between gap-3"
+        className="fixed bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom)+var(--dock-space))] inset-x-3 lg:left-[17rem] lg:right-5 z-30 ms-card px-4 py-3 shadow-2xl border-[var(--accent)]/50 flex flex-wrap items-center justify-between gap-3"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0">
@@ -203,7 +204,7 @@ export const GlobalMiniPlayer: React.FC<GlobalMiniPlayerProps> = ({
       role="region"
       aria-label={lang === 'ru' ? 'Глобальный мини-плеер' : 'Global mini-player'}
       data-state={isCallOrBannerActive ? 'call-or-banner' : 'normal'}
-      className={`fixed bottom-[calc(3.5rem+var(--safe-bottom))] lg:bottom-[calc(0.75rem+var(--safe-bottom))] inset-x-0 lg:left-[16.75rem] lg:right-4 z-30 lg:rounded-2xl border-t lg:border bg-[var(--bg-surface)]/96 backdrop-blur-md shadow-[var(--shadow-popover)] transition-colors ${
+      className={`fixed bottom-[calc(3.5rem+var(--safe-bottom))] lg:bottom-[calc(0.75rem+var(--safe-bottom)+var(--dock-space))] inset-x-0 lg:left-[16.75rem] lg:right-4 z-30 lg:rounded-2xl border-t lg:border bg-[var(--bg-surface)]/96 backdrop-blur-md shadow-[var(--shadow-popover)] transition-colors ${
         isCallOrBannerActive
           ? statusTone === 'warn'
             ? 'border-[var(--status-warn)]/60'
@@ -322,8 +323,8 @@ export const GlobalMiniPlayer: React.FC<GlobalMiniPlayerProps> = ({
               {displayArtist}
               {track.isLocalFile
                 ? lang === 'ru'
-                  ? ' · Файл с ПК'
-                  : ' · Local PC'
+                  ? isPhone() ? ' · На телефоне' : ' · Файл с ПК'
+                  : isPhone() ? ' · On the phone' : ' · Local PC'
                 : ` · EQ ${eqPreset}`}
             </div>
           </div>
@@ -470,7 +471,7 @@ export const GlobalMiniPlayer: React.FC<GlobalMiniPlayerProps> = ({
                 className="fixed inset-0 z-40"
                 onClick={() => setQueueOpen(false)}
               />
-              <div className="fixed bottom-[calc(8rem+var(--safe-bottom))] lg:bottom-[calc(5rem+var(--safe-bottom))] right-4 w-72 max-h-80 overflow-y-auto ms-card p-3 shadow-2xl z-50 space-y-2">
+              <div className="fixed bottom-[calc(8rem+var(--safe-bottom))] lg:bottom-[calc(5rem+var(--safe-bottom)+var(--dock-space))] right-4 w-72 max-h-80 overflow-y-auto ms-card p-3 shadow-2xl z-50 space-y-2">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">
                     {lang === 'ru' ? 'Очередь' : 'Up Next'}

@@ -171,6 +171,7 @@ class SettingsActivity : Activity() {
         applySystemBarInsets(root)
         root.addView(box)
         setContentView(root)
+        applySystemBarIcons(window, true)
     }
 
     private fun askLocationPermission() {
@@ -244,7 +245,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun mediaStatus(): String =
-        "Доступ к фото и видео: " + if (MediaStoreBridge.hasMediaPermission(this)) "разрешён" else "не разрешён"
+        "Доступ к фото, видео и музыке: " + if (MediaStoreBridge.hasMediaPermission(this)) "разрешён" else "не разрешён"
 
     private fun askMediaPermission() {
         if (MediaStoreBridge.hasMediaPermission(this)) {

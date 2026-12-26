@@ -95,6 +95,8 @@ export type IconName =
   | 'queue'
   | 'sort'
   | 'table'
+  | 'tv'
+  | 'external-link'
   | 'clock'
   | 'eye';
 
@@ -109,9 +111,12 @@ interface IconProps {
  * Zero external CDN or icon font dependencies; consistent 1.75px stroke geometry.
  */
 export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) => {
+  // Значки растут вместе с размером интерфейса (--icon-scale)
+  const scaled = `calc(${size}px * var(--icon-scale, 1))`;
   const common = {
     width: size,
     height: size,
+    style: { width: scaled, height: scaled },
     viewBox: '0 0 24 24',
     fill: 'none',
     stroke: 'currentColor',
@@ -801,6 +806,22 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) =
         <svg {...common}>
           <path d="M4 7h10M4 12h7M4 17h4" />
           <path d="M17 6v12m0 0l-3-3m3 3l3-3" />
+        </svg>
+      );
+    case 'tv':
+      return (
+        <svg {...common}>
+          <rect x="2.5" y="6" width="19" height="13" rx="2.2" />
+          <path d="M8.5 2.5L12 6l3.5-3.5" />
+          <path d="M9 21.5h6" />
+        </svg>
+      );
+    case 'external-link':
+      return (
+        <svg {...common}>
+          <path d="M14 4h6v6" />
+          <path d="M20 4l-9 9" />
+          <path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
         </svg>
       );
     case 'table':

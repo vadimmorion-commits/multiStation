@@ -3346,6 +3346,20 @@ impl Drop for StartGuard<'_> {
     }
 }
 
+/// Можно ли вообще запустить помощника: Windows, узел не повышен сам, программа в папке, закрытой от записи без
+/// прав администратора. Окна UAC не показывает.
+pub(crate) fn can_be_started() -> bool {
+    #[cfg(windows)]
+    {
+        !crate::syshelp::real_ops().is_elevated()
+            && std::env::current_exe().is_ok_and(|exe| win::install_guard(&exe).is_ok())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Ответ «помощник недоступен» с понятной причиной.
 fn unavailable_json(reason: &str) -> Value {
     let (ru, en) = match reason {

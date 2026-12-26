@@ -1452,8 +1452,8 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
   }, [theme, styleMode, isOff, isAtmosphere, usesCanvasParticles, effectiveStatic, isAnimated, isInteractive, themeMode, safeDensity]);
 
   const bottomOffsetClass = raised
-    ? `${raised === 'chat' ? 'bottom-[calc(9.75rem+var(--safe-bottom))]' : 'bottom-[calc(7rem+var(--safe-bottom))]'} lg:bottom-[calc(5rem+var(--safe-bottom))]`
-    : 'bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(0.75rem+var(--safe-bottom))]';
+    ? `${raised === 'chat' ? 'bottom-[calc(9.75rem+var(--safe-bottom))]' : 'bottom-[calc(7rem+var(--safe-bottom))]'} lg:bottom-[calc(5rem+var(--safe-bottom)+var(--dock-space))]`
+    : 'bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(0.75rem+var(--safe-bottom)+var(--dock-space))]';
 
   // Top atmospheric glow palette per theme
   const atmosphereGradient =

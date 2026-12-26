@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./fonts.css";
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
 /* ==========================================================================
@@ -413,15 +414,54 @@
   --shadow-popover: 0 16px 36px -10px rgba(38, 23, 27, 0.14);
 }
 
-/* Font families */
-[data-font="sans"] { --app-font-family: var(--font-sans); }
-[data-font="serif"] { --app-font-family: var(--font-serif); }
-[data-font="mono"] { --app-font-family: var(--font-mono); }
+/* Font families: встроенные шрифты (fonts.css); «системный» и прежнее 'sans' остаются на --font-sans */
+[data-font="inter"] { --app-font-family: 'MS Inter', var(--font-sans); }
+[data-font="roboto"] { --app-font-family: 'MS Roboto', var(--font-sans); }
+[data-font="pt-sans"] { --app-font-family: 'MS PT Sans', var(--font-sans); }
+[data-font="nunito"] { --app-font-family: 'MS Nunito', var(--font-sans); }
+[data-font="montserrat"] { --app-font-family: 'MS Montserrat', var(--font-sans); }
+[data-font="ibm-plex-sans"] { --app-font-family: 'MS IBM Plex Sans', var(--font-sans); }
+[data-font="pt-serif"] { --app-font-family: 'MS PT Serif', var(--font-serif); }
+[data-font="lora"] { --app-font-family: 'MS Lora', var(--font-serif); }
+[data-font="merriweather"] { --app-font-family: 'MS Merriweather', var(--font-serif); }
+[data-font="comfortaa"] { --app-font-family: 'MS Comfortaa', var(--font-sans); }
+[data-font="jetbrains-mono"] { --app-font-family: 'MS JetBrains Mono', var(--font-mono); }
 
-/* UI Scale modes */
-[data-scale="compact"] { --scale-factor: 0.9; }
-[data-scale="normal"] { --scale-factor: 1; }
-[data-scale="large"] { --scale-factor: 1.12; }
+/* Размер интерфейса. 100 % не переопределяет прежний масштаб (у кого-то выбран уменьшенный). */
+[data-scale="compact"] { --scale-factor: 0.9; --icon-scale: 0.95; }
+[data-scale="normal"] { --scale-factor: 1; --icon-scale: 1; }
+[data-scale="large"] { --scale-factor: 1.12; --icon-scale: 1.12; }
+[data-ui-scale="125"] { --scale-factor: 1.25; --icon-scale: 1.18; }
+[data-ui-scale="150"] { --scale-factor: 1.5; --icon-scale: 1.32; }
+[data-ui-scale="175"] { --scale-factor: 1.75; --icon-scale: 1.44; }
+
+/* Повышенный контраст на крупных размерах */
+html[data-mode="dark"]:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) {
+  --text-secondary: #d5e0ec;
+  --text-muted: #c2d0df;
+  --border-hairline: rgba(226, 232, 240, 0.28);
+  --border-strong: rgba(226, 232, 240, 0.5);
+}
+html[data-mode="light"]:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) {
+  --text-secondary: #1e293b;
+  --text-muted: #334155;
+  --border-hairline: rgba(15, 23, 42, 0.26);
+  --border-strong: rgba(15, 23, 42, 0.48);
+}
+html[data-mode="dark"]:is([data-ui-scale="150"], [data-ui-scale="175"]) {
+  --text-primary: #ffffff;
+  --text-secondary: #e2e8f0;
+  --text-muted: #d1dce8;
+  --border-hairline: rgba(241, 245, 249, 0.36);
+  --border-strong: rgba(241, 245, 249, 0.62);
+}
+html[data-mode="light"]:is([data-ui-scale="150"], [data-ui-scale="175"]) {
+  --text-primary: #020617;
+  --text-secondary: #0f172a;
+  --text-muted: #1e293b;
+  --border-hairline: rgba(2, 6, 23, 0.34);
+  --border-strong: rgba(2, 6, 23, 0.58);
+}
 
 html {
   font-family: var(--app-font-family);
@@ -639,6 +679,29 @@ html[data-ambient-active="true"] main .ms-card:not(.fixed, .absolute, .shadow-2x
   color: var(--text-primary);
 }
 
+/* Кнопки верхней шапки: одна высота и значки по центру */
+.ms-header-btn {
+  height: 36px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 10px;
+  line-height: 1;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.ms-header-icon-btn {
+  width: 36px;
+  padding: 0;
+}
+
+/* На телефоне цель нажатия не меньше 44 px */
+@media (max-width: 639px) {
+  .ms-header-btn { height: 44px; min-height: 44px; min-width: 44px; }
+  .ms-header-icon-btn { width: 44px; }
+}
+
 @keyframes ms-page-enter {
   from {
     opacity: 0.01;
@@ -685,5 +748,198 @@ input[type="range"].ms-range {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Место под нижний док «Воздушной»: всё прижатое к низу широкого экрана поднимается на эту высоту. */
+:root {
+  --dock-space: 0px;
+}
+
+@media (min-width: 1024px) {
+  html:has([data-shell="dock"]) {
+    --dock-space: 4.1rem;
+  }
+
+  /* Без бокового меню (плитки и «Воздушная») декор, его кнопка и мини-плеер не отступают на ширину меню. */
+  html:has([data-shell="launcher"], [data-shell="dock"]) :is(.lg\:left-64, .lg\:left-\[17rem\]) {
+    left: 0.75rem;
+  }
+  html:has([data-shell="launcher"], [data-shell="dock"]) .lg\:left-\[16\.75rem\] {
+    left: 1rem;
+  }
+}
+
+/* Узкое окно на Windows: в шапке уже есть «Свернуть в трей» и «Выключить», переключателю оболочки места нет —
+   названию раздела оно нужнее. Оболочка там меняется в настройках. */
+@media (max-width: 479px) {
+  header:has([data-testid="header-shutdown"]) [data-testid="header-shell-toggle"] {
+    display: none;
+  }
+
+  /* Кнопки, кроме «В трей» и «Выключить», чуть уже (высота та же), иначе названию раздела не хватает места. */
+  header:has([data-testid="header-shutdown"]) .ms-header-btn:not([data-testid="header-shutdown"], [data-testid="header-minimize-to-tray"]) {
+    min-width: 36px;
+    padding: 0 6px;
+  }
+  header:has([data-testid="header-shutdown"]) .ms-header-icon-btn:not([data-testid="header-shutdown"], [data-testid="header-minimize-to-tray"]) {
+    width: 36px;
+    padding: 0;
+  }
+
+  /* Длинное название раздела переносится на вторую строку, а не обрезается. */
+  header:has([data-testid="header-shutdown"]) [data-testid="header-title"] {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    font-size: 0.75rem;
+    line-height: 1.15;
+  }
+
+  /* Поиск на компьютере открывается и по Ctrl+K, а названию раздела нужна ширина. */
+  header:has([data-testid="header-shutdown"]) [data-testid="header-search"] {
+    display: none;
+  }
+}
+
+
+/* ==========================================================================
+   Крупный интерфейс (125 / 150 / 175 %): мелкие подписи в px тоже растут, кнопки не меньше 48 точек,
+   слова не обрезаются, на 360 px нет горизонтальной прокрутки.
+   ========================================================================== */
+html:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) {
+  overflow-x: hidden;
+
+  [class*="text-[10px]"], [class*="text-[10.5px]"] { font-size: 0.75rem; }
+  [class*="text-[11px]"] { font-size: 0.78rem; }
+  [class*="text-[15px]"] { font-size: 1rem; }
+
+  .ms-btn-primary, .ms-btn-secondary, .ms-btn-ghost, .ms-input, .ms-select {
+    min-height: 48px;
+    max-width: 100%;
+    min-width: 0;
+  }
+  button:not([role="switch"], [data-scroll-arrow]) {
+    min-height: 48px;
+    min-width: 48px;
+  }
+  input[type="checkbox"], input[type="radio"] {
+    min-width: 24px;
+    min-height: 24px;
+    width: 24px;
+    height: 24px;
+  }
+
+  /* Полоса вкладок переносит пункты на строки: стрелки не накрывают увеличенные кнопки */
+  .ms-scroll-wrap {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+
+    > button {
+      max-width: 100%;
+      flex-shrink: 1;
+      white-space: normal;
+      text-align: left;
+      min-width: 0;
+    }
+  }
+}
+
+html:is([data-ui-scale="150"], [data-ui-scale="175"]) {
+  .ms-btn-primary, .ms-btn-secondary, .ms-btn-ghost {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+    flex-shrink: 1;
+  }
+  .truncate:not(.ms-header-title) {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: break-word;
+  }
+  .whitespace-nowrap:not(.ms-mobile-nav-label, .ms-header-title) { white-space: normal; }
+  h1, h2, h3, p { overflow-wrap: break-word; }
+  .ms-hero-row {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+  }
+  .ms-decor-label { display: none !important; }
+  .ms-toolbar-wrap { flex-wrap: wrap !important; min-width: 0; }
+}
+
+/* Название раздела в шапке всегда в одну строку, иначе на 175 % оно встаёт столбиком */
+.ms-header-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+@media (max-width: 639px) {
+  html:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) .ms-card .flex.items-center.justify-between {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  html:is([data-ui-scale="150"], [data-ui-scale="175"]) {
+    .ms-card.p-6, .ms-card.p-5 { padding: 0.75rem; }
+    main, header { padding-left: 0.5rem; padding-right: 0.5rem; }
+  }
+}
+
+@media (max-width: 420px) {
+  html:is([data-ui-scale="150"], [data-ui-scale="175"]) .ms-mobile-nav-label {
+    font-size: clamp(11px, 3.6vw, 14px);
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 1024px) {
+  html:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) .ms-scale-wide {
+    max-width: 100% !important;
+  }
+}
+
+/* Простой вид на самом крупном размере: плитки домашнего экрана в один столбец */
+@media (max-width: 479px) {
+  html:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) :is(.ms-header-btn, .ms-header-search) {
+  height: 48px;
+  min-height: 48px;
+  min-width: 48px;
+}
+html:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) .ms-header-icon-btn {
+  width: 48px;
+  padding: 0;
+}
+html[data-ui-scale="175"][data-simple-view="true"] .ms-tiles { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 150 % и крупнее: подписи у кнопок окна в шапке убраны (остаются значки с подсказкой), иначе колокольчик уезжает за край */
+html:is([data-ui-scale="150"], [data-ui-scale="175"]) header [data-testid^="header-"] > span.hidden { display: none; }
+html:is([data-ui-scale="125"], [data-ui-scale="150"], [data-ui-scale="175"]) input[type="file"] { max-width: 100%; min-width: 0; }
+
+/* Плотность карточек (Настройки → Внешний вид → Компоновка) */
+html[data-density="compact"] .ms-card.p-6 { padding: 1.05rem; }
+html[data-density="compact"] .ms-card.p-5 { padding: 0.85rem; }
+html[data-density="comfortable"] .ms-card.p-6 { padding: 1.85rem; }
+html[data-density="comfortable"] .ms-card.p-5 { padding: 1.55rem; }
+
+/* Место под полосу прокрутки есть всегда: страница не дёргается при смене раздела */
+@media (min-width: 1024px) {
+  html { scrollbar-gutter: stable; }
+  /* Под окном на весь экран полосы сбоку быть не должно: затемнение закрывает всю ширину */
+  html:has(.fixed.inset-0:not(.pointer-events-none)) { scrollbar-gutter: auto; }
+}
+
+/* Свёрнутое боковое меню (полоса значков 68px): всё, что отступало на ширину меню, придвигается к полосе */
+@media (min-width: 1024px) {
+  html:has([data-rail="true"]) {
+    .lg\:left-64 { left: 68px; }
+    .lg\:left-\[16\.75rem\] { left: calc(68px + 0.75rem); }
+    .lg\:left-\[17rem\] { left: calc(68px + 1rem); }
   }
 }

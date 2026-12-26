@@ -123,8 +123,11 @@ enum Commands {
     },
 }
 
+/// Папка данных всегда полным путём: с относительным Edge/Chrome не создаёт свой профиль окна, окно
+/// открывается в обычном браузере и «Свернуть в трей» не может его закрыть.
 fn data_dir_or_default(dir: Option<PathBuf>) -> PathBuf {
-    dir.unwrap_or_else(dpp::install_mode::default_data_dir)
+    let dir = dir.unwrap_or_else(dpp::install_mode::default_data_dir);
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 async fn run_node_command(command: Commands) -> AppResult<()> {

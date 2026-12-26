@@ -37,6 +37,7 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/network/join", Gate::Adult),
     ("POST", "/api/network/invite", Gate::NewDevices),
     ("POST", "/api/network/firewall/helper", Gate::Adult),
+    ("POST", "/api/network/firewall/elevated", Gate::Adult),
     ("POST", "/api/devices/*/approve", Gate::NewDevices),
     ("POST", "/api/devices/*/reject", Gate::NewDevices),
     ("POST", "/api/devices/*/revoke", Gate::Adult),
@@ -71,6 +72,12 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("PUT", "/api/applog/settings", Gate::Adult),
     ("PUT", "/api/syshelp/settings", Gate::Adult),
     ("PUT", "/api/location/settings", Gate::Adult),
+    // Свои источники видео: ребёнок их не видит и не меняет (в адресах бывают ключи доступа).
+    ("GET", "/api/video-sources", Gate::Adult),
+    ("POST", "/api/video-sources", Gate::Adult),
+    ("POST", "/api/video-sources/*", Gate::Adult),
+    ("PUT", "/api/video-sources/*", Gate::Adult),
+    ("DELETE", "/api/video-sources/*", Gate::Adult),
     // Безопасность: пароль входа, второй фактор, чёрный список, TLS.
     ("POST", "/api/security/password", Gate::Adult),
     ("POST", "/api/security/password/disable", Gate::Adult),

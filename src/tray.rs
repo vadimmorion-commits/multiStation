@@ -346,7 +346,6 @@ mod win {
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
         NOTIFYICONDATAW,
@@ -375,18 +374,6 @@ mod win {
     /// Окно подтверждения выключения открыто (не больше одного).
     static CONFIRM_OPEN: AtomicBool = AtomicBool::new(false);
     static CONFIRM_HWND: AtomicIsize = AtomicIsize::new(0);
-    static CONFIRM_HOOK: AtomicIsize = AtomicIsize::new(0);
-
-    const CONFIRM_TEXT: &str = concat!(
-        "Узел будет выключен. Пока он выключен, этот компьютер не получает сообщения, ",
-        "не синхронизируется и недоступен для других устройств семьи: взять с него файлы нельзя. ",
-        "Включить снова можно запуском приложения."
-    );
-    const CONFIRM_BUTTONS: &str =
-        "«Выключить» — остановить узел сейчас. «Отмена» — оставить его работать.";
-    /// Если кнопки не удалось переименовать (хук не установлен), остаются стандартные «ОК» и «Отмена».
-    const CONFIRM_BUTTONS_OK: &str =
-        "«ОК» — выключить узел сейчас. «Отмена» — оставить его работать.";
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -417,6 +404,9 @@ mod win {
         post(hwnd, WM_TRAY_REMOVE)
     }
 
+    /// Просим 32 px: Windows сама уменьшит его под масштаб экрана, и значок не размывается.
+    const TRAY_ICON_PX: u32 = 32;
+
     fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         // SAFETY: обычная структура из чисел и указателей, нули допустимы.
         let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -426,12 +416,36 @@ mod win {
         nid
     }
 
+    /// Значок программы из `icons/multistation.ico`, вшитый в исполняемый файл; не разобрался — системный.
+    fn app_icon() -> HICON {
+        static ICON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *ICON.get_or_init(|| {
+            const ICO: &[u8] = include_bytes!("../icons/multistation.ico");
+            // SAFETY: данные значка живут всё время работы программы; длина передаётся вместе с указателем.
+            let own = super::ico_image(ICO, TRAY_ICON_PX).map(|image| unsafe {
+                CreateIconFromResourceEx(
+                    image.as_ptr(),
+                    image.len() as u32,
+                    1,
+                    0x0003_0000,
+                    TRAY_ICON_PX as i32,
+                    TRAY_ICON_PX as i32,
+                    0,
+                )
+            });
+            match own {
+                Some(icon) if !icon.is_null() => icon as usize,
+                // SAFETY: системный значок, без модуля.
+                _ => unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) as usize },
+            }
+        }) as HICON
+    }
+
     fn full_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         let mut nid = icon_data(hwnd);
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        // SAFETY: системный значок, без модуля.
-        nid.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
+        nid.hIcon = app_icon();
         let tip: Vec<u16> = "MultiStation".encode_utf16().collect();
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         nid
@@ -472,7 +486,7 @@ mod win {
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinstance,
-                hIcon: LoadIconW(std::ptr::null_mut(), IDI_APPLICATION),
+                hIcon: app_icon(),
                 hCursor: std::ptr::null_mut(),
                 hbrBackground: std::ptr::null_mut(),
                 lpszMenuName: std::ptr::null(),
@@ -627,25 +641,8 @@ mod win {
         }
     }
 
-    /// Переименовывает кнопки окна сообщения в «Выключить» / «Отмена», когда оно появляется (хук только этого потока).
-    unsafe extern "system" fn confirm_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code == HCBT_ACTIVATE as i32 {
-            let dialog = wparam as HWND;
-            let ok = wide("Выключить");
-            let cancel = wide("Отмена");
-            SetDlgItemTextW(dialog, IDOK, ok.as_ptr());
-            SetDlgItemTextW(dialog, IDCANCEL, cancel.as_ptr());
-            CONFIRM_HWND.store(dialog as isize, Ordering::SeqCst);
-            let hook = CONFIRM_HOOK.swap(0, Ordering::SeqCst);
-            if hook != 0 {
-                UnhookWindowsHookEx(hook as HHOOK);
-            }
-        }
-        CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
-    }
-
-    /// Окно подтверждения «Выключить полностью»: поверх всех окон, кнопки «Выключить» / «Отмена» (по умолчанию —
-    /// «Отмена»). Повторный выбор пункта меню, пока окно открыто, только выводит его вперёд.
+    /// Окно подтверждения «Выключить полностью»: поверх всех окон, кнопки «Отмена» (по умолчанию) и «Выключить».
+    /// Повторный выбор пункта меню, пока окно открыто, только выводит его вперёд.
     fn confirm_and_shutdown() {
         let Some(node) = NODE.get().cloned() else {
             return;
@@ -661,42 +658,16 @@ mod win {
         let spawned = std::thread::Builder::new()
             .name("tray-confirm".into())
             .spawn(move || {
-                // SAFETY: хук только своего потока; строки живут до конца вызова MessageBoxW.
-                let answer = unsafe {
-                    let hook = SetWindowsHookExW(
-                        WH_CBT,
-                        Some(confirm_hook),
-                        std::ptr::null_mut(),
-                        GetCurrentThreadId(),
-                    );
-                    CONFIRM_HOOK.store(hook as isize, Ordering::SeqCst);
-                    let buttons = if hook.is_null() {
-                        CONFIRM_BUTTONS_OK
-                    } else {
-                        CONFIRM_BUTTONS
-                    };
-                    let text = wide(&format!("{CONFIRM_TEXT}\n\n{buttons}"));
-                    let caption = wide("MultiStation — выключить узел?");
-                    let answer = MessageBoxW(
-                        std::ptr::null_mut(),
-                        text.as_ptr(),
-                        caption.as_ptr(),
-                        MB_OKCANCEL
-                            | MB_ICONWARNING
-                            | MB_DEFBUTTON2
-                            | MB_SETFOREGROUND
-                            | MB_TOPMOST,
-                    );
-                    let left = CONFIRM_HOOK.swap(0, Ordering::SeqCst);
-                    if left != 0 {
-                        UnhookWindowsHookEx(left as HHOOK);
-                    }
-                    answer
-                };
-                CONFIRM_HWND.store(0, Ordering::SeqCst);
+                let answer = crate::tray_confirm::ask(&CONFIRM_HWND);
                 CONFIRM_OPEN.store(false, Ordering::SeqCst);
-                if answer == IDOK {
-                    crate::desktop::shutdown_node(&node);
+                match answer {
+                    Some(true) => {
+                        // Окно закрывается вместе с программой: иначе оно остаётся на экране уже без узла.
+                        crate::desktop::close_ui_windows(&node.data_dir);
+                        crate::desktop::shutdown_node(&node);
+                    }
+                    Some(false) => {}
+                    None => eprintln!("tray: окно подтверждения не создано"),
                 }
             });
         if let Err(e) = spawned {
@@ -704,6 +675,33 @@ mod win {
             eprintln!("tray: окно подтверждения не открыто: {e}");
         }
     }
+}
+
+/// Картинка нужного размера из файла .ico: наименьшая не меньше `px`, иначе самая большая.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ico_image(ico: &[u8], px: u32) -> Option<&[u8]> {
+    let word = |at: usize| Some(u16::from_le_bytes(ico.get(at..at + 2)?.try_into().ok()?));
+    let dword =
+        |at: usize| Some(u32::from_le_bytes(ico.get(at..at + 4)?.try_into().ok()?) as usize);
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..usize::from(word(4)?) {
+        let entry = 6 + i * 16;
+        let width = match *ico.get(entry)? {
+            0 => 256,
+            w => u32::from(w),
+        };
+        let (len, offset) = (dword(entry + 8)?, dword(entry + 12)?);
+        let image = ico.get(offset..offset.checked_add(len)?)?;
+        let better = match best {
+            None => true,
+            Some((have, _)) if have < px => width > have,
+            Some((have, _)) => width >= px && width < have,
+        };
+        if better {
+            best = Some((width, image));
+        }
+    }
+    best.map(|(_, image)| image)
 }
 
 #[cfg(test)]
@@ -832,5 +830,17 @@ mod tests {
     fn ensure_and_hide_are_safe_no_ops_in_tests() {
         assert!(hide_and_wait(Duration::from_millis(10)));
         assert!(!is_shown());
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn project_icon_has_the_tray_size() {
+        let ico = include_bytes!("../icons/multistation.ico");
+        let image = super::ico_image(ico, 32).expect("image");
+        // PNG: ширина лежит в заголовке IHDR.
+        assert_eq!(&image[16..20], &32u32.to_be_bytes());
+        assert!(super::ico_image(&ico[..10], 32).is_none());
     }
 }

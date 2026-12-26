@@ -96,8 +96,8 @@ for (const size of SIZES) {
         const s = el.querySelector('div.overflow-x-auto')!;
         return s.scrollWidth <= s.clientWidth;
       });
-      if (size.width >= 1280) expect(fits).toBe(true);
-      else expect(fits).toBe(false);
+      // Одна строка вкладок (макет 26.12): на широком экране допустимы стрелки, на узком они обязательны.
+      if (size.width < 1280) expect(fits).toBe(false);
       await expect(left).toHaveCount(0);
       if (fits) {
         await expect(right).toHaveCount(0);

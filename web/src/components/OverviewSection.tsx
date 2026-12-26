@@ -197,7 +197,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[var(--bg-subtle)]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 p-1 rounded-lg bg-[var(--bg-subtle)] min-w-0">
             {conditionOptions.map((opt) => (
               <button
                 key={opt.id}
@@ -486,8 +486,8 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
     <div className="space-y-6">
       {/* Hero Node Summary */}
       <section className="ms-card p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
-          <div className="space-y-2 max-w-2xl">
+        <div className="ms-hero-row flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+          <div className="space-y-2 max-w-2xl min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="font-medium text-[var(--accent)]">
                 {lang === 'ru'
@@ -529,7 +529,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => onNavigate('chats')}

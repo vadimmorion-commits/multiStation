@@ -29,6 +29,16 @@ pub fn allowed_photo_path(node: &Node, path: &str) -> Option<PathBuf> {
     if !canon.is_file() || !is_image(&canon) {
         return None;
     }
+    // Найденное поиском: только точный путь из списка.
+    let scanned = node.db.lock().ok().is_some_and(|c| {
+        c.query_row("SELECT 1 FROM local_photos WHERE path=?1", [path], |_| {
+            Ok(())
+        })
+        .is_ok()
+    });
+    if scanned {
+        return Some(canon);
+    }
     configured_dirs(node)
         .iter()
         .filter_map(|d| std::fs::canonicalize(d).ok())
@@ -45,11 +55,6 @@ fn is_image(path: &Path) -> bool {
         Some("jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp")
     )
 }
-
-/// Минимальный размер аудиофайла: отсекает звуки интерфейса и мелкие обрезки.
-pub const MIN_AUDIO_BYTES: u64 = 1024 * 1024;
-/// Минимальный размер видеофайла: отсекает превью и обложки.
-pub const MIN_VIDEO_BYTES: u64 = 5 * 1024 * 1024;
 
 fn is_video(path: &Path) -> bool {
     matches!(
@@ -87,20 +92,19 @@ fn looks_like_mpeg_ts(path: &Path) -> bool {
     n == buf.len() && buf[0] == 0x47 && buf[188] == 0x47 && buf[376] == 0x47
 }
 
-/// Тип медиафайла с учётом размера и содержимого; `None` — файл не индексируется.
+/// Тип медиафайла по расширению и содержимому; `None` — файл не индексируется.
+/// Порогов по размеру нет: мусор программ отсекается по папкам (`SKIP_DIRS`), здесь — только пустые файлы.
 pub(crate) fn media_kind(path: &Path, size: u64) -> Option<&'static str> {
-    if is_video(path) {
-        if size >= MIN_VIDEO_BYTES {
-            return Some("video");
-        }
-    } else if is_ts(path) {
-        if size >= MIN_VIDEO_BYTES && looks_like_mpeg_ts(path) {
-            return Some("video");
-        }
-    } else if is_audio(path) && size >= MIN_AUDIO_BYTES {
-        return Some("audio");
+    if size == 0 {
+        return None;
     }
-    None
+    if is_video(path) || (is_ts(path) && looks_like_mpeg_ts(path)) {
+        Some("video")
+    } else if is_audio(path) {
+        Some("audio")
+    } else {
+        None
+    }
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -154,6 +158,9 @@ const SKIP_DIRS: &[&str] = &[
     "recovery",
     "appdata",
     "node_modules",
+    "site-packages",
+    "venv",
+    "__pycache__",
     "target",
     ".git",
     "vendor",
@@ -515,6 +522,7 @@ fn walk_media_files<'a>(
     dir: &Path,
     out: &mut Vec<(PathBuf, &'static str)>,
     depth: usize,
+    project: bool,
     budget: &ScanBudget<'a>,
     on_progress: &mut dyn FnMut(usize),
 ) {
@@ -524,7 +532,14 @@ fn walk_media_files<'a>(
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    let entries: Vec<_> = entries.flatten().collect();
+    // Картинки внутри проектов программ — не фотографии пользователя.
+    let project = project
+        || entries.iter().any(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            crate::doc_scan::PROJECT_MARKS.contains(&n.as_str())
+        });
+    for entry in entries {
         if budget.exhausted(out.len()) {
             return;
         }
@@ -537,11 +552,13 @@ fn walk_media_files<'a>(
         let path = entry.path();
         if ft.is_dir() {
             if !should_skip(&path) {
-                walk_media_files(&path, out, depth + 1, budget, on_progress);
+                walk_media_files(&path, out, depth + 1, project, budget, on_progress);
             }
         } else if ft.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            if let Some(kind) = media_kind(&path, size) {
+            let kind = media_kind(&path, size)
+                .or_else(|| (!project && size > 0 && is_image(&path)).then_some("photo"));
+            if let Some(kind) = kind {
                 out.push((path, kind));
                 on_progress(out.len());
             }
@@ -549,7 +566,7 @@ fn walk_media_files<'a>(
     }
 }
 
-/// Собирает пути видео и аудио из стандартных папок и на всех дисках ПК.
+/// Собирает пути фото, видео и аудио из стандартных папок и на всех дисках ПК.
 /// `cancel` останавливает скан, `on_progress` получает число найденных файлов.
 pub fn collect_media_files_with(
     max_results: usize,
@@ -557,7 +574,13 @@ pub fn collect_media_files_with(
     mut on_progress: impl FnMut(usize),
 ) -> MediaScan {
     use std::sync::atomic::Ordering;
-    let dirs: Vec<PathBuf> = scan_candidates().into_iter().map(PathBuf::from).collect();
+    // `DPP_SCAN_ROOTS` заменяет диски — для проверок на тестовых папках.
+    let dirs: Vec<PathBuf> = match std::env::var_os("DPP_SCAN_ROOTS") {
+        Some(list) => std::env::split_paths(&list)
+            .filter(|p| p.is_dir())
+            .collect(),
+        None => scan_candidates().into_iter().map(PathBuf::from).collect(),
+    };
     let drives = drive_roots();
     let mut out: Vec<(PathBuf, &'static str)> = Vec::new();
     let mut truncated = false;
@@ -574,7 +597,7 @@ pub fn collect_media_files_with(
         // Большая библиотека на диске обходится долго: скан идёт в фоне, виден прогресс, его можно отменить.
         let seconds = if drives.contains(&d) { 1800 } else { 600 };
         let budget = ScanBudget::new_inner(seconds, 16, max_results - out.len(), Some(cancel));
-        walk_media_files(&d, &mut out, 0, &budget, &mut on_progress);
+        walk_media_files(&d, &mut out, 0, false, &budget, &mut on_progress);
         truncated |= budget.hit_limit.get();
         if budget.was_cancelled.get() {
             cancelled = true;
@@ -601,6 +624,9 @@ pub fn collect_media_files(max_results: usize) -> Vec<(PathBuf, &'static str)> {
         |_| {},
     )
     .files
+    .into_iter()
+    .filter(|(_, kind)| *kind != "photo")
+    .collect()
 }
 
 /// GET /api/photos/scan-suggest — кандидаты автосканирования (стандартные папки и все диски)
@@ -675,26 +701,64 @@ pub async fn set_folders(
     get_folders(State(node)).await
 }
 
-/// GET /api/photos/frame — все изображения из сохранённых папок (до 2000).
-pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+/// Сколько фото отдаётся в медиатеку.
+const MAX_LIBRARY_PHOTOS: usize = 20_000;
+
+/// Часть списка для постраничной загрузки; без параметров — весь список.
+#[derive(Deserialize)]
+pub struct Page {
+    #[serde(default)]
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
+impl Page {
+    pub fn cut<T>(&self, items: Vec<T>) -> Vec<T> {
+        items
+            .into_iter()
+            .skip(self.offset)
+            .take(self.limit.unwrap_or(usize::MAX))
+            .collect()
+    }
+}
+
+/// GET /api/photos/frame — вся фотобиблиотека: найденное поиском и папки фоторамки.
+pub async fn frame_list(
+    State(node): State<Arc<Node>>,
+    Query(page): Query<Page>,
+) -> AppResult<Json<Value>> {
     let docs = crate::media_actions::document_paths(&node);
     if crate::media_bridge::enabled() {
-        let folders: Vec<String> = configured_dirs(&node)
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        let mut items = crate::media_bridge::images_in(&folders);
-        items.truncate(2000);
-        let photos: Vec<Value> = items
+        let mut items = crate::media_bridge::images();
+        items.truncate(MAX_LIBRARY_PHOTOS);
+        let total = items.len();
+        let photos: Vec<Value> = page
+            .cut(items)
             .iter()
-            .map(|i| json!({ "path": i.uri, "name": i.name, "document": docs.contains(&i.uri) }))
+            .map(|i| json!({ "path": i.uri, "name": i.name, "folder": if i.dir.is_empty() { &i.bucket } else { &i.dir }, "size": i.size, "mtime": i.mtime, "document": docs.contains(&i.uri) }))
             .collect();
-        return Ok(Json(json!({ "photos": photos })));
+        return Ok(Json(json!({ "photos": photos, "total": total })));
     }
     let dirs = configured_dirs(&node);
     let mut found: Vec<PathBuf> = Vec::new();
     for dir in &dirs {
         collect_images(dir, &mut found, 0);
+    }
+    {
+        let conn = node.db.lock().expect("db lock");
+        let mut stmt = conn.prepare("SELECT path FROM local_photos ORDER BY mtime DESC")?;
+        let scanned = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+        let mut seen: std::collections::HashSet<String> = found.iter().map(|p| key(p)).collect();
+        for path in scanned {
+            let path = PathBuf::from(path?);
+            if found.len() >= MAX_LIBRARY_PHOTOS {
+                break;
+            }
+            if seen.insert(key(&path)) && path.is_file() {
+                found.push(path);
+            }
+        }
     }
     // Детский профиль не видит фото из запрещённых родителем папок.
     if let Some(policy) = crate::child_mode::child_policy(&node) {
@@ -704,8 +768,10 @@ pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
         }
     }
     found.sort();
-    found.truncate(2000);
-    let photos: Vec<Value> = found
+    found.truncate(MAX_LIBRARY_PHOTOS);
+    let total = found.len();
+    let photos: Vec<Value> = page
+        .cut(found)
         .iter()
         .map(|p| {
             let meta = std::fs::metadata(p).ok();
@@ -725,12 +791,13 @@ pub async fn frame_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>>
             })
         })
         .collect();
-    Ok(Json(json!({ "photos": photos })))
+    Ok(Json(json!({ "photos": photos, "total": total })))
 }
 
 #[derive(Deserialize)]
 pub struct RawQuery {
     path: String,
+    thumb: Option<u8>,
 }
 
 /// GET /api/photos/raw?path=... — отдаёт файл только из разрешённых папок.
@@ -739,17 +806,27 @@ pub async fn raw(
     Query(q): Query<RawQuery>,
 ) -> AppResult<impl IntoResponse> {
     if crate::media_bridge::enabled() && crate::media_bridge::is_content_uri(&q.path) {
-        let folders: Vec<String> = configured_dirs(&node)
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
         let item = crate::media_bridge::image_by_uri(&q.path)
-            .filter(|i| {
-                folders.iter().any(|f| {
-                    f.strip_prefix(crate::media_bridge::BUCKET_PREFIX) == Some(i.bucket.as_str())
-                })
-            })
-            .ok_or_else(|| AppError::forbidden("photo is outside configured folders"))?;
+            .ok_or_else(|| AppError::forbidden("photo is not in the library"))?;
+        // Уменьшенная копия для сетки: оболочка делает её сама по метке `#thumb`.
+        if q.thumb.is_some() {
+            let uri = item.uri.clone();
+            let thumb = tokio::task::spawn_blocking(move || crate::api::read_thumb(&uri))
+                .await
+                .map_err(|e| AppError::internal(format!("thumbnail task: {e}")))?;
+            if let Some(bytes) = thumb {
+                let mut headers = header::HeaderMap::new();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    header::HeaderValue::from_static("image/jpeg"),
+                );
+                headers.insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("private, max-age=86400"),
+                );
+                return Ok((headers, bytes));
+            }
+        }
         let mut file = crate::media_bridge::open(&item.uri)
             .ok_or_else(|| AppError::not_found("photo not found"))?;
         use std::io::Read;
@@ -771,17 +848,26 @@ pub async fn raw(
         );
         return Ok((headers, bytes));
     }
-    let requested = PathBuf::from(&q.path);
-    let canonical = requested
-        .canonicalize()
-        .map_err(|_| AppError::not_found("photo not found"))?;
-    let allowed = configured_dirs(&node).into_iter().any(|d| {
-        d.canonicalize()
-            .map(|c| canonical.starts_with(&c))
-            .unwrap_or(false)
-    });
-    if !allowed || !is_image(&canonical) {
-        return Err(AppError::forbidden("photo is outside configured folders"));
+    let canonical = allowed_photo_path(&node, &q.path)
+        .ok_or_else(|| AppError::forbidden("photo is outside the library"))?;
+    // Для сетки — готовая миниатюра вместо многомегабайтного оригинала (если система смогла её сделать).
+    if q.thumb.is_some() {
+        let (data_dir, file) = (node.data_dir.clone(), canonical.clone());
+        let thumb = tokio::task::spawn_blocking(move || crate::thumbs::get(&data_dir, &file))
+            .await
+            .map_err(|e| AppError::internal(format!("thumbnail task: {e}")))?;
+        if let Some(bytes) = thumb {
+            let mut headers = header::HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("image/jpeg"),
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("private, max-age=86400"),
+            );
+            return Ok((headers, bytes));
+        }
     }
     let bytes =
         std::fs::read(&canonical).map_err(|e| AppError::internal(format!("read photo: {e}")))?;
@@ -799,56 +885,26 @@ pub async fn raw(
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dpp-photos-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join(name)
-    }
-
     #[test]
-    fn media_kind_filters_small_files_and_typescript_sources() {
-        // Маленький видеофайл — превью или обложка, не видео.
-        let small = scratch("tiny.mp4");
-        std::fs::write(&small, vec![0u8; 1024]).unwrap();
-        assert_eq!(media_kind(&small, 1024), None);
-
-        // Аудио меньше 1 МБ пропускается, от 1 МБ индексируется.
-        assert_eq!(media_kind(Path::new("song.mp3"), MIN_AUDIO_BYTES - 1), None);
-        assert_eq!(
-            media_kind(Path::new("song.mp3"), MIN_AUDIO_BYTES),
-            Some("audio")
-        );
-        assert_eq!(media_kind(Path::new("clip.mp4"), MIN_VIDEO_BYTES - 1), None);
-        assert_eq!(
-            media_kind(Path::new("clip.mp4"), MIN_VIDEO_BYTES),
-            Some("video")
-        );
-
-        // .ts с исходником TypeScript — не медиа, даже большого размера.
-        let source = scratch("bundle.ts");
-        std::fs::write(&source, "export const x: number = 1;\n".repeat(300)).unwrap();
-        let source_size = std::fs::metadata(&source).unwrap().len();
-        assert_eq!(media_kind(&source, source_size), None);
-
-        // .ts с синхробайтами 0x47 каждые 188 байт и размером от 5 МБ — видео.
-        let stream = scratch("movie.ts");
-        let mut head = vec![0u8; 377];
-        head[0] = 0x47;
-        head[188] = 0x47;
-        head[376] = 0x47;
-        {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&stream).unwrap();
-            f.write_all(&head).unwrap();
-            f.set_len(MIN_VIDEO_BYTES + 1).unwrap();
+    fn media_kind_has_no_size_threshold() {
+        assert_eq!(media_kind(Path::new("song.mp3"), 1), Some("audio"));
+        assert_eq!(media_kind(Path::new("clip.mp4"), 1), Some("video"));
+        assert_eq!(media_kind(Path::new("clip.mp4"), 0), None);
+        assert_eq!(media_kind(Path::new("notes.txt"), 100), None);
+        // `.ts` — видео только с сигнатурой MPEG-TS, исходники TypeScript не берём.
+        let dir = std::env::temp_dir().join(format!("dpp-ts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let code = dir.join("app.ts");
+        std::fs::write(&code, "export {}").unwrap();
+        let stream = dir.join("rec.ts");
+        let mut data = vec![0u8; 188 * 3];
+        for i in 0..3 {
+            data[i * 188] = 0x47;
         }
-        let stream_size = std::fs::metadata(&stream).unwrap().len();
-        assert_eq!(media_kind(&stream, stream_size), Some("video"));
-        assert_eq!(media_kind(&stream, MIN_VIDEO_BYTES - 1), None);
-
-        let _ = std::fs::remove_file(&small);
-        let _ = std::fs::remove_file(&source);
-        let _ = std::fs::remove_file(&stream);
+        std::fs::write(&stream, &data).unwrap();
+        assert_eq!(media_kind(&code, 9), None);
+        assert_eq!(media_kind(&stream, data.len() as u64), Some("video"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

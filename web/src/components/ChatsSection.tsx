@@ -19,6 +19,8 @@ import { ChatStarredPanel } from './ChatStarredPanel';
 import type { ChatScope, StarredMessage } from '../api';
 
 interface ChatsSectionProps {
+  /** Простой вид: крупнее и меньше лишнего; поиск по переписке уходит в меню чата. */
+  simpleView?: boolean;
   settings: AppSettings;
   chats: ChatThread[];
   activeChatId?: string;
@@ -216,6 +218,7 @@ const ForwardDialog: React.FC<{
 
 
 export const ChatsSection: React.FC<ChatsSectionProps> = ({
+  simpleView = false,
   settings,
   chats,
   activeChatId,
@@ -259,7 +262,6 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   // На телефоне два экрана: список чатов и переписка; на широком экране видны оба сразу.
   const [mobileView, setMobileView] = useState<'list' | 'thread'>(openThread ? 'thread' : 'list');
   const starredFromRef = useRef<'list' | 'thread'>('list');
-  const [openPickerMsgId, setOpenPickerMsgId] = useState<string | null>(null);
   const [showComposerEmoji, setShowComposerEmoji] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -333,7 +335,6 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     setEditDraft('');
     setShowInChatSearch(false);
     setInChatQuery('');
-    setOpenPickerMsgId(null);
     setShowComposerEmoji(false);
     setMenuMsgId(null);
     setDeleteMsgId(null);
@@ -628,6 +629,20 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
     if (!activeChat) return [];
     const close = () => setChatMenuOpen(false);
     const list: ChatMenuAction[] = [
+      ...(simpleView
+        ? [
+            {
+              id: 'search-in-chat',
+              label: tr(lang, 'chat_search_in_chat'),
+              icon: 'search' as const,
+              onSelect: () => {
+                close();
+                setShowInChatSearch((v) => !v);
+                setInChatQuery('');
+              },
+            },
+          ]
+        : []),
       {
         id: 'starred',
         label: tr(lang, 'chat_starred_open_btn'),
@@ -1084,7 +1099,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 </div>
               </div>
 
-              {(statusMeta || chat.deviceLabel) && (
+              {!simpleView && (statusMeta || chat.deviceLabel) && (
                 <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1.5">
                   {statusMeta && <span style={{ color: statusMeta.color }}>{statusMeta.label}</span>}
                   {statusMeta && chat.deviceLabel && <span>·</span>}
@@ -1104,9 +1119,6 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
       data-testid="chats-root"
       data-mobile-view={mobileView}
       className="flex-1 min-h-0 flex flex-col lg:gap-4"
-      onClick={() => {
-        if (openPickerMsgId) setOpenPickerMsgId(null);
-      }}
     >
       {/* Заголовок раздела на широком экране (на телефоне место отдано переписке) */}
       <div className="hidden lg:flex items-center justify-between gap-3 shrink-0">
@@ -1342,14 +1354,17 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate" data-testid="chat-header-sub">
-                      {headerStatus && <span className="sm:hidden">{headerStatus.label} · </span>}
-                      {[activeChat.members.join(' · '), headerPeers].filter(Boolean).join(' · ')}
-                    </div>
+                    {!simpleView && (
+                      <div className="text-[11px] text-[var(--text-muted)] truncate" data-testid="chat-header-sub">
+                        {headerStatus && <span className="sm:hidden">{headerStatus.label} · </span>}
+                        {[activeChat.members.join(' · '), headerPeers].filter(Boolean).join(' · ')}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                  {!simpleView && (
                   <button
                     type="button"
                     data-testid="chat-search-btn"
@@ -1364,6 +1379,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   >
                     <Icon name="search" size={15} />
                   </button>
+                  )}
                   <button
                     type="button"
                     data-testid="chat-menu-btn"
@@ -1741,63 +1757,9 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                             </div>
                           )}
 
-                          {/* Message Footer: реакция, меню «⋯», время, «изменено» и статус доставки */}
-                          <div className="mt-1.5 pt-1.5 border-t border-[var(--border-hairline)]/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                            <div className="flex items-center gap-2 relative">
-                              <button
-                                type="button"
-                                data-testid="chat-add-reaction"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenPickerMsgId(
-                                    openPickerMsgId === msg.id ? null : msg.id
-                                  );
-                                }}
-                                className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center justify-center gap-0.5 min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
-                                title={tr(lang, 'chat_add_reaction')}
-                                aria-label={tr(lang, 'chat_add_reaction')}
-                              >
-                                <span>+😊</span>
-                              </button>
-
-                              {/* Floating Emoji Reaction Picker */}
-                              {openPickerMsgId === msg.id && (
-                                <div
-                                  onClick={(e) => e.stopPropagation()}
-                                  className={`absolute ${
-                                    msg.isMe ? 'right-0' : 'left-0'
-                                  } bottom-7 z-30 ms-card px-2 py-1.5 shadow-xl flex items-center gap-1 max-w-[calc(100vw-2.5rem)] overflow-x-auto no-scrollbar`}
-                                >
-                                  {QUICK_EMOJIS.map((emoji) => (
-                                    <button
-                                      key={emoji}
-                                      type="button"
-                                      data-testid="chat-emoji-option"
-                                      onClick={() => {
-                                        onToggleReaction(activeChat.id, msg.id, emoji);
-                                        setOpenPickerMsgId(null);
-                                      }}
-                                      className="w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] text-base flex items-center justify-center cursor-pointer transition-transform hover:scale-115"
-                                    >
-                                      {emoji}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-
-                              <button
-                                type="button"
-                                data-testid="chat-msg-menu-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setMenuMsgId(msg.id);
-                                }}
-                                className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center justify-center p-0.5 min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
-                                title={tr(lang, 'chat_msg_menu')}
-                                aria-label={tr(lang, 'chat_msg_menu')}
-                              >
-                                <Icon name="more" size={15} />
-                              </button>
+                          {/* Подвал сообщения: отметки, время, статус и одна кнопка «⋯» (реакции внутри меню) */}
+                          <div className="mt-1 flex items-center justify-end gap-2 text-[11px] text-[var(--text-muted)]">
+                            <div className="flex items-center gap-1.5 tabular-nums">
                               {activeChat.pinnedMessageId === msg.id && (
                                 <Icon name="pin" size={11} className="text-[var(--accent)]" />
                               )}
@@ -1806,9 +1768,6 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                                   <Icon name="star" size={11} />
                                 </span>
                               )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 tabular-nums ml-auto">
                               {settings.showTechDetails && msg.transportUsed && (
                                 <span className="hidden sm:inline">{msg.transportUsed} ·</span>
                               )}
@@ -1820,6 +1779,19 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                               <span>{msg.time}</span>
                               {msg.isMe && renderStatusReceipt(msg.status, msg.id)}
                             </div>
+                                                      <button
+                                type="button"
+                                data-testid="chat-msg-menu-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMenuMsgId(msg.id);
+                                }}
+                                className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center justify-center rounded-md p-0.5 min-h-8 min-w-8 sm:min-h-0 sm:min-w-0 opacity-75 hover:opacity-100"
+                                title={tr(lang, 'chat_msg_menu')}
+                                aria-label={tr(lang, 'chat_msg_menu')}
+                              >
+                                <Icon name="more" size={14} />
+                              </button>
                           </div>
                         </div>
                       </div>
@@ -1894,7 +1866,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                         handleSend();
                       }
                     }}
-                    placeholder={lang === 'ru' ? 'Сообщение...' : 'Message...'}
+                    placeholder={lang === 'ru' ? (simpleView ? 'Текст...' : 'Сообщение...') : 'Message...'}
                     maxLength={MAX_LEN}
                     data-testid="chat-input-mobile"
                     className="ms-input py-2 px-3 text-sm flex-1 min-w-0"
@@ -1954,7 +1926,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                   </div>
                 </div>
 
-                {!isLocalChatId(activeChat.id) && (
+                {!simpleView && !isLocalChatId(activeChat.id) && (
                   <ul
                     data-testid="chat-status-legend"
                     aria-label={tr(lang, 'chat_status_legend')}
@@ -1989,7 +1961,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         <ChatMessageMenu
           title={tr(lang, 'chat_msg_menu')}
           actions={buildMessageActions(menuMsg)}
-          emojis={!isLocalChatId(activeChat?.id ?? '') && !isUnsentId(menuMsg.id) ? QUICK_EMOJIS : undefined}
+          emojis={QUICK_EMOJIS}
           myEmoji={menuMsg.reactions.find((r) => r.reacted)?.label}
           onReact={(emoji) => {
             if (activeChat) onToggleReaction(activeChat.id, menuMsg.id, emoji);

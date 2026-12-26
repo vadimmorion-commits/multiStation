@@ -16,17 +16,23 @@ import { useDeviceRole } from '../lib/deviceRole';
 import {
   AppSettings,
   AudioDeviceOption,
-  FontFamilyId,
-  ScaleMode,
+
+  MobileNavLabelsMode,
   SectionId,
+  UiDensityMode,
+  WorkspaceWidthMode,
   ThemeId,
+  UiShell,
 } from '../types';
 import { THEMES, tr } from '../i18n';
 import { Icon } from './Icons';
 import { ScrollTabs } from './ScrollTabs';
+import { SHELL_OPTIONS, ShellPreviewThumb } from './ShellSwitcher';
 import { AmbientSettings } from './ambient/AmbientSettings';
 import { APP_VERSION, CHANGELOG_ENTRIES } from '../data/seedData';
 import { AudioDevicesPanel } from './AudioDevicesPanel';
+import { FontAndScaleControls } from './FontAndScaleControls';
+import { VideoSourcesPanel } from './VideoSourcesPanel';
 import { applyUpdate, checkUpdate, UpdateInfo } from '../api';
 
 interface SettingsSectionProps {
@@ -44,10 +50,19 @@ interface SettingsSectionProps {
   onScanDevices: () => void;
   onTestSpeaker: (deviceId: string) => void;
   onNotify: (msg: string, kind?: ToastKind) => void;
+  /** Простой вид сейчас включён (вручную или сам на телефоне). */
+  effectiveSimpleView: boolean;
+  /** С какой вкладки открыть (например, из «Кинотеатра» — «Источники видео»). */
+  initialTab?: 'video';
   onSetPassword: (newPassword: string) => Promise<void>;
   onDisablePassword: () => Promise<void>;
   onEnableTotp: (code: string) => Promise<void>;
   onDisableTotp: () => Promise<void>;
+  /** Оболочка, действующая сейчас (с учётом ширины экрана). */
+  activeShell: UiShell;
+  isPhone: boolean;
+  onSelectShell: (shell: UiShell) => void;
+  onOpenHome: () => void;
 }
 
 type SettingsTab =
@@ -56,10 +71,11 @@ type SettingsTab =
   | 'typography'
   | 'security'
   | 'general'
+  | 'video'
   | 'advanced'
   | 'about';
 
-const HIDEABLE_SECTIONS: SectionId[] = ['media', 'files', 'workspace', 'backups', 'help'];
+const HIDEABLE_SECTIONS: SectionId[] = ['media', 'cinema', 'files', 'workspace', 'backups', 'help'];
 
 export const SettingsSection: React.FC<SettingsSectionProps> = ({
   settings,
@@ -76,13 +92,19 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   onScanDevices,
   onTestSpeaker,
   onNotify,
+  effectiveSimpleView,
+  initialTab,
   onSetPassword,
   onDisablePassword,
   onEnableTotp,
   onDisableTotp,
+  activeShell,
+  isPhone,
+  onSelectShell,
+  onOpenHome,
 }) => {
   const { lang } = settings;
-  const [tab, setTab] = useState<SettingsTab>('devices');
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'devices');
   /** Детский профиль: обновление и прочее «взрослое» узел всё равно не выполнит, кнопку не показываем. */
   const childProfile = useDeviceRole().child;
   const [proxyDraft, setProxyDraft] = useState(settings.proxyUrl);
@@ -123,6 +145,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
     { id: 'typography', label: tr(lang, 'setTypography') },
     { id: 'security', label: tr(lang, 'setSecurity') },
     { id: 'general', label: tr(lang, 'setGeneral') },
+    { id: 'video', label: lang === 'ru' ? 'Источники видео' : 'Video sources' },
     { id: 'advanced', label: tr(lang, 'setAdvanced') },
     { id: 'about', label: tr(lang, 'setAbout') },
   ];
@@ -140,14 +163,14 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       <ChildModeNotice lang={lang} place="settings" />
 
       {/* Internal Settings Navigation */}
-      <ScrollTabs lang={lang} wrapFrom="md">
+      <ScrollTabs lang={lang}>
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             data-active={tab === t.id}
             onClick={() => setTab(t.id)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -218,6 +241,242 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </button>
             </div>
           </section>
+
+          {/* Оболочка: три карточки для этой ширины экрана и отдельный выбор для телефона */}
+          <section className="ms-card p-5 space-y-4" data-testid="shell-settings">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  {lang === 'ru' ? 'Оболочка интерфейса' : 'Interface layout'}
+                </div>
+                <div className="text-xs text-[var(--text-muted)]">
+                  {lang === 'ru'
+                    ? 'Все разделы, плееры, звонки и декор работают в каждой оболочке одинаково. Выбор сохраняется на этом устройстве.'
+                    : 'Every section, player, call and decor works the same in every layout. The choice is stored on this device.'}
+                </div>
+                <div className="text-xs text-[var(--text-muted)]">
+                  {isPhone
+                    ? lang === 'ru' ? 'Карточки меняют вид на телефоне и в узком окне.' : 'The cards change the phone and narrow-window layout.'
+                    : lang === 'ru' ? 'Карточки меняют вид на широком экране.' : 'The cards change the wide-screen layout.'}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeShell === 'launcher' && (
+                  <button type="button" onClick={onOpenHome} className="ms-btn-secondary text-[11px] py-1 px-2.5">
+                    <Icon name="grid" size={12} />
+                    <span>{lang === 'ru' ? 'Открыть плитки' : 'Open tiles'}</span>
+                  </button>
+                )}
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                  {lang === 'ru' ? 'Мгновенное переключение' : 'Instant switch'}
+                </span>
+              </div>
+            </div>
+
+            <div role="group" aria-label={lang === 'ru' ? 'Оболочка интерфейса' : 'Interface layout'} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {SHELL_OPTIONS.map((opt) => {
+                const active = activeShell === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`shell-card-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => onSelectShell(opt.id)}
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer space-y-2.5 ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--bg-active)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <ShellPreviewThumb mode={opt.id} active={active} />
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1">
+                          {lang === 'ru' ? opt.labelRu : opt.labelEn}
+                          {active && <Icon name="check" size={13} className="text-[var(--accent)]" />}
+                        </span>
+                        {opt.badgeRu && (
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)] whitespace-nowrap">
+                            {lang === 'ru' ? opt.badgeRu : opt.badgeEn}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] leading-snug">{lang === 'ru' ? opt.descRu : opt.descEn}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {lang === 'ru' ? 'Отдельный вид для телефона' : 'Dedicated phone layout'}
+                </div>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  {lang === 'ru' ? 'Рекомендуем «Домашний экран» (плитки)' : 'Recommended: Tile Home'}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label={lang === 'ru' ? 'Отдельный вид для телефона' : 'Dedicated phone layout'}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+              >
+                {(
+                  [
+                    { id: 'same', label: lang === 'ru' ? 'Как на ПК' : 'Same as desktop' },
+                    { id: 'classic', label: lang === 'ru' ? 'Классика' : 'Classic' },
+                    { id: 'launcher', label: lang === 'ru' ? 'Домашний экран (плитки)' : 'Tile Home' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-shell-option={m.id}
+                    aria-pressed={settings.mobileUiShell === m.id}
+                    onClick={() => onUpdate({ mobileUiShell: m.id })}
+                    className={`px-3 py-2 min-h-[44px] sm:min-h-0 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                      settings.mobileUiShell === m.id
+                        ? 'bg-[var(--bg-active)] border-[var(--accent)] text-[var(--accent)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          <section className="ms-card p-5 space-y-4" data-testid="layout-settings">
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              {lang === 'ru' ? 'Компоновка и удобство' : 'Layout & responsiveness'}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <div className="text-xs text-[var(--text-secondary)]">
+                  {lang === 'ru' ? 'Плотность карточек' : 'Card density'}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'compact', ru: 'Плотная', en: 'Compact' },
+                      { id: 'normal', ru: 'Обычная', en: 'Normal' },
+                      { id: 'comfortable', ru: 'Просторно', en: 'Spacious' },
+                    ] as { id: UiDensityMode; ru: string; en: string }[]
+                  ).map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => onUpdate({ uiDensity: d.id })}
+                      aria-pressed={(settings.uiDensity ?? 'normal') === d.id}
+                      className={`min-h-[44px] sm:min-h-0 py-1.5 px-2 rounded-lg text-[11px] font-medium border cursor-pointer ${
+                        (settings.uiDensity ?? 'normal') === d.id
+                          ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lang === 'ru' ? d.ru : d.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs text-[var(--text-secondary)]">
+                  {lang === 'ru' ? 'Рабочая область (ПК)' : 'Workspace width (desktop)'}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'normal', ru: 'Обычная (1280px)', en: 'Standard (1280px)' },
+                      { id: 'wide', ru: 'Широкая (1720px)', en: 'Wide (1720px)' },
+                    ] as { id: WorkspaceWidthMode; ru: string; en: string }[]
+                  ).map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => onUpdate({ workspaceWidth: w.id })}
+                      aria-pressed={(settings.workspaceWidth ?? 'normal') === w.id}
+                      className={`min-h-[44px] sm:min-h-0 py-1.5 px-2 rounded-lg text-[11px] font-medium border cursor-pointer ${
+                        (settings.workspaceWidth ?? 'normal') === w.id
+                          ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lang === 'ru' ? w.ru : w.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs text-[var(--text-secondary)]">
+                  {lang === 'ru' ? 'Нижнее меню на телефоне' : 'Mobile bottom nav labels'}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'auto', ru: 'Авто', en: 'Auto' },
+                      { id: 'show', ru: 'С подписью', en: 'Labels' },
+                      { id: 'icons', ru: 'Иконки', en: 'Icons' },
+                    ] as { id: MobileNavLabelsMode; ru: string; en: string }[]
+                  ).map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => onUpdate({ mobileNavLabels: l.id })}
+                      aria-pressed={(settings.mobileNavLabels ?? 'auto') === l.id}
+                      className={`min-h-[44px] sm:min-h-0 py-1.5 px-2 rounded-lg text-[11px] font-medium border cursor-pointer ${
+                        (settings.mobileNavLabels ?? 'auto') === l.id
+                          ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lang === 'ru' ? l.ru : l.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {lang === 'ru' ? 'Компактная боковая панель' : 'Collapsed sidebar rail'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'ru' ? 'Узкая полоса иконок в режиме «Классика»' : 'Narrow icon rail in Classic shell'}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.sidebarCollapsed)}
+                  onChange={(e) => onUpdate({ sidebarCollapsed: e.target.checked })}
+                  className="accent-[var(--accent)] w-4 h-4 shrink-0"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* Только в приложении Android: настройки самой системы, которых нет в веб-интерфейсе */}
+          {typeof window.__dppScanner?.openSettings === 'function' && (
+            <section className="ms-card p-5 space-y-3" data-testid="android-settings">
+              <div>
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  {lang === 'ru' ? 'Настройки на этом телефоне' : 'Settings on this phone'}
+                </div>
+                <div className="text-xs text-[var(--text-muted)]">
+                  {lang === 'ru'
+                    ? 'Запуск после перезагрузки, батарея, мобильная сеть, папка для копий, разрешения и сканер.'
+                    : 'Start after reboot, battery, mobile network, backup folder, permissions and scanner.'}
+                </div>
+              </div>
+              <button type="button" className="ms-btn-secondary min-h-[44px]" onClick={() => window.__dppScanner?.openSettings?.()}>
+                {lang === 'ru' ? 'Открыть настройки Android' : 'Open Android settings'}
+              </button>
+            </section>
+          )}
 
           <AmbientSettings settings={settings} onUpdate={onUpdate} />
 
@@ -345,42 +604,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
 
       {/* TAB 2: TYPOGRAPHY & SCALE */}
       {tab === 'typography' && (
+        <div className="space-y-5">
+        <FontAndScaleControls settings={settings} isPhone={isPhone} effectiveSimpleView={effectiveSimpleView} onUpdate={onUpdate} />
         <section className="ms-card p-6 space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-[var(--text-primary)] block">
-                {tr(lang, 'fontFamilyLabel')}
-              </label>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {lang === 'ru'
-                  ? 'Шрифты берутся напрямую из вашей ОС — интерфейс работает одинаково быстро даже без доступа в интернет.'
-                  : 'Fonts load directly from your operating system so the interface stays fast with zero internet access.'}
-              </p>
-              <div className="space-y-2">
-                {(
-                  [
-                    { id: 'sans', label: tr(lang, 'fontSans') },
-                    { id: 'serif', label: tr(lang, 'fontSerif') },
-                    { id: 'mono', label: tr(lang, 'fontMono') },
-                  ] as { id: FontFamilyId; label: string }[]
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => onUpdate({ fontFamily: f.id })}
-                    className={`w-full text-left px-4 py-2.5 rounded-lg border text-sm cursor-pointer transition-colors ${
-                      settings.fontFamily === f.id
-                        ? 'bg-[var(--bg-active)] border-[var(--accent)] text-[var(--text-primary)] font-medium'
-                        : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-5">
               <div className="space-y-2">
                 <div className="flex justify-between text-xs">
                   <span className="font-semibold text-[var(--text-primary)]">
@@ -423,36 +650,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  {tr(lang, 'scaleLabel')}
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'compact', label: tr(lang, 'scaleCompact') },
-                      { id: 'normal', label: tr(lang, 'scaleNormal') },
-                      { id: 'large', label: tr(lang, 'scaleLarge') },
-                    ] as { id: ScaleMode; label: string }[]
-                  ).map((sc) => (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => onUpdate({ scale: sc.id })}
-                      className={`py-2 rounded-lg text-xs font-medium cursor-pointer ${
-                        settings.scale === sc.id
-                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {sc.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
           </div>
         </section>
+        </div>
       )}
 
       {/* TAB 3: SECURITY, 2FA & PROXY */}
@@ -643,6 +843,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
 
       {/* TAB 3b: GENERAL (запуск, работа в фоне, выход) */}
       {tab === 'general' && <AppControls lang={lang} />}
+
+      {tab === 'video' && <VideoSourcesPanel lang={lang} />}
 
       {/* TAB 4: ADVANCED MODE (HIDE SECTIONS + TECH DETAILS) */}
       {tab === 'advanced' && (

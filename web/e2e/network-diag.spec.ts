@@ -50,6 +50,12 @@ async function openNetwork(page: Page, name = 'Сеть и каналы') {
   await page.getByRole('button', { name }).first().click();
 }
 
+/** Карта связи — отдельная вкладка раздела «Сеть». */
+async function openMap(page: Page) {
+  await openNetwork(page);
+  await page.getByRole('tab', { name: 'Карта и устройства' }).click();
+}
+
 async function openLanHelp(page: Page, tab = 'Помощь по локальной сети') {
   await page.getByRole('tab', { name: tab }).click();
   await expect(page.getByTestId('netdiag')).toBeVisible();
@@ -341,7 +347,7 @@ async function mockFamily(
 test('карта связи: настоящие узлы и рёбра, подписи «как идёт связь», свежесть и статус словами, без proxy_tunnel', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await mockFamily(page);
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   await expect(map.getByTestId('topology-self')).toContainText('Мой ПК');
   await expect(map.getByTestId('topology-self')).toContainText('Посредник для друзей и соседей');
@@ -389,7 +395,7 @@ test('карта связи: настоящие узлы и рёбра, подп
 test('карта связи: старый узел без маршрута (404) — спокойное сообщение и список устройств семьи', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await mockFamily(page, null);
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   await expect(map.getByTestId('topology-unavailable')).toContainText('недоступна на этом узле');
   await expect(map.getByTestId('topology-unavailable')).toContainText('Ниже список устройств семьи');
@@ -401,7 +407,7 @@ test('карта связи: старый узел без маршрута (404)
 test('карта связи (390 px): без горизонтальной прокрутки, все подписи видны', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockFamily(page);
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   await expect(map.getByTestId('topology-node')).toHaveCount(5);
   await map.getByRole('button', { name: /Семья и контакты/ }).click();
@@ -757,7 +763,7 @@ test('карта связи: статус карточки — худший по
     ],
   );
   await mockFamily(page, { json: topo });
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   await expect(map.getByTestId('topology-node')).toHaveCount(4);
 
@@ -787,7 +793,7 @@ test('карта связи: статус карточки — худший по
 test('карта связи: время обновления не в живой области', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await mockFamily(page);
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   const summary = map.getByTestId('topology-summary');
   await expect(summary).toHaveAttribute('role', 'status');
@@ -798,7 +804,7 @@ test('карта связи: время обновления не в живой 
 });
 
 test('карта связи: в семье только это устройство — карты нет вовсе, запрос не уходит, пустого списка и фразы про список ниже нет', async ({ page }) => {
-  // Карта показывается, когда в семье есть хотя бы два действующих устройства (FamilyPanel): одинокому узлу нечего связывать.
+  // Карта показывается, когда в семье есть хотя бы два действующих устройства (NetworkSection): одинокому узлу нечего связывать.
   await page.setViewportSize({ width: 1280, height: 900 });
   let calls = 0;
   await page.route('**/api/status', (route) => route.fulfill({ json: { ...STATUS, devices: STATUS.devices.slice(0, 1) } }));
@@ -806,8 +812,8 @@ test('карта связи: в семье только это устройст�
     calls += 1;
     return route.fulfill({ status: 404, json: { error: 'not found' } });
   });
-  await openNetwork(page);
-  await expect(page.getByTestId('family-devices')).toBeVisible();
+  await openMap(page);
+  await expect(page.getByTestId('map-no-devices')).toBeVisible();
   await expect(page.getByTestId('topology-map')).toHaveCount(0);
   await expect(page.getByTestId('topology-unavailable')).toHaveCount(0);
   await expect(page.getByTestId('topology-fallback')).toHaveCount(0);
@@ -833,7 +839,7 @@ test('карта связи: устаревший ответ не затирае
     }
     return route.fulfill({ json: one('Свежая карта') });
   });
-  await openNetwork(page);
+  await openMap(page);
   await page.getByRole('button', { name: 'Обновить карту связи', exact: true }).click();
   await expect(cardOf(page, 'Свежая карта')).toBeVisible();
   await slowDone;
@@ -849,7 +855,7 @@ test('карта связи: сбой обновления — прежние д
   await page.route('**/api/network/topology', (route) =>
     mode === 'ok' ? route.fulfill({ json: TOPOLOGY }) : route.fulfill({ status: 500, json: { error: 'internal failure' } }),
   );
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   await expect(map.getByTestId('topology-node')).toHaveCount(5);
   await expect(map.getByTestId('topology-stale')).toHaveCount(0);
@@ -874,7 +880,7 @@ test('карта связи: после «недоступно на этом у�
     calls += 1;
     return route.fulfill({ status: 404, json: { error: 'not found' } });
   });
-  await openNetwork(page);
+  await openMap(page);
   await expect(page.getByTestId('topology-unavailable')).toBeVisible();
   expect(calls).toBe(1);
 
@@ -897,7 +903,7 @@ test('карта связи: при возврате на вкладку обн�
     calls += 1;
     return route.fulfill({ json: TOPOLOGY });
   });
-  await openNetwork(page);
+  await openMap(page);
   await expect(page.getByTestId('topology-node').first()).toBeVisible();
   expect(calls).toBe(1);
 
@@ -917,7 +923,7 @@ for (const theme of ['dark-obsidian', 'light-meadow'] as const) {
     await page.setViewportSize({ width: 1280, height: 900 });
     await mockFamily(page);
     await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: DIAG }));
-    await openNetwork(page);
+    await openMap(page);
 
     // карта
     const map = page.getByTestId('topology-map');
@@ -967,7 +973,7 @@ test('карта связи: «само обращалось» только ко
     ],
   };
   await mockFamily(page, { json: topo });
-  await openNetwork(page);
+  await openMap(page);
   const map = page.getByTestId('topology-map');
   const nodes = map.getByTestId('topology-node');
   const card = (name: string) => nodes.filter({ has: page.getByTestId('topology-node-name').filter({ hasText: name }) });

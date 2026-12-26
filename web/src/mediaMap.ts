@@ -47,7 +47,8 @@ export function mapLocalVideo(m: LocalMediaItem, ru: boolean): VideoItem {
     codec: extOf(m.title),
     size: formatBytes(m.size),
     sizeBytes: m.size,
-    poster: '',
+    // Готовое превью (на Android — от самой системы) вместо разбора видео в окне.
+    poster: m.cover_url || '',
     videoUrl: m.stream_url,
     audioTracks: [ru ? 'Оригинал' : 'Original'],
     subtitleTracks: [{ id: 'off', label: ru ? 'Выключены' : 'Off', sampleLine: '' }],
@@ -79,7 +80,7 @@ export function mapLocalTrack(m: LocalMediaItem): MusicTrack {
   };
 }
 
-export function mapFramePhotoItem(p: { path?: string; name?: string; size?: number; mtime?: number; document?: boolean }, rawUrl: (path: string) => string): PhotoItem {
+export function mapFramePhotoItem(p: { path?: string; name?: string; folder?: string; size?: number; mtime?: number; document?: boolean }, rawUrl: (path: string) => string): PhotoItem {
   const path = String(p?.path || '');
   const norm = path.replace(/\\/g, '/');
   const dir = norm.slice(0, Math.max(0, norm.lastIndexOf('/')));
@@ -87,9 +88,12 @@ export function mapFramePhotoItem(p: { path?: string; name?: string; size?: numb
   return {
     id: path,
     title: p?.name || lastSegment(path),
-    album: lastSegment(dir),
-    folder: lastSegment(dir),
-    fullPath: path.includes('/') || path.includes('\\') ? path : undefined,
+    // Android отдаёт папку отдельно (из content://-адреса её не вывести): «DCIM/Camera».
+    album: lastSegment(p?.folder || dir),
+    folder: lastSegment(p?.folder || dir),
+    fullPath: path.startsWith('content:')
+      ? p?.folder ? `${p.folder}/${p.name || lastSegment(path)}` : undefined
+      : path.includes('/') || path.includes('\\') ? path : undefined,
     date: iso,
     dateIso: iso,
     size: formatBytes(p?.size || 0),
@@ -97,6 +101,7 @@ export function mapFramePhotoItem(p: { path?: string; name?: string; size?: numb
     dimensions: '',
     camera: '',
     src: rawUrl(path),
+    thumb: `${rawUrl(path)}&thumb=1`,
     sharedWithFamily: false,
     sha256: '',
     sourceKind: 'local',

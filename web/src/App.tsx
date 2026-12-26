@@ -30,6 +30,7 @@ import {
   SectionId,
   SharedFileItem,
   TaskItem,
+  UiShell,
   VideoItem,
 } from './types';
 import { THEMES, tr } from './i18n';
@@ -39,15 +40,22 @@ import {
 } from './data/seedData';
 import { BrandMark, Icon, IconName } from './components/Icons';
 import { OverviewSection } from './components/OverviewSection';
+import { FirstRunScalePrompt } from './components/FontAndScaleControls';
+import { hasChosenScaleOnFirstRun, markScaleChosenOnFirstRun, normalizeFontFamily, resolveUiScalePercent } from './data/fontCatalog';
+import { LauncherHome, LauncherTile } from './components/LauncherHome';
+import { SHELL_OPTIONS, ShellSwitcher } from './components/ShellSwitcher';
+import { AirDock } from './components/AirDock';
 import { ChatsSection } from './components/ChatsSection';
 import { CallOverlay } from './components/CallOverlay';
 import { MediaSection } from './components/MediaSection';
 import { PhotoLightbox } from './components/PhotoLightbox';
 import { PhotoFrame } from './components/PhotoFrame';
+import { isPhone, prepareScan } from './lib/nativeAccess';
 import { FilesSection } from './components/FilesSection';
 import { WorkspaceSection } from './components/WorkspaceSection';
 import { NetworkSection } from './components/NetworkSection';
 import { BackupsSection } from './components/BackupsSection';
+import { CinemaSection } from './components/CinemaSection';
 import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
@@ -65,7 +73,7 @@ import { GlobalMiniPlayer } from './components/GlobalMiniPlayer';
 import { VideoPipWindow } from './components/VideoPipWindow';
 import { VideoModalPlayer } from './components/VideoModalPlayer';
 import { MediaShareDialog } from './components/MediaShareDialog';
-import { ambientConfig } from './components/ambient/meta';
+import { AMBIENT_THEMES, ambientConfig } from './components/ambient/meta';
 import { HolidayHint } from './components/ambient/HolidayHint';
 import { mapLocalTrack, mapLocalVideo, mapFramePhotoItem } from './mediaMap';
 import { ONLINE_WINDOW_MS } from './lib/family';
@@ -107,6 +115,10 @@ import {
   markPhotoDocuments,
   fetchLocalMediaFull,
   scanLocalMedia,
+  fetchAudioStatus,
+  playNativeAudio,
+  stopNativeAudio,
+  setNativeAudioVolume,
   fetchLocalMediaScanStatus,
   trashLocalMedia,
   trashPhotos,
@@ -178,9 +190,96 @@ function loadInitialSettings(): AppSettings {
   }
 }
 
+/** Уже этой ширины (брейкпоинт lg) действует настройка оболочки «на телефоне». */
+const PHONE_QUERY = '(max-width: 1023px)';
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const q = window.matchMedia(query);
+    const onChange = () => setMatches(q.matches);
+    onChange();
+    q.addEventListener('change', onChange);
+    return () => q.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
+/** Шаг истории браузера: по нему работают «Назад» в шапке, Alt+←, кнопка мыши и системная «Назад» Android. */
+interface NavEntry {
+  section: SectionId;
+  mediaTab: MediaTab;
+  depth: number;
+}
+
+/**
+ * Приоритет задачи узел пока не хранит (в таблице tasks и API задач нет поля priority),
+ * поэтому он запоминается на этом устройстве по id задачи и подмешивается после загрузки.
+ */
+const TASK_PRIORITY_KEY = 'multistation_task_priority_v1';
+
+function loadTaskPriorities(): Record<string, TaskItem['priority']> {
+  try {
+    const raw = localStorage.getItem(TASK_PRIORITY_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberTaskPriority(id: string, priority: TaskItem['priority']) {
+  try {
+    const map = loadTaskPriorities();
+    map[id] = priority;
+    localStorage.setItem(TASK_PRIORITY_KEY, JSON.stringify(map));
+  } catch {
+    // localStorage недоступен — приоритет останется только в текущей сессии
+  }
+}
+
+function applyTaskPriorities(tasks: TaskItem[]): TaskItem[] {
+  const map = loadTaskPriorities();
+  return tasks.map((t) => {
+    const saved = map[t.id];
+    const priority: TaskItem['priority'] =
+      saved === 'high' || saved === 'low' || saved === 'normal' ? saved : t.priority || 'normal';
+    return { ...t, priority };
+  });
+}
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
-  const [section, setSection] = useState<SectionId>('overview');
+  // Выбранный раздел. 'home' (плитки) есть только у оболочки launcher, в классической это «Обзор».
+  const [chosenSection, setSection] = useState<SectionId>('home');
+  const phone = useMediaQuery(PHONE_QUERY);
+  const shell: UiShell = phone && settings.mobileUiShell !== 'same' ? settings.mobileUiShell : settings.uiShell;
+  const launcher = shell === 'launcher';
+  const airy = shell === 'dock';
+  // Без бокового меню («Воздушная» и плитки): меню выдвигается кнопкой и на широком экране.
+  const sidebar = shell === 'classic';
+  const [shellPickerOpen, setShellPickerOpen] = useState(false);
+  const [dockMoreOpen, setDockMoreOpen] = useState(false);
+  // «Ещё» есть только у видимого дока: после смены оболочки или сужения окна оно не должно ждать «Назад».
+  useEffect(() => {
+    if (!airy || phone) setDockMoreOpen(false);
+  }, [airy, phone]);
+  const section: SectionId = chosenSection === 'home' && !launcher ? 'overview' : chosenSection;
+  const uiScale = resolveUiScalePercent(settings.uiScale, settings.scale);
+  const narrowPhone = useMediaQuery('(max-width: 399px)');
+  // Только значки: по выбору, на узком экране в «авто», и всегда при 150 % и крупнее (подписи не помещаются).
+  const navIconsOnly = uiScale >= 150 || settings.mobileNavLabels === 'icons' || (settings.mobileNavLabels !== 'show' && narrowPhone);
+  const simpleView =
+    settings.simpleViewOverride === 'on' ? true : settings.simpleViewOverride === 'off' ? false : phone && uiScale >= 150;
+  // Простой вид на телефоне: кнопки шапки собраны в «Ещё».
+  const headerCompact = simpleView && phone;
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
+  useEffect(() => {
+    if (!headerCompact) setHeaderMoreOpen(false);
+  }, [headerCompact]);
+  const [firstRunScaleOpen, setFirstRunScaleOpen] = useState(() => !hasChosenScaleOnFirstRun());
+  const [depth, setDepth] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
   const [mediaTab, setMediaTab] = useState<MediaTab>('video');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -275,6 +374,11 @@ export default function App() {
 
   // Local Smart Organizer & Unified LAN Catalog / Duplicates
   const [organizerOpen, setOrganizerOpen] = useState(false);
+  /** Вкладка, с которой открыть Настройки; после ухода из них сбрасывается. */
+  const [settingsStartTab, setSettingsStartTab] = useState<'video' | undefined>(undefined);
+  useEffect(() => {
+    if (section !== 'settings') setSettingsStartTab(undefined);
+  }, [section]);
   const [organizerDomain, setOrganizerDomain] = useState<'media' | 'documents'>('media');
 
   // Presence / Activity Mode, Auto-Away, Media Interrupt & Incoming Alerts
@@ -341,6 +445,7 @@ export default function App() {
   const [nodeName, setNodeName] = useState<string | null>(null);
   const [networkName, setNetworkName] = useState<string | null>(null);
   const [photoFrameOpen, setPhotoFrameOpen] = useState(false);
+  const [photoFrameIds, setPhotoFrameIds] = useState<string[]>([]);
 
   // Гидрация реальных данных узла (при пустой базе остаются демо-данные).
   useEffect(() => {
@@ -348,6 +453,7 @@ export default function App() {
     hydrate()
       .then((d) => {
         if (cancelled) return;
+        setHydrated(true);
         setMyDeviceId(d.myDeviceId);
         setNodeName(d.nodeName);
         setNetworkName(d.networkName);
@@ -359,7 +465,7 @@ export default function App() {
             setActiveChatId(d.chats[0].id);
           }
           if (d.notes.length) setNotes(d.notes);
-          if (d.tasks.length) setTasks(d.tasks);
+          if (d.tasks.length) setTasks(applyTaskPriorities(d.tasks));
           if (d.library.length) setLibrary(d.library);
           if (d.files.length) setFiles(d.files);
           if (d.backups.length) setBackups(d.backups);
@@ -370,7 +476,7 @@ export default function App() {
           setChats(d.chats as ChatThread[]);
           setActiveChatId(d.chats.length ? d.chats[0].id : '');
           setNotes(d.notes);
-          setTasks(d.tasks);
+          setTasks(applyTaskPriorities(d.tasks));
           setLibrary(d.library);
           setFiles(d.files);
           setBackups(d.backups);
@@ -379,7 +485,10 @@ export default function App() {
           setStreams([]);
           setPlugins([]);
           setAccessRequests([]);
-          fetchFramePhotos()
+          // Первая страница появляется сразу, остальное дочитывается (только пока список пуст).
+          fetchFramePhotos((part) => {
+            if (!cancelled) setPhotos((prev) => (prev.length ? prev : part.map(mapFramePhoto)));
+          })
             .then((items) => {
               if (cancelled) return;
               setPhotos((items && items.length ? items.map(mapFramePhoto) : []));
@@ -502,8 +611,11 @@ export default function App() {
     const themeMeta = THEMES.find((t) => t.id === settings.theme) ?? THEMES[0];
     html.setAttribute('data-theme', settings.theme);
     html.setAttribute('data-mode', themeMeta.mode);
-    html.setAttribute('data-font', settings.fontFamily);
+    html.setAttribute('data-font', normalizeFontFamily(settings.fontFamily));
     html.setAttribute('data-scale', settings.scale);
+    html.setAttribute('data-ui-scale', String(uiScale));
+    html.setAttribute('data-simple-view', String(simpleView));
+    html.setAttribute('data-density', settings.uiDensity ?? 'normal');
     const decor = ambientConfig(settings);
     html.setAttribute('data-ambient-active', String(decor.style !== 'off'));
     if (decor.style !== 'off' && settings.accentFromDecor) html.setAttribute('data-decor-accent', decor.theme);
@@ -517,7 +629,7 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
-  }, [settings]);
+  }, [settings, uiScale, simpleView]);
 
   // Global Ctrl+K shortcut
   useEffect(() => {
@@ -569,12 +681,94 @@ export default function App() {
     });
   };
 
+  // Выбрано устройство «напрямую»: файл из своей медиатеки играет узел, а не страница.
+  const nativeTrackId = settings.nativeAudioDevice
+    ? (/\/api\/media\/local\/([^/?]+)\/stream/.exec(currentTrack?.audioUrl ?? '')?.[1] ?? '')
+    : '';
+  const [nativeRestart, setNativeRestart] = useState(0);
+  const nativeActiveRef = useRef(false);
+  const nativeSeekRef = useRef(false);
+  const nativeEndedRef = useRef<() => void>(() => {});
+  const nativeVolume = musicMuted ? 0 : Math.round(Math.max(0, Math.min(100, settings.outputVolume)));
+
+  // После перезагрузки страницы прежний звук узла никто не ведёт: останавливаем.
+  useEffect(() => {
+    if (settings.nativeAudioDevice) stopNativeAudio().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!nativeTrackId || !isMusicPlaying) {
+      if (nativeActiveRef.current) {
+        nativeActiveRef.current = false;
+        stopNativeAudio().catch(() => {});
+      }
+      return;
+    }
+    audioElRef.current?.pause();
+    loadedAudioSrcRef.current = '';
+    nativeActiveRef.current = true;
+    let cancelled = false;
+    const trackId = currentTrack?.id;
+    const position = musicProgressSec;
+    const run = async () => {
+      try {
+        const started = await playNativeAudio({
+          media_id: nativeTrackId,
+          device_id: settings.nativeAudioDevice === 'default' ? '' : settings.nativeAudioDevice!,
+          exclusive: !!settings.nativeAudioExclusive,
+          position,
+          volume: nativeVolume,
+        });
+        while (!cancelled) {
+          const st = await fetchAudioStatus(true);
+          if (cancelled || st.session !== started.session) return;
+          if (st.state === 'error') throw new Error(st.error);
+          if (st.state === 'idle') return;
+          setMusicProgressSec(st.position);
+          const d = Math.round(st.source?.duration ?? 0);
+          if (d > 0) setTracks((prev) => (prev.some((t) => t.id === trackId && t.durationSec !== d) ? prev.map((t) => (t.id === trackId ? { ...t, durationSec: d } : t)) : prev));
+          if (st.state === 'ended') {
+            nativeEndedRef.current();
+            return;
+          }
+        }
+      } catch (e) {
+        if (cancelled) return;
+        const code = e instanceof Error ? e.message : '';
+        const ru = settings.lang === 'ru';
+        showToast(
+          code === 'need_ffmpeg'
+            ? ru ? 'Для этого формата нужен установленный ffmpeg' : 'This format needs ffmpeg installed'
+            : code === 'device_lost'
+              ? ru ? 'Звуковое устройство отключено' : 'The audio device was disconnected'
+              : ru ? 'Не удалось воспроизвести напрямую на этом устройстве' : 'Direct playback failed on this device',
+          'warn',
+        );
+        setIsMusicPlaying(false);
+      }
+    };
+    // Во время перемотки ползунком устройство не открывается на каждый шаг.
+    const delay = nativeSeekRef.current ? 150 : 0;
+    nativeSeekRef.current = false;
+    const timer = window.setTimeout(() => void run(), delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMusicPlaying, nativeTrackId, settings.nativeAudioDevice, settings.nativeAudioExclusive, nativeRestart]);
+
+  useEffect(() => {
+    if (nativeActiveRef.current) setNativeAudioVolume(nativeVolume).catch(() => {});
+  }, [nativeVolume]);
+
   // Звук играет настоящим <audio> в корне приложения, поэтому не прерывается при смене страницы.
   useEffect(() => {
     const el = audioElRef.current;
     if (!el) return;
     const url = currentTrack?.audioUrl;
-    if (!url || !isMusicPlaying) {
+    if (nativeTrackId || !url || !isMusicPlaying) {
       el.pause();
       return;
     }
@@ -585,7 +779,7 @@ export default function App() {
     }
     el.play().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMusicPlaying, currentTrack?.audioUrl]);
+  }, [isMusicPlaying, currentTrack?.audioUrl, nativeTrackId]);
 
   useEffect(() => {
     const el = audioElRef.current;
@@ -594,8 +788,37 @@ export default function App() {
 
   const seekMusic = (sec: number) => {
     setMusicProgressSec(sec);
+    if (nativeTrackId) {
+      nativeSeekRef.current = true;
+      setNativeRestart((n) => n + 1);
+      return;
+    }
     if (audioElRef.current && currentTrack?.audioUrl) audioElRef.current.currentTime = sec;
   };
+
+  const handleTrackEnded = () => {
+    if (musicRepeat === 'one') {
+      if (!nativeTrackId && audioElRef.current) {
+        audioElRef.current.currentTime = 0;
+        audioElRef.current.play().catch(() => {});
+      }
+      if (nativeTrackId) {
+        setNativeRestart((n) => n + 1);
+      }
+      setMusicProgressSec(0);
+      return;
+    }
+    const nextId = getNextTrackId(currentTrackId || currentTrack?.id || '');
+    if (musicRepeat === 'off' && nextId === (currentTrackId || currentTrack?.id)) {
+      setIsMusicPlaying(false);
+      setMusicProgressSec(0);
+      return;
+    }
+    if (nativeTrackId && nextId === (currentTrackId || currentTrack?.id)) setNativeRestart((n) => n + 1);
+    setCurrentTrackId(nextId);
+    setMusicProgressSec(0);
+  };
+  nativeEndedRef.current = handleTrackEnded;
 
   // ---- Видео
   const handleSeekVideo = (sec: number) => {
@@ -634,10 +857,10 @@ export default function App() {
   };
 
   // ---- Локальная медиатека узла
+  const mediaLoaded = useRef(false);
   const reloadLocalMedia = async (): Promise<number> => {
-    try {
-      const { items, tags_pending } = await fetchLocalMediaFull();
-      const ru = settings.lang === 'ru';
+    const ru = settings.lang === 'ru';
+    const apply = (items: Awaited<ReturnType<typeof fetchLocalMediaFull>>['items']) => {
       setLocalMedia(items);
       setVideos(
         items.filter((i) => i.kind === 'video').map((i) => {
@@ -654,6 +877,12 @@ export default function App() {
         const keptSet = new Set(kept);
         return [...kept, ...newTracks.filter((t) => !keptSet.has(t.id)).map((t) => t.id)];
       });
+    };
+    try {
+      // Первую страницу показываем только при первой загрузке: при обновлении список не должен укорачиваться.
+      const { items, tags_pending } = await fetchLocalMediaFull(mediaLoaded.current ? undefined : apply);
+      mediaLoaded.current = true;
+      apply(items);
       return tags_pending;
     } catch {
       return 0;
@@ -661,7 +890,7 @@ export default function App() {
   };
 
   const reloadPhotos = () => {
-    fetchFramePhotos()
+    fetchFramePhotos((part) => setPhotos((prev) => (prev.length ? prev : part.map(mapFramePhoto))))
       .then((items) => setPhotos(items && items.length ? items.map(mapFramePhoto) : []))
       .catch(() => {});
   };
@@ -698,6 +927,12 @@ export default function App() {
   const startScan = async () => {
     const ru = settings.lang === 'ru';
     try {
+      // На телефоне сначала разрешение и свежий список от Android; без доступа объяснение показывает «Медиа».
+      if (isPhone()) {
+        const access = await prepareScan('media');
+        if (access && !access.media) return;
+        reloadPhotos();
+      }
       const r = await scanLocalMedia();
       if (!r.started && !r.running) return;
     } catch (e: any) {
@@ -1201,6 +1436,15 @@ export default function App() {
     });
   };
 
+  // Текущее место читается из ref: navigate вызывают и из запомненных замыканий (пункты поиска).
+  const placeRef = useRef({ section, mediaTab, depth });
+  placeRef.current = { section, mediaTab, depth };
+  const writeHistory = (mode: 'push' | 'replace', entry: NavEntry) => {
+    window.history[mode === 'push' ? 'pushState' : 'replaceState']({ ms: entry }, '');
+    placeRef.current = entry;
+    setDepth(entry.depth);
+  };
+
   const navigate = (sec: SectionId, nextMediaTab?: MediaTab) => {
     const leavingVideoView =
       (sec !== 'media' || (nextMediaTab && nextMediaTab !== 'video')) &&
@@ -1210,10 +1454,17 @@ export default function App() {
       setVideoModalOpen(false);
       setVideoPipOpen(true);
     }
+    const at = placeRef.current;
+    if (sec !== at.section || (nextMediaTab && nextMediaTab !== at.mediaTab)) {
+      writeHistory('push', { section: sec, mediaTab: nextMediaTab ?? at.mediaTab, depth: at.depth + 1 });
+    }
     setSection(sec);
     if (nextMediaTab) setMediaTab(nextMediaTab);
     setMobileMenuOpen(false);
     setNotifOpen(false);
+    setShellPickerOpen(false);
+    setDockMoreOpen(false);
+    setHeaderMoreOpen(false);
   };
 
   const handleChangeMediaTab = (nextTab: MediaTab) => {
@@ -1221,7 +1472,115 @@ export default function App() {
       setVideoModalOpen(false);
       setVideoPipOpen(true);
     }
+    // Вкладка внутри раздела не становится отдельным шагом «Назад».
+    writeHistory('replace', { ...placeRef.current, mediaTab: nextTab });
     setMediaTab(nextTab);
+  };
+
+  /** «Назад» при открытом окне закрывает окно и оставляет на месте. */
+  const closeTopOverlay = (): boolean => {
+    if (lightboxIdx !== null) setLightboxIdx(null);
+    else if (photoFrameOpen) setPhotoFrameOpen(false);
+    else if (shareFiles) setShareFiles(null);
+    else if (organizerOpen) setOrganizerOpen(false);
+    else if (paletteOpen) setPaletteOpen(false);
+    else if (videoModalOpen) closeVideo();
+    else if (shellPickerOpen) setShellPickerOpen(false);
+    else if (dockMoreOpen) setDockMoreOpen(false);
+    else if (notifOpen) setNotifOpen(false);
+    else if (headerMoreOpen) setHeaderMoreOpen(false);
+    else if (mobileMenuOpen) setMobileMenuOpen(false);
+    else return false;
+    return true;
+  };
+
+  const returningRef = useRef(false);
+  const onPopRef = useRef<(entry: NavEntry) => void>(() => {});
+  onPopRef.current = (entry) => {
+    if (returningRef.current) {
+      returningRef.current = false;
+      return;
+    }
+    const at = placeRef.current;
+    if (entry.depth !== at.depth && closeTopOverlay()) {
+      returningRef.current = true;
+      window.history.go(at.depth - entry.depth);
+      return;
+    }
+    if ((entry.section !== 'media' || entry.mediaTab !== 'video') && (videoModalOpen || (videoPlaying && !videoPipOpen)) && activeVideo) {
+      setVideoModalOpen(false);
+      setVideoPipOpen(true);
+    }
+    placeRef.current = entry;
+    setDepth(entry.depth);
+    setSection(entry.section);
+    setMediaTab(entry.mediaTab);
+    setMobileMenuOpen(false);
+    setNotifOpen(false);
+    setShellPickerOpen(false);
+    setDockMoreOpen(false);
+    setHeaderMoreOpen(false);
+  };
+
+  useEffect(() => {
+    // После перезагрузки приложение открывается с начала; глубину сохраняем, более ранние шаги остаются в истории.
+    const kept = (window.history.state?.ms as NavEntry | undefined)?.depth ?? 0;
+    writeHistory('replace', { section: placeRef.current.section, mediaTab: placeRef.current.mediaTab, depth: kept });
+    const onPop = (e: PopStateEvent) => {
+      const entry = (e.state as { ms?: NavEntry } | null)?.ms;
+      if (entry) onPopRef.current(entry);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const goBack = () => window.history.back();
+  const homeSection: SectionId = launcher ? 'home' : 'overview';
+  const goHome = () => navigate(homeSection);
+
+  // Alt+←, Alt+H, Esc (меню и уведомления).
+  const keysRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keysRef.current = (e) => {
+    if (e.key === 'Escape') {
+      setMobileMenuOpen(false);
+      setNotifOpen(false);
+      setDockMoreOpen(false);
+      setHeaderMoreOpen(false);
+      return;
+    }
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'ArrowLeft') {
+      // Лайтбокс и фоторамка сами заняты стрелками.
+      if (lightboxIdx !== null || photoFrameOpen) return;
+      e.preventDefault();
+      if (placeRef.current.depth > 0) goBack();
+      return;
+    }
+    const el = e.target as HTMLElement | null;
+    if (el?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    if (e.code === 'KeyH') {
+      e.preventDefault();
+      goHome();
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keysRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  /** Выбор оболочки: на телефоне меняется вид телефона, на широком экране — вид широкого.
+   *  «Воздушная» на телефоне своего вида не имеет: как в макете, она ставится общей, а отдельный вид телефона снимается. */
+  const selectShell = (next: UiShell, fromHeader = false) => {
+    updateSettings(
+      !phone ? { uiShell: next } : next === 'dock' ? { uiShell: next, mobileUiShell: 'same' } : { mobileUiShell: next },
+    );
+    setShellPickerOpen(false);
+    // Из шапки плитки открываются сразу; в Настройках человек остаётся на месте.
+    if (fromHeader && next === 'launcher' && shell !== 'launcher') navigate('home');
+    const option = SHELL_OPTIONS.find((o) => o.id === next)!;
+    showToast(settings.lang === 'ru' ? `Оболочка: ${option.labelRu}` : `Shell: ${option.labelEn}`);
   };
 
   const handleSyncNow = () => {
@@ -1240,7 +1599,7 @@ export default function App() {
           if (d.devices.length) setDevices(d.devices);
         }
         if (d.notes.length) setNotes(d.notes);
-        if (d.tasks.length) setTasks(d.tasks);
+        if (d.tasks.length) setTasks(applyTaskPriorities(d.tasks));
         if (d.files.length) setFiles(d.files);
         return chat.refreshMessages(activeChatId);
       })
@@ -1332,6 +1691,7 @@ export default function App() {
     {
       label: tr(settings.lang, 'navGroupMain'),
       items: [
+        ...(launcher ? [{ id: 'home' as const, icon: 'grid' as const }] : []),
         { id: 'overview', icon: 'home' },
         { id: 'chats', icon: 'chat', badge: unreadChatsCount },
       ],
@@ -1340,6 +1700,7 @@ export default function App() {
       label: tr(settings.lang, 'navGroupMedia'),
       items: [
         { id: 'media', icon: 'media' },
+        { id: 'cinema', icon: 'tv' },
         { id: 'files', icon: 'files', badge: pendingApprovalsCount },
       ],
     },
@@ -1359,14 +1720,27 @@ export default function App() {
     },
   ];
 
+  // Плитки домашнего экрана: тот же список и те же скрытые разделы, что и в меню.
+  const launcherTiles: LauncherTile[] = navGroups
+    .flatMap((g) => g.items)
+    .filter((it) => it.id !== 'home' && !settings.hiddenSections.includes(it.id));
+
+  const dockItems = navGroups
+    .flatMap((g) => g.items)
+    .filter((it) => it.id !== 'home' && !settings.hiddenSections.includes(it.id));
+
   // Command Palette Items
   const paletteItems: PaletteItem[] = useMemo(() => {
     const items: PaletteItem[] = [
+      ...(launcher
+        ? [{ id: 'nav-home', label: tr(settings.lang, 'nav_home'), sub: tr(settings.lang, 'navGroupMain'), icon: 'grid' as const, action: () => navigate('home') }]
+        : []),
       { id: 'nav-overview', label: tr(settings.lang, 'nav_overview'), sub: tr(settings.lang, 'navGroupMain'), icon: 'home', action: () => navigate('overview') },
       { id: 'nav-chats', label: tr(settings.lang, 'nav_chats'), sub: tr(settings.lang, 'navGroupMain'), icon: 'chat', action: () => navigate('chats') },
       { id: 'nav-media-photo', label: `${tr(settings.lang, 'nav_media')} · ${tr(settings.lang, 'tabPhotos')}`, sub: tr(settings.lang, 'navGroupMedia'), icon: 'photo', action: () => navigate('media', 'photos') },
       { id: 'nav-media-video', label: `${tr(settings.lang, 'nav_media')} · ${tr(settings.lang, 'tabVideo')}`, sub: tr(settings.lang, 'navGroupMedia'), icon: 'film', action: () => navigate('media', 'video') },
       { id: 'nav-media-music', label: `${tr(settings.lang, 'nav_media')} · ${tr(settings.lang, 'tabMusic')}`, sub: tr(settings.lang, 'navGroupMedia'), icon: 'music', action: () => navigate('media', 'music') },
+      { id: 'nav-cinema', label: tr(settings.lang, 'nav_cinema'), sub: tr(settings.lang, 'navGroupMedia'), icon: 'tv', action: () => navigate('cinema') },
       { id: 'nav-files', label: tr(settings.lang, 'nav_files'), sub: tr(settings.lang, 'navGroupMedia'), icon: 'files', action: () => navigate('files') },
       { id: 'nav-workspace', label: tr(settings.lang, 'nav_workspace'), sub: tr(settings.lang, 'navGroupPersonal'), icon: 'workspace', action: () => navigate('workspace') },
       { id: 'nav-network', label: tr(settings.lang, 'nav_network'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'network', action: () => navigate('network') },
@@ -1394,7 +1768,7 @@ export default function App() {
       })
     );
     return items;
-  }, [settings.lang, files, notes]);
+  }, [settings.lang, files, notes, launcher]);
 
   const currentTheme = THEMES.find((t) => t.id === settings.theme) ?? THEMES[0];
   const toggleQuickLightDark = () => {
@@ -1402,23 +1776,118 @@ export default function App() {
     updateSettings({ theme: next });
   };
 
-  const renderSidebarContent = () => (
+  // Живут в шапке или, в простом виде на телефоне, в её меню «Ещё».
+  const shellSwitcher = (
+    <ShellSwitcher
+      lang={settings.lang}
+      activeShell={shell}
+      isPhone={phone}
+      hasPhoneOverride={settings.mobileUiShell !== 'same'}
+      open={shellPickerOpen}
+      onOpen={() => {
+        setNotifOpen(false);
+        setDockMoreOpen(false);
+        setShellPickerOpen(true);
+      }}
+      onClose={() => setShellPickerOpen(false)}
+      onSelectShell={(next) => {
+        setHeaderMoreOpen(false);
+        selectShell(next, true);
+      }}
+      onResetPhoneOverride={() => {
+        updateSettings({ mobileUiShell: 'same' });
+        setShellPickerOpen(false);
+        showToast(settings.lang === 'ru' ? 'На телефоне теперь тот же вид, что на ПК' : 'Phone shell now mirrors desktop');
+      }}
+    />
+  );
+  const presenceMenu = (
+    <PresenceMenu
+      compact={uiScale >= 150}
+      lang={settings.lang}
+      effectiveMode={effectivePresence}
+      configuredMode={settings.presenceMode}
+      autoAwayMinutes={settings.autoAwayMinutes}
+      isAutoAwayActive={isAutoAway}
+      isInLiveCall={callState.active}
+      onSelectMode={(mode) => {
+        setIsAutoAway(false);
+        updateSettings({ presenceMode: mode });
+        if (mode === 'dnd') {
+          setIncomingCall(null);
+          setIncomingAlert(null);
+        }
+      }}
+      onChangeAutoAway={(mins) => {
+        updateSettings({ autoAwayMinutes: mins });
+        showToast(
+          mins === 0
+            ? settings.lang === 'ru'
+              ? 'Автопереход в «Отошёл» отключён'
+              : 'Auto-away disabled'
+            : settings.lang === 'ru'
+              ? `Автопереход в «Отошёл»: через ${mins} мин простоя`
+              : `Auto-away after ${mins} min idle`
+        );
+      }}
+      onSimulateIncomingCall={handleSimulateIncomingCall}
+      onSimulateIncomingMessage={handleSimulateIncomingMessage}
+      showDemo={settings.showTechDetails}
+    />
+  );
+
+  // compact: боковое меню свёрнуто в полосу значков; canCollapse: это само боковое меню, а не выдвижное
+  const renderSidebarContent = (closable = false, compact = false, canCollapse = false) => (
     <div className="flex flex-col h-full">
       {/* Brand Lockup */}
-      <div className="px-4 py-4 border-b border-[var(--border-hairline)] flex items-center gap-3">
+      <div className={`${compact ? 'px-1 flex-col gap-2' : 'px-4 gap-3'} py-4 border-b border-[var(--border-hairline)] flex items-center`}>
         <BrandMark size={34} />
-        <div className="min-w-0">
-          <div className="text-sm font-bold tracking-tight text-[var(--text-primary)] truncate">
-            MultiStation
+        {!compact && (
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-bold tracking-tight text-[var(--text-primary)] truncate">
+              MultiStation
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] truncate">
+              {tr(settings.lang, 'brandSub')}
+            </div>
           </div>
-          <div className="text-[11px] text-[var(--text-muted)] truncate">
-            {tr(settings.lang, 'brandSub')}
-          </div>
-        </div>
+        )}
+        {canCollapse && (
+          <button
+            type="button"
+            data-testid="sidebar-collapse"
+            onClick={() => updateSettings({ sidebarCollapsed: !compact })}
+            aria-expanded={!compact}
+            className="ms-btn-ghost p-1.5 shrink-0"
+            aria-label={
+              compact
+                ? settings.lang === 'ru' ? 'Развернуть меню' : 'Expand sidebar'
+                : settings.lang === 'ru' ? 'Свернуть в полосу значков' : 'Collapse sidebar'
+            }
+            title={
+              compact
+                ? settings.lang === 'ru' ? 'Развернуть меню' : 'Expand sidebar'
+                : settings.lang === 'ru' ? 'Свернуть в полосу значков' : 'Collapse sidebar'
+            }
+          >
+            <Icon name={compact ? 'chevron-right' : 'chevron-left'} size={15} />
+          </button>
+        )}
+        {closable && (
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            data-testid="drawer-close"
+            className="ms-btn-ghost p-2 shrink-0"
+            aria-label={settings.lang === 'ru' ? 'Закрыть меню' : 'Close menu'}
+          >
+            <Icon name="x" size={16} />
+          </button>
+        )}
       </div>
 
       {/* Navigation Groups */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Primary">
+      <nav className={`flex-1 overflow-y-auto ${compact ? 'px-1.5' : 'px-3'} py-4 space-y-5`} aria-label="Primary">
         {navGroups.map((group) => {
           const visibleItems = group.items.filter(
             (it) => !settings.hiddenSections.includes(it.id)
@@ -1426,9 +1895,11 @@ export default function App() {
           if (visibleItems.length === 0) return null;
           return (
             <div key={group.label} className="space-y-1">
-              <div className="px-2.5 pb-1 text-[11px] font-semibold text-[var(--text-muted)]">
-                {group.label}
-              </div>
+              {!compact && (
+                <div className="px-2.5 pb-1 text-[11px] font-semibold text-[var(--text-muted)]">
+                  {group.label}
+                </div>
+              )}
               {visibleItems.map((item) => {
                 const active = section === item.id;
                 return (
@@ -1437,7 +1908,8 @@ export default function App() {
                     type="button"
                     onClick={() => navigate(item.id)}
                     aria-current={active ? 'page' : undefined}
-                    className={`w-full px-2.5 py-2 rounded-lg text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    title={compact ? tr(settings.lang, `nav_${item.id}`) : undefined}
+                    className={`relative w-full ${compact ? 'px-0 justify-center' : 'px-2.5 justify-between'} py-2 rounded-lg text-sm flex items-center gap-2 transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--bg-active)] text-[var(--accent)] font-semibold'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -1445,9 +1917,11 @@ export default function App() {
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon name={item.icon} size={17} />
-                      <span className="truncate">{tr(settings.lang, `nav_${item.id}`)}</span>
+                      <span className={compact ? 'sr-only' : 'truncate'}>{tr(settings.lang, `nav_${item.id}`)}</span>
                     </span>
-                    {item.badge && item.badge > 0 ? (
+                    {item.badge && item.badge > 0 && compact ? (
+                      <span aria-hidden="true" className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--accent)]" />
+                    ) : item.badge && item.badge > 0 ? (
                       <span className="min-w-[20px] h-5 px-1.5 rounded-md bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-semibold flex items-center justify-center tabular-nums">
                         {item.badge}
                       </span>
@@ -1461,7 +1935,7 @@ export default function App() {
       </nav>
 
       {/* Bottom Node Sync & Quick Language / Version */}
-      <div className="p-3 border-t border-[var(--border-hairline)] space-y-2.5">
+      <div className={`${compact ? 'p-1.5' : 'p-3'} border-t border-[var(--border-hairline)] space-y-2.5`}>
         <button
           type="button"
           onClick={handleSyncNow}
@@ -1469,10 +1943,10 @@ export default function App() {
           className="ms-btn-primary w-full text-xs py-2"
         >
           <Icon name="sync" size={14} className={syncing ? 'animate-spin' : ''} />
-          <span>{syncing ? tr(settings.lang, 'syncing') : tr(settings.lang, 'syncNow')}</span>
+          <span className={compact ? 'sr-only' : ''}>{syncing ? tr(settings.lang, 'syncing') : tr(settings.lang, 'syncNow')}</span>
         </button>
 
-        <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-muted)]">
+        <div className={`${compact ? 'hidden' : 'flex'} items-center justify-between px-1 text-[11px] text-[var(--text-muted)]`}>
           <button
             type="button"
             onClick={() => navigate('settings')}
@@ -1510,7 +1984,7 @@ export default function App() {
   );
 
   return (
-    <div className="ms-app-root min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div data-shell={shell} data-rail={sidebar && settings.sidebarCollapsed ? 'true' : undefined} className="ms-app-root min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {ambient.style !== 'off' && (
         <Suspense fallback={null}>
           <AmbientDecorLayer
@@ -1542,21 +2016,29 @@ export default function App() {
       )}
 
       {/* Desktop Sidebar. z-20: снег и листья декора (z-18) летят над страницей, но не над меню */}
-      <aside className="hidden lg:block w-64 shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-screen z-20">
-        {renderSidebarContent()}
-      </aside>
+      {sidebar && (
+        <aside
+          className={`hidden lg:block ${settings.sidebarCollapsed ? 'w-[68px]' : 'w-64'} shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-screen z-20`}
+        >
+          {renderSidebarContent(false, Boolean(settings.sidebarCollapsed), true)}
+        </aside>
+      )}
+
+      {/* Android после сканирования кода открывает «Сеть» из скрипта (MainActivity.inviteFillJs: [data-nav]).
+          Без бокового меню держим для него невидимую кнопку. */}
+      {!sidebar && <button type="button" hidden data-nav="network" onClick={() => navigate('network')} />}
 
       {/* Mobile Slide-Over Drawer */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+          className={`fixed inset-0 z-40 bg-black/60${sidebar ? ' lg:hidden' : ''}`}
         >
           <aside
             onClick={(e) => e.stopPropagation()}
             className="w-72 max-w-[85vw] h-full pb-[var(--safe-bottom)] bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)]"
           >
-            {renderSidebarContent()}
+            {renderSidebarContent(airy)}
           </aside>
         </div>
       )}
@@ -1570,19 +2052,64 @@ export default function App() {
         {/* Clean Top Header Bar */}
         <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Mobile menu button + Section breadcrumb */}
-          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1 sm:gap-3 min-w-0 lg:shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden ms-btn-ghost p-2 -ml-2 shrink-0"
+              className={`${sidebar ? 'lg:hidden ' : ''}ms-btn-ghost ms-header-btn ms-header-icon-btn -ml-1`}
               aria-label="Menu"
             >
               <Icon name="menu" size={18} />
             </button>
-            <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+            {airy && (
+              <button
+                type="button"
+                onClick={goHome}
+                data-testid="header-brand"
+                className="hidden lg:inline-flex items-center gap-2 pr-2.5 border-r border-[var(--border-hairline)] cursor-pointer hover:opacity-90 shrink-0"
+                title={settings.lang === 'ru' ? 'На главную' : 'Go home'}
+              >
+                <BrandMark size={26} />
+                <span className="text-xs font-semibold tracking-tight text-[var(--text-primary)]">MultiStation</span>
+              </button>
+            )}
+            {depth > 0 && (
+              <button
+                type="button"
+                onClick={goBack}
+                data-testid="nav-back"
+                className="ms-btn-ghost ms-header-btn ms-header-icon-btn"
+                aria-label={settings.lang === 'ru' ? 'Назад' : 'Back'}
+                title={settings.lang === 'ru' ? 'Назад (Alt+←)' : 'Back (Alt+Left)'}
+              >
+                <Icon name="chevron-left" size={18} />
+              </button>
+            )}
+            {/* На телефоне «Домой» есть в нижнем меню. */}
+            {!sidebar && section !== homeSection && (
+              <button
+                type="button"
+                onClick={goHome}
+                data-testid="nav-home"
+                className="hidden lg:inline-flex ms-btn-ghost ms-header-btn ms-header-icon-btn"
+                aria-label={tr(settings.lang, 'nav_home')}
+                title={`${tr(settings.lang, 'nav_home')} (Alt+H)`}
+              >
+                <Icon name={launcher ? 'grid' : 'home'} size={17} />
+              </button>
+            )}
+            <span
+              data-testid="header-title"
+              className={`ms-header-title text-sm font-semibold text-[var(--text-primary)] truncate${
+                // на телефоне при крупном размере названию нет места: у разделов свои заголовки
+                phone && (simpleView ? section !== 'overview' && section !== 'home' : uiScale >= 125 || depth > 0 || (section !== 'overview' && section !== 'home')) ? ' hidden' : ''
+              }`}
+            >
               {/* На телефоне название программы не помещается вместе с разделом: показываем только раздел. */}
               <span className="hidden sm:inline lg:hidden">MultiStation · </span>
-              {tr(settings.lang, `nav_${section}`)}
+              <span aria-current={launcher ? 'page' : undefined}>
+                {section === 'home' && phone && uiScale >= 125 ? (settings.lang === 'ru' ? 'Домой' : 'Home') : tr(settings.lang, `nav_${section}`)}
+              </span>
             </span>
           </div>
 
@@ -1590,13 +2117,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="hidden sm:flex items-center justify-between gap-4 w-56 xl:w-72 shrink min-w-0 px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-xs text-[var(--text-muted)] cursor-pointer transition-colors"
+            className={`hidden sm:flex items-center justify-between gap-4 ${uiScale >= 150 ? '' : 'w-56 xl:w-72 '}shrink min-w-0 ms-header-search h-9 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-xs text-[var(--text-muted)] cursor-pointer transition-colors`}
+            aria-label={tr(settings.lang, 'searchPlaceholder')}
           >
             <span className="inline-flex items-center gap-2 truncate">
               <Icon name="search" size={14} />
-              <span className="truncate">{tr(settings.lang, 'searchPlaceholder')}</span>
+              {uiScale < 150 && <span className="truncate">{tr(settings.lang, 'searchPlaceholder')}</span>}
             </span>
-            <kbd className="font-mono text-[10px] opacity-75 shrink-0 whitespace-nowrap">Ctrl K</kbd>
+            {uiScale < 150 && <kbd className="font-mono text-[10px] opacity-75 shrink-0 whitespace-nowrap">Ctrl K</kbd>}
           </button>
 
           {/* Zone 3: Presence Mode Switcher + Notifications */}
@@ -1604,45 +2132,20 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="sm:hidden ms-btn-ghost p-2"
-              aria-label="Search"
+              data-testid="header-search"
+              className={`sm:hidden ms-btn-secondary ms-header-btn ms-header-icon-btn${launcher || headerCompact ? ' !hidden' : ''}`}
+              aria-label={tr(settings.lang, 'searchPlaceholder')}
             >
-              <Icon name="search" size={17} />
+              <Icon name="search" size={16} />
             </button>
 
-            <DesktopHeaderActions lang={settings.lang} />
-
-            <PresenceMenu
-              lang={settings.lang}
-              effectiveMode={effectivePresence}
-              configuredMode={settings.presenceMode}
-              autoAwayMinutes={settings.autoAwayMinutes}
-              isAutoAwayActive={isAutoAway}
-              isInLiveCall={callState.active}
-              onSelectMode={(mode) => {
-                setIsAutoAway(false);
-                updateSettings({ presenceMode: mode });
-                if (mode === 'dnd') {
-                  setIncomingCall(null);
-                  setIncomingAlert(null);
-                }
-              }}
-              onChangeAutoAway={(mins) => {
-                updateSettings({ autoAwayMinutes: mins });
-                showToast(
-                  mins === 0
-                    ? settings.lang === 'ru'
-                      ? 'Автопереход в «Отошёл» отключён'
-                      : 'Auto-away disabled'
-                    : settings.lang === 'ru'
-                      ? `Автопереход в «Отошёл»: через ${mins} мин простоя`
-                      : `Auto-away after ${mins} min idle`
-                );
-              }}
-              onSimulateIncomingCall={handleSimulateIncomingCall}
-              onSimulateIncomingMessage={handleSimulateIncomingMessage}
-              showDemo={settings.showTechDetails}
-            />
+            {!headerCompact && (
+              <>
+                <DesktopHeaderActions lang={settings.lang} />
+                {shellSwitcher}
+                {presenceMenu}
+              </>
+            )}
 
             <button
               type="button"
@@ -1650,7 +2153,7 @@ export default function App() {
                 if (!notifOpen) markNoticesSeen();
                 setNotifOpen((v) => !v);
               }}
-              className="ms-btn-secondary p-2 relative"
+              className={`ms-btn-secondary ms-header-btn ms-header-icon-btn relative${headerCompact ? ' !hidden' : ''}`}
               aria-label={tr(settings.lang, 'notifications')}
             >
               <Icon name="bell" size={16} />
@@ -1660,6 +2163,70 @@ export default function App() {
                 </span>
               )}
             </button>
+
+            {headerCompact && (
+              <button
+                type="button"
+                data-testid="header-more-btn"
+                onClick={() => setHeaderMoreOpen((v) => !v)}
+                className="ms-btn-secondary ms-header-btn text-xs gap-1.5 relative"
+                aria-expanded={headerMoreOpen}
+                aria-label={settings.lang === 'ru' ? 'Ещё действия' : 'More actions'}
+              >
+                <Icon name="more" size={18} />
+                <span>{settings.lang === 'ru' ? 'Ещё' : 'More'}</span>
+                {pendingApprovalsCount + unreadNotices > 0 && effectivePresence !== 'dnd' && (
+                  <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[var(--accent)]" />
+                )}
+              </button>
+            )}
+            {headerCompact &&
+              headerMoreOpen &&
+              createPortal(
+                <>
+                  <div data-testid="header-more-scrim" className="fixed inset-0 z-[41] bg-black/40" onClick={() => setHeaderMoreOpen(false)} />
+                  <div data-testid="header-more-menu" className="fixed inset-x-3 top-16 z-[42] ms-card p-3 shadow-2xl space-y-2 max-h-[75dvh] overflow-y-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeaderMoreOpen(false);
+                        setPaletteOpen(true);
+                      }}
+                      className="ms-btn-secondary w-full text-sm"
+                    >
+                      <Icon name="search" size={16} />
+                      <span>{settings.lang === 'ru' ? 'Быстрый поиск' : 'Quick search'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeaderMoreOpen(false);
+                        markNoticesSeen();
+                        setNotifOpen(true);
+                      }}
+                      className="ms-btn-secondary w-full text-sm"
+                    >
+                      <Icon name="bell" size={16} />
+                      <span>
+                        {tr(settings.lang, 'notifications')}
+                        {pendingApprovalsCount + unreadNotices > 0 && effectivePresence !== 'dnd'
+                          ? ` (${pendingApprovalsCount + unreadNotices})`
+                          : ''}
+                      </span>
+                    </button>
+                    <button type="button" onClick={() => navigate('settings')} className="ms-btn-secondary w-full text-sm">
+                      <Icon name="settings" size={16} />
+                      <span>{tr(settings.lang, 'nav_settings')}</span>
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border-hairline)]">
+                      <DesktopHeaderActions lang={settings.lang} />
+                      {shellSwitcher}
+                      {presenceMenu}
+                    </div>
+                  </div>
+                </>,
+                document.body,
+              )}
 
             {/* Notifications Popover: в document.body, иначе backdrop-blur шапки запирает в ней и затемнение */}
             {notifOpen &&
@@ -1764,15 +2331,17 @@ export default function App() {
 
         {/* Main Viewport Container */}
         <main
-          className={`w-full max-w-[1280px] mx-auto ${
+          className={`w-full ${
+            uiScale >= 125 ? 'ms-scale-wide max-w-full' : settings.workspaceWidth === 'wide' ? 'max-w-[1720px]' : 'max-w-[1280px]'
+          } mx-auto ${
             section === 'chats'
               ? // Чаты занимают ровно экран под шапкой: плашки сверху сжимают окно чата, а не прокручивают страницу.
                 `flex-none h-[calc(100dvh-3.5rem)] flex flex-col px-0 pt-0 lg:px-8 lg:pt-6 ${
                   bottomPlayerOpen
-                    ? 'pb-[calc(7.75rem+var(--safe-bottom))] lg:pb-24'
-                    : 'pb-[calc(3.5rem+var(--safe-bottom))] lg:pb-6'
+                    ? 'pb-[calc(7.75rem+var(--safe-bottom))] lg:pb-[calc(6rem+var(--dock-space))]'
+                    : 'pb-[calc(3.5rem+var(--safe-bottom))] lg:pb-[calc(1.5rem+var(--dock-space))]'
                 }`
-              : 'flex-1 px-4 sm:px-6 lg:px-8 py-6 pb-[calc(7rem+var(--safe-bottom))] lg:pb-24'
+              : 'flex-1 px-4 sm:px-6 lg:px-8 py-6 pb-[calc(7rem+var(--safe-bottom))] lg:pb-[calc(6rem+var(--dock-space))]'
           }`}
         >
           <div
@@ -1787,9 +2356,79 @@ export default function App() {
             <CloseGuard lang={settings.lang} />
             <AnalyticsNotice lang={settings.lang} />
             <InstallNotice lang={settings.lang} />
+            {firstRunScaleOpen && (
+              <div className="mb-3">
+                <FirstRunScalePrompt
+                  lang={settings.lang}
+                  currentScale={uiScale}
+                  onSelectScale={(pct) =>
+                    updateSettings({ uiScale: pct, scale: pct >= 125 ? 'large' : 'normal', simpleViewOverride: 'auto' })
+                  }
+                  onDone={() => {
+                    markScaleChosenOnFirstRun();
+                    setFirstRunScaleOpen(false);
+                  }}
+                />
+              </div>
+            )}
           </div>
           <div key={section} className={`ms-page-enter${section === 'chats' ? ' flex-1 min-h-0 flex flex-col' : ''}`}>
-            {section === 'overview' && <HolidayHint settings={settings} onUpdate={updateSettings} onNotify={showToast} />}
+            {(section === 'overview' || section === 'home') && (
+              <HolidayHint settings={settings} onUpdate={updateSettings} onNotify={showToast} />
+            )}
+            {section === 'home' && (
+              <LauncherHome
+                simpleView={simpleView}
+                lang={settings.lang}
+                tiles={launcherTiles}
+                loaded={hydrated}
+                nodeName={nodeName}
+                networkName={networkName}
+                peers={devices.filter((d) => !d.isCurrent && d.id !== myDeviceId)}
+                chats={viewChats}
+                unreadChats={unreadChatsCount}
+                pendingApprovals={pendingApprovalsCount}
+                photos={photos}
+                videos={videos}
+                tracks={tracks}
+                currentTrack={currentTrack}
+                isMusicPlaying={isMusicPlaying}
+                files={files}
+                tasks={tasks}
+                notesCount={notes.length}
+                backups={backups}
+                themeName={settings.lang === 'ru' ? currentTheme.nameRu : currentTheme.nameEn}
+                themeColors={[currentTheme.canvas, currentTheme.surface, currentTheme.accent]}
+                decorName={
+                  ambient.style === 'off' ? '' : AMBIENT_THEMES.find((a) => a.id === ambient.theme)?.[settings.lang === 'ru' ? 'labelRu' : 'labelEn'] ?? ''
+                }
+                events={events}
+                onNavigate={navigate}
+                onOpenChat={(chatId) => {
+                  setActiveChatId(chatId);
+                  setOpenChatThread(true);
+                  navigate('chats');
+                }}
+                onOpenSearch={() => setPaletteOpen(true)}
+                onToggleTrack={(id) => {
+                  setInterruptedReason(null);
+                  setResumePrompt(null);
+                  setMusicBarOpen(true);
+                  if (id !== currentTrackId) {
+                    setCurrentTrackId(id);
+                    setMusicProgressSec(0);
+                    setIsMusicPlaying(true);
+                  } else {
+                    setIsMusicPlaying((v) => !v);
+                  }
+                }}
+                onOpenVideo={handleOpenVideoModal}
+                onSwitchToClassic={() => {
+                  updateSettings(phone && settings.mobileUiShell !== 'same' ? { mobileUiShell: 'classic' } : { uiShell: 'classic' });
+                  window.scrollTo(0, 0);
+                }}
+              />
+            )}
             {section === 'overview' && (
               <OverviewSection
                 settings={settings}
@@ -1821,6 +2460,7 @@ export default function App() {
 
             {section === 'chats' && (
               <ChatsSection
+                simpleView={simpleView}
                 settings={settings}
                 chats={viewChats}
                 activeChatId={activeChatId}
@@ -1863,6 +2503,17 @@ export default function App() {
               />
             )}
 
+            {section === 'cinema' && (
+              <CinemaSection
+                lang={settings.lang}
+                onNotify={showToast}
+                onOpenSources={() => {
+                  setSettingsStartTab('video');
+                  navigate('settings');
+                }}
+              />
+            )}
+
             {section === 'media' && (
               <MediaSection
                 settings={settings}
@@ -1901,7 +2552,10 @@ export default function App() {
                 onScan={startScan}
                 onShare={handleShareMedia}
                 onMarkDocuments={handleMarkDocuments}
-                onOpenPhotoFrame={() => setPhotoFrameOpen(true)}
+                onOpenPhotoFrame={(ids) => {
+                  setPhotoFrameIds(ids);
+                  setPhotoFrameOpen(true);
+                }}
                 onOpenVideo={handleOpenVideoModal}
                 onOpenPhoto={(idx) => setLightboxIdx(idx)}
                 onTogglePhotoShare={(id) => {
@@ -2115,17 +2769,29 @@ export default function App() {
                 events={events}
                 library={library}
                 onSaveNote={(id, title, body) => {
-                  apiSaveNote(id.startsWith('n-') ? null : id, title, body)
-                    .then(() => hydrate())
-                    .then((d) => {
-                      if (d.notes.length) setNotes(d.notes);
-                    })
-                    .catch((e) => notifyError(e, 'save'));
+                  const isLocal = id.startsWith('n-');
                   setNotes((prev) =>
                     prev.map((n) =>
                       n.id === id ? { ...n, title, body, updatedAt: 'Только что' } : n
                     )
                   );
+                  return apiSaveNote(isLocal ? null : id, title, body)
+                    .then((savedId) => {
+                      const nextId = savedId || id;
+                      if (isLocal && savedId) {
+                        setNotes((prev) =>
+                          prev.map((n) => (n.id === id ? { ...n, id: savedId } : n))
+                        );
+                      }
+                      return hydrate().then((d) => {
+                        if (d.notes.length) setNotes(d.notes);
+                        return nextId;
+                      });
+                    })
+                    .catch((e) => {
+                      notifyError(e, 'save');
+                      return id;
+                    });
                 }}
                 onCreateNote={() =>
                   setNotes((prev) => [
@@ -2160,9 +2826,12 @@ export default function App() {
                 }}
                 onAddTask={(title, dueDate, priority) => {
                   apiSaveTask(null, { title, done: false, dueDate, note: '' })
-                    .then(() => hydrate())
+                    .then((savedId) => {
+                      if (savedId) rememberTaskPriority(savedId, priority);
+                      return hydrate();
+                    })
                     .then((d) => {
-                      if (d.tasks.length) setTasks(d.tasks);
+                      if (d.tasks.length) setTasks(applyTaskPriorities(d.tasks));
                     })
                     .catch((e) => notifyError(e, 'save'));
                   setTasks((prev) => [
@@ -2184,15 +2853,15 @@ export default function App() {
                     prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
                   );
                 }}
-                onAddEvent={(title, day, time, note) => {
-                  apiCreateEvent(title, day, time, note)
+                onAddEvent={(title, day, time, note, year, month) => {
+                  apiCreateEvent(title, day, time, note, year, month)
                     .then(() => hydrate())
                     .then((d) => {
                       if (d.events.length) setEvents(d.events);
                     })
                     .catch((e) => notifyError(e, 'save'));
                   setEvents((prev) => [
-                    { id: `ev-${Date.now()}`, title, day, time, reminderMin: 15, note, done: false },
+                    { id: `ev-${Date.now()}`, title, day, month, year, time, reminderMin: 15, note, done: false },
                     ...prev,
                   ]);
                 }}
@@ -2314,6 +2983,12 @@ export default function App() {
 
             {section === 'settings' && (
               <SettingsSection
+                effectiveSimpleView={simpleView}
+                initialTab={settingsStartTab}
+                activeShell={shell}
+                isPhone={phone}
+                onSelectShell={(next) => selectShell(next)}
+                onOpenHome={() => navigate('home')}
                 settings={settings}
                 audioDevices={audioDevices}
                 eqBands={eqBands}
@@ -2364,24 +3039,7 @@ export default function App() {
           onTimeUpdate={(e) => {
             if (currentTrack?.audioUrl) setMusicProgressSec(e.currentTarget.currentTime);
           }}
-          onEnded={() => {
-            if (musicRepeat === 'one') {
-              if (audioElRef.current) {
-                audioElRef.current.currentTime = 0;
-                audioElRef.current.play().catch(() => {});
-              }
-              setMusicProgressSec(0);
-              return;
-            }
-            const nextId = getNextTrackId(currentTrackId || currentTrack?.id || '');
-            if (musicRepeat === 'off' && nextId === (currentTrackId || currentTrack?.id)) {
-              setIsMusicPlaying(false);
-              setMusicProgressSec(0);
-              return;
-            }
-            setCurrentTrackId(nextId);
-            setMusicProgressSec(0);
-          }}
+          onEnded={handleTrackEnded}
           className="hidden"
         />
 
@@ -2470,8 +3128,7 @@ export default function App() {
             onDuration={(sec) => setVideoDuration(activeVideo.id, sec)}
             onExpand={() => {
               setVideoPipOpen(false);
-              setSection('media');
-              setMediaTab('video');
+              navigate('media', 'video');
               setVideoModalOpen(true);
             }}
             onClose={() => {
@@ -2484,40 +3141,77 @@ export default function App() {
         {/* Compact Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile Navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-[calc(3.5rem+var(--safe-bottom))] pb-[var(--safe-bottom)] bg-[var(--bg-sidebar)]/95 backdrop-blur-md border-t border-[var(--border-hairline)] grid grid-cols-5"
+          className={`lg:hidden fixed bottom-0 inset-x-0 z-30 h-[calc(3.5rem+var(--safe-bottom))] pb-[var(--safe-bottom)] bg-[var(--bg-sidebar)]/95 backdrop-blur-md border-t border-[var(--border-hairline)] grid ${
+            launcher ? 'grid-cols-3' : 'grid-cols-5'
+          }`}
         >
-          {(
-            [
-              { id: 'overview', icon: 'home' as const },
-              { id: 'chats', icon: 'chat' as const },
-              { id: 'media', icon: 'media' as const },
-              { id: 'files', icon: 'files' as const },
-              { id: 'network', icon: 'network' as const },
-            ] as const
+          {(launcher
+            ? ([
+                { id: 'home', icon: 'grid' },
+                { id: 'search', icon: 'search' },
+                { id: 'settings', icon: 'settings' },
+              ] as const)
+            : ([
+                { id: 'overview', icon: 'home' },
+                { id: 'chats', icon: 'chat' },
+                { id: 'media', icon: 'media' },
+                { id: 'files', icon: 'files' },
+                { id: 'network', icon: 'network' },
+              ] as const)
           ).map((item) => {
             const active = section === item.id;
+            const label =
+              item.id === 'search'
+                ? settings.lang === 'ru' ? 'Поиск' : 'Search'
+                : item.id === 'home'
+                  ? settings.lang === 'ru' ? 'Домой' : 'Home'
+                  : tr(settings.lang, `nav_${item.id}`);
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => navigate(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] cursor-pointer ${
+                onClick={() => (item.id === 'search' ? setPaletteOpen(true) : navigate(item.id))}
+                aria-current={active ? 'page' : undefined}
+                title={navIconsOnly ? label : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] cursor-pointer min-w-0 ${
                   active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-muted)]'
                 }`}
               >
-                <Icon name={item.icon} size={18} />
-                <span className="truncate max-w-[68px]">
-                  {tr(settings.lang, `nav_${item.id}`)}
-                </span>
+                {active && navIconsOnly && <span aria-hidden="true" className="absolute top-0 inset-x-3 h-[2px] rounded-full bg-[var(--accent)]" />}
+                <Icon name={item.icon} size={navIconsOnly ? 20 : 18} />
+                <span className={navIconsOnly ? 'sr-only' : 'ms-mobile-nav-label truncate max-w-[68px]'}>{label}</span>
               </button>
             );
           })}
         </nav>
+
+        {airy && (
+          <AirDock
+            iconOnly={uiScale >= 150}
+            lang={settings.lang}
+            items={dockItems}
+            section={section}
+            moreOpen={dockMoreOpen}
+            onToggleMore={(open) => {
+              setNotifOpen(false);
+              setDockMoreOpen(open);
+            }}
+            onNavigate={(id) => navigate(id)}
+            syncing={syncing}
+            onSync={() => {
+              setDockMoreOpen(false);
+              handleSyncNow();
+            }}
+            onToggleLang={() => updateSettings({ lang: settings.lang === 'ru' ? 'en' : 'ru' })}
+            dark={currentTheme.mode === 'dark'}
+            onToggleTheme={toggleQuickLightDark}
+          />
+        )}
       </div>
 
       {/* Overlays: Lightbox, WebRTC Call, Command Palette, Toast */}
       {photoFrameOpen && (
-        <PhotoFrame lang={settings.lang} onClose={() => setPhotoFrameOpen(false)} />
+        <PhotoFrame lang={settings.lang} photos={photos} initialIds={photoFrameIds} onClose={() => setPhotoFrameOpen(false)} />
       )}
 
       <PhotoLightbox
@@ -2675,7 +3369,7 @@ export default function App() {
           id="toast"
           role="status"
           data-kind={toast.kind}
-          className={`fixed bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(1.5rem+var(--safe-bottom))] left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 ms-card px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl flex items-center gap-2 ${
+          className={`fixed bottom-[calc(4rem+var(--safe-bottom))] lg:bottom-[calc(3.75rem+var(--safe-bottom)+var(--dock-space))] left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 ms-card px-4 py-2.5 text-xs font-medium text-[var(--text-primary)] shadow-2xl flex items-center gap-2 ${
             toast.kind === 'success'
               ? 'border-[var(--accent)]/40'
               : toast.kind === 'info'

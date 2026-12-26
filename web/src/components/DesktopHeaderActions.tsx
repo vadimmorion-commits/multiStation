@@ -186,7 +186,7 @@ export function DesktopHeaderActions({ lang }: { lang: string }) {
 
   const trayLabel = ru ? 'Свернуть в трей' : 'Minimize to tray';
   const offLabel = ru ? 'Выключить полностью' : 'Shut down completely';
-  const btn = 'ms-btn-secondary shrink-0 p-2 min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center gap-1.5';
+  const btn = 'ms-btn-secondary ms-header-btn gap-1.5';
 
   return (
     <>

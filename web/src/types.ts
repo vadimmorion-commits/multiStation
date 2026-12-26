@@ -14,8 +14,30 @@ export type ThemeId =
   | 'light-lavender'
   | 'light-rose';
 
-export type FontFamilyId = 'sans' | 'serif' | 'mono';
+export type FontFamilyId =
+  | 'system'
+  | 'inter'
+  | 'roboto'
+  | 'pt-sans'
+  | 'nunito'
+  | 'montserrat'
+  | 'ibm-plex-sans'
+  | 'pt-serif'
+  | 'lora'
+  | 'merriweather'
+  | 'comfortaa'
+  | 'jetbrains-mono'
+  // значения прежних сборок: system, pt-serif, jetbrains-mono
+  | 'sans'
+  | 'serif'
+  | 'mono';
 export type ScaleMode = 'compact' | 'normal' | 'large';
+export type UiScalePercent = 100 | 125 | 150 | 175;
+export type UiDensityMode = 'comfortable' | 'normal' | 'compact';
+export type WorkspaceWidthMode = 'normal' | 'wide';
+export type MobileNavLabelsMode = 'auto' | 'show' | 'icons';
+/** «Простой вид»: 'auto' включает его на телефоне при 150 % и крупнее. */
+export type SimpleViewOverride = 'auto' | 'on' | 'off';
 
 export type AmbientThemeId =
   | 'tech'
@@ -33,10 +55,14 @@ export type AmbientStyleMode = 'off' | 'engraving' | 'ornament' | 'atmosphere';
 export type AmbientMotionMode = 'static' | 'gentle' | 'interactive';
 export type ChristmasGarlandMode = 'twinkle' | 'chase' | 'alternate' | 'pulse' | 'warm' | 'steady';
 
+export type UiShell = 'classic' | 'dock' | 'launcher';
+
 export type SectionId =
+  | 'home'
   | 'overview'
   | 'chats'
   | 'media'
+  | 'cinema'
   | 'files'
   | 'workspace'
   | 'network'
@@ -88,6 +114,16 @@ export interface AppSettings {
   fontSize: number; // 13..18
   lineHeight: number; // 1.4 | 1.55 | 1.75
   scale: ScaleMode;
+  /** Размер интерфейса (хранится на этом устройстве). Не задан у тех, кто его не выбирал: действует `scale`. */
+  uiScale?: UiScalePercent;
+  simpleViewOverride?: SimpleViewOverride;
+  /** Компоновка (хранится на этом устройстве). */
+  uiDensity?: UiDensityMode;
+  workspaceWidth?: WorkspaceWidthMode;
+  /** Боковое меню свёрнуто в полосу значков (оболочка «Классика»). */
+  sidebarCollapsed?: boolean;
+  /** Подписи нижнего меню телефона; 'auto' прячет их на экране уже 375 px. */
+  mobileNavLabels?: MobileNavLabelsMode;
   mediaOpenMode: 'internal' | 'external' | 'ask';
   speedLimitMbps: number; // 0 = unlimited
   notificationsEnabled: boolean;
@@ -100,6 +136,9 @@ export interface AppSettings {
   backupIntervalHours: number;
   // Audio & Communication Devices (shared across Calls, Video, and Music)
   outputDeviceId: string;
+  /** Свой проигрыватель на ПК: '' — музыка играет в окне программы, 'default' или id устройства — напрямую. */
+  nativeAudioDevice?: string;
+  nativeAudioExclusive?: boolean;
   separateCallOutput: boolean;
   callOutputDeviceId: string;
   inputDeviceId: string;
@@ -117,6 +156,11 @@ export interface AppSettings {
   // Mobile Wi-Fi Media Sync & Server Thumbnail Cache
   phoneWifiAutoBackup: boolean;
   thumbnailCacheEnabled: boolean;
+  // Оболочка: боковое меню или домашний экран из плиток (хранится на этом устройстве)
+  uiShell: UiShell;
+  /** Ширина окна меньше 1024px. */
+  mobileUiShell: Exclude<UiShell, 'dock'> | 'same';
+
   // User Activity / Presence Mode
   presenceMode: PresenceMode;
   autoAwayMinutes: number; // 0 = off, 1 | 5 | 15
@@ -324,6 +368,8 @@ export interface PhotoItem {
   sizeBytes: number;
   dimensions: string;
   camera: string;
+  /** Уменьшенная копия для сетки (Android). */
+  thumb?: string;
   src: string;
   sharedWithFamily: boolean;
   sha256: string;
@@ -450,7 +496,10 @@ export interface TaskItem {
 export interface CalendarEvent {
   id: string;
   title: string;
-  day: number; // day of current month (1..31)
+  day: number; // day of month (1..31)
+  /** Месяц (1..12) и год события; у старых записей без даты берётся текущий месяц. */
+  month?: number;
+  year?: number;
   time: string;
   reminderMin: number;
   note: string;

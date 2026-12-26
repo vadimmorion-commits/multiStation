@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="dpp" path="dpp/" />
+    <!-- Найденные документы и книги: провайдер закрыт, доступ выдаётся на один открываемый файл. -->
+    <external-path name="shared" path="." />
+    <root-path name="storage" path="storage/" />
 </paths>

@@ -280,6 +280,10 @@ function lanInfo(extra: Record<string, unknown>) {
 }
 
 async function openLanHelp(page: Page) {
+  // помощник «доступен»: у тестовой сборки из своей папки он недоступен, и вместо него был бы прямой запуск
+  await page.route('**/api/network/firewall/elevated', (route) =>
+    route.fulfill({ json: { is_windows: true, helper_available: true, network_public: null } }),
+  );
   await openNetwork(page);
   await page.getByRole('tab', { name: 'Помощь по локальной сети' }).click();
   await expect(page.getByText('3. Брандмауэр ОС')).toBeVisible();

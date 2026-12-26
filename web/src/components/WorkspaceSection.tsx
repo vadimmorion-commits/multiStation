@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AppSettings,
   CalendarEvent,
@@ -9,6 +9,7 @@ import {
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { ScrollTabs } from './ScrollTabs';
+import { DeviceDocsPanel } from './DeviceDocsPanel';
 
 interface WorkspaceSectionProps {
   settings: AppSettings;
@@ -16,12 +17,12 @@ interface WorkspaceSectionProps {
   tasks: TaskItem[];
   events: CalendarEvent[];
   library: LibraryEntry[];
-  onSaveNote: (id: string, title: string, body: string) => void;
+  onSaveNote: (id: string, title: string, body: string) => Promise<string | null> | void;
   onCreateNote: () => void;
   onResolveConflict: (id: string, strategy: 'local' | 'remote' | 'merge') => void;
   onAddTask: (title: string, dueDate: string, priority: TaskItem['priority']) => void;
   onToggleTask: (id: string) => void;
-  onAddEvent: (title: string, day: number, time: string, note: string) => void;
+  onAddEvent: (title: string, day: number, time: string, note: string, year: number, month: number) => void;
   onToggleEvent: (id: string) => void;
   onAddLibrary: (
     title: string,
@@ -32,6 +33,25 @@ interface WorkspaceSectionProps {
 }
 
 type WsTab = 'notes' | 'tasks' | 'calendar' | 'library';
+
+const MONTHS_RU = [
+  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
+];
+const MONTHS_EN = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const MONTHS_SHORT_RU = [
+  'янв.', 'февр.', 'мар.', 'апр.', 'мая', 'июн.',
+  'июл.', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.',
+];
+const MONTHS_SHORT_EN = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+const NOTE_SAVE_DELAY_MS = 800;
 
 export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
   settings,
@@ -58,7 +78,10 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
   const [taskPriority, setTaskPriority] = useState<TaskItem['priority']>('normal');
 
   // Calendar form
-  const [selectedDay, setSelectedDay] = useState(18);
+  const today = new Date();
+  const [viewYear, setViewYear] = useState(today.getFullYear());
+  const [viewMonth, setViewMonth] = useState(today.getMonth() + 1);
+  const [selectedDay, setSelectedDay] = useState(today.getDate());
   const [evTitle, setEvTitle] = useState('');
   const [evTime, setEvTime] = useState('19:00');
   const [evNote, setEvNote] = useState('');
@@ -71,6 +94,162 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
 
   const activeNote = notes.find((n) => n.id === activeNoteId) ?? notes[0];
 
+  // Заметки: черновик в поле и одно отложенное сохранение на паузу в наборе или по выходу из поля.
+  const [draft, setDraft] = useState<{ id: string; title: string; body: string } | null>(null);
+  const draftRef = useRef<{ id: string; title: string; body: string } | null>(null);
+  const dirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  const pendingSnapshotRef = useRef<{ id: string; title: string; body: string } | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const onSaveNoteRef = useRef(onSaveNote);
+  onSaveNoteRef.current = onSaveNote;
+  const saveNowRef = useRef<() => void>(() => {});
+  const scheduleSaveRef = useRef<() => void>(() => {});
+
+  const sendSnapshot = (snapshot: { id: string; title: string; body: string }) => {
+    savingRef.current = true;
+    Promise.resolve(onSaveNoteRef.current(snapshot.id, snapshot.title, snapshot.body))
+      .then((savedId) => {
+        if (!savedId || savedId === snapshot.id) return;
+        const cur = draftRef.current;
+        if (cur && cur.id === snapshot.id) {
+          const next = { ...cur, id: savedId };
+          draftRef.current = next;
+          setDraft(next);
+          setActiveNoteId(savedId);
+        }
+      })
+      .catch(() => {
+        // Ошибку показал App; при следующей правке попробуем сохранить снова.
+      })
+      .finally(() => {
+        savingRef.current = false;
+        if (pendingSnapshotRef.current) {
+          const next = pendingSnapshotRef.current;
+          pendingSnapshotRef.current = null;
+          sendSnapshotRef.current(next);
+        } else if (dirtyRef.current) {
+          scheduleSaveRef.current();
+        }
+      });
+  };
+  const sendSnapshotRef = useRef(sendSnapshot);
+  sendSnapshotRef.current = sendSnapshot;
+
+  const saveNow = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    let snapshot = pendingSnapshotRef.current;
+    pendingSnapshotRef.current = null;
+    if (!snapshot) {
+      if (!dirtyRef.current || !draftRef.current) return;
+      snapshot = draftRef.current;
+      dirtyRef.current = false;
+    }
+    if (savingRef.current) {
+      pendingSnapshotRef.current = snapshot;
+      return;
+    }
+    sendSnapshotRef.current(snapshot);
+  };
+
+  const scheduleSave = () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      saveNowRef.current();
+    }, NOTE_SAVE_DELAY_MS);
+  };
+
+  saveNowRef.current = saveNow;
+  scheduleSaveRef.current = scheduleSave;
+
+  const updateDraft = (patch: { title?: string; body?: string }) => {
+    const cur = draftRef.current;
+    if (!cur) return;
+    const next = { ...cur, ...patch };
+    draftRef.current = next;
+    setDraft(next);
+    dirtyRef.current = true;
+    scheduleSaveRef.current();
+  };
+
+  // Если выбранной заметки больше нет в списке (например, локальная n-… получила id узла), выбираем первую.
+  useEffect(() => {
+    if (notes.length && !notes.some((n) => n.id === activeNoteId)) {
+      setActiveNoteId(notes[0].id);
+    }
+  }, [notes, activeNoteId]);
+
+  // Синхронизация черновика с пришедшей заметкой; пока есть несохранённые правки, черновик не перетираем.
+  useEffect(() => {
+    if (!activeNote) {
+      draftRef.current = null;
+      setDraft(null);
+      return;
+    }
+    const prev = draftRef.current;
+    if (prev && prev.id === activeNote.id) {
+      if (dirtyRef.current) return;
+      if (prev.title !== activeNote.title || prev.body !== activeNote.body) {
+        const next = { id: activeNote.id, title: activeNote.title, body: activeNote.body };
+        draftRef.current = next;
+        setDraft(next);
+      }
+      return;
+    }
+    if (prev && prev.id.startsWith('n-') && !activeNote.id.startsWith('n-')) {
+      const next = dirtyRef.current
+        ? { ...prev, id: activeNote.id }
+        : { id: activeNote.id, title: activeNote.title, body: activeNote.body };
+      draftRef.current = next;
+      setDraft(next);
+      if (dirtyRef.current) scheduleSaveRef.current();
+      return;
+    }
+    const next = { id: activeNote.id, title: activeNote.title, body: activeNote.body };
+    draftRef.current = next;
+    setDraft(next);
+  }, [activeNote?.id, activeNote?.title, activeNote?.body]);
+
+  // При уходе с раздела досохраняем несохранённое.
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (!dirtyRef.current || !draftRef.current) return;
+      const snapshot = draftRef.current;
+      dirtyRef.current = false;
+      if (savingRef.current) {
+        pendingSnapshotRef.current = snapshot;
+      } else {
+        Promise.resolve(onSaveNoteRef.current(snapshot.id, snapshot.title, snapshot.body)).catch(() => {});
+      }
+    },
+    []
+  );
+
+  const monthNames = lang === 'ru' ? MONTHS_RU : MONTHS_EN;
+  const monthShort = lang === 'ru' ? MONTHS_SHORT_RU : MONTHS_SHORT_EN;
+  const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
+  const firstWeekday = (new Date(viewYear, viewMonth - 1, 1).getDay() + 6) % 7;
+  const currentYear = today.getFullYear();
+  const currentMonth = today.getMonth() + 1;
+
+  const shiftMonth = (delta: number) => {
+    const d = new Date(viewYear, viewMonth - 1 + delta, 1);
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    setViewYear(y);
+    setViewMonth(m);
+    const dim = new Date(y, m, 0).getDate();
+    setSelectedDay((prev) => Math.min(prev, dim));
+  };
+
   const handleTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!taskTitle.trim()) return;
@@ -81,7 +260,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
   const handleEventSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!evTitle.trim()) return;
-    onAddEvent(evTitle.trim(), selectedDay, evTime, evNote.trim());
+    onAddEvent(evTitle.trim(), selectedDay, evTime, evNote.trim(), viewYear, viewMonth);
     setEvTitle('');
     setEvNote('');
   };
@@ -152,7 +331,10 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                 <button
                   key={n.id}
                   type="button"
-                  onClick={() => setActiveNoteId(n.id)}
+                  onClick={() => {
+                    if (dirtyRef.current) saveNowRef.current();
+                    setActiveNoteId(n.id);
+                  }}
                   className={`w-full text-left p-3.5 transition-colors cursor-pointer ${
                     activeNote?.id === n.id
                       ? 'bg-[var(--bg-active)]'
@@ -223,18 +405,16 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                 <div className="ms-card p-5 space-y-3">
                   <input
                     type="text"
-                    value={activeNote.title}
-                    onChange={(e) =>
-                      onSaveNote(activeNote.id, e.target.value, activeNote.body)
-                    }
+                    value={draft?.title ?? activeNote.title}
+                    onChange={(e) => updateDraft({ title: e.target.value })}
+                    onBlur={() => saveNowRef.current()}
                     className="ms-input text-base font-semibold"
                   />
                   <textarea
                     rows={10}
-                    value={activeNote.body}
-                    onChange={(e) =>
-                      onSaveNote(activeNote.id, activeNote.title, e.target.value)
-                    }
+                    value={draft?.body ?? activeNote.body}
+                    onChange={(e) => updateDraft({ body: e.target.value })}
+                    onBlur={() => saveNowRef.current()}
                     className="ms-textarea leading-relaxed"
                   />
                   <div className="text-xs text-[var(--text-muted)]">
@@ -350,10 +530,28 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* Interactive Month Grid */}
           <div className="xl:col-span-7 ms-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                {lang === 'ru' ? 'Декабрь 2026' : 'December 2026'}
-              </h2>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  aria-label={lang === 'ru' ? 'Предыдущий месяц' : 'Previous month'}
+                  className="ms-btn-ghost w-8 h-8 flex items-center justify-center"
+                >
+                  <Icon name="chevron-left" size={16} />
+                </button>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  {monthNames[viewMonth - 1]} {viewYear}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  aria-label={lang === 'ru' ? 'Следующий месяц' : 'Next month'}
+                  className="ms-btn-ghost w-8 h-8 flex items-center justify-center"
+                >
+                  <Icon name="chevron-right" size={16} />
+                </button>
+              </div>
               <span className="text-xs text-[var(--text-muted)] tabular-nums">
                 {lang === 'ru' ? `Выбран день: ${selectedDay}` : `Selected day: ${selectedDay}`}
               </span>
@@ -368,10 +566,21 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                   {d}
                 </div>
               ))}
-              <div />
-              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
-                const dayEvents = events.filter((ev) => ev.day === day);
+              {Array.from({ length: firstWeekday }, (_, i) => (
+                <div key={`blank-${i}`} />
+              ))}
+              {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+                const dayEvents = events.filter(
+                  (ev) =>
+                    ev.day === day &&
+                    (ev.month ?? currentMonth) === viewMonth &&
+                    (ev.year ?? currentYear) === viewYear
+                );
                 const isSelected = selectedDay === day;
+                const isToday =
+                  day === today.getDate() &&
+                  viewMonth === currentMonth &&
+                  viewYear === currentYear;
                 return (
                   <button
                     key={day}
@@ -380,7 +589,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                     className={`h-11 rounded-lg text-xs tabular-nums flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer border ${
                       isSelected
                         ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold border-transparent'
-                        : day === 18
+                        : isToday
                           ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/40 font-semibold'
                           : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
                     }`}
@@ -407,8 +616,8 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
             <form onSubmit={handleEventSubmit} className="ms-card p-5 space-y-3">
               <div className="text-sm font-semibold text-[var(--text-primary)]">
                 {lang === 'ru'
-                  ? `Новое событие (${selectedDay} дек.)`
-                  : `New Event (Dec ${selectedDay})`}
+                  ? `Новое событие (${selectedDay} ${monthShort[viewMonth - 1]})`
+                  : `New Event (${monthShort[viewMonth - 1]} ${selectedDay})`}
               </div>
               <input
                 type="text"
@@ -465,7 +674,8 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                     </div>
                   </div>
                   <span className="text-xs text-[var(--accent)] font-medium tabular-nums shrink-0">
-                    {ev.day} дек · {ev.time}
+                    {ev.day} {monthShort[(ev.month ?? currentMonth) - 1]}
+                    {ev.year && ev.year !== currentYear ? ` ${ev.year}` : ''} · {ev.time}
                   </span>
                 </label>
               ))}
@@ -475,6 +685,8 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
       )}
 
       {/* LIBRARY */}
+      {tab === 'library' && <DeviceDocsPanel lang={lang} kind="book" />}
+
       {tab === 'library' && (
         <div className="space-y-4">
           <form

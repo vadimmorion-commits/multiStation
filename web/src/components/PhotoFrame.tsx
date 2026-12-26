@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useDeviceRole } from '../lib/deviceRole';
-import { fetchFramePhotos, fetchPhotoFolders, fetchScanSuggestions, photoRawUrl, savePhotoFolders } from '../api';
+import type { PhotoItem } from '../types';
 import { Icon } from './Icons';
-import { errorText } from '../lib/humanError';
 
 type FrameEffect = 'fade' | 'zoom' | 'slide' | 'kenburns';
 
 interface PhotoFrameProps {
   lang: string;
+  /** Вся фотобиблиотека: фоторамка своих папок и поиска не имеет. */
+  photos: PhotoItem[];
+  /** Отмеченные в «Медиа» фото (или показанные сейчас); пусто — все. */
+  initialIds: string[];
   onClose: () => void;
 }
 
@@ -32,44 +34,31 @@ function loadSettings(): FrameSettings {
   }
 }
 
-export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
+export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, photos: library, initialIds, onClose }) => {
   const ru = lang === 'ru';
   const [settings, setSettings] = useState<FrameSettings>(loadSettings);
-  const [foldersText, setFoldersText] = useState('');
-  const [photos, setPhotos] = useState<{ path: string; name: string }[]>([]);
+  const [source, setSource] = useState(initialIds.length ? 'chosen' : 'all');
   const [order, setOrder] = useState<number[]>([]);
   const [pos, setPos] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [scanning, setScanning] = useState(false);
-  const [suggestions, setSuggestions] = useState<{ path: string; count: number; videos?: number; audio?: number }[]>([]);
   const idleTimer = useRef<number | null>(null);
+
+  const folders = useMemo(
+    () => Array.from(new Set(library.map((p) => p.folder).filter(Boolean))).sort((a, b) => a.localeCompare(b)),
+    [library],
+  );
+  const photos = useMemo(() => {
+    if (source === 'chosen') {
+      const ids = new Set(initialIds);
+      return library.filter((p) => ids.has(p.id));
+    }
+    if (source === 'all') return library.filter((p) => !p.isDocument);
+    return library.filter((p) => p.folder === source.slice(2));
+  }, [library, initialIds, source]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
   }, [settings]);
-
-  const load = useCallback(() => {
-    setLoading(true);
-    setError('');
-    fetchPhotoFolders()
-      .then((f) => {
-        setFoldersText(f.join('\n'));
-        if (f.length === 0) setShowSettings(true);
-        return fetchFramePhotos();
-      })
-      .then((list) => {
-        setPhotos(list);
-        setPos(0);
-      })
-      .catch((err) => setError(errorText(err, 'load')))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
 
   useEffect(() => {
     const total = photos.length;
@@ -134,16 +123,6 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
     return photos[order[pos % order.length]] || null;
   }, [order, pos, photos]);
 
-  /** Детский профиль: папки меняет и ищет только взрослый, узел ответил бы отказом. */
-  const childProfile = useDeviceRole().child;
-
-  const applyFolders = () => {
-    const folders = foldersText.split('\n').map((s) => s.trim()).filter(Boolean);
-    savePhotoFolders(folders)
-      .then(() => load())
-      .catch((err) => setError(errorText(err, 'save')));
-  };
-
   return (
     <div
       className="pf-root fixed inset-0 z-[100] bg-black select-none"
@@ -167,41 +146,23 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
 
       {current ? (
         <img
-          key={current.path + pos}
-          src={photoRawUrl(current.path)}
-          alt={current.name}
+          key={current.id + pos}
+          src={current.src}
+          alt={current.title}
           className={`pf-img pf-${settings.effect}`}
           draggable={false}
         />
       ) : (
         <div className="absolute inset-0 flex flex-col items-center justify-end sm:justify-center pb-6 sm:pb-0 gap-3 text-center px-6">
-          {loading ? (
-            <p className="text-white/70 text-sm">{ru ? 'Загружаем фотографии…' : 'Loading photos…'}</p>
-          ) : (
-            <>
-              <Icon name="photo" size={40} />
-              <p className="text-white/80 text-base font-medium">
-                {childProfile
-                  ? ru ? 'Фоторамка: фотографий пока нет' : 'Photo frame: no photos yet'
-                  : ru ? 'Фоторамка: добавьте папки с фотографиями' : 'Photo frame: add photo folders'}
-              </p>
-              <p className="text-white/50 text-xs max-w-md">
-                {childProfile
-                  ? ru ? 'Это детский профиль. Папки с фотографиями выбирает взрослый.' : 'This is a child profile. Photo folders are chosen by an adult.'
-                  : ru
-                  ? 'Укажите пути к папкам на этом компьютере — приложение будет показывать снимки по кругу в полноэкранном режиме.'
-                  : 'Set folder paths on this computer — the app will cycle through photos full-screen.'}
-              </p>
-              {error && <p className="text-[var(--status-warn)] text-xs">{error}</p>}
-              {!childProfile && <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                className="ms-btn-primary text-sm mt-2"
-              >
-                {ru ? 'Настроить папки' : 'Configure folders'}
-              </button>}
-            </>
-          )}
+          <Icon name="photo" size={40} />
+          <p className="text-white/80 text-base font-medium">
+            {ru ? 'Фоторамка: фотографий пока нет' : 'Photo frame: no photos yet'}
+          </p>
+          <p className="text-white/50 text-xs max-w-md">
+            {ru
+              ? 'Фоторамка показывает фото из «Медиа». Найдите их там кнопкой «Сканировать».'
+              : 'The frame shows photos from Media. Use Scan there to find them.'}
+          </p>
         </div>
       )}
 
@@ -234,72 +195,18 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
 
       {showSettings && (
         <div className="pf-controls absolute top-16 right-4 w-80 max-h-[calc(100vh-5rem)] overflow-y-auto max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 space-y-3 shadow-xl text-[var(--text-primary)]">
-          {childProfile ? (
-            <p className="text-xs text-[var(--text-secondary)]" data-testid="child-notice-frame">
-              {ru ? 'Это детский профиль. Папки с фотографиями выбирает взрослый.' : 'This is a child profile. Photo folders are chosen by an adult.'}
-            </p>
-          ) : (
           <div className="space-y-1">
-            <label className="text-xs font-medium">
-              {ru ? 'Папки с фото (по одной в строке)' : 'Photo folders (one per line)'}
-            </label>
-            <textarea
-              value={foldersText}
-              onChange={(e) => setFoldersText(e.target.value)}
-              rows={3}
-              placeholder={ru ? 'C:\\Users\\Имя\\Pictures' : 'C:\\Users\\Name\\Pictures'}
-              className="ms-input text-xs w-full"
-            />
-            <button type="button" onClick={applyFolders} className="ms-btn-secondary text-xs w-full">
-              {ru ? 'Сохранить и обновить' : 'Save and refresh'}
-            </button>
-            <button
-              type="button"
-              disabled={scanning}
-              onClick={async () => {
-                setScanning(true);
-                try {
-                  const cands = await fetchScanSuggestions();
-                  setSuggestions(cands);
-                } catch {
-                  setSuggestions([]);
-                } finally {
-                  setScanning(false);
-                }
-              }}
-              className="ms-btn-secondary text-xs w-full"
-            >
-              {scanning
-                ? ru ? 'Сканирование…' : 'Scanning…'
-                : ru ? 'Найти папки автоматически (весь ПК)' : 'Find folders automatically (whole PC)'}
-            </button>
-            {suggestions.length > 0 && (
-              <div className="space-y-1">
-                {suggestions.map((s) => (
-                  <button
-                    key={s.path}
-                    type="button"
-                    onClick={() =>
-                      setFoldersText((t) => {
-                        const lines = t.split('\n').map((x) => x.trim()).filter(Boolean);
-                        if (lines.includes(s.path)) return lines.join('\n');
-                        return [...lines, s.path].join('\n');
-                      })
-                    }
-                    className="ms-btn-secondary text-[11px] w-full justify-between"
-                  >
-                    <span className="truncate font-mono">{s.path}</span>
-                    <span className="shrink-0 text-[var(--text-muted)]">
-                      {ru
-                        ? `фото ${s.count} · видео ${s.videos ?? 0} · аудио ${s.audio ?? 0}`
-                        : `photo ${s.count} · video ${s.videos ?? 0} · audio ${s.audio ?? 0}`}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+            <label className="text-xs font-medium" htmlFor="pf-source">{ru ? 'Что показывать' : 'What to show'}</label>
+            <select id="pf-source" value={source} onChange={(e) => setSource(e.target.value)} className="ms-select text-xs w-full">
+              {initialIds.length > 0 && (
+                <option value="chosen">{ru ? `Выбранное в «Медиа» (${initialIds.length})` : `Chosen in Media (${initialIds.length})`}</option>
+              )}
+              <option value="all">{ru ? 'Все фото' : 'All photos'}</option>
+              {folders.map((f) => (
+                <option key={f} value={`f:${f}`}>{f}</option>
+              ))}
+            </select>
           </div>
-          )}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs font-medium">{ru ? 'Смена, сек' : 'Interval, sec'}</label>
@@ -340,7 +247,6 @@ export const PhotoFrame: React.FC<PhotoFrameProps> = ({ lang, onClose }) => {
               ? `Найдено фото: ${photos.length}. Стрелки ← → переключают, Esc закрывает.`
               : `Photos found: ${photos.length}. ← → switch, Esc closes.`}
           </div>
-          {error && <div className="text-[var(--status-warn)] text-[11px] break-words">{error}</div>}
         </div>
       )}
 

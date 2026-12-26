@@ -10,8 +10,15 @@ interface ScrollTabsProps {
   /** Роль самой полосы, например `tablist`. */
   role?: string;
   /** С какой ширины экрана переносить пункты на новую строку вместо прокрутки. */
-  wrapFrom?: 'md';
+  wrapFrom?: 'sm' | 'md' | 'lg' | 'always';
 }
+
+const WRAP_CLASSES: Record<NonNullable<ScrollTabsProps['wrapFrom']>, string> = {
+  always: 'flex-wrap',
+  sm: 'sm:flex-wrap',
+  md: 'md:flex-wrap',
+  lg: 'lg:flex-wrap',
+};
 
 /** Место под стрелкой: активный или сфокусированный пункт не должен под неё прятаться. */
 const ARROW_PAD = 44;
@@ -165,9 +172,9 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
         onPointerLeave={stopDrag}
         onClickCapture={swallowDragClick}
         style={{ maskImage, WebkitMaskImage: maskImage }}
-        className={`flex items-center gap-1 p-1 overflow-x-auto no-scrollbar scroll-px-11 select-none ${
+        className={`ms-scroll-wrap flex items-center gap-1 p-1 overflow-x-auto no-scrollbar scroll-px-11 select-none ${
           dragging ? 'cursor-grabbing' : overflowing ? 'cursor-grab' : ''
-        } ${wrapFrom === 'md' ? 'md:flex-wrap' : ''}`}
+        } ${wrapFrom ? WRAP_CLASSES[wrapFrom] : ''}`}
       >
         {children}
       </div>

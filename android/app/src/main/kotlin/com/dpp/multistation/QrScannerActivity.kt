@@ -107,6 +107,7 @@ class QrScannerActivity : Activity(), LifecycleOwner {
         applySystemBarInsets(root)
         root.addView(box)
         setContentView(root)
+        applySystemBarIcons(window, true)
         if (savedInstanceState != null) {
             input.setText(savedInstanceState.getString(STATE_INPUT, ""))
             input.setSelection(input.text.length)

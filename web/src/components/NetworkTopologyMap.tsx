@@ -90,6 +90,14 @@ const EDGE_STATUS: Record<
   unknown: { icon: 'info', color: 'var(--text-secondary)', soft: 'var(--bg-subtle)', ru: 'Не определено', en: 'Not determined', line: 'dashed' },
 };
 
+/** Цвет значка по роли узла. */
+const KIND_TONE: Record<string, { backgroundColor: string; color: string }> = {
+  family: { backgroundColor: 'var(--status-ok-soft)', color: 'var(--status-ok)' },
+  contact: { backgroundColor: 'var(--status-warn-soft)', color: 'var(--status-warn)' },
+  nearby: { backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' },
+  other: { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' },
+};
+
 /** Запасное состояние узла без связи (нет ребра): по признаку online. */
 const NODE_ONLINE = {
   true: { icon: 'check' as IconName, color: 'var(--status-ok)', soft: 'var(--status-ok-soft)', ru: 'На связи', en: 'Online' },
@@ -164,6 +172,61 @@ const LineStyle = ({ kind, color }: { kind: 'solid' | 'dashed' | 'dotted'; color
   />
 );
 
+/** Схема на широком экране: этот компьютер в центре, вокруг устройства; цвет и вид линии — настоящее состояние связи. */
+const RadialView = ({ views, lang, selected, onSelect }: { views: NodeView[]; lang: Lang; selected: string | null; onSelect: (id: string) => void }) => {
+  const ru = lang === 'ru';
+  const points = views.map((v, i) => {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / views.length + (views.length === 2 ? Math.PI / 2 : 0);
+    const st = v.status ? EDGE_STATUS[v.status] : NODE_ONLINE[String(v.node.online) as 'true' | 'false' | 'null'];
+    return { v, st, line: v.status ? EDGE_STATUS[v.status].line : 'dashed', x: 50 + 36 * Math.cos(angle), y: 50 + 37 * Math.sin(angle) };
+  });
+  return (
+    <div className="hidden md:block relative h-[340px]" data-testid="topology-radial">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full" aria-hidden="true">
+        {points.map((p) => (
+          <line
+            key={p.v.node.id}
+            x1="50"
+            y1="50"
+            x2={p.x}
+            y2={p.y}
+            stroke={p.st.color}
+            strokeWidth="2"
+            strokeDasharray={p.line === 'solid' ? undefined : p.line === 'dashed' ? '7 5' : '2 5'}
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+      </svg>
+      <span
+        className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-2xl bg-[var(--bg-surface)] border-2 border-[var(--accent)] text-[var(--accent)] flex items-center justify-center shadow-[var(--shadow-soft)]"
+        aria-hidden="true"
+      >
+        <Icon name="device" size={22} />
+      </span>
+      {points.map(({ v, st, x, y }) => (
+        <button
+          key={v.node.id}
+          type="button"
+          onClick={() => onSelect(v.node.id)}
+          aria-pressed={selected === v.node.id}
+          aria-label={`${v.node.name || (ru ? 'Без имени' : 'Unnamed')}: ${ru ? st.ru : st.en}`}
+          style={{ left: `${x}%`, top: `${y}%` }}
+          className={`absolute -translate-x-1/2 -translate-y-1/2 max-w-[26%] px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border text-left flex items-center gap-2 cursor-pointer shadow-[var(--shadow-soft)] ${
+            selected === v.node.id ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]' : 'border-[var(--border-strong)] hover:border-[var(--accent)]'
+          }`}
+        >
+          <span className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0" style={{ backgroundColor: st.soft, color: st.color }}>
+            <Icon name={(NODE_KIND[v.node.kind] ?? NODE_KIND_UNKNOWN).icon} size={14} />
+          </span>
+          <span className="min-w-0 text-[11px] font-semibold text-[var(--text-primary)] truncate">
+            {v.node.name || (ru ? 'Без имени' : 'Unnamed')}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+};
+
 export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
   lang,
   devices = [],
@@ -178,6 +241,12 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
   /** Последнее обновление не удалось, на экране прежние данные. */
   const [staleNote, setStaleNote] = useState(false);
   const [showOthers, setShowOthers] = useState(false);
+  /** Выбранное на схеме устройство: его карточка подсвечивается. */
+  const [selected, setSelected] = useState<string | null>(null);
+  const selectNode = (id: string) => {
+    setSelected(id);
+    document.querySelector(`[data-node-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  };
   const alive = useRef(true);
   /** Номер последнего запроса: ответ от более раннего запроса (устаревший) отбрасывается. */
   const reqSeq = useRef(0);
@@ -265,14 +334,18 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
       <li
         key={n.id}
         data-testid="topology-node"
+        data-node-id={n.id}
         data-kind={n.kind}
         data-status={v.status ?? 'none'}
-        className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2.5 min-w-0"
+        className={`p-3.5 rounded-xl bg-[var(--bg-elevated)] border shadow-[var(--shadow-soft)] transition-colors space-y-2.5 min-w-0 ${
+          selected === n.id ? 'border-[var(--accent)]' : 'border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
+        }`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2.5 min-w-0">
             <span
-              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-[var(--bg-surface)] text-[var(--accent)]"
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border border-[var(--border-hairline)]"
+              style={KIND_TONE[n.kind] ?? KIND_TONE.other}
               aria-hidden="true"
             >
               <Icon name={kind.icon} size={17} />
@@ -531,13 +604,20 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
       )}
 
       {state === 'ok' && topo && (
-        <div className="space-y-3">
+        <div
+          className="space-y-3 rounded-2xl border border-[var(--border-hairline)] p-3 sm:p-4"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 50% 0%, var(--accent-soft) 0%, transparent 55%), radial-gradient(var(--border-strong) 0.75px, transparent 0.75px)',
+            backgroundSize: '100% 100%, 22px 22px',
+          }}
+        >
           {/* Центр карты: этот компьютер */}
           <div
             data-testid="topology-self"
-            className="p-3.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)] flex flex-wrap items-center gap-x-3 gap-y-2"
+            className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--accent)] shadow-[var(--shadow-soft)] flex flex-wrap items-center gap-x-3 gap-y-2"
           >
-            <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-[var(--bg-surface)] text-[var(--accent)]" aria-hidden="true">
+            <span className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-[var(--accent-soft)] text-[var(--accent)]" aria-hidden="true">
               <Icon name="device" size={17} />
             </span>
             <div className="min-w-0 flex-1">
@@ -560,6 +640,8 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
             )}
           </div>
 
+          {shown.length > 0 && shown.length <= 10 && <RadialView views={shown} lang={lang} selected={selected} onSelect={selectNode} />}
+
           {shown.length === 0 ? (
             <p className="text-xs text-[var(--text-secondary)] px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]" data-testid="topology-empty">
               {ru
@@ -580,7 +662,7 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
 
           {/* Условные обозначения */}
           <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--text-muted)]">
-            {(['ok', 'stale', 'failing'] as TopoEdgeStatus[]).map((s) => (
+            {(['ok', 'stale', 'failing', 'never'] as TopoEdgeStatus[]).map((s) => (
               <span key={s} className="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
@@ -588,6 +670,12 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
                   style={{ borderTopWidth: 2, borderTopStyle: EDGE_STATUS[s].line, borderTopColor: EDGE_STATUS[s].color }}
                 />
                 <span>{ru ? EDGE_STATUS[s].ru : EDGE_STATUS[s].en}</span>
+              </span>
+            ))}
+            {(['family', 'contact', 'nearby'] as const).map((k) => (
+              <span key={k} className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: KIND_TONE[k].color }} />
+                <span>{ru ? NODE_KIND[k].ru : NODE_KIND[k].en}</span>
               </span>
             ))}
           </div>

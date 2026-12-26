@@ -1,7 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lang } from '../types';
 import { Icon } from './Icons';
-import { applyFirewallRuleViaHelper, fetchLanInfo, LanInfo, nodeApi } from '../api';
+import {
+  applyFirewallRuleElevated,
+  applyFirewallRuleViaHelper,
+  fetchFirewallElevatedInfo,
+  fetchLanInfo,
+  FirewallElevatedInfo,
+  LanInfo,
+  nodeApi,
+} from '../api';
 import { copyText } from '../lib/clipboard';
 import { NetworkCheckPanel } from './NetworkCheckPanel';
 import { useDeviceRole } from '../lib/deviceRole';
@@ -112,6 +120,11 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
   /** Правило через помощника узел разрешает только взрослому. */
   const childProfile = useDeviceRole().child;
   const [info, setInfo] = useState<LanInfo | null>(null);
+  const [elevation, setElevation] = useState<FirewallElevatedInfo | null>(null);
+  /** Помощник отказал: предлагаем запуск напрямую, даже если он числился доступным. */
+  const [helperFailed, setHelperFailed] = useState(false);
+  /** Почему прямой запуск не удался (или успех): остаётся на экране, пока не нажмут снова. */
+  const [elevatedResult, setElevatedResult] = useState<{ ok: boolean; text: string } | null>(null);
   // Запасной источник признака Windows, если узел не прислал is_windows в /api/network/lan-info.
   const [sysWindows, setSysWindows] = useState<boolean | null>(null);
   const sysAsked = useRef(false);
@@ -135,6 +148,10 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
 
   useEffect(() => {
     void load();
+    // Старый узел этого маршрута не знает: остаются кнопки помощника.
+    fetchFirewallElevatedInfo()
+      .then(setElevation)
+      .catch(() => {});
   }, []);
 
   const discoveredPeers: DiscoveredLanPeer[] = (info?.peers || []).map((p) => ({
@@ -217,11 +234,39 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
     } catch (e: any) {
       // Отмена окна UAC и отказ помощника приходят как 400: общая фраза «проверьте введённые данные» тут неверна.
       const reason = safeServerHint(e?.serverText, lang);
+      setHelperFailed(true);
       onNotify(
         lang === 'ru'
-          ? `Правило брандмауэра не изменено. ${reason || 'Подтвердите запрос Windows (UAC) или выполните команду вручную.'}`
-          : 'The firewall rule was not changed. Confirm the Windows (UAC) prompt or run the command yourself.'
+          ? `Правило брандмауэра не изменено. ${reason || 'Помощник не выполнил действие: выполните от имени администратора.'}`
+          : 'The firewall rule was not changed. The helper did not do it: run it as administrator instead.'
       );
+    } finally {
+      setHelperBusy(false);
+    }
+  };
+
+  // Без помощника: узел сам показывает запрос Windows. Успех — только если узел его подтвердил.
+  const handleFirewallElevated = async (rule: 'lan' | 'external', enabled = true) => {
+    setHelperBusy(true);
+    setElevatedResult(null);
+    try {
+      const r = await applyFirewallRuleElevated(rule, enabled);
+      const ok = r.ok === true && r.status === 'done';
+      const text = (lang === 'ru' ? r.message : r.message_en) || (lang === 'ru' ? 'Узел не подтвердил изменение.' : 'The node did not confirm the change.');
+      setElevatedResult({ ok, text });
+      onNotify(text);
+      if (ok) await load();
+    } catch (e: any) {
+      const text =
+        e?.status === 409
+          ? lang === 'ru' ? 'Запрос Windows уже открыт: ответьте на него.' : 'A Windows prompt is already open: answer it first.'
+          : e?.status === 403
+            ? lang === 'ru' ? 'Это может сделать только взрослый.' : 'Only an adult can do this.'
+            : lang === 'ru'
+              ? 'Ответ от узла не получен, поэтому неизвестно, изменено ли правило. Проверьте сеть ещё раз.'
+              : 'No answer from the node, so it is unknown whether the rule changed. Check the network again.';
+      setElevatedResult({ ok: false, text });
+      onNotify(text);
     } finally {
       setHelperBusy(false);
     }
@@ -240,6 +285,29 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
   const externalCmd = info?.firewall_command_external || null;
   const removeExternalCmd = info?.firewall_command_remove_external || null;
   const externalKnown = !!info && info.firewall_command_external !== undefined;
+  /** Помощника нет (или он отказал): вместо него — запуск от имени администратора. */
+  const direct = isWindows !== false && (elevation?.helper_available === false || helperFailed);
+  const uacNote = (
+    <p className="text-[11px] text-[var(--text-muted)] leading-relaxed w-full">
+      {lang === 'ru'
+        ? 'Появится запрос Windows «Разрешить изменения?» — нажмите «Да».'
+        : 'Windows will ask to allow changes — choose "Yes".'}
+    </p>
+  );
+  const elevatedButton = (testId: string, rule: 'lan' | 'external', enabled: boolean, ru: string, en: string) => (
+    <button
+      type="button"
+      data-testid={testId}
+      disabled={helperBusy}
+      onClick={() => void handleFirewallElevated(rule, enabled)}
+      className="ms-btn-primary text-xs min-h-[44px] w-full sm:w-auto whitespace-normal text-left"
+    >
+      <Icon name="shield" size={14} />
+      <span>
+        {helperBusy ? (lang === 'ru' ? 'Ждём ответа Windows...' : 'Waiting for Windows...') : lang === 'ru' ? ru : en}
+      </span>
+    </button>
+  );
   const showExternalBlock = isWindows !== false && !!info && (!!externalCmd || (externalKnown && showCommand));
 
   const renderExternalAccess = () => (
@@ -301,7 +369,8 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                 <span>{lang === 'ru' ? 'Скопировать команду для отмены' : 'Copy cancel command'}</span>
               </button>
             )}
-            {!childProfile && <button
+            {!childProfile && direct && elevatedButton('lan-external-elevated-open', 'external', true, 'Выполнить от имени администратора', 'Run as administrator')}
+            {!childProfile && !direct && <button
               type="button"
               data-testid="lan-external-helper-open"
               disabled={helperBusy}
@@ -313,6 +382,7 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                 {lang === 'ru' ? 'Открыть через помощника (UAC)' : 'Open via helper (UAC)'}
               </span>
             </button>}
+            {!childProfile && direct && uacNote}
           </div>
         </>
       ) : (
@@ -339,7 +409,9 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                 <Icon name="copy" size={14} />
                 <span>{lang === 'ru' ? 'Скопировать команду для отмены' : 'Copy cancel command'}</span>
               </button>
-              {!childProfile && <button
+              {!childProfile && direct && elevatedButton('lan-external-elevated-close', 'external', false, 'Убрать правило от имени администратора', 'Remove the rule as administrator')}
+              {!childProfile && direct && uacNote}
+              {!childProfile && !direct && <button
                 type="button"
                 data-testid="lan-external-helper-close"
                 disabled={helperBusy}
@@ -599,7 +671,37 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                     </button>
                   </div>
                 )}
-                {step.id === 'firewall' && showCommand && !childProfile && (
+                {step.id === 'firewall' && showCommand && elevation?.network_public === true && (
+                  <p data-testid="lan-network-public" className="text-xs text-[var(--status-warn)] leading-relaxed">
+                    {lang === 'ru'
+                      ? 'Windows считает эту сеть общедоступной: правило своей сети не подействует, пока сеть не станет частной (Параметры → Сеть и Интернет → свойства подключения → «Частная»). Программа тип сети не меняет.'
+                      : 'Windows treats this network as Public: the home-network rule will not apply until the network is Private (Settings → Network & Internet → connection properties → Private). The app does not change it.'}
+                  </p>
+                )}
+                {step.id === 'firewall' && showCommand && !childProfile && direct && (
+                  <div className="flex flex-col sm:flex-row flex-wrap gap-2 mt-1.5">
+                    {elevatedButton('lan-firewall-elevated', 'lan', true, 'Выполнить от имени администратора', 'Run as administrator')}
+                    {uacNote}
+                  </div>
+                )}
+                {step.id === 'firewall' && elevatedResult && (
+                  <p
+                    role="status"
+                    data-testid="lan-elevated-result"
+                    className="text-xs leading-relaxed"
+                    style={{ color: elevatedResult.ok ? 'var(--status-ok)' : 'var(--status-warn)' }}
+                  >
+                    {elevatedResult.text}
+                  </p>
+                )}
+                {step.id === 'firewall' && elevatedResult?.ok && (
+                  <p data-testid="lan-other-firewall" className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    {lang === 'ru'
+                      ? 'Изменён только брандмауэр Windows. Если стоит сторонний (например, ESET), разрешите программу и в нём.'
+                      : 'Only Windows Firewall was changed. With a third-party firewall (for example ESET), allow the app there too.'}
+                  </p>
+                )}
+                {step.id === 'firewall' && showCommand && !childProfile && !direct && (
                   <button
                     type="button"
                     data-testid="lan-firewall-helper"

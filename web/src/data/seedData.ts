@@ -56,6 +56,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quarantineDays: 30,
   phoneWifiAutoBackup: true,
   thumbnailCacheEnabled: true,
+  uiShell: 'classic',
+  mobileUiShell: 'launcher',
   presenceMode: 'notify_only',
   autoAwayMinutes: 5,
   ambientStyle: 'off',
