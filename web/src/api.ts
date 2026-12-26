@@ -297,11 +297,11 @@ export async function hydrate(): Promise<Hydrated> {
     // Узел хранит у файла только дату добавления
     updatedAt: f.updated_at || f.created_at || '',
     ownerDevice: f.owner_device_id || '',
-    storagePolicy: 'keep' as const,
-    sharedScope: 'private' as const,
-    chunksTotal: Number(f.chunks_total) || 0,
-    chunksSynced: Number(f.chunks_synced) || 0,
-    sha256: f.sha256 || '',
+    storagePolicy: f.storage === 'on_demand' ? ('on_demand' as const) : ('keep' as const),
+    sharedScope: f.share_mode === 'network_read' ? ('network_read' as const) : ('private' as const),
+    chunksTotal: Number(f.chunks_total ?? f.chunks) || 0,
+    chunksSynced: Number(f.chunks_synced ?? f.local_chunks) || 0,
+    sha256: f.sha256 || f.hash || '',
   }));
   out.backups = (backups?.backups || []).map((b: any) => ({
     id: b.backup_id,
@@ -532,6 +532,24 @@ export async function setFileShare(id: string, shareMode: string): Promise<void>
   await fetchJson(`/api/files/${encodeURIComponent(id)}/share`, 'POST', { share_mode: shareMode });
 }
 
+export async function setFilePolicy(
+  id: string,
+  storage: 'keep' | 'on_demand'
+): Promise<{ dropped_chunks?: number }> {
+  if (id.startsWith('f-')) return {};
+  return fetchJson(`/api/files/${encodeURIComponent(id)}/policy`, 'POST', { storage });
+}
+
+export async function boostFileSwarm(id: string): Promise<{
+  fetched?: number;
+  have_chunks?: number;
+  total_chunks?: number;
+  complete?: boolean;
+} | null> {
+  if (id.startsWith('f-')) return null;
+  return fetchJson(`/api/files/${encodeURIComponent(id)}/swarm`, 'POST', {});
+}
+
 export async function deleteFile(id: string): Promise<void> {
   if (id.startsWith('f-')) return;
   await fetchJson(`/api/files/${encodeURIComponent(id)}`, 'DELETE');
@@ -552,6 +570,28 @@ export async function verifyBackup(id: string, passphrase?: string): Promise<any
 
 export async function restoreBackup(id: string, passphrase?: string): Promise<void> {
   await fetchJson(`/api/backups/${encodeURIComponent(id)}/restore`, 'POST', passphrase ? { passphrase } : {});
+}
+
+export async function exportBundle(): Promise<{ format?: string; exported_at?: string; events?: any[] }> {
+  return fetchJson('/api/bundle/export');
+}
+
+export async function importBundle(events: unknown[]): Promise<{
+  accepted?: number;
+  duplicates?: number;
+  errors?: string[];
+}> {
+  return fetchJson('/api/bundle/import', 'POST', { events });
+}
+
+export async function fetchBackupSchedule(): Promise<number> {
+  const data = await fetchJson('/api/backups/schedule');
+  return Number(data?.interval_hours) || 0;
+}
+
+export async function saveBackupSchedule(hours: number): Promise<number> {
+  const data = await fetchJson('/api/backups/schedule', 'POST', { interval_hours: hours });
+  return Number(data?.interval_hours) || 0;
 }
 
 // ---------- Устройства и синхронизация ----------

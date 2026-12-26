@@ -122,6 +122,20 @@ fn resolve_path(path: &str) -> Option<String> {
     Some(normalize_path(path))
 }
 
+/// Путь в памяти телефона без корня (`storage/emulated/N`, `sdcard`, `storage/XXXX-XXXX`) и крайних косых черт.
+fn store_relative(path: &str) -> String {
+    let p = path.trim_matches('/');
+    let parts: Vec<&str> = p.split('/').collect();
+    let skip = match parts.as_slice() {
+        ["storage", "emulated", _, ..] => 3,
+        ["storage", "self", "primary", ..] => 3,
+        ["storage", _, ..] => 2,
+        ["sdcard", ..] => 1,
+        _ => 0,
+    };
+    parts[skip..].join("/")
+}
+
 /// `path` лежит в папке `dir` (или совпадает с ней): сравнение по границе имени, `games2` не входит в `games`.
 fn path_under(path: &str, dir: &str) -> bool {
     if dir.is_empty() {
@@ -143,21 +157,35 @@ pub fn path_allowed(policy: &Value, path: &str) -> bool {
     BlockedPaths::from_policy(policy).allows(path)
 }
 
-/// Запрещённые папки, канонизированные один раз (для проверки длинных списков файлов).
-pub struct BlockedPaths(Vec<String>);
+/// Запрещённые папки, канонизированные один раз (для проверки длинных списков файлов), и они же как записаны
+/// (для папок MediaStore, у которых нет пути на диске).
+pub struct BlockedPaths(Vec<String>, Vec<String>);
 
 impl BlockedPaths {
     pub fn from_policy(policy: &Value) -> Self {
+        let entries = blocked_paths(policy);
         Self(
-            blocked_paths(policy)
+            entries
                 .iter()
                 .map(|b| resolve_path(b).unwrap_or_else(|| normalize_path(b)))
                 .collect(),
+            entries.iter().map(|b| normalize_path(b)).collect(),
         )
     }
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Папка MediaStore (`DCIM/Camera`, от корня памяти телефона) не лежит ни в одной запрещённой. Запрет можно
+    /// записать и так, и полным путём (`/storage/emulated/0/DCIM`, `/sdcard/DCIM`).
+    pub fn allows_store_folder(&self, folder: &str) -> bool {
+        let folder = store_relative(&normalize_path(folder));
+        !self.0.iter().chain(&self.1).any(|b| {
+            let b = store_relative(b);
+            // Пустая строка — корень памяти: закрыто всё.
+            b.is_empty() || path_under(&folder, &b)
+        })
     }
 
     pub fn allows(&self, path: &str) -> bool {

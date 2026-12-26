@@ -76,9 +76,11 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("GET", "/api/video-sources", Gate::Adult),
     ("POST", "/api/video-sources", Gate::Adult),
     ("POST", "/api/video-sources/*", Gate::Adult),
+    ("POST", "/api/video-sources/*/launch", Gate::Adult),
     ("PUT", "/api/video-sources/*", Gate::Adult),
     ("DELETE", "/api/video-sources/*", Gate::Adult),
     // Безопасность: пароль входа, второй фактор, чёрный список, TLS.
+    ("GET", "/api/security/attempts", Gate::Adult),
     ("POST", "/api/security/password", Gate::Adult),
     ("POST", "/api/security/password/disable", Gate::Adult),
     ("POST", "/api/security/totp/setup", Gate::Adult),
@@ -95,6 +97,9 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/backups/*/verify", Gate::Adult),
     ("POST", "/api/backups/*/restore", Gate::Adult),
     ("POST", "/api/backups/schedule", Gate::Adult),
+    // Выгрузка и загрузка всего журнала событий.
+    ("GET", "/api/bundle/export", Gate::Adult),
+    ("POST", "/api/bundle/import", Gate::Adult),
     // Обновление программы.
     ("POST", "/api/update/apply", Gate::Adult),
     // Сканирование: поиск папок, добавление папок, скан медиатеки.
@@ -102,6 +107,7 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/photos/folders", Gate::Adult),
     ("POST", "/api/media/local/scan", Gate::Adult),
     ("POST", "/api/media/local/scan/cancel", Gate::Adult),
+    ("POST", "/api/docs/scan", Gate::Adult),
     // Удаление: записи медиатеки и потоков, очистка, «хранить только по запросу» (удаляет локальную копию).
     ("POST", "/api/media/local/cleanup", Gate::FileDelete),
     ("DELETE", "/api/media/local/*", Gate::FileDelete),
@@ -198,9 +204,14 @@ pub fn child_policy(node: &Node) -> Option<Value> {
 pub fn path_visible(policy: Option<&Value>, path: &str) -> bool {
     match policy {
         None => true,
-        // Файлы Android (content://) путей папок не имеют: правило по папкам к ним не применяется.
-        Some(_) if path.starts_with("content:") => true,
-        Some(p) => crate::roles::path_allowed(p, path),
+        // Android: у `content://` нет пути, папку сообщает MediaStore; неизвестный элемент при запретах закрыт.
+        Some(policy) if path.starts_with("content:") => {
+            let blocked = crate::roles::BlockedPaths::from_policy(policy);
+            blocked.is_empty()
+                || crate::media_bridge::dir_of(path)
+                    .is_some_and(|dir| blocked.allows_store_folder(&dir))
+        }
+        Some(policy) => crate::roles::path_allowed(policy, path),
     }
 }
 
@@ -319,15 +330,30 @@ pub async fn middleware(
                 log_block(&node, &action, &raw_id, "blocked_path");
                 return forbidden("this folder is closed by a parent").into_response();
             };
-            let conn = node.db.lock().expect("db lock");
-            conn.query_row(
-                "SELECT path FROM local_media WHERE id=?1",
-                params![id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
+            let row = {
+                let conn = node.db.lock().expect("db lock");
+                conn.query_row(
+                    "SELECT path, folder FROM local_media WHERE id=?1",
+                    params![id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            };
+            match row {
+                // Файл Android: запрет проверяется по папке из базы (снимок MediaStore мог ещё не прийти).
+                Some((path, folder)) if path.starts_with("content:") => {
+                    if !crate::roles::BlockedPaths::from_policy(&policy)
+                        .allows_store_folder(&folder)
+                    {
+                        log_block(&node, &action, &folder, "blocked_path");
+                        return forbidden("this folder is closed by a parent").into_response();
+                    }
+                    None
+                }
+                other => other.map(|(path, _)| path),
+            }
         }
         Some(PathTarget::Query(key)) => axum::extract::Query::<
             std::collections::HashMap<String, String>,
@@ -406,6 +432,39 @@ pub fn publish_role(node: &Node) -> AppResult<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn child_cannot_reach_launch_bundle_docs_scan() {
+        for (method, path) in [
+            ("POST", "/api/video-sources/abc/launch"),
+            ("GET", "/api/bundle/export"),
+            ("POST", "/api/bundle/import"),
+            ("POST", "/api/docs/scan"),
+        ] {
+            assert_eq!(
+                super::gate_for(method, path),
+                Some(super::Gate::Adult),
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_folders_apply_to_android_content_uris() {
+        let policy = serde_json::json!({ "role": "child", "restrictions": {
+            "blocked_paths": ["/storage/emulated/0/DCIM/Private", "Movies/Adult"] } });
+        let blocked = crate::roles::BlockedPaths::from_policy(&policy);
+        assert!(!blocked.allows_store_folder("DCIM/Private"));
+        assert!(!blocked.allows_store_folder("dcim/private/2026"));
+        assert!(!blocked.allows_store_folder("Movies/Adult"));
+        assert!(blocked.allows_store_folder("DCIM/Private2"));
+        assert!(blocked.allows_store_folder("DCIM/Camera"));
+        // Неизвестный content:// при запретах закрыт, без запретов открыт.
+        let uri = "content://media/external/images/media/424242";
+        assert!(!super::path_visible(Some(&policy), uri));
+        let free = serde_json::json!({ "role": "child", "restrictions": {} });
+        assert!(super::path_visible(Some(&free), uri));
+    }
+
     use super::*;
 
     #[test]
@@ -519,5 +578,15 @@ mod tests {
         assert!(was_child(&conn, "d1", 7).unwrap());
         assert!(!was_child(&conn, "d1", 8).unwrap());
         assert!(!was_child(&conn, "d2", 8).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod attempts_gate_tests {
+    use super::*;
+
+    #[test]
+    fn login_log_is_closed_to_child() {
+        assert_eq!(gate_for("GET", "/api/security/attempts"), Some(Gate::Adult));
     }
 }

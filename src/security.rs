@@ -400,7 +400,7 @@ fn log_attempt(node: &Node, session_id: &str, success: bool, reason: &str) {
             "INSERT INTO login_attempts(attempt_id, session_id, success, reason, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
             params![
                 crypto::random_token(),
-                session_id,
+                session_tag(session_id),
                 success as i64,
                 reason,
                 crypto::now_rfc3339()
@@ -426,7 +426,10 @@ pub fn login_attempts_log(node: &Node) -> AppResult<Vec<Value>> {
         .query_map([], |r| {
             Ok(json!({
                 "attempt_id": r.get::<_, String>(0)?,
-                "session_id": r.get::<_, Option<String>>(1)?,
+                // Записи прежних версий хранят полный идентификатор.
+                "session_id": r
+                    .get::<_, Option<String>>(1)?
+                    .map(|s| if s.len() > 12 { session_tag(&s) } else { s }),
                 "success": r.get::<_, i64>(2)? != 0,
                 "reason": r.get::<_, String>(3)?,
                 "created_at": r.get::<_, String>(4)?,
@@ -434,6 +437,31 @@ pub fn login_attempts_log(node: &Node) -> AppResult<Vec<Value>> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Занимает одну из [`MAX_LOGIN_FAILURES`] попыток сессии; `false` — сессия временно заблокирована.
+/// Успешный вход счётчик сбрасывает.
+fn reserve_attempt(node: &Node, session_id: &str, now: i64) -> bool {
+    let mut failures = node.login_failures.lock().expect("login lock");
+    let entry = failures.entry(session_id.to_string()).or_insert((0, 0));
+    if entry.0 >= MAX_LOGIN_FAILURES {
+        if now < entry.1 {
+            return false;
+        }
+        *entry = (0, 0);
+    }
+    entry.0 += 1;
+    if entry.0 >= MAX_LOGIN_FAILURES {
+        entry.1 = now + LOGIN_LOCK_SECS;
+    }
+    true
+}
+
+/// Метка сессии в журнале: сам идентификатор — секрет cookie, в журнал и в ответ он не попадает.
+fn session_tag(session_id: &str) -> String {
+    let mut tag = crypto::sha256_hex(session_id.as_bytes());
+    tag.truncate(12);
+    tag
 }
 
 pub fn unlock(
@@ -444,21 +472,9 @@ pub fn unlock(
     recovery_code: Option<&str>,
 ) -> AppResult<Value> {
     let now = crypto::now_unix();
-    let mut locked_until: Option<i64> = None;
-    {
-        let mut failures = node.login_failures.lock().expect("login lock");
-        if let Some((count, until)) = failures.get(session_id).copied() {
-            if now < until {
-                locked_until = Some(until);
-            }
-            if count >= MAX_LOGIN_FAILURES && now >= until {
-                failures.remove(session_id);
-            }
-        }
-    }
-    if let Some(until) = locked_until {
+    // Попытка учитывается до проверки пароля: параллельные запросы не обходят предел.
+    if !reserve_attempt(node, session_id, now) {
         log_attempt(node, session_id, false, "locked");
-        let _ = until;
         return Err(AppError::new(
             axum::http::StatusCode::TOO_MANY_REQUESTS,
             "too many attempts, try again later",
@@ -490,12 +506,6 @@ pub fn unlock(
     };
     if let Err(e) = attempt() {
         log_attempt(node, session_id, false, &e.message);
-        let mut failures = node.login_failures.lock().expect("login lock");
-        let entry = failures.entry(session_id.to_string()).or_insert((0, 0));
-        entry.0 += 1;
-        if entry.0 >= MAX_LOGIN_FAILURES {
-            entry.1 = now + LOGIN_LOCK_SECS;
-        }
         return Err(e);
     }
     log_attempt(node, session_id, true, "ok");

@@ -24,6 +24,13 @@ pub const LOCAL_LIMITS: Limits = Limits {
     block_secs: 300.0,
 };
 
+/// Интерфейс на этом же компьютере или телефоне: сетка фото запрашивает сотни миниатюр за прокрутку.
+pub const LOOPBACK_LIMITS: Limits = Limits {
+    rps: 200.0,
+    burst: 3000.0,
+    ..LOCAL_LIMITS
+};
+
 pub const PEER_LIMITS: Limits = Limits {
     rps: 20.0,
     burst: 100.0,
@@ -223,7 +230,11 @@ impl DosGuard {
 
     #[allow(clippy::result_unit_err)]
     pub fn allow_at(&self, ip: IpAddr, peer: bool, now: f64) -> Result<(), ()> {
-        let limits = limits_for(peer);
+        let limits = if !peer && ip.is_loopback() {
+            LOOPBACK_LIMITS
+        } else {
+            limits_for(peer)
+        };
         let mut table = self.table(peer).lock().map_err(|_| ())?;
         let entry = table.entry(rate_key(ip), now, limits.burst);
         if entry.blocked_until > now {

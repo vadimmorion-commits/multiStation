@@ -337,6 +337,22 @@ async fn local_core_search_and_backup_restore() {
     let backup_id = backup["backup_id"].as_str().unwrap().to_string();
     assert_eq!(backup["verified"], true);
 
+    // Изменённый файл копии не восстанавливается (SHA-256 сверяется и при восстановлении).
+    let file = a
+        .node
+        .data_dir
+        .join("backups")
+        .join(backup["file_name"].as_str().expect("backup file name"));
+    let good = std::fs::read(&file).unwrap();
+    let mut bad = good.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, &bad).unwrap();
+    let (status, _) = a
+        .post_status(&format!("/api/backups/{backup_id}/restore"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    std::fs::write(&file, &good).unwrap();
+
     a.post(
         "/api/notes",
         json!({"title": "Временная заметка", "body": "Должна исчезнуть"}),
@@ -2140,6 +2156,35 @@ async fn extras_proxy_calendar_projects_playlists_positions_and_bundle() {
         imported["duplicates"].as_u64().unwrap() as usize,
         events.len()
     );
+
+    // Вычищенное событие без подписи из файла не занимает номер чужого устройства.
+    let mut forged = events
+        .iter()
+        .max_by_key(|e| e["seq"].as_u64())
+        .unwrap()
+        .clone();
+    forged["event_id"] = json!("forged-redacted-event");
+    forged["device_id"] = events[0]["device_id"].clone();
+    forged["seq"] = json!(
+        events
+            .iter()
+            .filter(|e| e["device_id"] == forged["device_id"])
+            .filter_map(|e| e["seq"].as_u64())
+            .max()
+            .unwrap()
+            + 1
+    );
+    forged["entity_type"] = json!("message");
+    forged["op"] = json!("create");
+    forged["redacted"] = json!(true);
+    forged["payload"] = json!({});
+    forged["payload_hash"] = Value::Null;
+    forged["sig2"] = Value::Null;
+    let refused = a
+        .post("/api/bundle/import", json!({ "events": [forged] }))
+        .await;
+    assert_eq!(refused["accepted"], 0, "{refused}");
+    assert_eq!(refused["errors"].as_array().unwrap().len(), 1, "{refused}");
 
     // Поиск по сообщениям: пустой запрос — пустой результат, без ошибок.
     let found = a.get("/api/chats/search?q=").await;
@@ -7571,4 +7616,83 @@ async fn video_sources_are_closed_to_the_child_profile() {
     a.put("/api/roles/policy", json!({"role": "adult"})).await;
     let v = a.get("/api/video-sources").await;
     assert_eq!(v["sources"].as_array().unwrap().len(), 1, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn altered_invite_and_parallel_password_guesses_are_refused() {
+    let mut a = TestNode::start("A").await;
+    create_network(&a).await;
+    let mut b = TestNode::start("B").await;
+
+    // Подменённый ключ в коде приглашения: владелец не принимает вход.
+    let code = invite_code(&a).await;
+    let (head, _) = code.rsplit_once('.').unwrap();
+    let altered = format!("{head}.{}", "A".repeat(43));
+    let (status, body) = b
+        .post_status("/api/network/join", json!({ "invite_code": altered }))
+        .await;
+    assert!(!status.is_success(), "{body}");
+    assert!(a.get("/api/devices").await["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["device_id"] != b.id().as_str()));
+    join_with_approval(&a, &b, &code).await;
+
+    // Публичная проверка связи отдаёт только идентификатор узла.
+    let health: Value = a
+        .client
+        .get(format!("{}/api/peer/health", a.peer))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(health["device_id"].is_string());
+    assert!(health.get("network_id").is_none() && health.get("name").is_none());
+
+    // Журнал действий: длинные поля обрезаются.
+    a.post(
+        "/api/roles/blocks",
+        json!({"action": "x".repeat(5000), "reason": "y".repeat(5000)}),
+    )
+    .await;
+    assert!(a.get("/api/roles/blocks").await.to_string().len() < 2000);
+
+    // Параллельный перебор пароля входа не обходит предел в 5 попыток.
+    a.post(
+        "/api/security/password",
+        json!({"new_password": "надёжный-пароль-1"}),
+    )
+    .await;
+    let guess = || a.post_status("/api/security/unlock", json!({"password": "неверный"}));
+    let results = futures_util::future::join_all((0..20).map(|_| guess())).await;
+    let checked = results
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::FORBIDDEN)
+        .count();
+    assert_eq!(checked, 5, "{results:?}");
+
+    // То же для пароля родителя.
+    a.post("/api/parent/password", json!({"password": "родитель-1"}))
+        .await;
+    a.post("/api/parent/lock", json!({})).await;
+    let guess = || a.post_status("/api/parent/unlock", json!({"password": "неверный"}));
+    let results = futures_util::future::join_all((0..20).map(|_| guess())).await;
+    let checked = results
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::FORBIDDEN)
+        .count();
+    assert_eq!(checked, 5, "{results:?}");
+
+    // В журнале входов нет идентификатора сессии целиком.
+    let log = a.get("/api/security/attempts").await;
+    assert!(log["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["session_id"].as_str().is_none_or(|s| s.len() == 12)));
+    a.stop();
+    b.stop();
 }

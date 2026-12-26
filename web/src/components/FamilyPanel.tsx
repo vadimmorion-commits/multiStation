@@ -9,6 +9,7 @@ import { SoftNotice } from './SoftNotice';
 import { QrCode } from './QrCode';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
 import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress } from '../lib/family';
+import { SHOW_CALLS } from '../lib/hiddenFeatures';
 
 type AndroidScan = { kind?: string; code?: string };
 let consumedScan = '';
@@ -826,7 +827,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                         <span>{ru ? 'Проверить связь' : 'Check link'}</span>
                       </button>
                     )}
-                    {!d.isMe && (d.reach === 'online') && (
+                    {SHOW_CALLS && !d.isMe && (d.reach === 'online') && (
                       <button type="button" onClick={() => onStartCall(displayName(d), d.id, 'video')} className="ms-btn-secondary text-xs py-1 px-2.5">
                         <Icon name="video" size={14} />
                         <span>{ru ? 'Позвонить' : 'Call'}</span>

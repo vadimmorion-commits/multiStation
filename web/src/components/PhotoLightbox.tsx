@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Lang, PhotoItem } from '../types';
 import { Icon } from './Icons';
 import { tr } from '../i18n';
+import { SHOW_PHOTO_FAMILY_ACCESS } from '../lib/hiddenFeatures';
 
 interface PhotoLightboxProps {
   photos: PhotoItem[];
@@ -100,6 +101,7 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
           >
             <Icon name="rotate" size={16} />
           </button>
+          {SHOW_PHOTO_FAMILY_ACCESS && (
           <button
             type="button"
             onClick={() => onToggleShare(photo.id)}
@@ -112,15 +114,18 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
               {tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
             </span>
           </button>
+          )}
           <button
             type="button"
-            onClick={() =>
-              onNotify(
-                lang === 'ru'
-                  ? `Скачивание оригинала: ${photo.title} (${photo.size})`
-                  : `Downloading original: ${photo.title} (${photo.size})`
-              )
-            }
+            onClick={() => {
+              // Оригинал отдаёт существующий маршрут узла GET /api/photos/raw?path=...
+              const link = document.createElement('a');
+              link.href = photo.src;
+              link.download = photo.title || 'photo';
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+            }}
             className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
             title={tr(lang, 'download')}
             aria-label={tr(lang, 'download')}

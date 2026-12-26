@@ -679,7 +679,7 @@ mod win {
 
 /// Картинка нужного размера из файла .ico: наименьшая не меньше `px`, иначе самая большая.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn ico_image(ico: &[u8], px: u32) -> Option<&[u8]> {
+pub(crate) fn ico_image(ico: &[u8], px: u32) -> Option<&[u8]> {
     let word = |at: usize| Some(u16::from_le_bytes(ico.get(at..at + 2)?.try_into().ok()?));
     let dword =
         |at: usize| Some(u32::from_le_bytes(ico.get(at..at + 4)?.try_into().ok()?) as usize);

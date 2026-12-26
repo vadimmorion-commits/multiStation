@@ -34,6 +34,7 @@ pub fn add_test_trusted_key(public_key: &str) {
 
 /// Ключи, которым доверяет проверка релиза: официальные (и тестовые в отладочной сборке).
 pub fn trusted_keys() -> Vec<String> {
+    #[allow(unused_mut)] // дописываются только в dev-unofficial
     let mut keys: Vec<String> = crate::release::OFFICIAL_PUBLIC_KEYS
         .iter()
         .map(|k| k.to_string())

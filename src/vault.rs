@@ -157,9 +157,9 @@ pub fn set_password(
     }
     if has_password(node) && !node.parent.is_unlocked() {
         let old = old_password.unwrap_or_default();
-        check_lockout(node)?;
+        reserve_attempt(node)?;
         if !verify_password(node, old) {
-            register_failure(node);
+            log_failure(node);
             return Err(AppError::forbidden("current parent password is wrong"));
         }
     }
@@ -177,26 +177,26 @@ pub fn set_password(
     Ok(status(node))
 }
 
-fn check_lockout(node: &Node) -> AppResult<()> {
-    let (count, last) = *node.parent.failures.lock().expect("parent lock");
-    if count >= MAX_FAILURES && now_secs() - last < LOCKOUT_SECS {
-        return Err(AppError::new(
-            axum::http::StatusCode::TOO_MANY_REQUESTS,
-            "too many wrong attempts, try again in a few minutes",
-        ));
-    }
-    Ok(())
-}
-
-fn register_failure(node: &Node) {
+/// Занимает попытку ввода пароля до дорогой проверки Argon2: параллельные запросы не обходят предел и не
+/// запускают больше [`MAX_FAILURES`] проверок сразу. Верный пароль счётчик сбрасывает.
+fn reserve_attempt(node: &Node) -> AppResult<()> {
     let mut f = node.parent.failures.lock().expect("parent lock");
-    if f.0 >= MAX_FAILURES && now_secs() - f.1 >= LOCKOUT_SECS {
+    if f.0 >= MAX_FAILURES {
+        if now_secs() - f.1 < LOCKOUT_SECS {
+            return Err(AppError::new(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "too many wrong attempts, try again in a few minutes",
+            ));
+        }
         f.0 = 0;
     }
     f.0 += 1;
     f.1 = now_secs();
-    let count = f.0;
-    drop(f);
+    Ok(())
+}
+
+fn log_failure(node: &Node) {
+    let count = node.parent.failures.lock().expect("parent lock").0;
     crate::applog::important(
         node,
         "warn",
@@ -219,9 +219,9 @@ pub fn unlock(node: &Node, password: &str) -> AppResult<Value> {
     if !has_password(node) {
         return Err(AppError::bad_request("parent password is not set"));
     }
-    check_lockout(node)?;
+    reserve_attempt(node)?;
     if !verify_password(node, password) {
-        register_failure(node);
+        log_failure(node);
         return Err(AppError::forbidden("wrong parent password"));
     }
     reset_failures(node);

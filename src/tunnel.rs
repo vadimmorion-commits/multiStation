@@ -69,6 +69,9 @@ struct Slot {
     notify: Arc<Notify>,
 }
 
+/// Сколько пересылаемых запросов может ждать одно устройство.
+const MAX_QUEUED_JOBS: usize = 32;
+
 #[derive(Default)]
 struct Client {
     running: HashSet<String>,
@@ -461,6 +464,13 @@ pub async fn forward(
             )
             .into_response();
         }
+        if slot.jobs.len() >= MAX_QUEUED_JOBS {
+            return AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "relay queue for this device is full",
+            )
+            .into_response();
+        }
         slot.jobs.push_back(Job {
             id: job_id.clone(),
             method,
@@ -732,6 +742,52 @@ mod tests {
     fn base64_round_trip_and_bad_input() {
         assert_eq!(unb64(&b64(b"hello")).unwrap(), b"hello");
         assert!(unb64("***").is_err());
+    }
+
+    fn test_node(dir: &std::path::Path) -> std::sync::Arc<crate::db::Node> {
+        crate::db::Node::open(crate::NodeConfig {
+            data_dir: dir.to_path_buf(),
+            node_name: "T".into(),
+            local_port: 0,
+            peer_port: 4061,
+            advertise_url: Some("http://192.168.1.5:4061".into()),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn relay_queue_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = test_node(dir.path());
+        node.set_setting(HUB_SETTING, "1").unwrap();
+        assert!(hub_enabled(&node));
+        let job = || Job {
+            id: "j".into(),
+            method: "POST".into(),
+            path: "/api/peer/contact/file".into(),
+            headers: Vec::new(),
+            body: String::new(),
+        };
+        node.tunnel.hub.lock().unwrap().slots.insert(
+            "d".into(),
+            Slot {
+                name: "d".into(),
+                jobs: (0..MAX_QUEUED_JOBS).map(|_| job()).collect(),
+                last_seen: Instant::now(),
+                notify: Arc::new(Notify::new()),
+            },
+        );
+        let request = Request::builder()
+            .method("POST")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = forward(
+            State(Arc::clone(&node)),
+            Path(("d".to_string(), "api/peer/contact/file".to_string())),
+            request,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]

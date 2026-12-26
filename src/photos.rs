@@ -730,6 +730,10 @@ pub async fn frame_list(
     let docs = crate::media_actions::document_paths(&node);
     if crate::media_bridge::enabled() {
         let mut items = crate::media_bridge::images();
+        if let Some(policy) = crate::child_mode::child_policy(&node) {
+            let blocked = crate::roles::BlockedPaths::from_policy(&policy);
+            items.retain(|i| blocked.allows_store_folder(&i.dir));
+        }
         items.truncate(MAX_LIBRARY_PHOTOS);
         let total = items.len();
         let photos: Vec<Value> = page

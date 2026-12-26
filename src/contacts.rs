@@ -773,7 +773,7 @@ fn addresses_of(v: &Value) -> Vec<String> {
         .map(|a| {
             a.iter()
                 .filter_map(|x| x.as_str())
-                .filter(|s| s.starts_with("http"))
+                .filter(|s| crate::sync::peer_url_ok(s))
                 .take(16)
                 .map(|s| s.trim_end_matches('/').to_string())
                 .collect()
@@ -1633,7 +1633,10 @@ pub async fn peer_request(
     }
     verify_request(&node, &headers, "/api/peer/contact/request", &body, &pk)?;
     let mine = active_key(&node).ok_or_else(|| AppError::forbidden("invalid contact code"))?;
-    if v["secret"].as_str() != Some(mine.secret.as_str()) {
+    if !v["secret"]
+        .as_str()
+        .is_some_and(|s| crypto::constant_time_eq(s.as_bytes(), mine.secret.as_bytes()))
+    {
         return Err(AppError::forbidden("invalid contact code"));
     }
     let addresses = addresses_of(&v);
@@ -2329,4 +2332,15 @@ pub(crate) async fn status_from_contacts(node: &Arc<Node>) -> Vec<(Vec<u8>, Vec<
         }
     }
     out
+}
+
+#[cfg(test)]
+mod address_tests {
+    #[test]
+    fn contact_addresses_must_be_plain_node_urls() {
+        let v = serde_json::json!({"addresses": [
+            "http://192.168.1.2:4061/", "httpfoo", "http://u@h", "http://127.0.0.1/a?b="
+        ]});
+        assert_eq!(super::addresses_of(&v), ["http://192.168.1.2:4061"]);
+    }
 }

@@ -200,7 +200,7 @@ pub fn restore_backup(
         note: String,
         encrypted: bool,
     }
-    let (file_name, encrypted, registry) = {
+    let (file_name, encrypted, expected, registry) = {
         let conn = node.db.lock().expect("db lock");
         let mut stmt = conn.prepare(
             "SELECT backup_id, file_name, created_at, size, sha256, verified_at, note, encrypted FROM backups",
@@ -222,15 +222,22 @@ pub fn restore_backup(
         for row in rows {
             let row = row?;
             if row.backup_id == backup_id {
-                target = Some((row.file_name.clone(), row.encrypted));
+                target = Some((row.file_name.clone(), row.encrypted, row.sha256.clone()));
             }
             registry.push(row);
         }
-        let (file_name, encrypted) =
+        let (file_name, encrypted, expected) =
             target.ok_or_else(|| AppError::not_found("backup not found"))?;
-        (file_name, encrypted, registry)
+        (file_name, encrypted, expected, registry)
     };
     let source_path = backup_path(node, &file_name)?;
+    // Изменённый или повреждённый файл не восстанавливается (та же сверка, что при проверке копии).
+    let actual = crypto::sha256_hex(&std::fs::read(&source_path)?);
+    if actual != expected {
+        return Err(AppError::conflict(format!(
+            "backup integrity check failed: expected {expected}, got {actual}"
+        )));
+    }
     // Пока упорядочивание применяет или откатывает пакет (или идёт возврат и очистка карантина), базу менять
     // нельзя: журнал пишется в неё же. Замок занимается атомарно и держится до конца восстановления, так что новые
     // применение, откат и работа с карантином в это время получают 409.

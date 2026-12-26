@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppSettings, AudioDeviceOption } from '../types';
 import { tr } from '../i18n';
 import { Icon, IconName } from './Icons';
+import { NativeAudioSettings } from './NativeAudioSettings';
 
 interface AudioDevicesPanelProps {
   settings: AppSettings;
@@ -274,6 +275,8 @@ export const AudioDevicesPanel: React.FC<AudioDevicesPanelProps> = ({
           />
         </div>
 
+        <NativeAudioSettings lang={lang} settings={settings} onUpdate={onUpdate} open />
+
         {/* Optional Separate Call Output (Headset for calls, Speakers for movies/music) */}
         <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
           <label className="flex items-start gap-2.5 cursor-pointer text-xs text-[var(--text-primary)]">
@@ -289,7 +292,7 @@ export const AudioDevicesPanel: React.FC<AudioDevicesPanelProps> = ({
           </label>
 
           {settings.separateCallOutput && (
-            <div className="flex flex-col sm:flex-row sm:items-center gap-3 max-w-xl">
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3 max-w-xl">
               <div className="flex-1 space-y-1">
                 <label className="text-[11px] text-[var(--text-muted)] block">
                   {tr(lang, 'callOutLabel')}
@@ -299,8 +302,9 @@ export const AudioDevicesPanel: React.FC<AudioDevicesPanelProps> = ({
                   onChange={(e) =>
                     onUpdate({ callOutputDeviceId: e.target.value })
                   }
-                  className="ms-select text-xs"
+                  className="ms-select text-xs w-full"
                 >
+                  {outputs.length === 0 && <option value={settings.callOutputDeviceId}>{lang === 'ru' ? 'Устройство по умолчанию' : 'Default device'}</option>}
                   {outputs.map((dev) => (
                     <option key={dev.id} value={dev.id}>
                       {dev.label} ({dev.connection})
@@ -311,7 +315,7 @@ export const AudioDevicesPanel: React.FC<AudioDevicesPanelProps> = ({
               <button
                 type="button"
                 onClick={() => onTestSpeaker(settings.callOutputDeviceId)}
-                className="ms-btn-secondary text-xs sm:mt-4 self-start"
+                className="ms-btn-secondary text-xs self-start sm:self-auto shrink-0"
               >
                 <Icon name="headphones" size={14} />
                 <span>{lang === 'ru' ? 'Тест гарнитуры' : 'Test Headset'}</span>

@@ -5160,6 +5160,19 @@ fn backup_restore_runs_migrations_and_resyncs_organizer() {
             .join(b["file_name"].as_str().unwrap());
         let c = Connection::open(&path).unwrap();
         c.execute_batch("ALTER TABLE org_batches DROP COLUMN current_path; ALTER TABLE org_ops DROP COLUMN meta;").unwrap();
+        drop(c);
+        // Копия «той версии» записана в реестр со своей суммой: изменённый файл иначе не восстановить.
+        node.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE backups SET sha256=?2 WHERE backup_id=?1",
+                rusqlite::params![
+                    backup_id,
+                    dpp::crypto::sha256_hex(&fs::read(&path).unwrap())
+                ],
+            )
+            .unwrap();
     }
     // Во время упорядочивания (применение, откат, возврат или очистка карантина) восстановление отклоняется с 409,
     // база не меняется.

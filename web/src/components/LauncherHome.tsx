@@ -170,8 +170,20 @@ export const LauncherHome: React.FC<LauncherHomeProps> = (p) => {
       </ul>
     ) : null;
 
-  const today = new Date().getDate();
-  const nextEvent = p.events.filter((e) => !e.done && e.day >= today).sort((a, b) => a.day - b.day || a.time.localeCompare(b.time))[0];
+  const now = new Date();
+  const eventDate = (e: CalendarEvent) => {
+    const [h, m] = (e.time || '').split(':').map((v) => Number(v));
+    return new Date(
+      e.year ?? now.getFullYear(),
+      (e.month ?? now.getMonth() + 1) - 1,
+      e.day,
+      Number.isFinite(h) ? h : 0,
+      Number.isFinite(m) ? m : 0
+    );
+  };
+  const nextEvent = p.events
+    .filter((e) => !e.done && eventDate(e).getTime() >= now.getTime())
+    .sort((a, b) => eventDate(a).getTime() - eventDate(b).getTime())[0];
   const inTouch = p.peers.filter(linked).length;
   const chip = 'px-1.5 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[10px] text-[var(--text-secondary)]';
 

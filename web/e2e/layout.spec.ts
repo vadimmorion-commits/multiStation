@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, expect, Page, Locator } from '@playwright/test';
+import { SHOW_PHOTO_FAMILY_ACCESS } from '../src/lib/hiddenFeatures';
 
 // Мелочи раскладки: ничего не вылезает по ширине, полосы вкладок прокручиваются, листы и отступы на телефоне.
 
@@ -237,7 +238,7 @@ for (const size of SIZES) {
       await page.locator(`main img[alt^="layout-"]`).first().click({ timeout: 15_000 });
       const viewer = page.getByRole('dialog');
       await expect(viewer).toBeVisible();
-      for (const name of ['Уменьшить', 'Увеличить', 'Повернуть', 'Поделиться', 'Скачать', 'Закрыть', 'Предыдущее фото', 'Следующее фото']) {
+      for (const name of ['Уменьшить', 'Увеличить', 'Повернуть', ...(SHOW_PHOTO_FAMILY_ACCESS ? ['Поделиться'] : []), 'Скачать', 'Закрыть', 'Предыдущее фото', 'Следующее фото']) {
         const button = viewer.getByRole('button', { name, exact: true });
         const b = (await button.boundingBox())!;
         expect(b.x, name).toBeGreaterThanOrEqual(0);

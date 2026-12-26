@@ -89,6 +89,8 @@ pub async fn reuse_running(data_dir: &Path) -> bool {
     let Some(mut child) = spawn_window(&url, &profile) else {
         return open_in_default_browser(&url);
     };
+    #[cfg(windows)]
+    brand_window(&profile);
     let started = std::time::Instant::now();
     let _ = tokio::task::spawn_blocking(move || child.wait()).await;
     if started.elapsed() >= std::time::Duration::from_secs(5) {
@@ -177,13 +179,12 @@ fn profile_browser_pid(profile_dir: &Path) -> Option<u32> {
     }
 }
 
-/// Уже открытое окно программы выводит вперёд вместо второго такого же.
+/// Окно программы среди окон процесса браузера `pid`.
 #[cfg(windows)]
-fn focus_existing_window(profile_dir: &Path) -> bool {
+fn find_app_window(pid: u32) -> Option<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetForegroundWindow, ShowWindow, SW_RESTORE,
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     };
 
     struct Search {
@@ -207,25 +208,91 @@ fn focus_existing_window(profile_dir: &Path) -> bool {
         1
     }
 
-    let Some(pid) = profile_browser_pid(profile_dir) else {
-        return false;
-    };
     let mut search = Search {
         pid,
         found: std::ptr::null_mut(),
     };
-    // SAFETY: `search` живёт дольше перебора; найденный дескриптор окна только передаётся обратно в WinAPI.
+    // SAFETY: `search` живёт дольше перебора.
+    unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
+    (!search.found.is_null()).then_some(search.found)
+}
+
+/// Уже открытое окно программы выводит вперёд вместо второго такого же.
+#[cfg(windows)]
+fn focus_existing_window(profile_dir: &Path) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let Some(window) = profile_browser_pid(profile_dir).and_then(find_app_window) else {
+        return false;
+    };
+    // SAFETY: дескриптор окна только передаётся обратно в WinAPI.
     unsafe {
-        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
-        if search.found.is_null() {
-            return false;
+        if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
         }
-        if IsIconic(search.found) != 0 {
-            ShowWindow(search.found, SW_RESTORE);
-        }
-        SetForegroundWindow(search.found);
+        SetForegroundWindow(window);
     }
+    brand_window(profile_dir);
     true
+}
+
+/// Ставит окну крупный значок программы: браузер берёт значок сайта 16–32 точки, и на панели задач он мылится.
+/// Окно появляется не сразу, а браузер может вернуть свой значок после загрузки страницы — поэтому несколько попыток.
+#[cfg(windows)]
+fn brand_window(profile_dir: &Path) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, SendMessageTimeoutW, ICON_BIG, ICON_SMALL, SMTO_ABORTIFHUNG,
+        WM_SETICON,
+    };
+
+    fn icon(px: u32) -> usize {
+        const ICO: &[u8] = include_bytes!("../icons/multistation.ico");
+        // SAFETY: данные значка живут всё время работы программы; длина передаётся вместе с указателем.
+        crate::tray::ico_image(ICO, px).map_or(0, |image| unsafe {
+            CreateIconFromResourceEx(
+                image.as_ptr(),
+                image.len() as u32,
+                1,
+                0x0003_0000,
+                px as i32,
+                px as i32,
+                0,
+            ) as usize
+        })
+    }
+    static ICONS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    let (big, small) = *ICONS.get_or_init(|| (icon(64), icon(32)));
+    let profile = profile_dir.to_path_buf();
+    // Без потока остаётся значок браузера — не повод падать.
+    let _ = std::thread::Builder::new()
+        .name("ui-window-icon".into())
+        .spawn(move || {
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let Some(window) = profile_browser_pid(&profile).and_then(find_app_window) else {
+                    continue;
+                };
+                for (kind, handle) in [(ICON_BIG, big), (ICON_SMALL, small)] {
+                    if handle == 0 {
+                        continue;
+                    }
+                    // SAFETY: значок живёт до конца процесса; сообщение с ограничением по времени не зависнет.
+                    unsafe {
+                        SendMessageTimeoutW(
+                            window,
+                            WM_SETICON,
+                            kind as usize,
+                            handle as isize,
+                            SMTO_ABORTIFHUNG,
+                            500,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                }
+            }
+        });
 }
 
 #[cfg(not(windows))]
@@ -283,6 +350,8 @@ pub fn open_and_watch(
     }
     match spawn_window(url, profile_dir) {
         Some(mut child) => {
+            #[cfg(windows)]
+            brand_window(profile_dir);
             // Builder::spawn: при `panic = "abort"` сбой `thread::spawn` уронил бы весь узел. Без потока окно открыто,
             // но его закрытие не отслеживается (узел остаётся работать, выключается кнопкой).
             let watcher = std::thread::Builder::new()

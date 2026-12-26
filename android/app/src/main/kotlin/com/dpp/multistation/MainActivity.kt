@@ -422,7 +422,7 @@ class MainActivity : Activity() {
         /** Цвет фона страницы (--bg-canvas темы) — им красятся поля под системными полосами. */
         @JavascriptInterface
         fun setBackground(color: String) {
-            runOnUiThread { applyChromeColor(color) }
+            runOnUiThread { if (fromNodePage()) applyChromeColor(color) }
         }
     }
 
@@ -452,12 +452,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun scan() {
-            runOnUiThread { openScanner(null) }
+            runOnUiThread { if (fromNodePage()) openScanner(null) }
         }
 
         @JavascriptInterface
         fun scanInvite() {
-            runOnUiThread { openScanner(QrScannerActivity.MODE_INVITE) }
+            runOnUiThread { if (fromNodePage()) openScanner(QrScannerActivity.MODE_INVITE) }
         }
     }
 
@@ -476,7 +476,7 @@ class MainActivity : Activity() {
         val start = data.indexOf(QrScannerActivity.INVITE_PREFIX)
         if (start < 0) return
         val code = data.substring(start).takeWhile { !it.isWhitespace() }
-        if (code.length > QrScannerActivity.INVITE_PREFIX.length) {
+        if (code.length > QrScannerActivity.INVITE_PREFIX.length && code.length <= 4096) {
             deliverScan(QrScannerActivity.KIND_INVITE, code)
         }
     }
@@ -619,18 +619,18 @@ class MainActivity : Activity() {
     private inner class BlobDownloadBridge {
         @JavascriptInterface
         fun suggestName(name: String) {
-            if (name.isNotBlank()) pendingDownloadName = name
+            if (fromNodePage() && name.isNotBlank()) pendingDownloadName = name
         }
 
         @JavascriptInterface
         fun onBlobData(dataUrl: String, name: String, mime: String?) {
             // Поток моста, не UI: декодирование большого файла не подвешивает экран.
-            saveDataUrl(dataUrl, safeFileName(name), mime)
+            if (fromNodePage()) saveDataUrl(dataUrl, safeFileName(name), mime)
         }
 
         @JavascriptInterface
         fun onBlobError(message: String, name: String) {
-            runOnUiThread { notifyDone(downloadIds.incrementAndGet(), safeFileName(name), "Ошибка загрузки: $message", false) }
+            runOnUiThread { if (fromNodePage()) notifyDone(downloadIds.incrementAndGet(), safeFileName(name), "Ошибка загрузки: $message", false) }
         }
     }
 
@@ -1085,7 +1085,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun keepScreen(on: Boolean) {
             handler.post {
-                if (fullscreenView != null) return@post
+                if (fullscreenView != null || !fromNodePage()) return@post
                 if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }

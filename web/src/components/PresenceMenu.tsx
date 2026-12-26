@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Lang, PresenceMode } from '../types';
 import { Icon } from './Icons';
 import { tr } from '../i18n';
+import { SHOW_CALLS } from '../lib/hiddenFeatures';
 
 interface PresenceMenuProps {
   /** Только точка статуса и стрелка (размер интерфейса 150 % и крупнее). */
@@ -291,6 +292,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
                     : 'Test current mode behavior (even while media plays):'}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
+                  {SHOW_CALLS && (
                   <button
                     type="button"
                     onClick={() => {
@@ -302,6 +304,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
                     <Icon name="phone" size={13} />
                     <span>{lang === 'ru' ? 'Тест звонка' : 'Test Call'}</span>
                   </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

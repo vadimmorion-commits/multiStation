@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { SHOW_FILE_DELETE } from '../src/lib/hiddenFeatures';
 
 // Перенос нового макета: компоновка, схема сети, список файлов и «Кинотеатр».
 
@@ -83,6 +84,10 @@ test('файлы: сортировка по колонкам, простой с�
 
   await page.getByRole('button', { name: 'Папки', exact: true }).click();
   await expect(page.locator('main')).toContainText('Без папки');
+  if (!SHOW_FILE_DELETE) {
+    await expect(page.getByTitle('Удалить')).toHaveCount(0);
+    return;
+  }
   // удаление по-прежнему спрашивает подтверждение
   await page.getByTitle('Удалить').first().click();
   await expect(page.getByRole('group', { name: /Удалить/ })).toBeVisible();

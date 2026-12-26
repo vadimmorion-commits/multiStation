@@ -452,7 +452,7 @@ export interface SharedFileItem {
   updatedAt: string;
   ownerDevice: string;
   storagePolicy: 'keep' | 'on_demand';
-  sharedScope: 'private' | 'family' | 'approved_guests';
+  sharedScope: 'private' | 'family' | 'approved_guests' | 'network_read';
   chunksTotal: number;
   chunksSynced: number;
   sha256: string;

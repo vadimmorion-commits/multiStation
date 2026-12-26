@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { SHOW_CALLS } from '../src/lib/hiddenFeatures';
 
 // Волна 5, блок 3 (веб): «Проверка сети» в «Помощи по локальной сети» и карта связи семьи по данным узла.
 // Ответы узла подменяются через page.route; настоящий узел не меняется. Тексты проверок приходят из ядра.
@@ -374,7 +375,8 @@ test('карта связи: настоящие узлы и рёбра, подп
   await expect(card('Старый планшет').getByTestId('topology-status')).toContainText('Связи ещё не было');
 
   // звонок только устройству, которое на связи
-  await expect(page.getByRole('button', { name: 'Видеозвонок: Ноутбук' })).toBeVisible();
+  // звонки спрятаны флагом SHOW_CALLS: тогда кнопки нет ни у кого
+  await expect(page.getByRole('button', { name: 'Видеозвонок: Ноутбук' })).toHaveCount(SHOW_CALLS ? 1 : 0);
   await expect(page.getByRole('button', { name: /Видеозвонок: (Дача|Телефон)/ })).toHaveCount(0);
 
   // контакты и соседи — по переключателю
@@ -417,8 +419,10 @@ test('карта связи (390 px): без горизонтальной про
   const wide = await map.getByTestId('topology-node').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1).length);
   expect(wide).toBe(0);
   // кнопки управления достаточно крупные
-  const call = page.getByRole('button', { name: 'Видеозвонок: Ноутбук' });
-  expect((await call.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  if (SHOW_CALLS) {
+    const call = page.getByRole('button', { name: 'Видеозвонок: Ноутбук' });
+    expect((await call.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
 });
 
 test('проверка сети (390 px): без горизонтальной прокрутки, кнопка крупная', async ({ page }) => {
@@ -607,6 +611,7 @@ test('состояние сети: определённое узлом подп�
 });
 
 test('состояние сети: определённое узлом устаревает через 5 минут, звонки не блокируются устаревшим «нет сети»', async ({ page }) => {
+  test.skip(!SHOW_CALLS, 'звонки спрятаны');
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.clock.install();
   await mockFamily(page);
@@ -638,6 +643,7 @@ test('состояние сети: определённое узлом уста�
 });
 
 test('экран звонка: для состояния от узла нет ложных «Yggdrasil» и «LAN Direct»', async ({ page }) => {
+  test.skip(!SHOW_CALLS, 'звонки спрятаны');
   await page.setViewportSize({ width: 1280, height: 900 });
   await mockFamily(page);
   await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: diagPayload('warn', 'restricted', DIAG.checks) }));
@@ -777,7 +783,7 @@ test('карта связи: статус карточки — худший по
   const phone = cardOf(page, 'Телефон');
   await expect(phone).toHaveAttribute('data-status', 'ok');
   await expect(phone.getByTestId('topology-status')).toContainText('Недавно на связи');
-  await expect(page.getByRole('button', { name: 'Видеозвонок: Телефон', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Видеозвонок: Телефон', exact: true })).toHaveCount(SHOW_CALLS ? 1 : 0);
 
   // узел без связей: по признаку online («На связи») и в счётчике
   await expect(cardOf(page, 'Без связей').getByTestId('topology-status')).toContainText('На связи');

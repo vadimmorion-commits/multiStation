@@ -454,7 +454,7 @@ fn deleted_stub(
 }
 
 /// Хэш вложения годится как имя папки в `blobs/` (защита от путей вида `..`).
-fn valid_blob_hash(h: &str) -> bool {
+pub(crate) fn valid_blob_hash(h: &str) -> bool {
     h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

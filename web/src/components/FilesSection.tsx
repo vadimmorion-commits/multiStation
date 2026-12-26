@@ -5,6 +5,11 @@ import { Icon } from './Icons';
 import { DeviceDocsPanel } from './DeviceDocsPanel';
 import { ScrollTabs } from './ScrollTabs';
 import { FolderTreePanel, buildFolderTreeKey, matchesFolderPrefix } from './FolderTreePanel';
+import {
+  SHOW_ACCESS_REQUESTS,
+  SHOW_FAKE_ADD_FILE,
+  SHOW_FILE_DELETE,
+} from '../lib/hiddenFeatures';
 
 const FILES_PREFS_KEY = 'multistation_files_prefs_v1';
 
@@ -190,6 +195,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       setPickedFile(null);
       return;
     }
+    if (!SHOW_FAKE_ADD_FILE) return;
     const clean = newFileName.trim() || `Документ_${new Date().getHours()}${new Date().getMinutes()}.pdf`;
     onAddFile(clean, '2.4 МБ', newFileFolder, openToFamily);
     setNewFileName('');
@@ -204,8 +210,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
 
   const scopeText = (scope: SharedFileItem['sharedScope']) => {
     if (scope === 'private') return lang === 'ru' ? 'Приватный' : 'Private';
-    if (scope === 'family') return lang === 'ru' ? 'Семья' : 'Family';
-    return lang === 'ru' ? 'По подтверждению' : 'Approved guests';
+    return lang === 'ru' ? 'Открыт сети' : 'Network read';
   };
 
   const renderSortHeader = (col: FilesSortBy, label: string, alignRight = false) => {
@@ -228,35 +233,39 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
 
   const renderFileActions = (f: SharedFileItem) => (
     <div className="flex items-center justify-end gap-1">
+      {!f.id.startsWith('f-') && (
+        <a
+          href={`/api/files/${encodeURIComponent(f.id)}/download`}
+          download
+          className="ms-btn-ghost p-1.5"
+          title={tr(lang, 'download')}
+          aria-label={tr(lang, 'download')}
+        >
+          <Icon name="download" size={15} />
+        </a>
+      )}
       <button
         type="button"
-        onClick={() =>
-          onNotify(
-            ru
-              ? `Загрузка файла «${f.name}» по локальному каналу`
-              : `Downloading "${f.name}" over local transport`
-          )
-        }
+        onClick={() => onCycleScope(f.id)}
         className="ms-btn-ghost p-1.5"
-        title={tr(lang, 'download')}
-      >
-        <Icon name="download" size={15} />
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          onNotify(
-            ru
-              ? `Ссылка-приглашение для «${f.name}» скопирована`
-              : `Share link copied for "${f.name}"`
-          )
+        title={
+          f.sharedScope === 'private'
+            ? tr(lang, 'share')
+            : ru
+              ? 'Закрыть доступ из сети'
+              : 'Stop network sharing'
         }
-        className="ms-btn-ghost p-1.5"
-        title={tr(lang, 'share')}
+        aria-label={
+          f.sharedScope === 'private'
+            ? tr(lang, 'share')
+            : ru
+              ? 'Закрыть доступ из сети'
+              : 'Stop network sharing'
+        }
       >
         <Icon name="share" size={15} />
       </button>
-      {confirmDelId === f.id ? (
+      {SHOW_FILE_DELETE && (confirmDelId === f.id ? (
         <span
           className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]"
           role="group"
@@ -294,7 +303,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
         >
           <Icon name="trash" size={15} />
         </button>
-      )}
+      ))}
     </div>
   );
 
@@ -355,9 +364,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                     color:
                       f.sharedScope === 'private'
                         ? 'var(--text-muted)'
-                        : f.sharedScope === 'family'
-                          ? 'var(--status-ok)'
-                          : 'var(--accent)',
+                        : 'var(--status-ok)',
                   }}
                 >
                   {scopeText(f.sharedScope)}
@@ -409,9 +416,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                 color:
                   f.sharedScope === 'private'
                     ? 'var(--text-muted)'
-                    : f.sharedScope === 'family'
-                      ? 'var(--status-ok)'
-                      : 'var(--accent)',
+                    : 'var(--status-ok)',
               }}
             >
               {scopeText(f.sharedScope)}
@@ -453,13 +458,17 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
             { id: 'documents', label: tr(lang, 'tabDocuments') },
             { id: 'projects', label: tr(lang, 'tabProjectsDocs') },
             { id: 'swarm', label: tr(lang, 'tabSwarm') },
-            {
-              id: 'approvals',
-              label:
-                pendingCount > 0
-                  ? `${tr(lang, 'tabApprovals')} (${pendingCount})`
-                  : tr(lang, 'tabApprovals'),
-            },
+            ...(SHOW_ACCESS_REQUESTS
+              ? [
+                  {
+                    id: 'approvals',
+                    label:
+                      pendingCount > 0
+                        ? `${tr(lang, 'tabApprovals')} (${pendingCount})`
+                        : tr(lang, 'tabApprovals'),
+                  },
+                ]
+              : []),
           ] as { id: FilesTab; label: string }[]
         ).map((t) => (
           <button
@@ -546,7 +555,11 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                 />
                 <span>{lang === 'ru' ? 'Открыть семье' : 'Share w/ family'}</span>
               </label>
-              <button type="submit" className="ms-btn-primary text-xs">
+              <button
+                type="submit"
+                disabled={!pickedFile && !SHOW_FAKE_ADD_FILE}
+                className="ms-btn-primary text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+              >
                 <Icon name="plus" size={14} />
                 <span>{tr(lang, 'uploadBtn')}</span>
               </button>
@@ -826,7 +839,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       )}
 
       {/* APPROVAL-GATED ACCESS REQUESTS */}
-      {tab === 'approvals' && (
+      {SHOW_ACCESS_REQUESTS && tab === 'approvals' && (
         <div className="ms-card divide-y divide-[var(--border-hairline)]">
           {accessRequests.length === 0 && (
             <div className="p-8 text-center text-xs text-[var(--text-muted)]">{ru ? 'Запросов доступа пока нет' : 'No access requests yet'}</div>

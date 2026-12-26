@@ -632,10 +632,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/video-sources/active",
             axum::routing::put(crate::video_sources::set_active),
         )
-        .route(
-            "/api/video-sources/{id}/launch",
-            post(crate::msx::launch),
-        )
+        .route("/api/video-sources/{id}/launch", post(crate::msx::launch))
         .route(
             "/api/video-sources/{id}",
             axum::routing::put(crate::video_sources::update).delete(crate::video_sources::remove),
@@ -1033,8 +1030,6 @@ async fn peer_health(State(node): State<Arc<Node>>) -> Json<Value> {
         "ok": true,
         "service": "dpp-peer",
         "device_id": identity.device_id,
-        "name": identity.name,
-        "network_id": node.network_id(),
     }))
 }
 
@@ -1846,6 +1841,9 @@ async fn roles_blocks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
     Ok(Json(json!({ "items": items })))
 }
 
+const MAX_BLOCK_FIELD: usize = 256;
+const MAX_BLOCK_ROWS: i64 = 2000;
+
 async fn roles_block_add(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
@@ -1857,22 +1855,32 @@ async fn roles_block_add(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppError::bad_request("action is required"))?
-        .to_string();
-    let target = body
+        .chars()
+        .take(MAX_BLOCK_FIELD)
+        .collect::<String>();
+    let target: String = body
         .get("target")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        .to_string();
-    let reason = body
+        .chars()
+        .take(MAX_BLOCK_FIELD)
+        .collect();
+    let reason: String = body
         .get("reason")
         .and_then(|v| v.as_str())
         .unwrap_or("")
-        .to_string();
+        .chars()
+        .take(MAX_BLOCK_FIELD)
+        .collect();
     let now = now_str();
     let conn = conn_lock(&node);
     conn.execute(
         "INSERT INTO role_blocks(actor, action, target, reason, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
         params![actor, action, target, reason, now],
+    )?;
+    conn.execute(
+        "DELETE FROM role_blocks WHERE rowid <= (SELECT MAX(rowid) FROM role_blocks) - ?1",
+        params![MAX_BLOCK_ROWS],
     )?;
     Ok(Json(json!({ "logged": true })))
 }
@@ -2164,8 +2172,13 @@ async fn local_media_list(
                         .optional()
                         .ok()
                         .flatten();
-                    // Файлы Android (content://) путей папок не имеют: правило по папкам к ним не применяется.
-                    path.is_some_and(|p| p.starts_with("content:") || blocked.allows(&p))
+                    path.is_some_and(|p| {
+                        if p.starts_with("content:") {
+                            blocked.allows_store_folder(item["folder"].as_str().unwrap_or_default())
+                        } else {
+                            blocked.allows(&p)
+                        }
+                    })
                 })
                 .collect()
         }
@@ -4323,6 +4336,9 @@ async fn security_recovery_regenerate(
 
 // Peer API
 
+/// Сколько устройств одновременно ждут одобрения владельца.
+const MAX_PENDING_DEVICES: i64 = 50;
+
 async fn peer_join(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -4357,8 +4373,16 @@ async fn peer_join(
     let listen_url = parsed
         .get("listen_url")
         .and_then(Value::as_str)
+        .filter(|u| sync::peer_url_ok(u))
         .unwrap_or("")
         .to_string();
+    if device_id.is_empty()
+        || device_id.len() > 128
+        || device_name.chars().count() > 256
+        || public_key.len() > 128
+    {
+        return Err(AppError::bad_request("join fields are too long"));
+    }
 
     let timestamp = header_str(&headers, sync::HEADER_TIMESTAMP)
         .ok_or_else(|| AppError::unauthorized("missing timestamp header"))?
@@ -4374,7 +4398,6 @@ async fn peer_join(
             "join timestamp is outside the allowed window",
         ));
     }
-    sync::consume_nonce(&node, &nonce, now)?;
     let signing_input =
         crypto::request_signing_input("POST", "/api/peer/join", timestamp, &nonce, &body);
     if !crypto::verify(&public_key, signing_input.as_bytes(), &signature) {
@@ -4382,9 +4405,12 @@ async fn peer_join(
     }
 
     let identity = node.identity();
-    if node.network_id().is_none() {
+    let Some(current_network_id) = node.network_id() else {
         return Err(AppError::conflict("this node has no network yet"));
-    }
+    };
+    let key_fingerprint = crate::e2ee::network_key(&node)?
+        .map(|k| sync::network_key_fingerprint(&k))
+        .unwrap_or_default();
     let (existing_network_id, network_name, invite_secret_expected, owner_device_id, owner_pk): (
         String,
         String,
@@ -4395,8 +4421,8 @@ async fn peer_join(
         let conn = conn_lock(&node);
         let (network_id_db, name_db, secret_db, owner_db): (String, String, String, String) = conn
             .query_row(
-                "SELECT network_id, name, invite_secret, owner_device_id FROM networks LIMIT 1",
-                [],
+                "SELECT network_id, name, invite_secret, owner_device_id FROM networks WHERE network_id=?1",
+                params![current_network_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
         let owner_pk = conn
@@ -4442,6 +4468,17 @@ async fn peer_join(
         Some(pk) if sync::verify_invite_signature(&invite, &pk) => {}
         _ => return Err(AppError::forbidden("invite signature is invalid")),
     }
+    // Старые версии отпечаток не присылают.
+    if parsed
+        .get("network_key_sha256")
+        .and_then(Value::as_str)
+        .is_some_and(|sent| sent != key_fingerprint)
+    {
+        return Err(AppError::forbidden(
+            "invite code was altered: network key does not match",
+        ));
+    }
+    sync::consume_nonce(&node, &nonce, now)?;
     if device_id == owner_device_id || device_id == identity.device_id {
         return Err(AppError::forbidden("invalid device id"));
     }
@@ -4485,6 +4522,17 @@ async fn peer_join(
                 params![device_id, listen_url],
             )?;
         } else {
+            let pending: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM devices WHERE status='pending'",
+                [],
+                |r| r.get(0),
+            )?;
+            if pending >= MAX_PENDING_DEVICES {
+                return Err(AppError::new(
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    "too many devices are waiting for approval",
+                ));
+            }
             tx.execute(
                 "INSERT INTO devices(device_id, network_id, name, public_key, status, address, joined_at)
                  VALUES(?1, ?2, ?3, ?4, 'pending', NULLIF(?5, ''), ?6)",
@@ -4582,8 +4630,9 @@ async fn peer_pull(
         return Err(AppError::forbidden("network mismatch"));
     }
     // Связь есть, даже если до устройства не достучаться (CGNAT): оно само тянет данные (карта сети).
-    crate::sync::note_inbound(&node, &auth.device_id, !request.listen_url.is_empty());
-    if !request.listen_url.is_empty() {
+    let has_listen_url = crate::sync::peer_url_ok(&request.listen_url);
+    crate::sync::note_inbound(&node, &auth.device_id, has_listen_url);
+    if has_listen_url {
         let conn = conn_lock(&node);
         conn.execute(
             "UPDATE devices SET address=?2 WHERE device_id=?1",
@@ -4739,12 +4788,7 @@ async fn peer_file_chunk(
     };
     {
         let conn = conn_lock(&node);
-        let network_id: Option<String> = conn
-            .query_row("SELECT network_id FROM networks LIMIT 1", [], |r| r.get(0))
-            .optional()?;
-        if let Some(net_id) = network_id {
-            access::require_grant(&conn, &net_id, &auth.device_id, "disks", "read")?;
-        }
+        access::require_grant(&conn, &auth.network_id, &auth.device_id, "disks", "read")?;
     }
     let bytes = files::local_chunk(&node, &hash, idx)?;
     Ok((

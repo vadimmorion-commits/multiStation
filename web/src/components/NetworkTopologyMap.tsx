@@ -3,6 +3,7 @@ import { Lang, NetTopology, NetworkCondition, NetworkDevice, TopoEdge, TopoEdgeK
 import { Icon, IconName } from './Icons';
 import { fetchNetworkTopology } from '../api';
 import { agoFromSeconds } from '../lib/dates';
+import { SHOW_CALLS } from '../lib/hiddenFeatures';
 
 interface NetworkTopologyMapProps {
   lang: Lang;
@@ -441,7 +442,7 @@ export const NetworkTopologyMap: React.FC<NetworkTopologyMapProps> = ({
           );
         })}
 
-        {canCall && device && (
+        {SHOW_CALLS && canCall && device && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <button
               type="button"

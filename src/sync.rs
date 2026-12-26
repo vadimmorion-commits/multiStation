@@ -147,6 +147,20 @@ pub struct PushResponse {
     pub errors: Vec<String>,
 }
 
+/// Адрес узла, на который можно слать подписанные запросы: `http(s)://хост[:порт][/префикс]` без логина, `?` и `#`.
+/// Без них к адресу нельзя приписать произвольный путь: запрос всегда идёт на `.../api/peer/...`.
+pub fn peer_url_ok(url: &str) -> bool {
+    if url.len() > 512 || url.contains(['?', '#']) {
+        return false;
+    }
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.host_str().is_some_and(|h| !h.is_empty())
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
+}
+
 pub fn encode_invite(payload: &InvitePayload) -> String {
     format!(
         "dpp://invite/{}",
@@ -174,14 +188,24 @@ pub fn decode_invite(code: &str) -> AppResult<(InvitePayload, Option<String>)> {
     if payload.network_id.is_empty() || payload.invite_secret.is_empty() || payload.url.is_empty() {
         return Err(AppError::bad_request("invite payload is incomplete"));
     }
+    if !peer_url_ok(&payload.url) {
+        return Err(AppError::bad_request(
+            "invite address is not a valid node address",
+        ));
+    }
     if payload.expires_at <= crypto::now_unix() {
         return Err(AppError::bad_request("invite code has expired"));
     }
     Ok((payload, network_key))
 }
 
+const MAX_NONCE_LEN: usize = 128;
+
 /// Atomically record a request nonce in SQLite; rejects replays even across node restarts.
 pub fn consume_nonce(node: &Node, nonce: &str, now: i64) -> AppResult<()> {
+    if nonce.is_empty() || nonce.len() > MAX_NONCE_LEN {
+        return Err(AppError::unauthorized("invalid nonce"));
+    }
     let conn = node.db.lock().expect("db lock");
     conn.execute(
         "DELETE FROM used_nonces WHERE expires_at < ?1",
@@ -223,16 +247,15 @@ pub fn verify_peer_request(
         ));
     }
 
-    consume_nonce(node, &nonce, now)?;
-
-    let conn = node.db.lock().expect("db lock");
-    let row: Option<(String, String, String, String)> = conn
-        .query_row(
+    let row: Option<(String, String, String, String)> = {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
             "SELECT network_id, name, public_key, status FROM devices WHERE device_id=?1",
             params![device_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .optional()?;
+        .optional()?
+    };
     let Some((network_id, name, public_key, status)) = row else {
         return Err(AppError::unauthorized(
             "device is not registered in this network",
@@ -245,6 +268,14 @@ pub fn verify_peer_request(
     if !crypto::verify(&public_key, signing_input.as_bytes(), &signature) {
         return Err(AppError::unauthorized("invalid request signature"));
     }
+    // Устройство прежней сети (узел вступил в другую) доступа не имеет.
+    if node.network_id().as_deref() != Some(network_id.as_str()) {
+        return Err(AppError::unauthorized(
+            "device is not registered in this network",
+        ));
+    }
+    // Номер тратится только после проверки подписи: чужой запрос не «сжигает» номер настоящего.
+    consume_nonce(node, &nonce, now)?;
     Ok(AuthenticatedDevice {
         device_id,
         network_id,
@@ -410,10 +441,15 @@ pub struct JoinLocalRequest {
     pub invite_code: String,
 }
 
+/// Отпечаток сетевого ключа.
+pub fn network_key_fingerprint(key: &str) -> String {
+    crypto::sha256_hex(key.as_bytes())
+}
+
 pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value> {
     let (invite, network_key) = decode_invite(invite_code)?;
     let identity = node.identity();
-    let body = json!({
+    let mut body = json!({
         "network_id": invite.network_id,
         "invite_secret": invite.invite_secret,
         "expires_at": invite.expires_at,
@@ -424,6 +460,11 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
         "public_key": identity.public_key,
         "listen_url": node.advertise_url(),
     });
+    // Отпечаток ключа из кода: владелец отклонит вход, если ключ в коде подменили. Код без ключа (так его отдаёт
+    // `GET /api/network`) отпечатка не несёт.
+    if let Some(key) = &network_key {
+        body["network_key_sha256"] = json!(network_key_fingerprint(key));
+    }
     let response = signed_join_request(node.as_ref(), &invite.url, body).await?;
     let network_name = response
         .get("name")
@@ -502,7 +543,14 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
             tx.execute(
                 "INSERT OR IGNORE INTO devices(device_id, network_id, name, public_key, status, address, joined_at)
                  VALUES(?1, ?2, ?3, ?4, 'active', NULLIF(?5, ''), ?6)",
-                params![peer.device_id, invite.network_id, peer.name, peer.public_key, peer.address, now],
+                params![
+                    peer.device_id,
+                    invite.network_id,
+                    peer.name,
+                    peer.public_key,
+                    if peer_url_ok(&peer.address) { peer.address.as_str() } else { "" },
+                    now
+                ],
             )?;
         }
         tx.commit()?;
@@ -636,6 +684,16 @@ async fn sync_peer_inner(
     let mut pushed_total = 0u64;
     let mut peer_have: BTreeMap<String, u64> = BTreeMap::new();
     let mut peer_redacted_ok = false;
+    let owner_device_id: String = {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
+            "SELECT owner_device_id FROM networks WHERE network_id=?1",
+            params![network_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_default()
+    };
     for _round in 0..100 {
         let (have, want) = {
             let conn = node.db.lock().expect("db lock");
@@ -673,7 +731,17 @@ async fn sync_peer_inner(
         // и его ответный список `peers` (где есть и его строка) не должен его затирать.
         note_direct_address(node, peer_device_id);
         remember_peers(node, &response.peers);
-        let applied = events.iter().try_for_each(|event| apply_one(node, event));
+        let (accepted, held) = split_unsigned_stubs(&events, peer_device_id, &owner_device_id);
+        if held > 0 {
+            crate::applog::important(
+                node,
+                "warn",
+                "security",
+                "Не приняты записи об удалении без подписи от стороннего устройства",
+                &format!("записей: {held}, устройство: {peer_device_id}"),
+            );
+        }
+        let applied = accepted.iter().try_for_each(|event| apply_one(node, event));
         // Исходные события вместо неподтверждённых заглушек: ошибка одного не мешает остальным.
         for original in &response.full {
             restore_one(node, original);
@@ -681,8 +749,8 @@ async fn sync_peer_inner(
         // Вычищенное при применении (удалено у всех): вложения и WAL.
         crate::chat::flush_redactions(node);
         applied?;
-        pulled_total += events.len() as u64;
-        if !more {
+        pulled_total += accepted.len() as u64;
+        if !more || accepted.is_empty() {
             break;
         }
     }
@@ -761,6 +829,30 @@ async fn peer_json(response: reqwest::Response) -> AppResult<Value> {
     Ok(payload)
 }
 
+/// Заглушку старого формата (без подписи v2) проверить нечем, поэтому она принимается только от самого автора или
+/// от владельца сети. Иначе любое устройство могло бы занять чужой номер `seq` и остановить синхронизацию автора.
+/// Отложенное и всё следующее за ним от того же автора придёт от автора или владельца; второе значение — сколько
+/// записей отложено.
+fn split_unsigned_stubs<'a>(
+    events: &'a [Event],
+    peer_device_id: &str,
+    owner_device_id: &str,
+) -> (Vec<&'a Event>, usize) {
+    let mut held_authors = std::collections::HashSet::new();
+    let mut accepted = Vec::with_capacity(events.len());
+    for event in events {
+        let unsigned = event.redacted && (event.payload_hash.is_none() || event.sig2.is_none());
+        if unsigned && peer_device_id != event.device_id && peer_device_id != owner_device_id {
+            held_authors.insert(event.device_id.as_str());
+        }
+        if !held_authors.contains(event.device_id.as_str()) {
+            accepted.push(event);
+        }
+    }
+    let held = events.len() - accepted.len();
+    (accepted, held)
+}
+
 fn apply_one(node: &Node, event: &Event) -> AppResult<()> {
     // Ключ читается до захвата node.db, иначе deadlock (network_key сам берёт ту же блокировку).
     let key = crate::e2ee::network_key(node)?.map(std::string::String::into_boxed_str);
@@ -817,9 +909,12 @@ fn remember_peers(node: &Node, peers: &[PeerInfo]) {
     let now = crypto::now_unix();
     let fresh = direct_address_fresh_secs(node);
     let seen = peers_seen(node);
+    let Some(network_id) = node.network_id() else {
+        return;
+    };
     let Ok(conn) = node.db.lock() else { return };
     for peer in peers {
-        if peer.address.is_empty() || peer.device_id == me {
+        if !peer_url_ok(&peer.address) || peer.device_id == me {
             continue;
         }
         if seen
@@ -830,8 +925,8 @@ fn remember_peers(node: &Node, peers: &[PeerInfo]) {
             continue;
         }
         let _ = conn.execute(
-            "UPDATE devices SET address=?2 WHERE device_id=?1",
-            params![peer.device_id, peer.address],
+            "UPDATE devices SET address=?2 WHERE device_id=?1 AND network_id=?3",
+            params![peer.device_id, peer.address, network_id],
         );
     }
 }
@@ -1158,6 +1253,131 @@ pub fn _unused_map(_: &HashMap<String, String>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forged_request_does_not_burn_nonce_and_old_network_device_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        create_network(&node, "n").unwrap();
+        let key = crypto::generate_signing_key();
+        let public = crypto::public_key_b64(&key);
+        let add = |id: &str, network: &str| {
+            node.db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO devices(device_id, network_id, name, public_key, status, joined_at)
+                     VALUES(?1, ?2, 'd', ?3, 'active', 'x')",
+                    params![id, network, public],
+                )
+                .unwrap();
+        };
+        add("here", &node.network_id().unwrap());
+        add("old", "previous-network");
+        let call = |device: &str, nonce: &str, sign_path: &str| {
+            let now = crypto::now_unix();
+            let input = crypto::request_signing_input("POST", sign_path, now, nonce, b"{}");
+            let mut headers = HeaderMap::new();
+            headers.insert(HEADER_DEVICE, device.parse().unwrap());
+            headers.insert(HEADER_TIMESTAMP, now.to_string().parse().unwrap());
+            headers.insert(HEADER_NONCE, nonce.parse().unwrap());
+            headers.insert(
+                HEADER_SIGNATURE,
+                crypto::sign(&key, input.as_bytes()).parse().unwrap(),
+            );
+            verify_peer_request(&node, &headers, "POST", "/p", b"{}")
+        };
+        assert!(call("here", "n1", "/forged").is_err());
+        assert!(call("here", "n1", "/p").is_ok());
+        assert!(call("here", "n1", "/p").is_err(), "replay");
+        assert!(call("here", &"x".repeat(129), "/p").is_err());
+        assert!(call("old", "n2", "/p").is_err());
+    }
+
+    #[test]
+    fn peer_list_cannot_set_bad_or_foreign_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        create_network(&node, "n").unwrap();
+        let network = node.network_id().unwrap();
+        for (id, net) in [("b", network.as_str()), ("z", "other-network")] {
+            node.db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO devices(device_id, network_id, name, public_key, status, address, joined_at)
+                     VALUES(?1, ?2, 'd', 'pk', 'active', 'http://10.0.0.1:1', 'x')",
+                    params![id, net],
+                )
+                .unwrap();
+        }
+        remember_peers(
+            &node,
+            &[
+                peer("b", "http://127.0.0.1:80/x?y="),
+                peer("z", "http://10.0.0.9:1"),
+            ],
+        );
+        assert_eq!(address_of(&node, "b").as_deref(), Some("http://10.0.0.1:1"));
+        assert_eq!(address_of(&node, "z").as_deref(), Some("http://10.0.0.1:1"));
+    }
+
+    #[test]
+    fn unsigned_deletion_stub_is_taken_only_from_author_or_owner() {
+        let event = |device: &str, seq: u64, redacted: bool, sig2: Option<&str>| Event {
+            event_id: format!("{device}-{seq}"),
+            network_id: "n".into(),
+            device_id: device.into(),
+            seq,
+            entity_type: "message".into(),
+            op: "create".into(),
+            entity_id: "m".into(),
+            payload: json!({}),
+            created_at: "x".into(),
+            deps: BTreeMap::new(),
+            signature: String::new(),
+            payload_hash: sig2.map(|_| "h".into()),
+            sig2: sig2.map(String::from),
+            redacted,
+        };
+        let events = [
+            event("b", 1, false, None),
+            event("b", 2, true, None),
+            event("b", 3, false, None),
+            event("c", 1, true, Some("s")),
+        ];
+        let ids = |peer: &str| {
+            split_unsigned_stubs(&events, peer, "owner")
+                .0
+                .iter()
+                .map(|e| e.event_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("a"), ["b-1", "c-1"]);
+        assert_eq!(ids("b"), ["b-1", "b-2", "b-3", "c-1"]);
+        assert_eq!(ids("owner"), ["b-1", "b-2", "b-3", "c-1"]);
+    }
+
+    #[test]
+    fn peer_addresses_cannot_carry_their_own_path_or_query() {
+        for ok in [
+            "http://192.168.1.5:4061",
+            "https://home.example.org/dpp",
+            "http://[fd00::5]:4000",
+        ] {
+            assert!(peer_url_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "192.168.1.5:4061",
+            "ftp://host",
+            "http://user:pw@host",
+            "http://127.0.0.1:80/admin?x=",
+            "http://127.0.0.1:80/admin#",
+        ] {
+            assert!(!peer_url_ok(bad), "{bad}");
+        }
+    }
 
     fn open_node(dir: &std::path::Path) -> Arc<Node> {
         Node::open(crate::NodeConfig {

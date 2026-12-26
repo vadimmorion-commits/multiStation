@@ -16,7 +16,8 @@ import {
   VideoItem,
 } from '../types';
 import { tr } from '../i18n';
-import { nodeApi } from '../api';
+import { nodeApi, revealLocalMedia } from '../api';
+import { SHOW_PHOTO_FAMILY_ACCESS, SHOW_PHOTO_REVEAL } from '../lib/hiddenFeatures';
 import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
 import { PhoneAccessNotice } from './PhoneAccessNotice';
@@ -1302,9 +1303,11 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           </th>
                           {prefs.showColumns.size &&
                             renderSortTh('size', lang === 'ru' ? 'Размер' : 'Size', 'right')}
+                          {SHOW_PHOTO_FAMILY_ACCESS && (
                           <th className="py-2 px-3 font-medium text-right whitespace-nowrap">
                             {lang === 'ru' ? 'Доступ' : 'Access'}
                           </th>
+                          )}
                         </tr>
                       </thead>
                       <Chunked items={grp.items} tag="tbody" className="divide-y divide-[var(--border-hairline)]">
@@ -1377,6 +1380,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                                   {photo.size}
                                 </td>
                               )}
+                              {SHOW_PHOTO_FAMILY_ACCESS && (
                               <td className={`px-3 ${rowPadClass} text-right whitespace-nowrap`}>
                                 <button
                                   type="button"
@@ -1397,6 +1401,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                                       : 'Private'}
                                 </button>
                               </td>
+                              )}
                             </tr>
                           );
                         }}
@@ -1453,6 +1458,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                               )}
                             </span>
                           </button>
+                          {SHOW_PHOTO_FAMILY_ACCESS && (
                           <button
                             type="button"
                             onClick={() => onTogglePhotoShare(photo.id)}
@@ -1471,6 +1477,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                                 ? 'Личное'
                                 : 'Private'}
                           </button>
+                          )}
                         </div>
                       );
                     }}
@@ -2125,8 +2132,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
       {/* Optional compact Media Settings drawer (EQ & device selection live in main Settings) */}
       {showLocalSettings && (
-        <div className="ms-card p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-1">
+        <div className="ms-card p-4 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 items-start">
+          <div className="space-y-3">
+            <div className="space-y-1">
             <label className="text-xs font-medium text-[var(--text-secondary)] block">
               {tr(lang, 'openModeLabel')}
             </label>
@@ -2137,15 +2145,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   mediaOpenMode: e.target.value as AppSettings['mediaOpenMode'],
                 })
               }
-              className="ms-select text-xs"
+              className="ms-select text-xs w-full"
             >
               <option value="internal">{tr(lang, 'openInternal')}</option>
               <option value="external">{tr(lang, 'openExternal')}</option>
               <option value="ask">{tr(lang, 'openAsk')}</option>
             </select>
-          </div>
-          <NativeAudioSettings lang={lang} settings={settings} onUpdate={onUpdateMediaSettings} />
-          <div className="flex flex-wrap items-end gap-2">
+            </div>
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={onOpenAudioSettings}
@@ -2166,7 +2173,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               <Icon name="folder" size={14} />
               <span>{tr(lang, 'organizeBtn')}</span>
             </button>
+            </div>
           </div>
+          <NativeAudioSettings lang={lang} settings={settings} onUpdate={onUpdateMediaSettings} />
         </div>
       )}
 
@@ -3249,19 +3258,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               icon: 'folder' as const,
               label: lang === 'ru' ? 'Показать в папке' : 'Reveal in folder',
               action: () =>
-                onNotify(
-                  `${lang === 'ru' ? 'Путь' : 'Path'}: ${
-                    contextMenuItem.fullPath ?? contextMenuItem.title
-                  }`
+                revealLocalMedia(contextMenuItem.id).catch((err) =>
+                  notifyError(err, 'generic')
                 ),
             },
             {
               icon: 'share' as const,
               label: lang === 'ru' ? 'Поделиться' : 'Share',
-              action: () =>
-                onNotify(
-                  `${lang === 'ru' ? 'Поделиться' : 'Share'}: ${contextMenuItem.title}`
-                ),
+              action: () => onShare(contextMenuItem.kind, [contextMenuItem.id]),
             },
             {
               icon: 'trash' as const,
@@ -3273,6 +3277,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             },
           ]
             .filter((item) => !(childProfile && item.icon === 'trash'))
+            .filter((item) => !(item.icon === 'folder' && contextMenuItem.kind === 'photos' && !SHOW_PHOTO_REVEAL))
             .map((item) => (
             <button
               key={item.label}

@@ -148,6 +148,17 @@ pub fn image_by_uri(uri: &str) -> Option<StoreItem> {
     snapshot().images.into_iter().find(|i| i.uri == uri)
 }
 
+/// Папка элемента MediaStore по его `content://`-адресу; `None` — такого в снимке нет.
+pub fn dir_of(uri: &str) -> Option<String> {
+    let snap = snapshot();
+    snap.images
+        .into_iter()
+        .chain(snap.videos)
+        .chain(snap.audios)
+        .find(|i| i.uri == uri)
+        .map(|i| i.dir)
+}
+
 /// Файл MediaStore читается через `ContentResolver.openFileDescriptor` (Kotlin → JNI).
 pub fn open(uri: &str) -> Option<std::fs::File> {
     #[cfg(target_os = "android")]

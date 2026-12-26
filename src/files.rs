@@ -127,6 +127,14 @@ pub fn file_meta_payload(node: &Node, file_id: &str) -> AppResult<Value> {
     }))
 }
 
+/// Каталог чанков файла. Хэш из базы мог прийти по сети: всё, кроме SHA-256 в hex, в путь не попадает.
+fn blob_dir(node: &Node, hash: &str) -> AppResult<std::path::PathBuf> {
+    if !crate::chat::valid_blob_hash(hash) {
+        return Err(AppError::bad_request("invalid file hash"));
+    }
+    Ok(node.data_dir.join("blobs").join(hash))
+}
+
 /// Записывает чанк на диск: при наличии сетевого ключа — в зашифрованном виде
 /// (FEN1-конверт), маркер `enc` в каталоге блоба показывает, что чанки зашифрованы.
 pub fn write_chunk(node: &Node, hash: &str, idx: u64, plain: &[u8]) -> AppResult<()> {
@@ -135,7 +143,7 @@ pub fn write_chunk(node: &Node, hash: &str, idx: u64, plain: &[u8]) -> AppResult
             return Ok(());
         }
     }
-    let blob_dir = node.data_dir.join("blobs").join(hash);
+    let blob_dir = blob_dir(node, hash)?;
     std::fs::create_dir_all(&blob_dir)?;
     let key = crate::e2ee::network_key(node)?;
     let payload = match &key {
@@ -155,12 +163,13 @@ pub fn write_chunk(node: &Node, hash: &str, idx: u64, plain: &[u8]) -> AppResult
 }
 
 pub fn local_chunk(node: &Node, hash: &str, idx: u64) -> AppResult<Vec<u8>> {
+    let dir = blob_dir(node, hash)?;
     let path = node.blob_path(hash, idx);
     if !path.exists() {
         return Err(AppError::not_found("chunk is not stored locally"));
     }
     let raw = std::fs::read(path)?;
-    let marker = node.data_dir.join("blobs").join(hash).join("enc");
+    let marker = dir.join("enc");
     if marker.exists() {
         let key = crate::e2ee::network_key(node)?.ok_or_else(|| {
             AppError::internal("chunks are encrypted but this node has no network key")
@@ -198,7 +207,7 @@ pub async fn throttle(node: &Node, bytes: usize) {
 /// файл дотянут заново по требованию).
 pub fn drop_local_chunks(node: &Node, hash: &str) -> AppResult<u64> {
     let removed = local_chunk_count(node, hash)?;
-    let blob_dir = node.data_dir.join("blobs").join(hash);
+    let blob_dir = blob_dir(node, hash)?;
     if blob_dir.exists() {
         for entry in std::fs::read_dir(&blob_dir)? {
             let entry = entry?;
@@ -480,7 +489,7 @@ pub async fn swarm_pull_file(
         ));
     }
 
-    let blob_dir = node.data_dir.join("blobs").join(&hash);
+    let blob_dir = blob_dir(node, &hash)?;
     std::fs::create_dir_all(&blob_dir)?;
     let mut missing: Vec<u64> = (0..total)
         .filter(|i| !blob_dir.join(format!("{i}.chunk")).exists())

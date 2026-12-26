@@ -273,6 +273,8 @@ fn country_code(s: &str) -> String {
     }
 }
 
+const MAX_MONTHLY_ROWS: i64 = 100_000;
+
 /// Приём ежемесячного пакета на стороне сервера админки. IP не принимается и
 /// не сохраняется: страна/регион по IP передаются вызывающим кодом из
 /// заголовков обратного прокси, если он есть; иначе используется подсказка
@@ -326,6 +328,19 @@ pub fn ingest_monthly(
         )
     };
     let conn = node.db.lock().expect("db lock");
+    // Приём без авторизации: число записей за месяц ограничено, уже известная установка обновляется всегда.
+    let full: bool = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM analytics_monthly WHERE month=?1) >= ?3
+            AND NOT EXISTS(SELECT 1 FROM analytics_monthly WHERE month=?1 AND install_hash=?2)",
+        rusqlite::params![month, install_id, MAX_MONTHLY_ROWS],
+        |r| r.get(0),
+    )?;
+    if full {
+        return Err(AppError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "monthly intake is full",
+        ));
+    }
     conn.execute(
         "INSERT INTO analytics_monthly(month, install_hash, family_hash, devices, members, version, os, country, region, region_source, received_at)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -445,6 +460,40 @@ mod tests {
         assert_eq!(a, rotating_id("seed1", "2026-11"));
         assert_ne!(a, b, "id must rotate every month");
         assert_ne!(a, rotating_id("seed2", "2026-11"));
+    }
+
+    fn test_node(dir: &std::path::Path) -> std::sync::Arc<crate::db::Node> {
+        crate::db::Node::open(crate::NodeConfig {
+            data_dir: dir.to_path_buf(),
+            node_name: "T".into(),
+            local_port: 0,
+            peer_port: 4061,
+            advertise_url: Some("http://192.168.1.5:4061".into()),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn unauthenticated_intake_is_bounded_per_month() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = test_node(dir.path());
+        let now = 1_797_681_600;
+        node.db
+            .lock()
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+                 INSERT INTO analytics_monthly(month, install_hash, family_hash, devices, members, version, os, country, region, region_source, received_at)
+                 SELECT ?2, printf('%016x', i), 'f', 1, 0, 'v', 'o', '', '', 'client', 0 FROM n",
+                rusqlite::params![MAX_MONTHLY_ROWS, current_month(now)],
+            )
+            .unwrap();
+        let body = |id: &str| {
+            json!({"month": current_month(now), "install_id": id, "family_id": "abcdef0123456789",
+                   "devices": 1, "members": 0, "version": "1", "os": "w"})
+        };
+        assert!(ingest_monthly(&node, &body("ffffffffffffffff"), None, None, now).is_err());
+        assert!(ingest_monthly(&node, &body("0000000000000001"), None, None, now).is_ok());
     }
 
     #[test]

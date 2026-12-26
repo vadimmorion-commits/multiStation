@@ -9,10 +9,12 @@ export function NativeAudioSettings({
   lang,
   settings,
   onUpdate,
+  open,
 }: {
   lang: Lang;
   settings: AppSettings;
   onUpdate: (patch: Partial<AppSettings>) => void;
+  open?: boolean;
 }) {
   const ru = lang === 'ru';
   const [info, setInfo] = useState<NativeAudioInfo | null>(null);
@@ -47,7 +49,7 @@ export function NativeAudioSettings({
   const src = status?.source;
 
   return (
-    <details className="space-y-2 text-xs" data-testid="native-audio">
+    <details className="space-y-2 text-xs" data-testid="native-audio" open={open}>
       <summary className="font-medium text-[var(--text-secondary)] cursor-pointer">
         {ru ? 'Расширенные настройки звука' : 'Advanced audio settings'}
       </summary>

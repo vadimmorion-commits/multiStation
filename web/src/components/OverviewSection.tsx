@@ -13,6 +13,7 @@ import {
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { VideoThumb } from './VideoThumb';
+import { SHOW_CALLS } from '../lib/hiddenFeatures';
 import { planTransportRoute } from '../data/transports';
 import { nodeApi } from '../api';
 import { ConditionSource, detectedLabel, formatCheckTime } from '../lib/netcond';
@@ -429,7 +430,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
                       {dev.lastSync} · {dev.activeTransport.toUpperCase()}
                     </div>
                   </div>
-                  {!dev.isCurrent && (
+                  {SHOW_CALLS && !dev.isCurrent && (
                     <button
                       type="button"
                       onClick={() => onStartCall(dev.name, dev.address, 'audio')}
@@ -546,6 +547,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
               <Icon name="media" size={16} />
               <span>{tr(lang, 'ovQuickMedia')}</span>
             </button>
+            {SHOW_CALLS && (
             <button
               type="button"
               disabled={!primaryChat}
@@ -562,6 +564,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
               <Icon name="video" size={16} />
               <span>{tr(lang, 'ovQuickCall')}</span>
             </button>
+            )}
           </div>
         </div>
 

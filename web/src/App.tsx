@@ -61,6 +61,7 @@ import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
 import { InstallNotice } from './components/InstallNotice';
 import { useDeviceRole } from './lib/deviceRole';
+import { SHOW_ACCESS_REQUESTS, SHOW_CALLS, SHOW_PHOTO_FAMILY_ACCESS, SHOW_PLUGINS } from './lib/hiddenFeatures';
 import { BuildWarning } from './components/AppLogPanel';
 import { CloseGuard } from './components/AppControls';
 import { DesktopHeaderActions } from './components/DesktopHeaderActions';
@@ -97,8 +98,13 @@ import {
   saveLibraryEntry as apiSaveLibrary,
   runSync as apiRunSync,
   createBackup as apiCreateBackup,
+  exportBundle as apiExportBundle,
+  fetchBackupSchedule as apiFetchBackupSchedule,
+  saveBackupSchedule as apiSaveBackupSchedule,
   deleteFile as apiDeleteFile,
   setFileShare as apiSetFileShare,
+  setFilePolicy as apiSetFilePolicy,
+  boostFileSwarm as apiBoostFileSwarm,
   uploadFile as apiUploadFile,
   createEvent as apiCreateEvent,
   toggleEvent as apiToggleEvent,
@@ -1155,6 +1161,15 @@ export default function App() {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
 
+  // Расписание авто-копий хранится на узле; подтягиваем реальное значение, чтобы выбор в интерфейсе ему соответствовал.
+  useEffect(() => {
+    apiFetchBackupSchedule()
+      .then((hours) => {
+        if (hours > 0) updateSettings({ backupIntervalHours: hours });
+      })
+      .catch(() => {});
+  }, []);
+
   const ambient = ambientConfig(settings);
   const changeGarlandMode = useCallback(
     (christmasGarlandMode: AppSettings['christmasGarlandMode']) => setSettings((prev) => ({ ...prev, christmasGarlandMode })),
@@ -1280,6 +1295,7 @@ export default function App() {
   };
 
   const handleSimulateIncomingCall = () => {
+    if (!SHOW_CALLS) return;
     const time = getNowTime();
     const targetChatId = 'chat-elena';
     const peerName = demoNames.elenaLaptop;
@@ -1468,6 +1484,7 @@ export default function App() {
   };
 
   const handleChangeMediaTab = (nextTab: MediaTab) => {
+    if (nextTab === 'plugins' && !SHOW_PLUGINS) return;
     if (mediaTab === 'video' && nextTab !== 'video' && (videoModalOpen || videoPlaying)) {
       setVideoModalOpen(false);
       setVideoPipOpen(true);
@@ -1613,6 +1630,7 @@ export default function App() {
     peerDevice: string,
     mode: 'video' | 'audio'
   ) => {
+    if (!SHOW_CALLS) return;
     // Состояние берём на момент нажатия: устаревшее определённое узлом «нет сети» звонок не блокирует.
     const { condition: nowCondition, source: nowSource } = resolveCondition(manualCondition, detected, Date.now());
     const ruLang = settings.lang === 'ru';
@@ -1682,7 +1700,9 @@ export default function App() {
   const unreadChatsCount = chats.reduce((acc, c) => (isChatMuted(c) ? acc : acc + c.unread), 0);
   // Мини-плеер прижат к низу экрана: под него нужен отступ.
   const bottomPlayerOpen = musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music');
-  const pendingApprovalsCount = accessRequests.filter((r) => r.status === 'pending').length;
+  const pendingApprovalsCount = SHOW_ACCESS_REQUESTS
+    ? accessRequests.filter((r) => r.status === 'pending').length
+    : 0;
 
   const navGroups: {
     label: string;
@@ -1830,7 +1850,7 @@ export default function App() {
               : `Auto-away after ${mins} min idle`
         );
       }}
-      onSimulateIncomingCall={handleSimulateIncomingCall}
+      onSimulateIncomingCall={SHOW_CALLS ? handleSimulateIncomingCall : () => {}}
       onSimulateIncomingMessage={handleSimulateIncomingMessage}
       showDemo={settings.showTechDetails}
     />
@@ -2434,7 +2454,7 @@ export default function App() {
                 settings={settings}
                 devices={devices}
                 chats={viewChats}
-                accessRequests={accessRequests}
+                accessRequests={SHOW_ACCESS_REQUESTS ? accessRequests : []}
                 videos={videos}
                 tracks={tracks}
                 nodeInfo={{ name: nodeName, deviceId: myDeviceId, host: networkName }}
@@ -2559,6 +2579,7 @@ export default function App() {
                 onOpenVideo={handleOpenVideoModal}
                 onOpenPhoto={(idx) => setLightboxIdx(idx)}
                 onTogglePhotoShare={(id) => {
+                  if (!SHOW_PHOTO_FAMILY_ACCESS) return;
                   setPhotos((prev) =>
                     prev.map((p) => (p.id === id ? { ...p, sharedWithFamily: !p.sharedWithFamily } : p)),
                   );
@@ -2646,7 +2667,7 @@ export default function App() {
               <FilesSection
                 settings={settings}
                 files={files}
-                accessRequests={accessRequests}
+                accessRequests={SHOW_ACCESS_REQUESTS ? accessRequests : []}
                 onAddFile={(name, sizeLabel, folder, shared) => {
                   setFiles((prev) => [
                     {
@@ -2701,56 +2722,97 @@ export default function App() {
                       notifyError(e, 'delete');
                     });
                 }}
-                onTogglePolicy={(id) =>
-                  setFiles((prev) =>
-                    prev.map((f) =>
-                      f.id === id
-                        ? {
-                            ...f,
-                            storagePolicy:
-                              f.storagePolicy === 'keep' ? 'on_demand' : 'keep',
-                          }
-                        : f
+                onTogglePolicy={(id) => {
+                  const cur = files.find((f) => f.id === id);
+                  if (!cur) return;
+                  if (id.startsWith('f-')) {
+                    showToast(
+                      settings.lang === 'ru'
+                        ? 'Демо-файл: действие недоступно без узла'
+                        : 'Demo file: unavailable without node'
+                    );
+                    return;
+                  }
+                  const next = cur.storagePolicy === 'keep' ? 'on_demand' : 'keep';
+                  apiSetFilePolicy(id, next)
+                    .then((res) =>
+                      hydrate().then((d) => {
+                        setFiles(d.files);
+                        if (next === 'on_demand') {
+                          const dropped = Number(res?.dropped_chunks) || 0;
+                          showToast(
+                            settings.lang === 'ru'
+                              ? `Файл переведён в «по требованию»: локальных блоков удалено с узла — ${dropped}`
+                              : `File set to on-demand: ${dropped} local chunks removed from node`
+                          );
+                        } else {
+                          showToast(
+                            settings.lang === 'ru'
+                              ? 'Файл снова хранится локально на узле'
+                              : 'File is stored locally on the node again'
+                          );
+                        }
+                      })
                     )
-                  )
-                }
+                    .catch((e) => notifyError(e, 'save'));
+                }}
                 onCycleScope={(id) => {
                   const cur = files.find((f) => f.id === id);
-                  if (cur) {
-                    const nextScope =
-                      cur.sharedScope === 'private'
-                        ? 'family'
-                        : cur.sharedScope === 'family'
-                          ? 'approved_guests'
-                          : 'private';
-                    apiSetFileShare(id, nextScope === 'private' ? 'private' : 'network_read').catch(
-                      () => {}
+                  if (!cur) return;
+                  if (id.startsWith('f-')) {
+                    showToast(
+                      settings.lang === 'ru'
+                        ? 'Демо-файл: действие недоступно без узла'
+                        : 'Demo file: unavailable without node'
                     );
+                    return;
                   }
-                  setFiles((prev) =>
-                    prev.map((f) => {
-                      if (f.id !== id) return f;
-                      const next =
-                        f.sharedScope === 'private'
-                          ? 'family'
-                          : f.sharedScope === 'family'
-                            ? 'approved_guests'
-                            : 'private';
-                      return { ...f, sharedScope: next };
-                    })
-                  );
+                  const nextMode = cur.sharedScope === 'private' ? 'network_read' : 'private';
+                  apiSetFileShare(id, nextMode)
+                    .then(() =>
+                      hydrate().then((d) => {
+                        setFiles(d.files);
+                        showToast(
+                          nextMode === 'network_read'
+                            ? settings.lang === 'ru'
+                              ? 'Файл открыт для чтения устройствам сети (network_read)'
+                              : 'File shared for reading by network devices (network_read)'
+                            : settings.lang === 'ru'
+                              ? 'Файл закрыт от сети (private)'
+                              : 'File is private again (private)'
+                        );
+                      })
+                    )
+                    .catch((e) => notifyError(e, 'share'));
                 }}
                 onBoostSwarm={(id) => {
-                  setFiles((prev) =>
-                    prev.map((f) =>
-                      f.id === id ? { ...f, chunksSynced: f.chunksTotal } : f
+                  if (id.startsWith('f-')) {
+                    showToast(
+                      settings.lang === 'ru'
+                        ? 'Демо-файл: действие недоступно без узла'
+                        : 'Demo file: unavailable without node'
+                    );
+                    return;
+                  }
+                  apiBoostFileSwarm(id)
+                    .then((res) =>
+                      hydrate().then((d) => {
+                        setFiles(d.files);
+                        const total = Number(res?.total_chunks) || 0;
+                        const have = Number(res?.have_chunks) || 0;
+                        const fetched = Number(res?.fetched) || 0;
+                        showToast(
+                          res?.complete
+                            ? settings.lang === 'ru'
+                              ? `Рой-загрузка завершена: все ${total} блоков проверены по SHA-256`
+                              : `Swarm complete: all ${total} chunks SHA-256 verified`
+                            : settings.lang === 'ru'
+                              ? `Рой-докачка: получено блоков ${fetched}, есть ${have} из ${total}`
+                              : `Swarm: fetched ${fetched} chunks, have ${have} of ${total}`
+                        );
+                      })
                     )
-                  );
-                  showToast(
-                    settings.lang === 'ru'
-                      ? 'Рой-загрузка завершена: все блоки проверены по SHA-256'
-                      : 'Swarm sync completed: all blocks SHA-256 verified'
-                  );
+                    .catch((e) => notifyError(e, 'sync'));
                 }}
                 onResolveRequest={handleResolveRequest}
                 onOpenOrganizer={(dom) => {
@@ -2927,53 +2989,58 @@ export default function App() {
                 onCreateBackup={(pass, kind) => {
                   if (kind === 'snapshot') {
                     apiCreateBackup(pass || undefined)
-                      .then((b) => {
-                        const created = b?.backup || b;
-                        setBackups((prev) => [
-                          {
-                            id: created?.backup_id || `snapshot-${Date.now()}`,
-                            createdAt: 'Только что',
-                            size: '—',
-                            encrypted: Boolean(created?.encrypted),
-                            eventsCount: Number(created?.events_count) || 0,
-                            verified: false,
-                            kind: 'snapshot' as const,
-                          },
-                          ...prev,
-                        ]);
+                      .then((created) => {
+                        const encrypted = Boolean(created?.encrypted);
+                        showToast(
+                          settings.lang === 'ru'
+                            ? encrypted
+                              ? 'Зашифрованный снимок создан'
+                              : 'Снимок создан'
+                            : encrypted
+                              ? 'Encrypted snapshot created'
+                              : 'Snapshot created'
+                        );
+                        return hydrate()
+                          .then((d) => setBackups(d.backups))
+                          .catch(() => {});
                       })
                       .catch((e) => notifyError(e, 'save'));
+                    return;
                   }
-                  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-                  setBackups((prev) => [
-                    {
-                      id: `${kind}-${stamp}-${prev.length + 1}`,
-                      createdAt: 'Только что',
-                      size: kind === 'bundle' ? '168.4 МБ' : '49.2 МБ',
-                      encrypted: Boolean(pass) || true,
-                      eventsCount: 1495,
-                      verified: true,
-                      kind,
-                    },
-                    ...prev,
-                  ]);
-                  showToast(
-                    kind === 'bundle'
-                      ? settings.lang === 'ru'
-                        ? 'Офлайн-пакет .dpp-bundle готов к переносу на USB'
-                        : 'Offline .dpp-bundle exported for USB transfer'
-                      : settings.lang === 'ru'
-                        ? 'Зашифрованный снимок AES-256-GCM создан'
-                        : 'Encrypted AES-256-GCM snapshot created'
-                  );
+                  apiExportBundle()
+                    .then((bundle) => {
+                      const events = Array.isArray(bundle?.events) ? bundle.events : [];
+                      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                        type: 'application/json',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+                      a.href = url;
+                      a.download = `dpp-bundle-${stamp}.json`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      showToast(
+                        settings.lang === 'ru'
+                          ? `Офлайн-пакет .dpp-bundle сохранён: событий ${events.length}`
+                          : `Offline .dpp-bundle saved: ${events.length} events`
+                      );
+                    })
+                    .catch((e) => notifyError(e, 'save'));
                 }}
                 onUpdateInterval={(hours) => {
-                  updateSettings({ backupIntervalHours: hours });
-                  showToast(
-                    settings.lang === 'ru'
-                      ? `Расписание авто-копий: каждые ${hours} ч.`
-                      : `Auto-backup schedule: every ${hours}h`
-                  );
+                  apiSaveBackupSchedule(hours)
+                    .then((saved) => {
+                      updateSettings({ backupIntervalHours: saved || hours });
+                      showToast(
+                        settings.lang === 'ru'
+                          ? `Расписание авто-копий сохранено на узле: каждые ${saved || hours} ч.`
+                          : `Auto-backup schedule saved on node: every ${saved || hours}h`
+                      );
+                    })
+                    .catch((e) => notifyError(e, 'save'));
                 }}
                 onNotify={showToast}
               />
@@ -3220,16 +3287,18 @@ export default function App() {
         lang={settings.lang}
         onClose={() => setLightboxIdx(null)}
         onChangeIndex={setLightboxIdx}
-        onToggleShare={(id) =>
+        onToggleShare={(id) => {
+          if (!SHOW_PHOTO_FAMILY_ACCESS) return;
           setPhotos((prev) =>
             prev.map((p) =>
               p.id === id ? { ...p, sharedWithFamily: !p.sharedWithFamily } : p
             )
-          )
-        }
+          );
+        }}
         onNotify={showToast}
       />
 
+      {SHOW_CALLS && (
       <CallOverlay
         call={callState}
         settings={settings}
@@ -3251,6 +3320,7 @@ export default function App() {
           );
         }}
       />
+      )}
 
       {/* Видео в окне поверх страницы: список под ним не сдвигается */}
       {activeVideo && (
@@ -3309,7 +3379,7 @@ export default function App() {
 
       <IncomingEventOverlay
         lang={settings.lang}
-        incomingCall={incomingCall}
+        incomingCall={SHOW_CALLS ? incomingCall : null}
         incomingAlert={incomingAlert}
         onAcceptCall={(mode) => {
           if (!incomingCall) return;

@@ -78,6 +78,12 @@ pub async fn bundle_import(
     let mut errors = Vec::new();
     let local_device_id = node.identity().device_id;
     for event in &body.events {
+        // Вычищенное событие без подписи проверить нечем: из файла оно не принимается, иначе любой мог бы занять
+        // номер (seq) чужого устройства. Синхронизация с устройствами семьи идёт другим путём.
+        if event.redacted && (event.payload_hash.is_none() || event.sig2.is_none()) {
+            errors.push(format!("{}: unsigned redacted event", event.event_id));
+            continue;
+        }
         let mut conn = conn(&node);
         let tx = conn.transaction()?;
         let key: Option<String> = tx

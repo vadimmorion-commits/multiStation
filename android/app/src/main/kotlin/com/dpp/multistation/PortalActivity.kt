@@ -58,10 +58,11 @@ class PortalActivity : Activity() {
         web.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                request.url.scheme != "https" || isLocal(request.url)
+                request.url.scheme != "https" || isLocal(request.url, false)
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                if (isLocal(request.url)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
+                // Здесь поток не UI: имя проверяется и по DNS. Без шифрования и по своей сети не грузится ничего.
+                if (request.url.scheme == "http" || isLocal(request.url, true)) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))) else null
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -82,11 +83,9 @@ class PortalActivity : Activity() {
         web.loadUrl(url)
     }
 
-    private fun isLocal(uri: Uri): Boolean {
-        val host = uri.host?.lowercase() ?: return false
-        return host == "localhost" || host.endsWith(".localhost") || host.startsWith("127.") || host.startsWith("10.") ||
-            host.startsWith("192.168.") || host.startsWith("169.254.") || host == "0.0.0.0" || host.contains(':') ||
-            Regex("^172\\.(1[6-9]|2\\d|3[01])\\..*").matches(host)
+    private fun isLocal(uri: Uri, resolve: Boolean): Boolean {
+        val host = uri.host ?: return false
+        return ExternalLinkPolicy.isLocalHost(host, resolve)
     }
 
     private fun leaveFullscreen() {

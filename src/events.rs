@@ -905,6 +905,11 @@ fn apply_projection_tx_conn(
         }
         ("file", "upsert") => {
             let payload: FileMetaPayload = serde_json::from_value(event.payload.clone())?;
+            // Хэш идёт в путь на диске. Неверная запись не применяется, но остаётся в журнале: цепочка seq
+            // автора не рвётся.
+            if !file_meta_ok(&payload) {
+                return Ok(());
+            }
             conn.execute(
                 "INSERT OR IGNORE INTO file_objects(hash, size, created_at) VALUES(?1, ?2, ?3)",
                 params![payload.hash, payload.size as i64, payload.created_at],
@@ -1168,6 +1173,14 @@ pub struct FileMetaPayload {
     pub created_at: String,
 }
 
+/// Поля файла из журнала: хэш — ровно SHA-256 в hex, режим из двух известных, число частей соответствует размеру.
+fn file_meta_ok(p: &FileMetaPayload) -> bool {
+    crate::chat::valid_blob_hash(&p.hash)
+        && matches!(p.share_mode.as_str(), "private" | "network_read")
+        && p.size <= 1 << 50
+        && p.chunks == crate::files::chunk_count_for(p.size)
+}
+
 #[derive(Debug, Clone)]
 struct NoteRow {
     note_id: String,
@@ -1390,4 +1403,48 @@ pub fn _touch_conn(_: &Connection) {}
 
 pub fn db_file(data_dir: &std::path::Path) -> std::path::PathBuf {
     db_path(data_dir)
+}
+
+#[cfg(test)]
+mod file_field_tests {
+    use super::*;
+
+    #[test]
+    fn synced_file_record_with_path_in_hash_is_not_applied() {
+        let conn = Connection::open_in_memory().unwrap();
+        let payload = |hash: &str, share: &str, chunks: u64| FileMetaPayload {
+            file_id: "f".into(),
+            hash: hash.into(),
+            name: "n".into(),
+            mime: "m".into(),
+            size: 1,
+            owner_device_id: "d".into(),
+            share_mode: share.into(),
+            chunks,
+            created_at: "x".into(),
+        };
+        let good = "a".repeat(64);
+        assert!(file_meta_ok(&payload(&good, "network_read", 1)));
+        assert!(!file_meta_ok(&payload("../../x", "network_read", 1)));
+        assert!(!file_meta_ok(&payload(&good, "public", 1)));
+        assert!(!file_meta_ok(&payload(&good, "private", 1_000_000)));
+        // Таблиц нет: непринятая запись до них не доходит.
+        let event = Event {
+            event_id: "e".into(),
+            network_id: "n".into(),
+            device_id: "d".into(),
+            seq: 1,
+            entity_type: "file".into(),
+            op: "upsert".into(),
+            entity_id: "f".into(),
+            payload: serde_json::to_value(payload("C:/Windows", "network_read", 1)).unwrap(),
+            created_at: "x".into(),
+            deps: Default::default(),
+            signature: String::new(),
+            payload_hash: None,
+            sig2: None,
+            redacted: false,
+        };
+        apply_projection_tx_conn(&conn, &event, "d").unwrap();
+    }
 }

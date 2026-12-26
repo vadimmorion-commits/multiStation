@@ -157,6 +157,51 @@ internal object ExternalLinkPolicy {
         return Authority(ascii, port)
     }
 
+    /**
+     * Адрес этого телефона или домашней сети: буквально (любая запись IPv4, IPv6) и, при `resolve`, по DNS.
+     * `resolve` — только вне UI-потока. Для стороннего портала, которому своя сеть не нужна.
+     */
+    fun isLocalHost(rawHost: String, resolve: Boolean): Boolean {
+        val host = rawHost.trim('[', ']').trimEnd('.')
+        if (host.isEmpty() || host.contains(':')) return true
+        val ascii = try {
+            IDN.toASCII(host).lowercase(Locale.ROOT).trimEnd('.')
+        } catch (_: Throwable) {
+            return true
+        }
+        when (val v4 = parseLegacyIpv4(ascii)) {
+            is LegacyIpv4.Address -> return isLocalAddress(v4.bytes)
+            LegacyIpv4.Invalid -> return true
+            LegacyIpv4.NotNumeric -> {}
+        }
+        if (isBlockedHostName(ascii) || !ascii.contains('.') || ascii.endsWith(".local") ||
+            ascii.endsWith(".lan") || ascii.endsWith(".home.arpa") || ascii.endsWith(".internal")
+        ) return true
+        if (!resolve) return false
+        return try {
+            InetAddress.getAllByName(ascii).any { isLocalAddress(it.address) }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isLocalAddress(bytes: ByteArray): Boolean {
+        val b0 = bytes[0].toInt() and 0xff
+        val b1 = bytes[1].toInt() and 0xff
+        if (bytes.size == 4) {
+            return b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224 || (b0 == 100 && b1 in 64..127) ||
+                (b0 == 169 && b1 == 254) || (b0 == 172 && b1 in 16..31) || (b0 == 192 && b1 == 168) ||
+                ownInterfaceAddresses().any { it.contentEquals(bytes) }
+        }
+        if (bytes.size != 16) return true
+        // ::, ::1 и IPv4 внутри IPv6; fc00::/7, fe80::/10, ff00::/8.
+        if (bytes.copyOfRange(0, 10).all { it.toInt() == 0 }) {
+            return startsWithPrefix(bytes, V4_COMPAT_PREFIX) || isLocalAddress(bytes.copyOfRange(12, 16))
+        }
+        return (b0 and 0xfe) == 0xfc || (b0 == 0xfe && (b1 and 0xc0) == 0x80) || b0 == 0xff ||
+            ownInterfaceAddresses().any { it.contentEquals(bytes) }
+    }
+
     private fun validAsciiHostname(host: String): Boolean {
         if (host.isEmpty() || host.length > MAX_HOST_LENGTH) return false
         for (ch in host) {
