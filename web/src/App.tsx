@@ -56,6 +56,7 @@ import { WorkspaceSection } from './components/WorkspaceSection';
 import { NetworkSection } from './components/NetworkSection';
 import { BackupsSection } from './components/BackupsSection';
 import { CinemaSection } from './components/CinemaSection';
+import { TipsList } from './components/Tips';
 import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
 import { AnalyticsNotice } from './components/AnalyticsPanel';
@@ -63,7 +64,6 @@ import { InstallNotice } from './components/InstallNotice';
 import { useDeviceRole } from './lib/deviceRole';
 import { SHOW_ACCESS_REQUESTS, SHOW_CALLS, SHOW_PHOTO_FAMILY_ACCESS, SHOW_PLUGINS } from './lib/hiddenFeatures';
 import { BuildWarning } from './components/AppLogPanel';
-import { CloseGuard } from './components/AppControls';
 import { DesktopHeaderActions } from './components/DesktopHeaderActions';
 import { HelpSection } from './components/HelpSection';
 import { CommandPalette, PaletteItem } from './components/CommandPalette';
@@ -77,7 +77,7 @@ import { MediaShareDialog } from './components/MediaShareDialog';
 import { AMBIENT_THEMES, ambientConfig } from './components/ambient/meta';
 import { HolidayHint } from './components/ambient/HolidayHint';
 import { mapLocalTrack, mapLocalVideo, mapFramePhotoItem } from './mediaMap';
-import { ONLINE_WINDOW_MS } from './lib/family';
+import { ONLINE_WINDOW_MS, displayName, useFamily } from './lib/family';
 import { notifyError, onToast, markNoticesSeen, clearNotices, refreshServerNotices, useNotices, ToastKind } from './lib/notify';
 import { useDevicePresence } from './lib/presence';
 import { useChatActions } from './lib/useChatActions';
@@ -110,11 +110,6 @@ import {
   toggleEvent as apiToggleEvent,
   sendCallSignal as apiSendCallSignal,
   fetchSecurityStatus as apiSecurityStatus,
-  setNodePassword as apiSetPassword,
-  disableNodePassword as apiDisablePassword,
-  setupTotp as apiSetupTotp,
-  enableTotp as apiEnableTotp,
-  disableTotp as apiDisableTotp,
   fetchTransportSettings as apiTransportSettings,
   saveTransportSettings as apiSaveTransportSettings,
   fetchFramePhotos,
@@ -556,12 +551,14 @@ export default function App() {
   // Подписи «Я» и «Чат» подставляются при показе, поэтому меняются сразу вместе с языком интерфейса.
   const viewChats = useMemo(() => localizeChats(chats, settings.lang), [chats, settings.lang]);
 
-  // Другие устройства семьи и сколько из них недавно синхронизировались (то же окно, что в карточках семьи).
-  const peerStats = (() => {
-    const others = devices.filter((d) => !d.isCurrent && d.id !== myDeviceId);
-    const recent = others.filter((d) => d.lastSyncAt && Date.now() - Date.parse(d.lastSyncAt) < ONLINE_WINDOW_MS).length;
-    return { recent, total: others.length };
-  })();
+  // Другие устройства семьи и сколько из них недавно на связи (то же окно, что в карточках семьи).
+  // Список опрашивается: загруженный один раз при запуске устаревал и показывал «нет связи».
+  const family = useFamily(10000).state;
+  const familyPeers = family.devices.filter((d) => !d.isMe && d.status === 'active');
+  const peerStats = {
+    recent: familyPeers.filter((d) => d.lastSyncAt && Date.now() - Date.parse(d.lastSyncAt) < ONLINE_WINDOW_MS).length,
+    total: familyPeers.length,
+  };
   const peerLink: 'ok' | 'stale' | 'no_peers' = peerStats.total === 0 ? 'no_peers' : peerStats.recent > 0 ? 'ok' : 'stale';
 
   const showToast = (msg: string, kind: ToastKind = 'success') => {
@@ -2271,6 +2268,8 @@ export default function App() {
                       </button>
                     </div>
 
+                    <TipsList lang={settings.lang} />
+
                     {pendingApprovalsCount === 0 && notices.length === 0 ? (
                       <div className="py-4 text-center text-xs text-[var(--text-muted)]">
                         {tr(settings.lang, 'noNotifications')}
@@ -2373,7 +2372,6 @@ export default function App() {
             }
           >
             <BuildWarning lang={settings.lang} />
-            <CloseGuard lang={settings.lang} />
             <AnalyticsNotice lang={settings.lang} />
             <InstallNotice lang={settings.lang} />
             {firstRunScaleOpen && (
@@ -2492,6 +2490,7 @@ export default function App() {
                 onSelectChatId={setActiveChatId}
                 peerLink={peerLink}
                 peerStats={peerStats}
+                familyPeers={familyPeers.map((d) => ({ id: d.id, name: displayName(d) }))}
                 onRetryMessage={chat.retryMessage}
                 onSendMessage={chat.sendMessage}
                 onCreateChat={chat.createChat}
@@ -3076,12 +3075,6 @@ export default function App() {
                 onScanDevices={handleScanAudioDevices}
                 onTestSpeaker={handleTestSpeaker}
                 onNotify={showToast}
-                onSetPassword={(pw) => apiSetPassword('', pw).then(() => updateSettings({ passwordEnabled: true }))}
-                onDisablePassword={() => apiDisablePassword('').then(() => updateSettings({ passwordEnabled: false }))}
-                onEnableTotp={(code) =>
-                  apiSetupTotp('').then(() => apiEnableTotp(code)).then(() => updateSettings({ twoFactorEnabled: true }))
-                }
-                onDisableTotp={() => apiDisableTotp('').then(() => updateSettings({ twoFactorEnabled: false }))}
               />
             )}
 

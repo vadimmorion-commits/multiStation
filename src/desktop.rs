@@ -1,8 +1,8 @@
 //! Настольная версия: один экземпляр на папку данных, повторное открытие окна ярлыком и полный выход из приложения.
 //! Установку делает установщик Inno Setup (`installer/multistation.iss`, блок 28), режим установки — `install_mode`.
 //!
-//! Закрытие окна по умолчанию останавливает узел: настройка `keep_running_on_close` (явный выбор пользователя)
-//! оставляет его работать в фоне. Кнопка «Свернуть в трей» оставляет узел в фоне на эту сессию и показывает значок
+//! Закрытие окна ни о чём не спрашивает и по умолчанию (Windows) оставляет узел в трее: настройка
+//! `keep_running_on_close` (явный выбор пользователя) это выключает; без значка в трее узел останавливается. Кнопка «Свернуть в трей» оставляет узел в фоне на эту сессию и показывает значок
 //! в трее; «Выключить полностью» (в приложении и меню значка) останавливает узел после предупреждения.
 //! Ярлык при повторном запуске находит работающий узел по файлу сеанса и просто открывает окно.
 //!
@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const SESSION_FILE: &str = "ui-session.json";
 /// Прежнее имя настройки (до 0.2.10): читается, если новой настройки ещё нет.
 pub const BACKGROUND_SETTING: &str = "desktop_background";
-/// Закрытие окна оставляет узел работать в фоне. По умолчанию выключено.
+/// Закрытие окна оставляет узел работать в фоне. По умолчанию — см. [`background_enabled`].
 pub const KEEP_RUNNING_SETTING: &str = "keep_running_on_close";
 
 fn session_path(data_dir: &Path) -> PathBuf {
@@ -403,15 +403,28 @@ pub fn close_ui_windows(data_dir: &Path) {
     let _ = data_dir;
 }
 
-/// Работа в фоне после закрытия окна: по умолчанию выключена — закрытие окна останавливает узел.
-/// Явный выбор пользователя (новый или прежний ключ) сохраняется.
+/// Работа в фоне после закрытия окна: по умолчанию включена там, где есть значок в трее (Windows); без значка
+/// (Linux, macOS) выключена, чтобы узел не остался невидимым. Явный выбор пользователя (новый или прежний ключ)
+/// сохраняется.
 pub fn background_enabled(node: &crate::db::Node) -> bool {
     for key in [KEEP_RUNNING_SETTING, BACKGROUND_SETTING] {
         if let Some(v) = node.get_setting(key).ok().flatten() {
             return v == "true";
         }
     }
-    false
+    crate::tray::supported()
+}
+
+/// Показано ли уже «Программа осталась в трее».
+const TRAY_HINT_SETTING: &str = "tray_hint_shown";
+
+/// Один раз за всё время: объяснить, куда делась программа после крестика.
+fn tray_hint_once(node: &crate::db::Node) {
+    if node.get_setting(TRAY_HINT_SETTING).ok().flatten().is_none()
+        && crate::tray::show_left_running_hint()
+    {
+        let _ = node.set_setting(TRAY_HINT_SETTING, "true");
+    }
 }
 
 /// Сессионное решение «Свернуть в трей»: узел остаётся в фоне и при закрытии окна до выхода из приложения;
@@ -550,7 +563,10 @@ pub fn window_closed_local(node: &std::sync::Arc<crate::db::Node>) -> bool {
     {
         if should_stay_running(node) {
             match crate::tray::ensure(node, TRAY_CLOSE_WAIT) {
-                Ok(()) => return false,
+                Ok(()) => {
+                    tray_hint_once(node);
+                    return false;
+                }
                 // Тест cargo: значка нет нарочно, узел не останавливаем.
                 Err(crate::tray::TrayError::DisabledInTests) => return false,
                 Err(e) => {

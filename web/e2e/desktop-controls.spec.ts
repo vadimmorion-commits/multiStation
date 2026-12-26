@@ -122,7 +122,7 @@ test('шапка: «Свернуть в трей» просит узел ост�
   await expect(page.locator('#toast')).toContainText('Узел работает в фоне, значок — в трее.');
   const info = await page.evaluate(async () => (await fetch('/api/app/tray')).json());
   expect(info.in_tray).toBe(true);
-  expect(info.keep_running_on_close).toBe(false);
+  expect(info.keep_running_on_close).toBe(true);
 });
 
 test('шапка: отказ узла при сворачивании — спокойный тост без кода и «Failed to fetch»', async ({ page }) => {

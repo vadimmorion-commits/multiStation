@@ -162,6 +162,70 @@ pub fn record_peer_bind(node: &Node, dual_stack: bool, fallback_reason: Option<&
     }
 }
 
+/// Peer-порт узла: TLS и простой HTTP на одном сокете. Без сертификата (ошибка диска) — только HTTP.
+/// Без сигнала остановки: снятие задачи закрывает и соединения.
+pub async fn serve_peer(node: std::sync::Arc<Node>, listener: TcpListener) {
+    match peer_tls_listener(&node, listener).await {
+        Ok(listener) => {
+            use axum::serve::ListenerExt;
+            let _ = axum::serve(
+                listener.tap_io(|_io| {}),
+                peer_router(node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
+        }
+        Err(listener) => {
+            let _ = axum::serve(
+                listener,
+                peer_router(node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
+        }
+    }
+}
+
+/// То же с корректной остановкой (работающий узел).
+async fn serve_peer_until(
+    node: std::sync::Arc<Node>,
+    listener: TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    match peer_tls_listener(&node, listener).await {
+        Ok(listener) => serve_tls_until(listener, peer_router(node), shutdown).await,
+        Err(listener) => {
+            let _ = axum::serve(
+                listener,
+                peer_router(node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown)
+            .await;
+        }
+    }
+}
+
+async fn peer_tls_listener(
+    node: &std::sync::Arc<Node>,
+    listener: TcpListener,
+) -> Result<crate::tls::TlsListener, TcpListener> {
+    match crate::tls::server_config(node) {
+        Ok(config) => Ok(crate::tls::TlsListener::new(
+            listener,
+            config,
+            node.tls_conns.clone(),
+        )),
+        Err(e) => {
+            crate::applog::important(
+                node,
+                "error",
+                "security",
+                "Шифрование peer-порта не поднялось",
+                &e.message,
+            );
+            Err(listener)
+        }
+    }
+}
+
 /// Peer API поверх TLS. Адрес клиента передаётся в запрос (`ConnectInfo<SocketAddr>`) так же, как без TLS:
 /// иначе все клиенты выглядели бы как 127.0.0.1 (освобождение loopback, общий лимит, мимо чёрного списка).
 /// `TlsListener` — свой тип, а axum умеет отдавать адрес для своих обёрток, поэтому слушатель оборачивается
@@ -298,21 +362,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     let peer_node = Arc::clone(&node);
     let peer_stop = wait_shutdown(node.subscribe_shutdown());
     tasks.push(tokio::spawn(async move {
-        // При включённом TLS (POST /api/security/tls {"enabled": true}) peer-порт
-        // поднимает TLS-рукопожатие на каждое входящее соединение.
-        if crate::tls::is_enabled(&peer_node) {
-            if let Ok(config) = crate::tls::server_config(&peer_node) {
-                let listener = crate::tls::TlsListener::new(peer_listener, config);
-                serve_tls_until(listener, peer_router(peer_node), peer_stop).await;
-                return;
-            }
-        }
-        let _ = axum::serve(
-            peer_listener,
-            peer_router(peer_node).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(peer_stop)
-        .await;
+        serve_peer_until(peer_node, peer_listener, peer_stop).await;
     }));
     // Смена сети (другой Wi-Fi, кабель, VPN): автоматически определённый адрес пересчитывается раз в 30 с без
     // перезапуска. Задача в `tasks`: `RunningNode::abort` снимает её вместе с серверами.
@@ -403,6 +453,9 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             }
         }
     });
+    // Своё изменение (сообщение, чат, прочтение, правка, удаление) уходит семье сразу, не дожидаясь интервала.
+    let push_node = Arc::clone(&node);
+    tokio::spawn(async move { crate::sync::push_loop(&push_node).await });
     // Обезличенная статистика: при первом запуске в месяце (если задан адрес
     // сервера админки и отправка не отключена).
     let analytics_node = Arc::clone(&node);
@@ -680,7 +733,10 @@ mod tests {
                 >| async move { a.to_string() },
             ),
         );
-        let server = tokio::spawn(serve_tls(crate::tls::TlsListener::new(tcp, config), router));
+        let server = tokio::spawn(serve_tls(
+            crate::tls::TlsListener::new(tcp, config, node.tls_conns.clone()),
+            router,
+        ));
         // Молчащий клиент (без ClientHello) не мешает следующему рукопожатию.
         let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await

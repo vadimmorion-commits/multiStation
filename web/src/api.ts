@@ -133,7 +133,7 @@ export function mapChat(c: any): any {
     pinnedMessageId: c.pinned_message_id || undefined,
     unread: Number(c.unread) || 0,
     lastTime: timeOf(c.last_at),
-    members: [],
+    members: c.member_names || [],
     messages: [],
     messageCount: c.message_count || 0,
     lastBody: c.last_body || '',
@@ -373,8 +373,14 @@ export async function sendMessage(
   });
 }
 
-export async function createChat(title: string): Promise<string> {
-  const res = await fetchJson('/api/chats', 'POST', { title });
+/** Обменяться с семьёй сейчас (приложение вернулось на экран). */
+export async function syncNudge(): Promise<void> {
+  await fetchJson('/api/sync/nudge', 'POST');
+}
+
+export async function createChat(title: string, members: string[] = []): Promise<string> {
+  const kind = members.length === 1 ? 'direct' : 'group';
+  const res = await fetchJson('/api/chats', 'POST', { title, members, kind });
   return String(res?.conversation_id || '');
 }
 
@@ -1145,33 +1151,12 @@ export interface NodeSecurityStatus {
   totp_enabled: boolean;
   recovery_codes_left: number;
   min_password_len: number;
+  confirm_dangerous?: boolean;
+  locked?: boolean;
 }
 
 export async function fetchSecurityStatus(): Promise<NodeSecurityStatus> {
   return fetchJson('/api/security/status');
-}
-
-export async function setNodePassword(currentPassword: string, newPassword: string): Promise<NodeSecurityStatus> {
-  return fetchJson('/api/security/password', 'POST', {
-    current_password: currentPassword || null,
-    new_password: newPassword,
-  });
-}
-
-export async function disableNodePassword(password: string): Promise<NodeSecurityStatus> {
-  return fetchJson('/api/security/password/disable', 'POST', { password: password || null });
-}
-
-export async function setupTotp(password: string): Promise<any> {
-  return fetchJson('/api/security/totp/setup', 'POST', { password: password || null });
-}
-
-export async function enableTotp(code: string): Promise<NodeSecurityStatus> {
-  return fetchJson('/api/security/totp/enable', 'POST', { code });
-}
-
-export async function disableTotp(password: string): Promise<NodeSecurityStatus> {
-  return fetchJson('/api/security/totp/disable', 'POST', { password: password || null });
 }
 
 // ---------- Упорядочивание медиатеки (организатор) ----------

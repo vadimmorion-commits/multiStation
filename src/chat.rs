@@ -1002,7 +1002,21 @@ fn message_create_with(
             params![conv, local, payload.created_at],
             |r| r.get(0),
         )?;
-        if sender != local && !hidden_locally {
+        let addressed: bool = conn
+            .query_row(
+                "SELECT members, created_by FROM conversations WHERE conversation_id=?1",
+                params![conv],
+                |r| {
+                    Ok(addressed_to(
+                        &r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?.as_deref(),
+                        &local,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or(true);
+        if sender != local && !hidden_locally && addressed {
             let title = if body.trim().is_empty() {
                 payload
                     .attachment_kind
@@ -1303,10 +1317,11 @@ pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
             .and_then(Value::as_str)
             .map(str::to_string)
         {
-            match key
-                .as_deref()
-                .and_then(|k| crate::e2ee::open_payload(&sealed, k).ok().flatten())
-            {
+            match key.as_deref().and_then(|k| {
+                crate::e2ee::open_payload_any(conn, &sealed, k)
+                    .ok()
+                    .flatten()
+            }) {
                 Some(p) => ev.payload = p,
                 None if ev.redacted => ev.payload = Value::Null,
                 None => continue,
@@ -1497,6 +1512,24 @@ fn peer_seqs(conn: &Connection, me: &str) -> rusqlite::Result<Vec<i64>> {
     rows.collect()
 }
 
+/// Адресный чат виден участникам и создателю; чат без участников — всей семье.
+/// Это только показ: данные получает каждое устройство семьи (общий ключ).
+pub(crate) fn addressed_to(members: &str, created_by: Option<&str>, me: &str) -> bool {
+    let members: Vec<String> = serde_json::from_str(members).unwrap_or_default();
+    members.is_empty() || created_by == Some(me) || members.iter().any(|m| m == me)
+}
+
+fn device_label(conn: &Connection, device_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT COALESCE((SELECT NULLIF(alias,'') FROM device_aliases WHERE device_id=?1),
+                         (SELECT name FROM devices WHERE device_id=?1))",
+        params![device_id],
+        |r| r.get(0),
+    )
+    .ok()
+    .flatten()
+}
+
 pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>> {
     let me = node.identity().device_id;
     // Роль читается до блокировки БД (current_role сам берёт ту же блокировку).
@@ -1533,6 +1566,28 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
     };
     let mut out = Vec::new();
     for (id, title, kind, members, created_at, created_by, pinned, pinned_by) in chats {
+        if !addressed_to(&members, created_by.as_deref(), &me) {
+            continue;
+        }
+        let listed: Vec<String> = serde_json::from_str(&members).unwrap_or_default();
+        let others: std::collections::BTreeSet<String> = if listed.is_empty() {
+            Default::default()
+        } else {
+            listed
+                .into_iter()
+                .chain(created_by.clone())
+                .filter(|d| *d != me)
+                .collect()
+        };
+        let member_names: Vec<String> = others
+            .iter()
+            .filter_map(|d| device_label(&conn, d))
+            .collect();
+        // Переписку двоих каждый видит под именем собеседника.
+        let title = match member_names.as_slice() {
+            [other] if kind == "direct" => other.clone(),
+            _ => title,
+        };
         let (cleared, hidden_at) = local_state(&conn, &id, &me)?;
         let count: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM messages m WHERE m.conversation_id=?3 AND {VISIBLE}"),
@@ -1577,6 +1632,7 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
             "title": title,
             "kind": kind,
             "members": members,
+            "member_names": member_names,
             "created_at": created_at,
             "created_by": created_by,
             "message_count": count,

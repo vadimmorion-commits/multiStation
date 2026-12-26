@@ -345,7 +345,6 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
             Some(Err(())) => (Vec::new(), true),
         };
     let contact = contact_facts(node, now);
-    let tls = crate::tls::is_enabled(node);
     let exe = std::env::current_exe()
         .ok()
         .map(|p| p.to_string_lossy().to_string());
@@ -355,7 +354,7 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
     let my_id = node.identity().device_id;
     let port_probe = async {
         if listening {
-            probe_own_port(peer_port, &my_id, tls).await
+            probe_own_port(peer_port, &my_id).await
         } else {
             PortProbe::NotRun
         }
@@ -522,9 +521,9 @@ pub fn health_url(address: &str) -> Option<String> {
 }
 
 /// Самопроверка: `/api/peer/health` на своём порту по 127.0.0.1 (dual-stack `[::]` принимает и IPv4); без HTTP-ответа
-/// (TLS, запрет peer API в мобильной сети) — хотя бы TCP-соединение.
-async fn probe_own_port(port: u16, my_id: &str, tls: bool) -> PortProbe {
-    if let (false, Some(client)) = (tls, probe_client(true)) {
+/// (запрет peer API в мобильной сети) — хотя бы TCP-соединение.
+async fn probe_own_port(port: u16, my_id: &str) -> PortProbe {
+    if let Some(client) = probe_client(true) {
         let url = format!("http://127.0.0.1:{port}/api/peer/health");
         let sent = tokio::time::timeout(
             Duration::from_secs(2),

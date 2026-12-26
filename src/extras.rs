@@ -132,15 +132,18 @@ pub async fn chat_search(
         return Ok(Json(json!({ "messages": [] })));
     }
     let pattern = format!("%{}%", needle.replace('%', "\\%").replace('_', "\\_"));
+    let me = node.identity().device_id;
     let conn = conn(&node);
     let rows: Vec<Value> = {
         let mut stmt = conn.prepare(
             "SELECT message_id, conversation_id, sender_device_id, sender_name, body, created_at, reply_to \
              FROM messages WHERE body LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR conversation_id = ?2) \
              AND deleted_at IS NULL AND message_id NOT IN (SELECT message_id FROM chat_hidden_local) \
+             AND conversation_id NOT IN (SELECT conversation_id FROM conversations \
+                 WHERE members <> '[]' AND created_by IS NOT ?3 AND instr(members, ?3) = 0) \
              ORDER BY created_at DESC LIMIT 100",
         )?;
-        let mapped = stmt.query_map(params![pattern, q.conversation_id], |r| {
+        let mapped = stmt.query_map(params![pattern, q.conversation_id, me], |r| {
             Ok(json!({
                 "message_id": r.get::<_, String>(0)?,
                 "conversation_id": r.get::<_, String>(1)?,

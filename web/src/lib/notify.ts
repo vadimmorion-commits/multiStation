@@ -107,6 +107,41 @@ export function addNotice(n: Omit<Notice, 'id' | 'at'> & { at?: number }): void 
   commit();
 }
 
+// Рекомендации по программе (выключены по умолчанию): отдельный список в колокольчике, без счётчика и всплываний.
+let tips: string[] = [];
+const tipListeners = new Set<() => void>();
+
+function setTips(list: string[]) {
+  if (list.join() === tips.join()) return;
+  tips = list;
+  tipListeners.forEach((fn) => fn());
+}
+
+export async function refreshTips(): Promise<void> {
+  try {
+    const r = await nodeApi('/api/tips');
+    setTips(Array.isArray(r?.tips) ? r.tips : []);
+  } catch {
+    // узел недоступен или сессия закрыта
+  }
+}
+
+export function dismissTip(id: string): void {
+  setTips(tips.filter((t) => t !== id));
+  void nodeApi('/api/tips', 'POST', { dismiss: id }).catch(() => {});
+}
+
+export function useTips(): string[] {
+  return useSyncExternalStore(
+    (fn) => {
+      tipListeners.add(fn);
+      return () => tipListeners.delete(fn);
+    },
+    () => tips,
+    () => tips,
+  );
+}
+
 /** Забирает список уведомлений с узла. Любой сбой (узел недоступен, сессия закрыта) молча игнорируется. */
 export async function refreshServerNotices(): Promise<boolean> {
   try {

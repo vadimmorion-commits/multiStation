@@ -1,7 +1,7 @@
 //! Чаты: удаление у всех и у себя, правка, очистка, удаление чата, закрепление, реакции, избранное,
 //! непрочитанные, ограничения детского профиля и коды ошибок. Два узла синхронизируются как в mvp1.rs.
 
-use dpp::api::{local_router, peer_router};
+use dpp::api::local_router;
 use dpp::db::{Node, NodeConfig};
 use dpp::events::{apply_projection_tx, Event};
 use reqwest::StatusCode;
@@ -40,7 +40,7 @@ impl TestNode {
             let _ = axum::serve(local_listener, local_router(local_node)).await;
         });
         tokio::spawn(async move {
-            let _ = axum::serve(peer_listener, peer_router(peer_node)).await;
+            dpp::server::serve_peer(peer_node, peer_listener).await;
         });
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("x-dpp-token", node.local_token.parse().unwrap());

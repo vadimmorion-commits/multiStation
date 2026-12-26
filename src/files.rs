@@ -174,7 +174,15 @@ pub fn local_chunk(node: &Node, hash: &str, idx: u64) -> AppResult<Vec<u8>> {
         let key = crate::e2ee::network_key(node)?.ok_or_else(|| {
             AppError::internal("chunks are encrypted but this node has no network key")
         })?;
-        crate::e2ee::open_bytes(&raw, &key)
+        crate::e2ee::open_bytes(&raw, &key).or_else(|e| {
+            let ring = {
+                let conn = node.db.lock().expect("db lock");
+                crate::family_keys::load(&conn)
+            };
+            ring.iter()
+                .find_map(|k| crate::e2ee::open_bytes(&raw, &k.key).ok())
+                .ok_or(e)
+        })
     } else {
         Ok(raw)
     }

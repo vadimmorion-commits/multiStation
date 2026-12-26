@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import { ApiError } from './api';
+import { LockGate } from './components/LockGate';
 import { humanizeError } from './lib/humanError';
 import './index.css';
 
@@ -15,4 +16,8 @@ window.addEventListener('unhandledrejection', (ev) => {
   }
 });
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <LockGate>
+    <App />
+  </LockGate>,
+);

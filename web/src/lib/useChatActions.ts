@@ -248,11 +248,17 @@ export function useChatActions(p: Params) {
       if (onChats && activeRef.current) refreshMessages(activeRef.current);
     };
     if (onChats) tick();
-    const timer = window.setInterval(tick, onChats ? 12000 : 30000);
-    document.addEventListener('visibilitychange', tick);
+    const timer = window.setInterval(tick, onChats ? 3000 : 15000);
+    // Вернулись к приложению: сразу обменяться с семьёй и перечитать.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      api.syncNudge().catch(() => {});
+      tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', tick);
+      document.removeEventListener('visibilitychange', onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, myDeviceId]);
@@ -328,9 +334,9 @@ export function useChatActions(p: Params) {
   };
 
   /** Возвращает id созданного (и ставшего активным) чата; пустая строка — создать не удалось. */
-  const createChat = (title: string): Promise<string> =>
+  const createChat = (title: string, members: string[] = []): Promise<string> =>
     api
-      .createChat(title)
+      .createChat(title, members)
       .then((id) =>
         api.fetchChatList().then((list: ChatThread[]) => {
           setChats((prev) => {

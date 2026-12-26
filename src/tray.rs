@@ -322,6 +322,25 @@ pub fn ensure(node: &Arc<Node>, wait: Duration) -> Result<(), TrayError> {
     }
 }
 
+/// Всплывающая подсказка у значка «Программа осталась в трее» (язык — как у Windows). `false` — показать нечем.
+pub fn show_left_running_hint() -> bool {
+    #[cfg(all(windows, not(target_os = "android")))]
+    {
+        let hwnd = {
+            let c = core();
+            if c.phase != Phase::Shown {
+                return false;
+            }
+            c.hwnd
+        };
+        win::balloon(hwnd)
+    }
+    #[cfg(not(all(windows, not(target_os = "android"))))]
+    {
+        false
+    }
+}
+
 /// Убирает значок и ждёт, пока Explorer его удалит (NIM_DELETE) и поток значка завершится, не дольше `wait`.
 /// Вызывается после фактической остановки узла и перед любым `process::exit`, чтобы не оставлять «призрачный» значок.
 pub fn hide_and_wait(wait: Duration) -> bool {
@@ -347,7 +366,7 @@ mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
         NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -449,6 +468,32 @@ mod win {
         let tip: Vec<u16> = "MultiStation".encode_utf16().collect();
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         nid
+    }
+
+    pub(super) fn balloon(hwnd: isize) -> bool {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        // SAFETY: функция без аргументов, только читает настройку системы. 0x19 — основной код русского языка.
+        let ru = unsafe { GetUserDefaultUILanguage() } & 0x3ff == 0x19;
+        let text = if ru {
+            "Программа осталась в трее. Выйти: правой кнопкой по значку → «Выключить полностью»."
+        } else {
+            "The program is still running in the tray. To quit: right-click the icon."
+        };
+        let mut nid = icon_data(hwnd as HWND);
+        nid.uFlags = NIF_INFO;
+        let put = |to: &mut [u16], s: &str| {
+            let room = to.len() - 1;
+            for (d, c) in to.iter_mut().zip(s.encode_utf16().take(room)) {
+                *d = c;
+            }
+        };
+        put(&mut nid.szInfo, text);
+        put(&mut nid.szInfoTitle, "MultiStation");
+        // SAFETY: структура заполнена, окно значка принадлежит этому процессу.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 }
     }
 
     /// Добавляет значок; не вышло — повтор по таймеру, после [`MAX_ATTEMPTS`] — «не показан» (поток остаётся и ждёт

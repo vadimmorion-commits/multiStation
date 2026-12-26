@@ -179,6 +179,8 @@ class DppService : Service() {
         }
     }
 
+    private var batteryReported: Boolean? = null
+
     private fun api(path: String, method: String = "GET", body: String? = null): String? {
         val token = NodeState.token ?: return null
         val conn = URL("http://127.0.0.1:${NodeState.LOCAL_PORT}$path").openConnection() as HttpURLConnection
@@ -200,6 +202,12 @@ class DppService : Service() {
 
     /** Опрос `/api/notifications`: новые записи показываются системным уведомлением. */
     private fun pollNotifications() {
+        // Для рекомендаций: может ли система усыплять приложение в фоне.
+        val power = getSystemService(android.os.PowerManager::class.java)
+        val optimized = power != null && !power.isIgnoringBatteryOptimizations(packageName)
+        if (optimized != batteryReported) {
+            if (api("/api/tips", "POST", "{\"battery_optimized\":$optimized}") != null) batteryReported = optimized
+        }
         val text = api("/api/notifications") ?: return
         val items = JSONObject(text).optJSONArray("notifications")
             ?: JSONObject(text).optJSONArray("items")

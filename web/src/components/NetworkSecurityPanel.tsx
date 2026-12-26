@@ -38,19 +38,11 @@ export const NetworkSecurityPanel: React.FC<{ lang: Lang; onNotify: (m: string) 
 
       {tls && (
         <div className="space-y-1">
-          <label className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
-            <input
-              type="checkbox"
-              checked={!!tls.enabled}
-              onChange={(e) =>
-                act(
-                  nodeApi('/api/security/tls', 'POST', { enabled: e.target.checked }),
-                  ru ? 'Сохранено. TLS вступит в силу после перезапуска узла' : 'Saved. TLS applies after the node restarts',
-                )
-              }
-            />
-            {ru ? 'Шифровать связь между узлами (TLS)' : 'Encrypt node-to-node traffic (TLS)'}
-          </label>
+          <p className="text-sm text-[var(--text-primary)]" data-testid="tls-always">
+            {ru
+              ? 'Связь между устройствами семьи всегда зашифрована (TLS).'
+              : 'Traffic between family devices is always encrypted (TLS).'}
+          </p>
           <p className="text-xs text-[var(--text-secondary)] break-all">
             {ru ? 'Отпечаток сертификата: ' : 'Certificate fingerprint: '}
             <span className="font-mono">{tls.fingerprint}</span>

@@ -56,6 +56,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
             get(crate::topology::topology_route),
         )
         .route("/api/sync/run", post(sync_run))
+        .route("/api/sync/nudge", post(sync_nudge))
         .route(
             "/api/sync/settings",
             get(sync::sync_settings_get)
@@ -481,6 +482,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/transfer/settings",
             get(transfer_settings_get).post(transfer_settings_set),
         )
+        .route("/api/tips", get(crate::tips::get).post(crate::tips::post))
         .route("/api/notifications", get(notifications_list))
         .route(
             "/api/security/blacklist",
@@ -605,6 +607,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/transfer/guide", post(transfer_guide))
         .route("/api/security/status", get(security_status))
         .route("/api/security/unlock", post(security_unlock))
+        .route("/api/security/lock", post(security_lock))
+        .route("/api/security/confirm", post(security_confirm))
         .route("/api/security/attempts", get(security_attempts))
         .route("/api/security/password", post(security_set_password))
         .route(
@@ -880,6 +884,7 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 pub fn peer_router(node: Arc<Node>) -> Router {
+    let guard = axum::middleware::from_fn_with_state(Arc::clone(&node), peer_tls_guard);
     Router::new()
         .route("/api/peer/health", get(peer_health))
         .route("/api/analytics/monthly", post(analytics_monthly_ingest))
@@ -944,9 +949,11 @@ pub fn peer_router(node: Arc<Node>) -> Router {
             "/t/{device_id}/{*rest}",
             axum::routing::any(crate::tunnel::forward),
         )
+        .route("/api/peer/keys", post(peer_keys))
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
+        .layer(guard)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&node),
             crate::contact_enc::middleware,
@@ -1104,6 +1111,8 @@ fn stats(node: &Node) -> AppResult<Value> {
 }
 
 fn device_rows(node: &Node) -> AppResult<Vec<Value>> {
+    // Устройство, которое само пришло к нам, на связи, даже если наш запрос к нему не прошёл.
+    let seen = sync::peers_seen(node);
     let conn = conn_lock(node);
     let mut stmt = conn.prepare(
         "SELECT d.device_id, d.name, d.status, d.address, d.joined_at, d.public_key, d.transport, d.lan_ip,
@@ -1123,6 +1132,22 @@ fn device_rows(node: &Node) -> AppResult<Vec<Value>> {
         } else {
             json!(["messaging", "file_transfer"])
         };
+        let mut last_sync_at = r.get::<_, Option<String>>(8)?;
+        let mut last_sync_error = r.get::<_, Option<String>>(9)?;
+        let inbound = seen
+            .get(&r.get::<_, String>(0)?)
+            .and_then(|s| s.inbound_at)
+            .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+        if let Some(inbound) = inbound {
+            let newer = last_sync_at
+                .as_deref()
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .is_none_or(|v| v < inbound);
+            if newer {
+                last_sync_at = Some(inbound.to_rfc3339());
+                last_sync_error = None;
+            }
+        }
         Ok(json!({
             "device_id": r.get::<_, String>(0)?,
             "name": r.get::<_, String>(1)?,
@@ -1133,8 +1158,8 @@ fn device_rows(node: &Node) -> AppResult<Vec<Value>> {
             "transport": transport,
             "lan_ip": lan_ip,
             "capabilities": capabilities,
-            "last_sync_at": r.get::<_, Option<String>>(8)?,
-            "last_sync_error": r.get::<_, Option<String>>(9)?,
+            "last_sync_at": last_sync_at,
+            "last_sync_error": last_sync_error,
         }))
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1519,6 +1544,12 @@ struct SyncRunRequest {
     peer_id: Option<String>,
 }
 
+/// Приложение вернулось на экран: обменяться с семьёй сейчас, не дожидаясь интервала.
+async fn sync_nudge(State(node): State<Arc<Node>>) -> Json<Value> {
+    node.sync_nudge.notify_one();
+    Json(json!({ "ok": true }))
+}
+
 async fn sync_run(
     State(node): State<Arc<Node>>,
     body: Option<Json<SyncRunRequest>>,
@@ -1554,6 +1585,7 @@ async fn devices(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
 async fn device_revoke(
     State(node): State<Arc<Node>>,
     Path(device_id): Path<String>,
+    body: Bytes,
 ) -> AppResult<Json<Value>> {
     let (network_id, _, owner_device_id) = require_network(&node)?;
     let identity = node.identity();
@@ -1578,6 +1610,7 @@ async fn device_revoke(
             return Err(AppError::not_found("device not found"));
         }
     }
+    with_proof(&body, |p| security::confirm(&node, p))?;
     let event = create_local_event(
         &node,
         "device",
@@ -1596,6 +1629,9 @@ async fn device_revoke(
         "Устройство отключено владельцем сети",
         &device_id,
     );
+    // Отключённое устройство знало ключ семьи и секрет приглашений: выпускаются новые (событие отзыва выше
+    // запечатано прежним ключом, чтобы его прочли и те, кто новый ещё не получил).
+    crate::family_keys::rotate(&node)?;
     // Отключённое устройство знало ключ контактов семьи: заменяем его и уведомляем контакты.
     crate::contacts::rotate_after_revoke(&node).await;
     Ok(Json(json!({ "revoked": true, "event_id": event.event_id })))
@@ -4236,8 +4272,23 @@ fn require_session(node: &Node, headers: &HeaderMap) -> AppResult<String> {
     session_cookie(headers).ok_or_else(|| AppError::unauthorized("session cookie required"))
 }
 
-async fn security_status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    Ok(Json(security::status(&node)?))
+async fn security_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let mut status = security::status(&node)?;
+    // Заперта ли сессия этого окна (по токену приложения — никогда).
+    let locked = match session_cookie(&headers) {
+        Some(s) if s != node.local_token => security::session_unlocked(&node, &s)? == Some(false),
+        _ => false,
+    };
+    status["locked"] = json!(locked);
+    Ok(Json(status))
+}
+
+async fn security_lock(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    security::lock(&node)?;
+    Ok(Json(json!({ "locked": true })))
 }
 
 async fn security_attempts(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -4269,12 +4320,37 @@ async fn security_set_password(
 ) -> AppResult<Json<Value>> {
     let session = require_session(&node, &headers)?;
     let parsed = body_json(&body);
+    let proof = security::Proof {
+        password: parsed.get("current_password").and_then(Value::as_str),
+        totp_code: parsed.get("totp_code").and_then(Value::as_str),
+        recovery_code: parsed.get("recovery_code").and_then(Value::as_str),
+    };
     security::set_password(
         &node,
         &session,
-        body_str(&parsed, "current_password").as_deref(),
+        &proof,
         &body_str(&parsed, "new_password").unwrap_or_default(),
     )?;
+    Ok(Json(security::status(&node)?))
+}
+
+fn with_proof<T>(body: &Bytes, f: impl FnOnce(&security::Proof) -> T) -> T {
+    let parsed = body_json(body);
+    let text = |key: &str| parsed.get(key).and_then(Value::as_str);
+    f(&security::Proof {
+        password: text("password"),
+        totp_code: text("totp_code"),
+        recovery_code: text("recovery_code"),
+    })
+}
+
+async fn security_confirm(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let enabled = body_json(&body)["enabled"]
+        .as_bool()
+        .ok_or_else(|| AppError::bad_request("enabled must be true or false"))?;
+    with_proof(&body, |p| {
+        security::set_confirm_dangerous(&node, enabled, p)
+    })?;
     Ok(Json(security::status(&node)?))
 }
 
@@ -4282,8 +4358,7 @@ async fn security_disable_password(
     State(node): State<Arc<Node>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let parsed = body_json(&body);
-    security::disable_password(&node, body_str(&parsed, "password").as_deref())?;
+    with_proof(&body, |p| security::disable_password(&node, p))?;
     Ok(Json(security::status(&node)?))
 }
 
@@ -4310,8 +4385,7 @@ async fn security_totp_disable(
     State(node): State<Arc<Node>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let parsed = body_json(&body);
-    security::totp_disable(&node, body_str(&parsed, "password").as_deref())?;
+    with_proof(&body, |p| security::totp_disable(&node, p))?;
     Ok(Json(security::status(&node)?))
 }
 
@@ -4319,9 +4393,7 @@ async fn security_recovery_regenerate(
     State(node): State<Arc<Node>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let parsed = body_json(&body);
-    let mut res =
-        security::regenerate_recovery_codes(&node, body_str(&parsed, "password").as_deref())?;
+    let mut res = with_proof(&body, |p| security::regenerate_recovery_codes(&node, p))?;
     if let Some(obj) = res.as_object_mut() {
         if let Ok(status) = security::status(&node) {
             if let Some(s) = status.as_object() {
@@ -4463,6 +4535,7 @@ async fn peer_join(
         url: invite_url,
         expires_at,
         invite_signature,
+        owner_key: None,
     };
     match owner_pk {
         Some(pk) if sync::verify_invite_signature(&invite, &pk) => {}
@@ -4479,6 +4552,7 @@ async fn peer_join(
         ));
     }
     sync::consume_nonce(&node, &nonce, now)?;
+    crate::peer_link::forget_tls(&node, &device_id);
     if device_id == owner_device_id || device_id == identity.device_id {
         return Err(AppError::forbidden("invalid device id"));
     }
@@ -4617,6 +4691,67 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
+}
+
+async fn peer_keys(
+    State(node): State<Arc<Node>>,
+    tls: Option<axum::Extension<PeerTls>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let auth = verify_peer_request(&node, &headers, "POST", "/api/peer/keys", &body)?;
+    if !tls.is_some_and(|t| t.0 .0) {
+        return Err(AppError::forbidden("family keys are sent only over TLS"));
+    }
+    let request: Value = serde_json::from_slice(&body)?;
+    if request["network_id"].as_str() != Some(auth.network_id.as_str()) {
+        return Err(AppError::forbidden("network mismatch"));
+    }
+    let incoming: Vec<crate::family_keys::Entry> = serde_json::from_value(request["keys"].clone())?;
+    crate::family_keys::merge(&node, &incoming)?;
+    let conn = conn_lock(&node);
+    // Связка могла только что сообщить, что сам спрашивающий отозван.
+    if crate::family_keys::is_revoked(&conn, &auth.device_id) {
+        return Err(AppError::forbidden("device access has been revoked"));
+    }
+    Ok(Json(json!({ "keys": crate::family_keys::load(&conn) })))
+}
+
+/// Пришёл ли запрос peer API по TLS.
+#[derive(Clone, Copy)]
+struct PeerTls(bool);
+
+/// Устройству, уже работавшему по TLS, простой HTTP запрещён; успешный запрос семьи по TLS ставит эту метку.
+async fn peer_tls_guard(
+    State(node): State<Arc<Node>>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let tls = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|c| node.tls_conns.lock().is_ok_and(|s| s.contains(&c.0)));
+    let device = header_str(req.headers(), sync::HEADER_DEVICE);
+    let path = req.uri().path().to_string();
+    let family = path.starts_with("/api/peer/sync/")
+        || path.starts_with("/api/peer/files/")
+        || matches!(
+            path.as_str(),
+            "/api/peer/keys" | "/api/peer/tunnel/poll" | "/api/peer/tunnel/reply"
+        );
+    if let Some(id) = device.as_deref() {
+        if family && !tls && crate::peer_link::tls_required(&node, id) {
+            return AppError::forbidden("this device must connect over TLS").into_response();
+        }
+    }
+    req.extensions_mut().insert(PeerTls(tls));
+    let response = next.run(req).await;
+    if let Some(id) = device.as_deref() {
+        if family && tls && response.status().is_success() {
+            crate::peer_link::require_tls(&node, id);
+        }
+    }
+    response
 }
 
 async fn peer_pull(

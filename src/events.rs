@@ -280,6 +280,8 @@ pub fn create_local_event_tx(
     entity_id: &str,
     payload: Value,
 ) -> AppResult<Event> {
+    // Разбуженная отправка ждёт чуть дольше, чем длится эта транзакция.
+    node.sync_nudge.notify_one();
     let network_id: Option<String> = tx
         .query_row(
             "SELECT value FROM settings WHERE key='network_id'",
@@ -385,13 +387,17 @@ pub fn apply_remote_event_tx(
     let decoded_payload = match &sealed {
         // Заглушка вычищенного события не нужна для целостности: не открылась — значит пустая.
         Some(sealed) if event.redacted => network_key
-            .and_then(|key| crate::e2ee::open_payload(sealed, key).ok().flatten())
+            .and_then(|key| {
+                crate::e2ee::open_payload_any(conn, sealed, key)
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or(Value::Null),
         Some(sealed) => {
             let key = network_key.ok_or_else(|| {
                 AppError::forbidden("event is sealed but this node has no network key")
             })?;
-            crate::e2ee::open_payload(sealed, key)?
+            crate::e2ee::open_payload_any(conn, sealed, key)?
                 .ok_or_else(|| AppError::internal("sealed payload without magic"))?
         }
         None => event.payload.clone(),
@@ -737,7 +743,7 @@ pub fn restore_original(
             let Some(k) = network_key else {
                 return Ok(false);
             };
-            match crate::e2ee::open_payload(sealed, k)? {
+            match crate::e2ee::open_payload_any(conn, sealed, k)? {
                 Some(v) => v,
                 None => return Ok(false),
             }

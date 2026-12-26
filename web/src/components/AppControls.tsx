@@ -2,34 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { fetchAutostart, fetchBackground, fetchTrayInfo, quitApp, saveAutostart, saveBackground } from '../api';
 import { notifyError } from '../lib/notify';
 
-// После выключения узла окно должно закрываться без вопроса «Закрыть приложение?»: охранник снимается навсегда.
-let closeGuardDisarmed = false;
-
-/** Снять охранника закрытия окна (узел выключен или остановлен: спрашивать больше не о чем). */
-export function disarmCloseGuard(): void {
-  closeGuardDisarmed = true;
-}
-
-/** Закрытие окна приложения закрывает и сам узел (если не включена работа в фоне): спрашиваем подтверждение. */
-export function CloseGuard({ lang }: { lang: string }) {
-  useEffect(() => {
-    // Только в окне приложения (режим «установленного» окна); в обычной вкладке браузера не мешаем.
-    const isAppWindow =
-      window.matchMedia?.('(display-mode: standalone)').matches ||
-      window.matchMedia?.('(display-mode: minimal-ui)').matches ||
-      window.matchMedia?.('(display-mode: window-controls-overlay)').matches;
-    if (!isAppWindow) return;
-    const handler = (e: BeforeUnloadEvent) => {
-      if (closeGuardDisarmed) return;
-      e.preventDefault();
-      e.returnValue = lang === 'ru' ? 'Закрыть приложение?' : 'Close the application?';
-    };
-    window.addEventListener('beforeunload', handler);
-    return () => window.removeEventListener('beforeunload', handler);
-  }, [lang]);
-  return null;
-}
-
 /** Переключатель в стиле раздела «Сеть»: название, пояснение, кнопка role=switch. */
 const SwitchRow: React.FC<{
   label: string;
@@ -139,7 +111,6 @@ export function AppControls({ lang }: { lang: string }) {
     } catch {
       // узел мог закрыться раньше, чем ответил
     }
-    disarmCloseGuard();
     setDone(true);
   };
 

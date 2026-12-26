@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { askProof } from './ProofDialog';
 import { nodeApi, Lang } from '../api';
 import { useDeviceRole } from '../lib/deviceRole';
 import { errorText } from '../lib/humanError';
@@ -308,12 +309,14 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const deviceAction = async (id: string, kind: 'approve' | 'reject' | 'revoke', okText: string) => {
     setBusyId(id);
     try {
-      await nodeApi(`/api/devices/${encodeURIComponent(id)}/${kind}`, 'POST', {});
+      const proof = kind === 'revoke' ? await askProof() : {};
+      if (!proof) return;
+      await nodeApi(`/api/devices/${encodeURIComponent(id)}/${kind}`, 'POST', proof);
       onNotify(okText);
       setConfirmRevokeId(null);
       await changed();
     } catch (err: any) {
-      notifyError(err, 'save');
+      notifyError(err, kind === 'revoke' ? 'password' : 'save');
     } finally {
       setBusyId(null);
     }

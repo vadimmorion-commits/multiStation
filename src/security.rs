@@ -6,6 +6,7 @@ use ring::pbkdf2;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::num::NonZeroU32;
+use std::sync::atomic::Ordering;
 
 const PASSWORD_KEY: &str = "security_password_hash";
 const TOTP_PENDING_KEY: &str = "security_totp_pending";
@@ -17,6 +18,14 @@ const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const MAX_LOGIN_FAILURES: u32 = 5;
 const LOGIN_LOCK_SECS: i64 = 60;
 const RECOVERY_CODE_COUNT: usize = 10;
+/// 16 знаков из 32 — 80 бит.
+const RECOVERY_CODE_LEN: usize = 16;
+/// Последний принятый шаг TOTP: тот же код второй раз не проходит.
+const TOTP_LAST_STEP_KEY: &str = "security_totp_last_step";
+/// Спрашивать ли пароль и код перед опасными действиями ("0" — не спрашивать; по умолчанию спрашивать).
+const CONFIRM_KEY: &str = "security_confirm_dangerous";
+/// Общий счётчик попыток второго фактора для опасных действий.
+const SECOND_FACTOR_ATTEMPTS: &str = "second-factor";
 /// Число цифр кода TOTP (RFC 6238, значение по умолчанию — 6); общее для генерации и проверки.
 const TOTP_DIGITS: u32 = 6;
 const B32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -114,6 +123,7 @@ pub fn status(node: &Node) -> AppResult<Value> {
         "password_enabled": password_enabled(node)?,
         "totp_enabled": totp_enabled(node)?,
         "recovery_codes_left": recovery,
+        "confirm_dangerous": confirm_dangerous(node)?,
         "min_password_len": MIN_PASSWORD_LEN,
     }))
 }
@@ -121,7 +131,7 @@ pub fn status(node: &Node) -> AppResult<Value> {
 pub fn set_password(
     node: &Node,
     session_id: &str,
-    current: Option<&str>,
+    proof: &Proof,
     new_password: &str,
 ) -> AppResult<()> {
     if new_password.chars().count() < MIN_PASSWORD_LEN {
@@ -129,12 +139,18 @@ pub fn set_password(
             "password must be at least {MIN_PASSWORD_LEN} characters"
         )));
     }
-    require_password(node, current)?;
+    if password_enabled(node)? {
+        confirm(node, proof)?;
+    } else {
+        // Первый пароль: подтверждения включены.
+        set_setting(node, CONFIRM_KEY, None)?;
+    }
     set_setting(
         node,
         PASSWORD_KEY,
         Some(&encode_password_hash(new_password)),
     )?;
+    node.ui_unlocked.store(true, Ordering::Release);
     // Новый пароль запирает все прочие сессии; текущая остаётся открытой.
     let conn = node.db.lock().expect("db lock");
     conn.execute("UPDATE sessions SET unlocked=0", [])?;
@@ -145,11 +161,12 @@ pub fn set_password(
     Ok(())
 }
 
-pub fn disable_password(node: &Node, password: Option<&str>) -> AppResult<()> {
+pub fn disable_password(node: &Node, proof: &Proof) -> AppResult<()> {
     if !password_enabled(node)? {
         return Err(AppError::bad_request("password is not set"));
     }
-    require_password(node, password)?;
+    confirm(node, proof)?;
+    set_setting(node, CONFIRM_KEY, None)?;
     set_setting(node, PASSWORD_KEY, None)?;
     set_setting(node, TOTP_ENABLED_KEY, None)?;
     set_setting(node, TOTP_SECRET_KEY, None)?;
@@ -213,19 +230,110 @@ pub fn base32_decode(input: &str) -> AppResult<Vec<u8>> {
     Ok(out)
 }
 
-fn verify_totp(secret: &[u8], code: &str) -> bool {
+/// Шаг времени, которому соответствует код.
+fn matching_step(secret: &[u8], code: &str) -> Option<i64> {
     let code = code.trim().replace(' ', "");
     if code.len() != TOTP_DIGITS as usize || !code.chars().all(|c| c.is_ascii_digit()) {
-        return false;
+        return None;
     }
     let step = crypto::now_unix() / 30;
-    for delta in [-1i64, 0, 1] {
-        let counter = (step + delta).max(0) as u64;
-        if crypto::constant_time_eq(totp_code(secret, counter).as_bytes(), code.as_bytes()) {
-            return true;
+    [-1i64, 0, 1]
+        .into_iter()
+        .map(|delta| (step + delta).max(0))
+        .find(|s| {
+            crypto::constant_time_eq(totp_code(secret, *s as u64).as_bytes(), code.as_bytes())
+        })
+}
+
+/// Принять код один раз: шаг не новее уже принятого отклоняется.
+fn accept_totp(node: &Node, secret: &[u8], code: &str) -> AppResult<bool> {
+    let Some(step) = matching_step(secret, code) else {
+        return Ok(false);
+    };
+    let conn = node.db.lock().expect("db lock");
+    let changed = conn.execute(
+        "INSERT INTO settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+         WHERE CAST(settings.value AS INTEGER) < CAST(excluded.value AS INTEGER)",
+        params![TOTP_LAST_STEP_KEY, step.to_string()],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Код из приложения или резервный код.
+fn check_second_factor(
+    node: &Node,
+    totp_code: Option<&str>,
+    recovery_code: Option<&str>,
+) -> AppResult<()> {
+    let secret_b32 = get_setting(node, TOTP_SECRET_KEY)?
+        .ok_or_else(|| AppError::internal("two-factor secret is missing"))?;
+    let secret = base32_decode(&secret_b32)?;
+    if let Some(code) = totp_code.filter(|c| !c.trim().is_empty()) {
+        if accept_totp(node, &secret, code)? {
+            return Ok(());
         }
     }
-    false
+    if let Some(code) = recovery_code.filter(|c| !c.trim().is_empty()) {
+        if uses_recovery_code(node, code)? {
+            return Ok(());
+        }
+    }
+    Err(AppError::forbidden("invalid authentication code"))
+}
+
+pub fn confirm_dangerous(node: &Node) -> AppResult<bool> {
+    Ok(get_setting(node, CONFIRM_KEY)?.as_deref() != Some("0"))
+}
+
+/// Перед опасным действием (отключение защиты, смена пароля, новые резервные коды, отключение устройства):
+/// пароль и второй фактор, если защита включена и подтверждения не выключены.
+pub fn confirm(node: &Node, proof: &Proof) -> AppResult<()> {
+    if confirm_dangerous(node)? {
+        require_both(node, proof)?;
+    }
+    Ok(())
+}
+
+/// Включить или выключить подтверждения; выключение само требует подтверждения.
+pub fn set_confirm_dangerous(node: &Node, enabled: bool, proof: &Proof) -> AppResult<()> {
+    if !enabled {
+        require_both(node, proof)?;
+    }
+    set_setting(node, CONFIRM_KEY, (!enabled).then_some("0"))
+}
+
+/// Пароль и (при включённой 2FA) второй фактор.
+fn require_both(node: &Node, proof: &Proof) -> AppResult<()> {
+    // Пустой запрос — не попытка угадать: в счётчик не идёт.
+    let empty = |v: Option<&str>| v.is_none_or(|v| v.trim().is_empty());
+    if (password_enabled(node)? && empty(proof.password))
+        || (totp_enabled(node)? && empty(proof.totp_code) && empty(proof.recovery_code))
+    {
+        return Err(AppError::forbidden("password and code are required"));
+    }
+    if !reserve_attempt(node, SECOND_FACTOR_ATTEMPTS, crypto::now_unix()) {
+        return Err(AppError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too many attempts, try again later",
+        ));
+    }
+    require_password(node, proof.password)?;
+    if totp_enabled(node)? {
+        check_second_factor(node, proof.totp_code, proof.recovery_code)?;
+    }
+    node.login_failures
+        .lock()
+        .expect("login lock")
+        .remove(SECOND_FACTOR_ATTEMPTS);
+    Ok(())
+}
+
+/// Чем человек подтверждает опасное действие.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Proof<'a> {
+    pub password: Option<&'a str>,
+    pub totp_code: Option<&'a str>,
+    pub recovery_code: Option<&'a str>,
 }
 
 /// Код TOTP по base32-секрету (используется в тестах и проверке).
@@ -263,17 +371,31 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+fn salted_code_hash(salt: &str, code: &str) -> String {
+    format!(
+        "s1${salt}${}",
+        crypto::sha256_hex(format!("{salt}{code}").as_bytes())
+    )
+}
+
 fn generate_recovery_codes(node: &Node) -> AppResult<Vec<String>> {
-    let rng_bytes = crypto::random_bytes(RECOVERY_CODE_COUNT * 8);
+    let rng_bytes = crypto::random_bytes(RECOVERY_CODE_COUNT * RECOVERY_CODE_LEN);
     let mut codes = Vec::with_capacity(RECOVERY_CODE_COUNT);
     let mut hashes = Vec::with_capacity(RECOVERY_CODE_COUNT);
-    for chunk in rng_bytes.chunks(8) {
+    for chunk in rng_bytes.chunks(RECOVERY_CODE_LEN) {
         let raw: String = chunk
             .iter()
             .map(|b| RECOVERY_ALPHABET[(*b as usize) % RECOVERY_ALPHABET.len()] as char)
             .collect();
-        codes.push(format!("{}-{}", &raw[..4], &raw[4..]));
-        hashes.push(crypto::sha256_hex(raw.as_bytes()));
+        codes.push(format!(
+            "{}-{}-{}-{}",
+            &raw[..4],
+            &raw[4..8],
+            &raw[8..12],
+            &raw[12..]
+        ));
+        let salt = crypto::sha256_hex(&crypto::random_bytes(16));
+        hashes.push(salted_code_hash(&salt[..32], &raw));
     }
     let conn = node.db.lock().expect("db lock");
     conn.execute("DELETE FROM recovery_codes", [])?;
@@ -296,7 +418,7 @@ pub fn totp_enable(node: &Node, code: &str) -> AppResult<Value> {
     let pending = get_setting(node, TOTP_PENDING_KEY)?
         .ok_or_else(|| AppError::bad_request("start two-factor setup first"))?;
     let secret = base32_decode(&pending)?;
-    if !verify_totp(&secret, code) {
+    if !accept_totp(node, &secret, code)? {
         return Err(AppError::forbidden("invalid authentication code"));
     }
     set_setting(node, TOTP_SECRET_KEY, Some(&pending))?;
@@ -306,13 +428,13 @@ pub fn totp_enable(node: &Node, code: &str) -> AppResult<Value> {
     Ok(json!({ "enabled": true, "recovery_codes": recovery_codes }))
 }
 
-pub fn totp_disable(node: &Node, password: Option<&str>) -> AppResult<()> {
+pub fn totp_disable(node: &Node, proof: &Proof) -> AppResult<()> {
     if !totp_enabled(node)? {
         return Err(AppError::bad_request(
             "two-factor authentication is not enabled",
         ));
     }
-    require_password(node, password)?;
+    confirm(node, proof)?;
     set_setting(node, TOTP_ENABLED_KEY, None)?;
     set_setting(node, TOTP_SECRET_KEY, None)?;
     set_setting(node, TOTP_PENDING_KEY, None)?;
@@ -321,13 +443,13 @@ pub fn totp_disable(node: &Node, password: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
-pub fn regenerate_recovery_codes(node: &Node, password: Option<&str>) -> AppResult<Value> {
+pub fn regenerate_recovery_codes(node: &Node, proof: &Proof) -> AppResult<Value> {
     if !totp_enabled(node)? {
         return Err(AppError::bad_request(
             "two-factor authentication is not enabled",
         ));
     }
-    require_password(node, password)?;
+    confirm(node, proof)?;
     let codes = generate_recovery_codes(node)?;
     Ok(json!({ "recovery_codes": codes }))
 }
@@ -341,8 +463,23 @@ fn uses_recovery_code(node: &Node, code: &str) -> AppResult<bool> {
     if normalized.len() < 8 {
         return Ok(false);
     }
-    let hash = crypto::sha256_hex(normalized.as_bytes());
+    // Коды прежних версий — 8 знаков, SHA-256 без соли; действуют до перевыпуска.
+    let legacy = crypto::sha256_hex(normalized.as_bytes());
     let conn = node.db.lock().expect("db lock");
+    let stored: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT code_hash FROM recovery_codes")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let found = stored
+        .into_iter()
+        .find(|hash| match hash.split('$').nth(1) {
+            Some(salt) => *hash == salted_code_hash(salt, &normalized),
+            None => *hash == legacy,
+        });
+    let Some(hash) = found else {
+        return Ok(false);
+    };
     let removed = conn.execute(
         "DELETE FROM recovery_codes WHERE code_hash=?1",
         params![hash],
@@ -372,11 +509,33 @@ pub fn session_unlocked(node: &Node, session_id: &str) -> AppResult<Option<bool>
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(row.map(|(unlocked, expires_at)| unlocked == 1 && expires_at > crypto::now_unix()))
+    drop(conn);
+    // После перезапуска программы прежние открытые сессии снова заперты.
+    let gate_open = node.ui_unlocked.load(Ordering::Acquire) || !locked(node)?;
+    Ok(row.map(|(unlocked, expires_at)| {
+        unlocked == 1 && gate_open && expires_at > crypto::now_unix()
+    }))
+}
+
+fn locked(node: &Node) -> AppResult<bool> {
+    let state = lock_state(node)?;
+    Ok(state.password || state.totp)
+}
+
+/// «Заблокировать сейчас»: вход спросят снова, не дожидаясь перезапуска.
+pub fn lock(node: &Node) -> AppResult<()> {
+    if !locked(node)? {
+        return Err(AppError::bad_request("set a password first"));
+    }
+    node.ui_unlocked.store(false, Ordering::Release);
+    let conn = node.db.lock().expect("db lock");
+    conn.execute("UPDATE sessions SET unlocked=0", [])?;
+    Ok(())
 }
 
 pub fn create_session(node: &Node) -> AppResult<String> {
-    let state = lock_state(node)?;
+    // Однажды разблокированная программа не спрашивает снова до перезапуска.
+    let open = !locked(node)? || node.ui_unlocked.load(Ordering::Acquire);
     let session_id = crypto::random_token();
     let now = crypto::now_unix();
     let conn = node.db.lock().expect("db lock");
@@ -386,7 +545,7 @@ pub fn create_session(node: &Node) -> AppResult<String> {
         params![
             session_id,
             crypto::now_rfc3339(),
-            (!state.password && !state.totp) as i64,
+            open as i64,
             now + SESSION_TTL_SECS
         ],
     )?;
@@ -486,21 +645,7 @@ pub fn unlock(
             require_password(node, password)?;
         }
         if state.totp {
-            let secret_b32 = get_setting(node, TOTP_SECRET_KEY)?
-                .ok_or_else(|| AppError::internal("two-factor secret is missing"))?;
-            let secret = base32_decode(&secret_b32)?;
-            let mut ok = false;
-            if let Some(code) = totp_code.filter(|c| !c.trim().is_empty()) {
-                ok = verify_totp(&secret, code);
-            }
-            if !ok {
-                if let Some(rc) = recovery_code.filter(|c| !c.trim().is_empty()) {
-                    ok = uses_recovery_code(node, rc)?;
-                }
-            }
-            if !ok {
-                return Err(AppError::forbidden("invalid authentication code"));
-            }
+            check_second_factor(node, totp_code, recovery_code)?;
         }
         Ok(())
     };
@@ -508,6 +653,7 @@ pub fn unlock(
         log_attempt(node, session_id, false, &e.message);
         return Err(e);
     }
+    node.ui_unlocked.store(true, Ordering::Release);
     log_attempt(node, session_id, true, "ok");
     node.login_failures
         .lock()

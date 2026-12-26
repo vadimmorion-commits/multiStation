@@ -780,7 +780,13 @@ pub struct Node {
     /// адрес обновляется при смене сети. Ставит `server::start`; `Node::open` — всегда `false` (адрес из конфигурации).
     pub advertise_auto: std::sync::atomic::AtomicBool,
     pub http: reqwest::Client,
+    /// Открытые TLS-соединения peer-порта (`tls::TlsListener`).
+    pub tls_conns: crate::tls::TlsConns,
+    /// Клиенты с закреплённым сертификатом по набору ключей устройств (`peer_link`).
+    pub tls_clients: Mutex<std::collections::HashMap<String, crate::peer_link::Pinned>>,
     pub local_token: String,
+    /// Вход уже выполнен после запуска: до перезапуска пароль не спрашивается снова.
+    pub ui_unlocked: std::sync::atomic::AtomicBool,
     pub login_failures: Mutex<std::collections::HashMap<String, (u32, i64)>>,
     pub dos: crate::dos::DosGuard,
     pub discovered: Mutex<std::collections::HashMap<String, (String, String, String, i64)>>,
@@ -801,6 +807,8 @@ pub struct Node {
     pub tunnel: crate::tunnel::TunnelState,
     /// Состояние фоновой синхронизации семьи (защита от параллельного запуска, серии неудач).
     pub bg_sync: crate::sync::BgSyncState,
+    /// Толчок «есть что отправить семье»: будит отправку, не дожидаясь интервала.
+    pub sync_nudge: tokio::sync::Notify,
     /// Помощник «Мой ПК» с правами администратора (запускается владельцем через UAC, один на узел).
     pub syshelp_helper: crate::syshelp::helper::HelperSlot,
     /// Запрос корректной остановки узла (`POST /api/app/shutdown`, меню значка в трее): серверы и фоновые задачи
@@ -883,7 +891,10 @@ impl Node {
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?,
+            tls_conns: Default::default(),
+            tls_clients: Default::default(),
             local_token: crate::crypto::random_token(),
+            ui_unlocked: Default::default(),
             login_failures: Mutex::new(std::collections::HashMap::new()),
             dos: crate::dos::DosGuard::new(),
             discovered: Mutex::new(std::collections::HashMap::new()),
@@ -897,6 +908,7 @@ impl Node {
             discovery_state: std::sync::atomic::AtomicU8::new(crate::discovery::STATE_NOT_STARTED),
             tunnel: crate::tunnel::TunnelState::default(),
             bg_sync: crate::sync::BgSyncState::default(),
+            sync_nudge: tokio::sync::Notify::new(),
             syshelp_helper: crate::syshelp::helper::HelperSlot::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),

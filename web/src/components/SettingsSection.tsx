@@ -5,6 +5,8 @@ import { OfflineUpdate, updateError as updateErrorText } from './OfflineUpdate';
 import { InstallStatus, installerRunText, useInstallerRun } from './InstallNotice';
 import { AppControls } from './AppControls';
 import { ParentPanel } from './ParentPanel';
+import { AccessPanel } from './AccessPanel';
+import { TipsToggle } from './Tips';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
 import { ApiError } from '../api';
@@ -54,10 +56,6 @@ interface SettingsSectionProps {
   effectiveSimpleView: boolean;
   /** С какой вкладки открыть (например, из «Кинотеатра» — «Источники видео»). */
   initialTab?: 'video';
-  onSetPassword: (newPassword: string) => Promise<void>;
-  onDisablePassword: () => Promise<void>;
-  onEnableTotp: (code: string) => Promise<void>;
-  onDisableTotp: () => Promise<void>;
   /** Оболочка, действующая сейчас (с учётом ширины экрана). */
   activeShell: UiShell;
   isPhone: boolean;
@@ -94,10 +92,6 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   onNotify,
   effectiveSimpleView,
   initialTab,
-  onSetPassword,
-  onDisablePassword,
-  onEnableTotp,
-  onDisableTotp,
   activeShell,
   isPhone,
   onSelectShell,
@@ -125,8 +119,6 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         : 'Could not check for updates. There may be no internet connection. Try again later';
     return techDetailsOn() && err instanceof ApiError ? `${base} (HTTP ${err.status}${err.serverText ? ': ' + err.serverText : ''})` : base;
   };
-  const [newPassword, setNewPassword] = useState('');
-  const [totpCode, setTotpCode] = useState('');
 
   const lightThemes = THEMES.filter((t) => t.mode === 'light');
   const darkThemes = THEMES.filter((t) => t.mode === 'dark');
@@ -662,148 +654,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <NetworkSecurityPanel lang={lang} onNotify={onNotify} />
           <AnalyticsPanel lang={lang} onNotify={onNotify} />
           <AppLogPanel lang={lang} onNotify={onNotify} />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Password */}
-            <section className="ms-card p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {lang === 'ru' ? 'Вход на этом устройстве' : 'Local Device Password'}
-                </h2>
-                <span
-                  className="text-xs font-medium"
-                  style={{
-                    color: settings.passwordEnabled
-                      ? 'var(--status-ok)'
-                      : 'var(--text-muted)',
-                  }}
-                >
-                  {settings.passwordEnabled
-                    ? lang === 'ru'
-                      ? 'Включён'
-                      : 'Enabled'
-                    : lang === 'ru'
-                      ? 'Не задан'
-                      : 'Disabled'}
-                </span>
-              </div>
-              <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder={lang === 'ru' ? 'Новый пароль (мин. 8 символов)' : 'New password (min 8 chars)'}
-                className="ms-input text-sm"
-              />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (newPassword.length < 8) {
-                      onNotify(tr(lang, 'msg_pw_short'), 'warn');
-                      return;
-                    }
-                    onSetPassword(newPassword)
-                      .then(() => {
-                        setNewPassword('');
-                        onNotify(lang === 'ru' ? 'Пароль узла обновлён' : 'Node password updated');
-                      })
-                      .catch((err) => notifyError(err, 'password'));
-                  }}
-                  className="ms-btn-primary text-xs"
-                >
-                  <Icon name="lock" size={14} />
-                  <span>{lang === 'ru' ? 'Сохранить пароль' : 'Set Password'}</span>
-                </button>
-                {settings.passwordEnabled && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                    onDisablePassword()
-                      .then(() => onNotify(lang === 'ru' ? 'Пароль узла отключён' : 'Node password disabled'))
-                      .catch((err) => notifyError(err, 'password'))
-                  }
-                    className="ms-btn-secondary text-xs"
-                  >
-                    {lang === 'ru' ? 'Отключить' : 'Disable'}
-                  </button>
-                )}
-              </div>
-            </section>
-
-            {/* 2FA TOTP */}
-            <section className="ms-card p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {lang === 'ru' ? 'Двухфакторное подтверждение (2FA)' : 'Two-Factor Auth (TOTP)'}
-                </h2>
-                <span
-                  className="text-xs font-medium"
-                  style={{
-                    color: settings.twoFactorEnabled
-                      ? 'var(--status-ok)'
-                      : 'var(--text-muted)',
-                  }}
-                >
-                  {settings.twoFactorEnabled
-                    ? lang === 'ru'
-                      ? 'Активно'
-                      : 'Active'
-                    : lang === 'ru'
-                      ? 'Выключено'
-                      : 'Off'}
-                </span>
-              </div>
-              <div className="text-xs text-[var(--text-secondary)]">
-                {lang === 'ru'
-                  ? 'Секрет TOTP: JBSW-Y3DP-EHPK-3PXP · 8 резервных кодов восстановления готовы.'
-                  : 'TOTP Secret: JBSW-Y3DP-EHPK-3PXP · 8 recovery codes ready.'}
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
-                  placeholder="123456"
-                  className="ms-input text-sm font-mono w-36"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!settings.twoFactorEnabled && totpCode.trim().length !== 6) {
-                      onNotify(tr(lang, 'msg_totp_len'), 'warn');
-                      return;
-                    }
-                    const action = settings.twoFactorEnabled ? onDisableTotp() : onEnableTotp(totpCode.trim());
-                    action
-                      .then(() => {
-                        setTotpCode('');
-                        onNotify(
-                          settings.twoFactorEnabled
-                            ? lang === 'ru'
-                              ? '2FA отключено'
-                              : '2FA disabled'
-                            : lang === 'ru'
-                              ? '2FA (TOTP) подтверждено и включено'
-                              : '2FA (TOTP) verified and enabled'
-                        );
-                      })
-                      .catch((err) => notifyError(err, 'code'));
-                  }}
-                  className="ms-btn-primary text-xs"
-                >
-                  <Icon name="shield" size={14} />
-                  <span>
-                    {settings.twoFactorEnabled
-                      ? lang === 'ru'
-                        ? 'Выключить 2FA'
-                        : 'Disable 2FA'
-                      : lang === 'ru'
-                        ? 'Подтвердить и включить'
-                        : 'Verify & Enable'}
-                  </span>
-                </button>
-              </div>
-            </section>
-          </div>
+          <AccessPanel lang={lang} onNotify={onNotify} onState={onUpdate} />
+          <TipsToggle lang={lang} />
 
           {/* Proxy Config */}
           <section className="ms-card p-6 space-y-3">

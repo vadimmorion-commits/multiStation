@@ -1,4 +1,4 @@
-use dpp::api::{local_router, peer_router};
+use dpp::api::local_router;
 use dpp::crypto;
 use dpp::db::{signing_key, state_vector, Node, NodeConfig};
 use dpp::files::CHUNK_SIZE;
@@ -45,7 +45,7 @@ impl TestNode {
             let _ = axum::serve(local_listener, local_router(local_node)).await;
         });
         let h2 = tokio::spawn(async move {
-            let _ = axum::serve(peer_listener, peer_router(peer_node)).await;
+            dpp::server::serve_peer(peer_node, peer_listener).await;
         });
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("x-dpp-token", node.local_token.parse().unwrap());
@@ -650,6 +650,8 @@ async fn three_nodes_converge_preserve_conflicts_tombstones_and_revoke() {
             .body(replay_body.clone())
             .send()
     };
+    // Запрос ниже идёт простым HTTP (проверяется повтор номера, а не TLS).
+    dpp::peer_link::forget_tls(&a.node, &b.id());
     assert_eq!(send_replay().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
         send_replay().await.unwrap().status(),
@@ -1168,14 +1170,43 @@ async fn password_totp_and_recovery_codes_gate_the_local_ui() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Отключение 2FA и пароля требует пароль.
+    // Отключение 2FA и пароля требует пароль и второй фактор.
+    assert_eq!(rc.replace('-', "").len(), 16);
     let (status, _) = a
         .post_status("/api/security/totp/disable", json!({"password": "нет"}))
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    for path in [
+        "/api/security/totp/disable",
+        "/api/security/password/disable",
+        "/api/security/recovery/regenerate",
+    ] {
+        let (status, _) = a
+            .post_status(path, json!({"password": "надёжный-пароль-1"}))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    // Код, принятый при включении, второй раз не проходит.
+    let (status, _) = a
+        .post_status(
+            "/api/security/totp/disable",
+            json!({"password": "надёжный-пароль-1", "totp_code": code}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "replay");
+    // Коды прежних версий (без соли) действуют до перевыпуска.
+    a.node
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO recovery_codes(code_hash, created_at) VALUES(?1, 'x')",
+            rusqlite::params![dpp::crypto::sha256_hex(b"ABCD2345")],
+        )
+        .unwrap();
     a.post(
         "/api/security/totp/disable",
-        json!({"password": "надёжный-пароль-1"}),
+        json!({"password": "надёжный-пароль-1", "recovery_code": "abcd-2345"}),
     )
     .await;
     a.post(
@@ -1186,6 +1217,69 @@ async fn password_totp_and_recovery_codes_gate_the_local_ui() {
     let st = a.get("/api/security/status").await;
     assert_eq!(st["password_enabled"], false);
     assert_eq!(st["totp_enabled"], false);
+
+    // Подтверждения включаются с паролем; выключить их можно только с паролем.
+    a.post(
+        "/api/security/password",
+        json!({"new_password": "пароль-номер-3"}),
+    )
+    .await;
+    let st = a.get("/api/security/status").await;
+    assert_eq!(st["confirm_dangerous"], true);
+    let (status, _) = a
+        .post_status("/api/security/confirm", json!({"enabled": false}))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let st = a
+        .post(
+            "/api/security/confirm",
+            json!({"enabled": false, "password": "пароль-номер-3"}),
+        )
+        .await;
+    assert_eq!(st["confirm_dangerous"], false);
+    a.post("/api/security/password/disable", json!({})).await;
+    let st = a.get("/api/security/status").await;
+    assert_eq!(st["password_enabled"], false);
+}
+
+#[tokio::test]
+async fn tips_are_off_by_default_and_dismissed_ones_stay_hidden() {
+    let a = TestNode::start("A").await;
+    let off = a.get("/api/tips").await;
+    assert_eq!(off["enabled"], false);
+    assert_eq!(off["tips"], json!([]));
+    let on = a.post("/api/tips", json!({"enabled": true})).await;
+    assert!(on["tips"].as_array().unwrap().contains(&json!("no_backup")));
+    let after = a.post("/api/tips", json!({"dismiss": "no_backup"})).await;
+    assert!(!after["tips"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("no_backup")));
+}
+
+#[tokio::test]
+async fn unlocked_app_stays_unlocked_until_locked_again() {
+    let a = TestNode::start("A").await;
+    a.post("/api/network/create", json!({"name": "Вход"})).await;
+    let open = || async {
+        let session = dpp::security::create_session(&a.node).unwrap();
+        dpp::security::session_unlocked(&a.node, &session).unwrap()
+    };
+    assert_eq!(open().await, Some(true));
+    a.post(
+        "/api/security/password",
+        json!({"new_password": "пароль-на-вход"}),
+    )
+    .await;
+    assert_eq!(open().await, Some(true), "owner has just typed it");
+    a.post("/api/security/lock", json!({})).await;
+    let locked = dpp::security::create_session(&a.node).unwrap();
+    assert_eq!(
+        dpp::security::session_unlocked(&a.node, &locked).unwrap(),
+        Some(false)
+    );
+    dpp::security::unlock(&a.node, &locked, Some("пароль-на-вход"), None, None).unwrap();
+    assert_eq!(open().await, Some(true), "not asked again until restart");
 }
 
 #[tokio::test]
@@ -2967,7 +3061,11 @@ async fn tls_self_signed_cert_persists_and_handshake_works() {
 
     let a = TestNode::start("A").await;
     let status = a.get("/api/security/tls").await;
-    assert_eq!(status["enabled"], false);
+    assert_eq!(status["enabled"], true);
+    let (code, _) = a
+        .post_status("/api/security/tls", json!({"enabled": false}))
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "TLS cannot be turned off");
     let fingerprint = status["fingerprint"].as_str().unwrap().to_string();
     assert!(fingerprint.len() >= 32);
     assert!(status["cert_pem"]
@@ -3041,14 +3139,6 @@ async fn location_sharing_consent_history_places_and_find() {
 
     // Взрослая роль: без TLS включить передачу нельзя.
     a.put("/api/roles/policy", json!({"role": "adult"})).await;
-    let (code, _) = a
-        .post_status(
-            "/api/location/share",
-            json!({"enabled": true, "consent": true}),
-        )
-        .await;
-    assert_eq!(code, StatusCode::CONFLICT, "TLS is required before sharing");
-    a.post("/api/security/tls", json!({"enabled": true})).await;
     let (code, _) = a
         .post_status("/api/location/share", json!({"enabled": true}))
         .await;
@@ -5584,16 +5674,12 @@ async fn local_media_list_shows_the_folder_and_reveal_checks_the_file() {
 }
 
 #[tokio::test]
-async fn background_mode_is_off_by_default_and_switchable() {
+async fn background_mode_follows_tray_support_by_default_and_is_switchable() {
     let n = TestNode::start("N").await;
     assert_eq!(
         n.get("/api/app/background").await["background"],
-        false,
-        "по умолчанию закрытие окна останавливает узел"
-    );
-    assert_eq!(
-        n.get("/api/app/keep-running").await["keep_running_on_close"],
-        false
+        dpp::tray::supported(),
+        "по умолчанию крестик оставляет узел в трее там, где значок есть"
     );
     assert_eq!(
         n.put("/api/app/background", json!({"background": true}))
@@ -5636,6 +5722,10 @@ async fn background_mode_is_off_by_default_and_switchable() {
         rusqlite::params![dpp::desktop::KEEP_RUNNING_SETTING],
     );
     drop(conn);
+    fresh
+        .node
+        .set_setting(dpp::desktop::BACKGROUND_SETTING, "false")
+        .ok();
     assert!(!dpp::desktop::background_enabled(&fresh.node));
     fresh
         .node
@@ -6316,7 +6406,7 @@ async fn start_peer(n: &mut TestNode) {
         .expect("rebind peer port");
     let node = Arc::clone(&n.node);
     n.handles[1] = tokio::spawn(async move {
-        let _ = axum::serve(listener, peer_router(node)).await;
+        dpp::server::serve_peer(node, listener).await;
     });
 }
 
@@ -6751,10 +6841,10 @@ async fn autostart_and_keep_running_are_adult_only_and_report_the_real_state() {
         .await;
     assert_eq!(c, StatusCode::BAD_REQUEST);
 
-    // Закрытие окна: по умолчанию узел останавливается; настройка переключается, прежний путь работает.
+    // Закрытие окна: по умолчанию узел остаётся в трее; настройка переключается, прежний путь работает.
     assert_eq!(
         n.get("/api/app/keep-running").await["keep_running_on_close"],
-        false
+        dpp::tray::supported()
     );
     assert_eq!(
         n.post(
@@ -6949,7 +7039,7 @@ async fn tray_shutdown_endpoints_and_clean_stop() {
         "поддержка трея сообщается вебу"
     );
     assert_eq!(tray["in_tray"], false);
-    assert_eq!(tray["keep_running_on_close"], false);
+    assert_eq!(tray["keep_running_on_close"], dpp::tray::supported());
 
     // В cargo test значок отключён (не показывается разработчику, PowerShell не запускается): «Свернуть в трей» без
     // значка — спокойный отказ 409, окно не закрывается, сессионное решение не меняется.
@@ -6971,7 +7061,7 @@ async fn tray_shutdown_endpoints_and_clean_stop() {
         );
         assert_eq!(
             n.get("/api/app/keep-running").await["keep_running_on_close"],
-            false,
+            true,
             "сессионное решение не меняет настройку"
         );
     } else {
@@ -7354,7 +7444,7 @@ async fn child_location_consent_needs_the_parent_signed_in() {
             json!({"enabled": true, "guardian_consent": true}),
         )
         .await;
-    assert_eq!(c, StatusCode::CONFLICT, "дальше нужен TLS: {v}");
+    assert_eq!(c, StatusCode::OK, "{v}");
 }
 
 /// Свои источники видео: добавление, изменение, выбор, удаление, отказы без адреса в тексте ошибки.

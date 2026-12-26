@@ -40,7 +40,9 @@ interface ChatsSectionProps {
     attachment?: ChatMessage['attachment']
   ) => void;
   /** Возвращает id созданного чата или пустую строку, если создать не удалось. */
-  onCreateChat: (title: string) => Promise<string>;
+  onCreateChat: (title: string, members?: string[]) => Promise<string>;
+  /** Другие устройства семьи: кому адресовать новый чат. */
+  familyPeers?: { id: string; name: string }[];
   onToggleReaction: (chatId: string, msgId: string, label: string) => void;
   onTogglePinMessage: (chatId: string, msgId: string) => void;
   onEditMessage: (chatId: string, msgId: string, newText: string) => void;
@@ -230,6 +232,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   onSelectChatId,
   onSendMessage,
   onCreateChat,
+  familyPeers = [],
   onToggleReaction,
   onTogglePinMessage,
   onEditMessage,
@@ -254,6 +257,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [replyTo, setReplyTo] = useState<{ id?: string; senderName: string; preview: string; senderMine?: boolean } | null>(null);
   const [newChatName, setNewChatName] = useState('');
+  const [newChatTo, setNewChatTo] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [inChatQuery, setInChatQuery] = useState('');
   const [showInChatSearch, setShowInChatSearch] = useState(false);
@@ -459,14 +463,17 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newChatName.trim()) return;
+    const to = familyPeers.filter((d) => newChatTo.includes(d.id));
+    const title = newChatName.trim() || to.map((d) => d.name).join(', ');
+    if (!title) return;
     // Созданный чат открывается, как только узел вернул его id; при неудаче остаёмся там, где были.
-    void onCreateChat(newChatName.trim()).then((id) => {
+    void onCreateChat(title, to.map((d) => d.id)).then((id) => {
       if (!id) return;
       setSelectedId(id);
       setMobileView('thread');
     });
     setNewChatName('');
+    setNewChatTo([]);
     setShowNewChatForm(false);
   };
 
@@ -1179,8 +1186,29 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
       {showNewChatForm && (
         <form
           onSubmit={handleCreate}
-          className={`${mobileView === 'list' ? 'flex' : 'hidden lg:flex'} p-3 lg:ms-card lg:p-4 items-center gap-2 border-b lg:border border-[var(--border-hairline)] bg-[var(--bg-surface)] shrink-0`}
+          className={`${mobileView === 'list' ? 'flex' : 'hidden lg:flex'} flex-wrap p-3 lg:ms-card lg:p-4 items-center gap-2 border-b lg:border border-[var(--border-hairline)] bg-[var(--bg-surface)] shrink-0`}
         >
+          {familyPeers.length > 0 && (
+            <fieldset className="w-full flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-testid="chat-new-to">
+              <legend className="text-[11px] text-[var(--text-muted)]">{lang === 'ru' ? 'Кому' : 'To'}</legend>
+              <label className="inline-flex items-center gap-1.5 min-h-9 cursor-pointer">
+                <input type="checkbox" checked={newChatTo.length === 0} onChange={() => setNewChatTo([])} />
+                <span>{lang === 'ru' ? 'Всей семье' : 'Whole family'}</span>
+              </label>
+              {familyPeers.map((d) => (
+                <label key={d.id} className="inline-flex items-center gap-1.5 min-h-9 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newChatTo.includes(d.id)}
+                    onChange={(e) =>
+                      setNewChatTo((prev) => (e.target.checked ? [...prev, d.id] : prev.filter((x) => x !== d.id)))
+                    }
+                  />
+                  <span>{d.name}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           <input
             type="text"
             className="ms-input py-1.5 text-sm min-w-0"

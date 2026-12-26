@@ -4,7 +4,6 @@ import { ApiError, fetchTrayInfo, minimizeToTray, shutdownNode } from '../api';
 import { notifyError, pushToast } from '../lib/notify';
 import { SHUTDOWN_WARNING_EN, SHUTDOWN_WARNING_RU } from '../lib/shutdownText';
 import { useModal } from '../lib/useModal';
-import { disarmCloseGuard } from './AppControls';
 import { Icon } from './Icons';
 
 export { SHUTDOWN_WARNING_RU, SHUTDOWN_WARNING_EN };
@@ -161,7 +160,6 @@ export function DesktopHeaderActions({ lang }: { lang: string }) {
   };
 
   const finishShutdown = () => {
-    disarmCloseGuard();
     setAsk(false);
     setDone(true);
   };

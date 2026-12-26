@@ -44,6 +44,9 @@ pub struct InvitePayload {
     pub expires_at: i64,
     #[serde(default)]
     pub invite_signature: String,
+    /// Открытый ключ владельца: вход сразу проверяет его TLS-сертификат. Старые версии поле не шлют.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_key: Option<String>,
 }
 
 pub const INVITE_TTL_SECS: i64 = 24 * 60 * 60;
@@ -73,6 +76,7 @@ pub fn build_invite(
         url: node.advertise_url(),
         expires_at: crypto::now_unix() + INVITE_TTL_SECS,
         invite_signature: String::new(),
+        owner_key: Some(identity.public_key.clone()),
     };
     let input = invite_signing_input(
         &invite.network_id,
@@ -261,7 +265,11 @@ pub fn verify_peer_request(
             "device is not registered in this network",
         ));
     };
-    if status != "active" {
+    let blocked = {
+        let conn = node.db.lock().expect("db lock");
+        crate::family_keys::is_revoked(&conn, &device_id)
+    };
+    if status != "active" || blocked {
         return Err(AppError::forbidden("device access has been revoked"));
     }
     let signing_input = crypto::request_signing_input(method, path, timestamp, &nonce, body);
@@ -291,51 +299,73 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-pub async fn signed_post_json(node: &Node, url: &str, body: Value) -> AppResult<reqwest::Response> {
+fn signed_request(
+    node: &Node,
+    method: &str,
+    url: &str,
+    bytes: Vec<u8>,
+) -> AppResult<impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder> {
     let identity = node.identity();
     let sk = signing_key(&identity)?;
     let path = reqwest::Url::parse(url)
         .map_err(|e| AppError::bad_request(format!("invalid peer url: {e}")))?
         .path()
         .to_string();
-    let bytes = serde_json::to_vec(&body)?;
     let timestamp = crypto::now_unix();
     let nonce = uuid::Uuid::new_v4().to_string();
-    let signing_input = crypto::request_signing_input("POST", &path, timestamp, &nonce, &bytes);
+    let signing_input = crypto::request_signing_input(method, &path, timestamp, &nonce, &bytes);
     let signature = crypto::sign(&sk, signing_input.as_bytes());
-    Ok(node
-        .http
-        .post(url)
-        .header(HEADER_DEVICE, &identity.device_id)
-        .header(HEADER_TIMESTAMP, timestamp)
-        .header(HEADER_NONCE, nonce)
-        .header(HEADER_SIGNATURE, signature)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(bytes)
-        .send()
-        .await?)
+    let get = method == "GET";
+    Ok(move |client: &reqwest::Client, url: &str| {
+        let request = if get {
+            client.get(url)
+        } else {
+            client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes.clone())
+        };
+        request
+            .header(HEADER_DEVICE, &identity.device_id)
+            .header(HEADER_TIMESTAMP, timestamp)
+            .header(HEADER_NONCE, &nonce)
+            .header(HEADER_SIGNATURE, &signature)
+    })
+}
+
+async fn sent(
+    node: &Node,
+    method: &str,
+    url: &str,
+    bytes: Vec<u8>,
+    owner_key: Option<&str>,
+) -> AppResult<reqwest::Response> {
+    let build = signed_request(node, method, url, bytes)?;
+    crate::peer_link::send(node, url, owner_key, false, build)
+        .await?
+        .map(|s| s.response)
+        .ok_or_else(|| AppError::internal("request was not sent"))
+}
+
+pub async fn signed_post_json(node: &Node, url: &str, body: Value) -> AppResult<reqwest::Response> {
+    sent(node, "POST", url, serde_json::to_vec(&body)?, None).await
+}
+
+/// POST только по TLS; `None` — зашифрованного соединения нет, ничего не отправлено открытым текстом.
+pub async fn signed_post_tls(
+    node: &Node,
+    url: &str,
+    body: Value,
+) -> AppResult<Option<reqwest::Response>> {
+    let build = signed_request(node, "POST", url, serde_json::to_vec(&body)?)?;
+    Ok(crate::peer_link::send(node, url, None, true, build)
+        .await?
+        .filter(|s| s.tls)
+        .map(|s| s.response))
 }
 
 pub async fn signed_get(node: &Node, url: &str) -> AppResult<reqwest::Response> {
-    let identity = node.identity();
-    let sk = signing_key(&identity)?;
-    let path = reqwest::Url::parse(url)
-        .map_err(|e| AppError::bad_request(format!("invalid peer url: {e}")))?
-        .path()
-        .to_string();
-    let timestamp = crypto::now_unix();
-    let nonce = uuid::Uuid::new_v4().to_string();
-    let signing_input = crypto::request_signing_input("GET", &path, timestamp, &nonce, &[]);
-    let signature = crypto::sign(&sk, signing_input.as_bytes());
-    Ok(node
-        .http
-        .get(url)
-        .header(HEADER_DEVICE, &identity.device_id)
-        .header(HEADER_TIMESTAMP, timestamp)
-        .header(HEADER_NONCE, nonce)
-        .header(HEADER_SIGNATURE, signature)
-        .send()
-        .await?)
+    sent(node, "GET", url, Vec::new(), None).await
 }
 
 pub fn create_network(node: &Node, name: &str) -> AppResult<Value> {
@@ -465,7 +495,13 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
     if let Some(key) = &network_key {
         body["network_key_sha256"] = json!(network_key_fingerprint(key));
     }
-    let response = signed_join_request(node.as_ref(), &invite.url, body).await?;
+    let response = signed_join_request(
+        node.as_ref(),
+        &invite.url,
+        body,
+        invite.owner_key.as_deref(),
+    )
+    .await?;
     let network_name = response
         .get("name")
         .and_then(Value::as_str)
@@ -493,6 +529,8 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
     if !crypto::constant_time_eq(proof.as_bytes(), expected.as_bytes()) {
         return Err(AppError::unauthorized("join proof failed"));
     }
+    // Связка ключей и метки TLS прежней сети к новой не относятся.
+    crate::family_keys::forget(&node)?;
     // Сохраняем ключ E2EE до синхронизации, чтобы расшифровать входящие события.
     if let Some(key) = &network_key {
         crate::e2ee::set_network_key(&node, key)?;
@@ -555,6 +593,12 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
         }
         tx.commit()?;
     }
+    // Вход шёл с проверкой сертификата владельца по ключу из приглашения: простой HTTP с ним больше не нужен.
+    if invite.owner_key.is_some() {
+        if let Some(owner) = response.get("owner_device_id").and_then(Value::as_str) {
+            crate::peer_link::require_tls(&node, owner);
+        }
+    }
     Ok(json!({
         "network_id": invite.network_id,
         "network_name": network_name,
@@ -562,8 +606,20 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
     }))
 }
 
-async fn signed_join_request(node: &Node, base_url: &str, body: Value) -> AppResult<Value> {
-    let response = signed_post_json(node, &format!("{base_url}/api/peer/join"), body).await?;
+async fn signed_join_request(
+    node: &Node,
+    base_url: &str,
+    body: Value,
+    owner_key: Option<&str>,
+) -> AppResult<Value> {
+    let response = sent(
+        node,
+        "POST",
+        &format!("{base_url}/api/peer/join"),
+        serde_json::to_vec(&body)?,
+        owner_key,
+    )
+    .await?;
     let status = response.status();
     let payload: Value = response.json().await?;
     if !status.is_success() {
@@ -605,14 +661,18 @@ pub async fn sync_all(node: &Node) -> AppResult<Vec<SyncPeerResult>> {
     let peers: Vec<(String, String)> = {
         let conn = node.db.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT device_id, address FROM devices
-             WHERE network_id=?1 AND status='active' AND device_id<>?2 AND address IS NOT NULL
-                   AND address<>''",
+            "SELECT d.device_id, d.address FROM devices d
+             LEFT JOIN peer_sync s ON s.peer_device_id=d.device_id
+             WHERE d.network_id=?1 AND d.status='active' AND d.device_id<>?2 AND d.address IS NOT NULL
+                   AND d.address<>''
+             ORDER BY s.last_error IS NOT NULL, s.last_success_at DESC",
         )?;
         let rows = stmt.query_map(params![network_id, node.identity().device_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()?
+        let mut peers = rows.collect::<Result<Vec<_>, _>>()?;
+        peers.retain(|(id, _)| !crate::family_keys::is_revoked(&conn, id));
+        peers
     };
     let mut results = Vec::new();
     for (peer_device_id, address) in peers {
@@ -694,6 +754,10 @@ async fn sync_peer_inner(
         .optional()?
         .unwrap_or_default()
     };
+    // Ключи семьи раньше событий: после отзыва новые события запечатаны новым ключом.
+    if let Err(e) = crate::family_keys::exchange(node, network_id, peer_device_id, address).await {
+        crate::applog::temp(node, "sync", "Обмен ключами семьи не удался", &e.message);
+    }
     for _round in 0..100 {
         let (have, want) = {
             let conn = node.db.lock().expect("db lock");
@@ -1195,6 +1259,34 @@ pub async fn background_sync_once(node: &Node) -> BgSyncOutcome {
         failed,
         pulled,
         pushed,
+    }
+}
+
+/// Пауза перед отправкой: несколько изменений подряд уходят одним проходом.
+const PUSH_DEBOUNCE_MS: u64 = 500;
+/// Повторы, если устройство не ответило; дальше доберёт обычный интервал.
+const PUSH_RETRY_SECS: [u64; 3] = [3, 15, 45];
+
+/// Отправка по толчку (`Node::sync_nudge`): своё изменение или возврат приложения на экран.
+pub async fn push_loop(node: &Node) {
+    loop {
+        node.sync_nudge.notified().await;
+        tokio::time::sleep(std::time::Duration::from_millis(PUSH_DEBOUNCE_MS)).await;
+        let mut retries = PUSH_RETRY_SECS.iter();
+        loop {
+            let again = matches!(
+                background_sync_once(node).await,
+                BgSyncOutcome::Busy | BgSyncOutcome::Done { failed: 1.., .. }
+            );
+            let Some(secs) = retries.next().filter(|_| again) else {
+                break;
+            };
+            // Новое изменение прерывает ожидание.
+            tokio::select! {
+                _ = node.sync_nudge.notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(*secs)) => {}
+            }
+        }
     }
 }
 

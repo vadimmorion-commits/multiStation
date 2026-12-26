@@ -137,6 +137,20 @@ pub fn open_payload(sealed: &str, key_material: &str) -> AppResult<Option<Value>
     ))
 }
 
+/// Открыть действующим ключом или одним из прежних ключей связки.
+pub fn open_payload_any(
+    conn: &rusqlite::Connection,
+    sealed: &str,
+    primary: &str,
+) -> AppResult<Option<Value>> {
+    open_payload(sealed, primary).or_else(|e| {
+        crate::family_keys::load(conn)
+            .iter()
+            .find_map(|k| open_payload(sealed, &k.key).ok())
+            .ok_or(e)
+    })
+}
+
 /// Магия зашифрованного файлового чанка (хранение на диске).
 const CHUNK_MAGIC: &[u8; 4] = b"FEN1";
 
@@ -203,8 +217,14 @@ pub fn protect_payload(node: &Node, payload: &Value) -> AppResult<Value> {
 pub fn unprotect_payload(node: &Node, payload: &Value) -> AppResult<Value> {
     match payload.get("sealed").and_then(Value::as_str) {
         Some(sealed) => match network_key(node)? {
-            Some(key) => open_payload(sealed, &key)?
-                .ok_or_else(|| AppError::internal("sealed payload without magic")),
+            Some(key) => {
+                let conn = node
+                    .db
+                    .lock()
+                    .map_err(|_| AppError::internal("db lock poisoned"))?;
+                open_payload_any(&conn, sealed, &key)?
+            }
+            .ok_or_else(|| AppError::internal("sealed payload without magic")),
             None => Err(AppError::forbidden(
                 "event is sealed but this node has no network key",
             )),
