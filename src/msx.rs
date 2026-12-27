@@ -52,11 +52,12 @@ async fn public_addrs(url: &Url) -> AppResult<Vec<SocketAddr>> {
     let host = url.host_str().ok_or_else(not_portal)?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = url.port_or_known_default().unwrap_or(443);
-    let addrs: Vec<SocketAddr> = tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((host, port)))
-        .await
-        .map_err(|_| unreachable_portal())?
-        .map_err(|_| unreachable_portal())?
-        .collect();
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| unreachable_portal())?
+            .map_err(|_| unreachable_portal())?
+            .collect();
     if addrs.is_empty() || !addrs.iter().all(|a| public_ip(a.ip())) {
         return Err(not_portal());
     }
@@ -110,7 +111,9 @@ async fn fetch_json(mut url: Url) -> AppResult<Value> {
 fn web_link(parameter: &str) -> Option<String> {
     let (kind, target) = parameter.split_once(':')?;
     if !matches!(kind, "menu" | "content")
-        || parameter.chars().any(|c| c.is_whitespace() || c.is_control())
+        || parameter
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
     {
         return None;
     }

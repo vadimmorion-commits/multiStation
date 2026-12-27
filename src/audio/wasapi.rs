@@ -128,7 +128,13 @@ fn enumerator() -> Result<Com, String> {
     unsafe {
         CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
         get("enumerator", |out| {
-            CoCreateInstance(&CLSID_ENUMERATOR, null_mut(), CLSCTX_ALL, &IID_ENUMERATOR, out)
+            CoCreateInstance(
+                &CLSID_ENUMERATOR,
+                null_mut(),
+                CLSCTX_ALL,
+                &IID_ENUMERATOR,
+                out,
+            )
         })
     }
 }
@@ -164,8 +170,11 @@ fn device_name(device: &Com) -> String {
         let Ok(store) = get("properties", |out| open(device.0, 0, out)) else {
             return String::new();
         };
-        let value: unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> HRESULT =
-            store.method(5);
+        let value: unsafe extern "system" fn(
+            *mut c_void,
+            *const PropertyKey,
+            *mut PropVariant,
+        ) -> HRESULT = store.method(5);
         let mut v: PropVariant = std::mem::zeroed();
         if value(store.0, &FRIENDLY_NAME, &mut v) >= 0 && v.vt == 31 {
             take_string(v.pointer)
@@ -188,10 +197,13 @@ pub struct Wasapi;
 impl Backend for Wasapi {
     fn devices(&self) -> Result<Vec<DeviceInfo>, String> {
         let all = enumerator()?;
-        let default = default_device(&all).map(|d| device_id(&d)).unwrap_or_default();
+        let default = default_device(&all)
+            .map(|d| device_id(&d))
+            .unwrap_or_default();
         // SAFETY: EnumAudioEndpoints (3), GetCount (3), Item (4) по документации.
         unsafe {
-            let enumerate: unsafe extern "system" fn(*mut c_void, i32, u32, Out) -> HRESULT = all.method(3);
+            let enumerate: unsafe extern "system" fn(*mut c_void, i32, u32, Out) -> HRESULT =
+                all.method(3);
             let list = get("devices", |out| enumerate(all.0, 0, 1, out))?;
             let count: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT = list.method(3);
             let item: unsafe extern "system" fn(*mut c_void, u32, Out) -> HRESULT = list.method(4);
@@ -219,8 +231,10 @@ impl Backend for Wasapi {
             let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
             // SAFETY: IMMDeviceEnumerator::GetDevice (5), строка с нулём живёт до конца вызова.
             unsafe {
-                let f: unsafe extern "system" fn(*mut c_void, *const u16, Out) -> HRESULT = all.method(5);
-                get("device", |out| f(all.0, wide.as_ptr(), out)).map_err(|_| "device_lost".to_string())?
+                let f: unsafe extern "system" fn(*mut c_void, *const u16, Out) -> HRESULT =
+                    all.method(5);
+                get("device", |out| f(all.0, wide.as_ptr(), out))
+                    .map_err(|_| "device_lost".to_string())?
             }
         };
         let name = device_name(&device);
@@ -242,15 +256,21 @@ impl Backend for Wasapi {
 fn activate(device: &Com) -> Result<Com, String> {
     // SAFETY: IMMDevice::Activate (3) с IID_IAudioClient.
     unsafe {
-        let f: unsafe extern "system" fn(*mut c_void, *const GUID, u32, *const c_void, Out) -> HRESULT =
-            device.method(3);
+        let f: unsafe extern "system" fn(
+            *mut c_void,
+            *const GUID,
+            u32,
+            *const c_void,
+            Out,
+        ) -> HRESULT = device.method(3);
         get("audio client", |out| {
             f(device.0, &IID_AUDIO_CLIENT, CLSCTX_ALL, null(), out)
         })
     }
 }
 
-type Initialize = unsafe extern "system" fn(*mut c_void, i32, u32, i64, i64, *const Wave, *const GUID) -> HRESULT;
+type Initialize =
+    unsafe extern "system" fn(*mut c_void, i32, u32, i64, i64, *const Wave, *const GUID) -> HRESULT;
 
 enum Refused {
     Busy,
@@ -279,8 +299,12 @@ fn open_exclusive(device: &Com, name: &str, want: Want) -> Result<WasapiSink, Re
     let mut client = activate(device)?;
     // SAFETY: методы IAudioClient вызываются с номерами и сигнатурами из audioclient.h.
     unsafe {
-        let supported: unsafe extern "system" fn(*mut c_void, i32, *const Wave, *mut *mut Wave) -> HRESULT =
-            client.method(7);
+        let supported: unsafe extern "system" fn(
+            *mut c_void,
+            i32,
+            *const Wave,
+            *mut *mut Wave,
+        ) -> HRESULT = client.method(7);
         let format = candidates(want.bits)
             .into_iter()
             .map(|(c, v)| wave(want.rate, channels, c, v))
@@ -289,9 +313,18 @@ fn open_exclusive(device: &Com, name: &str, want: Want) -> Result<WasapiSink, Re
         let mut duration: i64 = 1_000_000; // 100 мс
         for attempt in 0..2 {
             let init: Initialize = client.method(3);
-            let hr = init(client.0, EXCLUSIVE, NOPERSIST, duration, duration, &format, null());
+            let hr = init(
+                client.0,
+                EXCLUSIVE,
+                NOPERSIST,
+                duration,
+                duration,
+                &format,
+                null(),
+            );
             if hr == NOT_ALIGNED && attempt == 0 {
-                let size: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT = client.method(4);
+                let size: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT =
+                    client.method(4);
                 let mut frames = 0;
                 check(size(client.0, &mut frames), "buffer size")?;
                 duration = (10_000_000.0 * f64::from(frames) / f64::from(want.rate) + 0.5) as i64;
@@ -327,7 +360,8 @@ fn open_shared(device: &Com, name: &str, want: Want) -> Result<WasapiSink, Strin
     let format = wave(want.rate, channels, 32, 32);
     // SAFETY: GetMixFormat (8) отдаёт память, которую освобождаем; Initialize (3) по документации.
     unsafe {
-        let mix: unsafe extern "system" fn(*mut c_void, *mut *mut Wave) -> HRESULT = client.method(8);
+        let mix: unsafe extern "system" fn(*mut c_void, *mut *mut Wave) -> HRESULT =
+            client.method(8);
         let mut p: *mut Wave = null_mut();
         check(mix(client.0, &mut p), "mix format")?;
         // Обычный WAVEFORMATEX короче расширенного: читаются только общие поля.
@@ -337,7 +371,15 @@ fn open_shared(device: &Com, name: &str, want: Want) -> Result<WasapiSink, Strin
         CoTaskMemFree(p.cast());
         let init: Initialize = client.method(3);
         check(
-            init(client.0, SHARED, NOPERSIST | AUTOCONVERT, 2_000_000, 0, &format, null()),
+            init(
+                client.0,
+                SHARED,
+                NOPERSIST | AUTOCONVERT,
+                2_000_000,
+                0,
+                &format,
+                null(),
+            ),
             "open device",
         )?;
         let opened = Opened {
@@ -363,14 +405,23 @@ struct WasapiSink {
 }
 
 impl WasapiSink {
-    fn new(client: Com, format: Wave, source_channels: u16, opened: Opened) -> Result<Self, String> {
+    fn new(
+        client: Com,
+        format: Wave,
+        source_channels: u16,
+        opened: Opened,
+    ) -> Result<Self, String> {
         // SAFETY: GetBufferSize (4) и GetService (14) после успешного Initialize.
         unsafe {
-            let size: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT = client.method(4);
-            let service: unsafe extern "system" fn(*mut c_void, *const GUID, Out) -> HRESULT = client.method(14);
+            let size: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT =
+                client.method(4);
+            let service: unsafe extern "system" fn(*mut c_void, *const GUID, Out) -> HRESULT =
+                client.method(14);
             let mut buffer = 0;
             check(size(client.0, &mut buffer), "buffer size")?;
-            let render = get("render client", |out| service(client.0, &IID_RENDER_CLIENT, out))?;
+            let render = get("render client", |out| {
+                service(client.0, &IID_RENDER_CLIENT, out)
+            })?;
             Ok(Self {
                 render,
                 client,
@@ -386,7 +437,8 @@ impl WasapiSink {
     fn padding(&self) -> Result<u32, String> {
         // SAFETY: IAudioClient::GetCurrentPadding (6).
         unsafe {
-            let f: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT = self.client.method(6);
+            let f: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT =
+                self.client.method(6);
             let mut n = 0;
             check(f(self.client.0, &mut n), "padding")?;
             Ok(n)
@@ -398,7 +450,10 @@ impl WasapiSink {
 pub(super) fn pack(samples: &[i32], source: u16, target: u16, container: u16, out: &mut [u8]) {
     let (source, target) = (usize::from(source), usize::from(target));
     let size = usize::from(container / 8);
-    for (frame, bytes) in samples.chunks_exact(source).zip(out.chunks_exact_mut(target * size)) {
+    for (frame, bytes) in samples
+        .chunks_exact(source)
+        .zip(out.chunks_exact_mut(target * size))
+    {
         for (i, slot) in bytes.chunks_exact_mut(size).enumerate() {
             let sample = frame[i.min(source - 1)].to_le_bytes();
             slot.copy_from_slice(&sample[4 - size..]);
@@ -419,8 +474,10 @@ impl Sink for WasapiSink {
         }
         // SAFETY: GetBuffer (3) отдаёт ровно `frames * block` байт, после заполнения — ReleaseBuffer (4).
         unsafe {
-            let lock: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> HRESULT = self.render.method(3);
-            let release: unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT = self.render.method(4);
+            let lock: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u8) -> HRESULT =
+                self.render.method(3);
+            let release: unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT =
+                self.render.method(4);
             let mut data: *mut u8 = null_mut();
             check(lock(self.render.0, frames as u32, &mut data), "buffer")?;
             let format = self.format;
@@ -434,7 +491,8 @@ impl Sink for WasapiSink {
             );
             check(release(self.render.0, frames as u32, 0), "release buffer")?;
             if !self.started {
-                let start: unsafe extern "system" fn(*mut c_void) -> HRESULT = self.client.method(10);
+                let start: unsafe extern "system" fn(*mut c_void) -> HRESULT =
+                    self.client.method(10);
                 check(start(self.client.0), "start")?;
                 self.started = true;
             }

@@ -4,6 +4,7 @@ import { ReleaseBadge } from './ReleaseBadge';
 import { OfflineUpdate, updateError as updateErrorText } from './OfflineUpdate';
 import { InstallStatus, installerRunText, useInstallerRun } from './InstallNotice';
 import { AppControls } from './AppControls';
+import { TrashedChats } from './TrashedChats';
 import { ParentPanel } from './ParentPanel';
 import { AccessPanel } from './AccessPanel';
 import { TipsToggle } from './Tips';
@@ -694,7 +695,14 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       )}
 
       {/* TAB 3b: GENERAL (запуск, работа в фоне, выход) */}
-      {tab === 'general' && <AppControls lang={lang} />}
+      {tab === 'general' && (
+        <>
+          <AppControls lang={lang} />
+          <div className="ms-card">
+            <TrashedChats lang={lang} listKey="settings" onNotify={onNotify} />
+          </div>
+        </>
+      )}
 
       {tab === 'video' && <VideoSourcesPanel lang={lang} />}
 

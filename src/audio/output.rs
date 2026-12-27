@@ -83,7 +83,8 @@ pub mod null {
         }
         fn push(&mut self, samples: &[i32]) -> Result<usize, String> {
             self.started.get_or_insert_with(std::time::Instant::now);
-            let room = u64::from(self.opened.rate / 10).saturating_sub(self.written - self.played());
+            let room =
+                u64::from(self.opened.rate / 10).saturating_sub(self.written - self.played());
             let frames = (samples.len() / usize::from(self.opened.channels)).min(room as usize);
             self.written += frames as u64;
             Ok(frames)

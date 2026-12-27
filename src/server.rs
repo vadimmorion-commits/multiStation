@@ -398,6 +398,9 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             tick.tick().await;
+            if let Err(e) = crate::chat::purge_trash(&backup_node, chrono::Utc::now()) {
+                eprintln!("chat trash purge failed: {}", e.message);
+            }
             crate::contacts::maintenance(&backup_node).await;
             crate::reach::maintenance(&backup_node).await;
             let _ = crate::knocks::prune_attempts(&backup_node, crate::crypto::now_unix());

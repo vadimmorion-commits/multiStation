@@ -708,6 +708,12 @@ async fn clear_and_delete_chat_for_me_and_for_all() {
     a.delete(&format!("/api/chats/{chat}?scope=all")).await;
     sync_both(&a, &b).await;
     assert!(b.chat(&chat).await.is_none());
+    // Месяц чат лежит в корзине, потом каждое устройство стирает его само.
+    assert_eq!(b.raw_body(&fresh).as_deref(), Some("вы тут?"));
+    for node in [&a, &b] {
+        assert_eq!(purge_in(node, 29), 0);
+        assert_eq!(purge_in(node, 31), 1);
+    }
     assert_eq!(b.raw_body(&fresh).as_deref(), Some(""));
     let (code, err) = b
         .send(
@@ -1981,4 +1987,215 @@ async fn forged_stub_pointing_to_a_deleted_chat_is_still_restored() {
             .unwrap();
         assert_eq!(left, 0);
     }
+}
+
+/// «Прошло `days` дней»: чистка корзины с поддельным временем.
+fn purge_in(node: &TestNode, days: i64) -> usize {
+    dpp::chat::purge_trash(
+        &node.node,
+        chrono::Utc::now() + chrono::Duration::days(days),
+    )
+    .map_err(|e| e.message)
+    .expect("purge")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trashed_chat_is_hidden_and_creator_can_restore_it() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Дача").await;
+    let msg = a.send_message(&chat, "ключи под абракадаброй").await;
+    sync_both(&a, &b).await;
+    a.delete(&format!("/api/chats/{chat}?scope=all")).await;
+    sync_both(&a, &b).await;
+
+    for node in [&a, &b] {
+        assert!(node.chat(&chat).await.is_none());
+        assert!(!search_hits(
+            &node.get("/api/search?q=абракадаброй").await,
+            &msg
+        ));
+        assert!(!search_hits(&node.get("/api/search?q=Дача").await, &chat));
+    }
+    let trash = a.get("/api/chats/trash").await;
+    assert_eq!(trash["chats"][0]["conversation_id"], chat.as_str());
+    assert!(trash["chats"][0]["purge_at"].is_string());
+    // Чужую корзину не видно и не восстановить.
+    assert_eq!(b.get("/api/chats/trash").await["chats"], json!([]));
+    let (code, err) = b
+        .send(
+            reqwest::Method::POST,
+            &format!("/api/chats/{chat}/restore"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{err}");
+
+    a.post(&format!("/api/chats/{chat}/restore"), json!({}))
+        .await;
+    sync_both(&a, &b).await;
+    assert_eq!(b.messages(&chat).await[0]["body"], "ключи под абракадаброй");
+    assert!(search_hits(
+        &b.get("/api/search?q=абракадаброй").await,
+        &msg
+    ));
+    assert_eq!(purge_in(&b, 31), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoking_the_creator_cancels_their_deletion() {
+    let (a, b) = pair().await;
+    let chat = b.new_chat("Общий").await;
+    b.send_message(&chat, "не стирать").await;
+    sync_both(&a, &b).await;
+    b.delete(&format!("/api/chats/{chat}?scope=all")).await;
+    sync_both(&a, &b).await;
+    assert!(a.chat(&chat).await.is_none());
+
+    a.post(&format!("/api/devices/{}/revoke", b.id()), json!({}))
+        .await;
+    assert_eq!(a.messages(&chat).await[0]["body"], "не стирать");
+    assert_eq!(purge_in(&a, 31), 0);
+}
+
+async fn main_of(node: &TestNode) -> String {
+    node.get("/api/family/ownership").await["owner_device_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Несколько кругов, чтобы все узнали о возможностях друг друга и получили записи.
+async fn sync_all(nodes: &[&TestNode]) {
+    for _ in 0..2 {
+        for n in nodes {
+            n.sync().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn main_device_transfer_backup_takeover_and_forged_claims() {
+    let (a, b) = pair().await;
+    let c = join_third(&a, "C").await;
+    sync_all(&[&a, &b, &c]).await;
+
+    // Не главный роль не передаёт и запасного не назначает; захват без назначения и с чужим кодом отклонён.
+    for (path, body) in [
+        ("/api/family/transfer", json!({ "device_id": c.id() })),
+        ("/api/family/backup", json!({ "device_id": c.id() })),
+        ("/api/family/takeover", json!({})),
+        ("/api/family/takeover", json!({ "code": "0000-0000" })),
+    ] {
+        let (code, err) = b.send(reqwest::Method::POST, path, Some(body)).await;
+        assert!(code.is_client_error(), "{path}: {code} {err}");
+    }
+
+    // Поддельная запись о захвате: подписана своим ключом, назначения нет.
+    let forged = dpp::ownership::Bundle {
+        chain: vec![dpp::ownership::Record {
+            kind: "takeover".into(),
+            gen: 1,
+            from: a.id(),
+            to: b.id(),
+            at: dpp::crypto::now_unix(),
+            old_seq: 0,
+            sig: "AAAA".into(),
+            warrant: None,
+        }],
+        backup: None,
+        recovery: None,
+    };
+    dpp::ownership::merge(&c.node, &forged)
+        .map_err(|e| e.message)
+        .unwrap();
+    assert_eq!(main_of(&c).await, a.id());
+
+    // Передача роли: B становится главным и сам подключает и отключает.
+    a.post("/api/family/transfer", json!({ "device_id": b.id() }))
+        .await;
+    sync_all(&[&a, &b, &c]).await;
+    for n in [&a, &b, &c] {
+        assert_eq!(main_of(n).await, b.id());
+    }
+    let d = join_third(&b, "D").await;
+    sync_all(&[&b, &a, &c, &d]).await;
+    assert_eq!(main_of(&d).await, b.id());
+
+    // Главный удаляет чужой чат, создатель это видит и восстанавливает.
+    let chat = c.new_chat("Чужой").await;
+    sync_all(&[&c, &b, &a]).await;
+    b.delete(&format!("/api/chats/{chat}?scope=all")).await;
+    sync_all(&[&b, &a, &c]).await;
+    assert!(c.chat(&chat).await.is_none());
+    assert!(a.chat(&chat).await.is_none());
+    c.post(&format!("/api/chats/{chat}/restore"), json!({}))
+        .await;
+    sync_all(&[&c, &b, &a]).await;
+    assert!(b.chat(&chat).await.is_some());
+
+    // Запасное берёт роль, прежнее главное отключается.
+    b.post("/api/family/backup", json!({ "device_id": c.id() }))
+        .await;
+    sync_all(&[&b, &c, &a]).await;
+    c.post("/api/family/takeover", json!({})).await;
+    sync_all(&[&c, &a]).await;
+    assert_eq!(main_of(&c).await, c.id());
+    assert_eq!(main_of(&a).await, c.id());
+    let devices = a.get("/api/devices").await;
+    let old = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["device_id"] == b.id().as_str())
+        .unwrap();
+    assert_eq!(old["status"], "revoked", "{devices}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_reports_and_recovery_code_makes_it_main() {
+    let (a, b) = pair().await;
+    let c = join_third(&a, "C").await;
+    sync_all(&[&a, &b, &c]).await;
+    let code = a.post("/api/family/recovery-code", json!({})).await["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    sync_all(&[&a, &b, &c]).await;
+    set_child(&b).await;
+    sync_all(&[&b, &a, &c]).await;
+
+    b.post("/api/family/report", json!({ "device_id": c.id() }))
+        .await;
+    sync_all(&[&b, &a, &c]).await;
+    let reported: i64 = a
+        .node
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM notifications WHERE notification_id LIKE 'report:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reported, 1);
+    assert_eq!(main_of(&a).await, a.id(), "сообщение ничего не отключает");
+
+    // Без кода ребёнок роль не берёт, с кодом — берёт.
+    let (status, _) = b
+        .send(
+            reqwest::Method::POST,
+            "/api/family/takeover",
+            Some(json!({})),
+        )
+        .await;
+    assert!(status.is_client_error());
+    b.post(
+        "/api/family/takeover",
+        json!({ "code": code.to_uppercase() }),
+    )
+    .await;
+    sync_all(&[&b, &c]).await;
+    assert_eq!(main_of(&b).await, b.id());
+    assert_eq!(main_of(&c).await, b.id());
 }

@@ -14,6 +14,7 @@ import { localDateKey } from '../lib/dates';
 import { isChatMuted } from '../lib/chatLabels';
 import { Icon } from './Icons';
 import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
+import { TrashedChats } from './TrashedChats';
 import { ChatMenuAction, ChatMessageMenu } from './ChatMessageMenu';
 import { ChatStarredPanel } from './ChatStarredPanel';
 import type { ChatScope, StarredMessage } from '../api';
@@ -691,7 +692,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         },
       });
     }
-    if (activeChat.canModerate) {
+    if (activeChat.canDelete ?? activeChat.canModerate) {
       list.push({
         id: 'delete-all',
         label: tr(lang, 'chat_delete_all'),
@@ -1039,6 +1040,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
           )}
         </div>
       )}
+      <TrashedChats lang={lang} listKey={chats.map((c) => c.id).join()} onNotify={onNotify} />
       {filteredChats.map((chat) => {
         const isSelected = activeChat?.id === chat.id;
         const statusMeta = getPeerStatusMeta(chat.peerStatus, lang);

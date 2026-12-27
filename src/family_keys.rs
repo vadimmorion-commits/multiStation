@@ -67,6 +67,7 @@ pub fn forget(node: &Node) -> AppResult<()> {
         "DELETE FROM settings WHERE key=?1 OR key LIKE 'tls_peer:%'",
         [RING],
     )?;
+    crate::ownership::forget(&conn)?;
     Ok(())
 }
 
@@ -142,13 +143,19 @@ pub fn merge(node: &Node, incoming: &[Entry]) -> AppResult<()> {
     let Some((owner_id, owner_key)) = owner.filter(|(id, _)| *id != me) else {
         return Ok(());
     };
+    // Прежние главные: их записи действуют только до момента смены.
+    let past = crate::ownership::past_owner_keys(&tx, &network_id);
     let mut ring = load(&tx);
     let before = ring.len();
     for e in incoming.iter().take(MAX_ENTRIES) {
         if ring.len() < MAX_ENTRIES
             && !ring.iter().any(|known| known.generation == e.generation)
             && !e.revoked.contains(&owner_id)
-            && crypto::verify(&owner_key, signing_input(&network_id, e).as_bytes(), &e.sig)
+            && (crypto::verify(&owner_key, signing_input(&network_id, e).as_bytes(), &e.sig)
+                || past.iter().any(|(key, until)| {
+                    e.generation <= (*until).max(0) as u64
+                        && crypto::verify(key, signing_input(&network_id, e).as_bytes(), &e.sig)
+                }))
         {
             ring.push(e.clone());
         }
@@ -170,17 +177,17 @@ pub async fn exchange(
     peer_device_id: &str,
     address: &str,
 ) -> AppResult<()> {
-    let ring = {
+    let (ring, ownership) = {
         let conn = node.db.lock().expect("db lock");
         if is_revoked(&conn, peer_device_id) {
             return Ok(());
         }
-        load(&conn)
+        (load(&conn), crate::ownership::bundle(&conn))
     };
     let Some(response) = crate::sync::signed_post_tls(
         node,
         &format!("{address}/api/peer/keys"),
-        json!({ "network_id": network_id, "keys": ring }),
+        json!({ "network_id": network_id, "keys": ring, "ownership": ownership }),
     )
     .await?
     else {
@@ -191,6 +198,12 @@ pub async fn exchange(
         return Ok(());
     }
     let body: Value = response.json().await?;
+    // Сначала смена главного: новые ключи подписаны уже им.
+    if body.get("ownership").is_some() {
+        let incoming: crate::ownership::Bundle = serde_json::from_value(body["ownership"].clone())?;
+        crate::ownership::merge(node, &incoming)?;
+        crate::ownership::note_capable(node, peer_device_id);
+    }
     let keys: Vec<Entry> = serde_json::from_value(body["keys"].clone())?;
     merge(node, &keys)
 }

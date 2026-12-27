@@ -308,12 +308,54 @@ CREATE TABLE IF NOT EXISTS chat_prefs (
     muted_until     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_attachment ON messages(attachment_hash);
-CREATE VIEW IF NOT EXISTS chat_hidden_local AS
+-- Чат в корзине: пишет только его создатель, порядок решает seq. `trashed=0` — восстановлен.
+CREATE TABLE IF NOT EXISTS conversation_trash (
+    conversation_id TEXT NOT NULL,
+    device_id       TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    trashed         INTEGER NOT NULL,
+    at              TEXT NOT NULL,
+    PRIMARY KEY(conversation_id, device_id)
+);
+-- Восстановление отменяет удаление устройства `device_id` до номера `seq`; `by_device` — кто восстановил.
+CREATE TABLE IF NOT EXISTS conversation_untrash (
+    conversation_id TEXT NOT NULL,
+    device_id       TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    by_device       TEXT NOT NULL,
+    PRIMARY KEY(conversation_id, device_id, by_device)
+);
+-- Прежние главные устройства и последний номер их события, сделанного в этой роли.
+CREATE TABLE IF NOT EXISTS owner_history (
+    device_id TEXT PRIMARY KEY,
+    until_seq INTEGER NOT NULL
+);
+-- Действуют удаление и восстановление от создателя чата или главного устройства семьи (в том числе прежнего,
+-- до смены роли); удаление отключённого устройства не действует.
+DROP VIEW IF EXISTS chat_hidden_local;
+DROP VIEW IF EXISTS chat_trashed;
+CREATE VIEW chat_trashed AS
+    SELECT t.conversation_id, t.device_id, t.seq, t.at FROM conversation_trash t
+      JOIN conversations c ON c.conversation_id = t.conversation_id
+     WHERE t.trashed = 1 AND c.deleted_at IS NULL
+       AND (t.device_id = c.created_by OR IFNULL(c.created_by, '') = ''
+            OR t.device_id IN (SELECT owner_device_id FROM networks)
+            OR EXISTS (SELECT 1 FROM owner_history o WHERE o.device_id = t.device_id AND t.seq <= o.until_seq))
+       AND NOT EXISTS (SELECT 1 FROM conversation_untrash u
+                        WHERE u.conversation_id = t.conversation_id AND u.device_id = t.device_id AND u.seq >= t.seq
+                          AND (u.by_device = c.created_by OR IFNULL(c.created_by, '') = ''
+                               OR u.by_device IN (SELECT owner_device_id FROM networks)
+                               OR u.by_device IN (SELECT device_id FROM owner_history)))
+       AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = t.device_id AND d.status = 'revoked');
+CREATE VIEW chat_hidden_local AS
     SELECT message_id FROM message_hidden
     UNION
     SELECT m.message_id FROM messages m
       JOIN conversation_local cl ON cl.conversation_id = m.conversation_id
-     WHERE cl.cleared_before IS NOT NULL AND m.created_at <= cl.cleared_before;
+     WHERE cl.cleared_before IS NOT NULL AND m.created_at <= cl.cleared_before
+    UNION
+    SELECT m.message_id FROM messages m
+      JOIN chat_trashed t ON t.conversation_id = m.conversation_id;
 ",
     )?;
     // Удаление из полнотекстового индекса сразу убирает слова из его страниц (FTS5 secure-delete).
@@ -364,6 +406,8 @@ pub fn project(conn: &Connection, event: &Event) -> Result<bool, AppError> {
         ("conversation", "upsert") => conversation_upsert(conn, event)?,
         ("conversation", "clear") => conversation_clear(conn, event)?,
         ("conversation", "delete") => conversation_delete(conn, event)?,
+        ("conversation", "trash") => conversation_trash(conn, event)?,
+        ("conversation", "restore") => conversation_restore(conn, event)?,
         ("conversation", "pin") => conversation_pin(conn, event)?,
         ("conversation", "read_upto") => conversation_read_upto(conn, event)?,
         ("message", "create") => message_create(conn, event)?,
@@ -785,6 +829,87 @@ fn conversation_delete(conn: &Connection, event: &Event) -> Result<(), AppError>
     apply_conversation_delete(conn, &id, &event.device_id, event.seq, &at)
 }
 
+/// Сколько дней удалённый чат лежит в корзине, прежде чем каждое устройство сотрёт его само.
+pub const TRASH_DAYS: i64 = 30;
+
+/// Удаление чата в корзину. Права проверяются при чтении (`chat_trashed`), поэтому событие, пришедшее раньше
+/// самого чата, не теряется; устройство в детском профиле корзиной не управляет.
+fn conversation_trash(conn: &Connection, event: &Event) -> Result<(), AppError> {
+    let id = event.entity_id.clone();
+    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+        return Ok(());
+    }
+    let at = normalize_ts(&event.created_at).unwrap_or_else(now);
+    conn.execute(
+        "INSERT INTO conversation_trash(conversation_id, device_id, seq, trashed, at) VALUES(?1, ?2, ?3, 1, ?4)
+         ON CONFLICT(conversation_id, device_id) DO UPDATE SET seq=excluded.seq, at=excluded.at
+          WHERE excluded.seq > conversation_trash.seq",
+        params![id, event.device_id, event.seq as i64, at],
+    )?;
+    if is_trashed(conn, &id)? {
+        conn.execute(
+            "DELETE FROM notifications WHERE kind='message' AND entity_id IN
+                 (SELECT message_id FROM messages WHERE conversation_id=?1)",
+            params![id],
+        )?;
+    }
+    Ok(())
+}
+
+fn conversation_restore(conn: &Connection, event: &Event) -> Result<(), AppError> {
+    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+        return Ok(());
+    }
+    let Some(cancels) = event.payload["cancels"].as_object() else {
+        return Ok(());
+    };
+    for (device, seq) in cancels.iter().take(64) {
+        conn.execute(
+            "INSERT INTO conversation_untrash(conversation_id, device_id, seq, by_device) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(conversation_id, device_id, by_device) DO UPDATE SET seq=MAX(seq, excluded.seq)",
+            params![event.entity_id, device, seq.as_i64().unwrap_or(0), event.device_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn is_trashed(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_trashed WHERE conversation_id=?1)",
+        params![id],
+        |r| r.get(0),
+    )
+}
+
+/// Окончательно стирает чаты, пролежавшие в корзине [`TRASH_DAYS`] дней. Каждое устройство делает это само,
+/// поэтому бывшие не в сети догоняют при запуске. Возвращает число стёртых чатов.
+pub fn purge_trash(node: &Node, at: chrono::DateTime<chrono::Utc>) -> Result<usize, AppError> {
+    let cutoff = (at - chrono::Duration::days(TRASH_DAYS))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let count = {
+        let conn = node.db.lock().expect("db lock");
+        let due: Vec<(String, String, i64, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT conversation_id, device_id, seq, at FROM chat_trashed WHERE at <= ?1",
+            )?;
+            let rows = stmt.query_map(params![cutoff], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (id, device, seq, deleted_at) in &due {
+            let tx = conn.unchecked_transaction()?;
+            apply_conversation_delete(&tx, id, device, *seq as u64, deleted_at)?;
+            tx.commit()?;
+        }
+        due.len()
+    };
+    if count > 0 {
+        flush_redactions(node);
+    }
+    Ok(count)
+}
+
 /// Порядок закреплений без доверия к часам: новее то, что причинно после (видело предыдущее закрепление);
 /// для одновременных — (время события, устройство). Время берётся из подписанного события и проверяется.
 fn pin_wins(
@@ -1016,7 +1141,7 @@ fn message_create_with(
             )
             .optional()?
             .unwrap_or(true);
-        if sender != local && !hidden_locally && addressed {
+        if sender != local && !hidden_locally && addressed && !is_trashed(conn, &conv)? {
             let title = if body.trim().is_empty() {
                 payload
                     .attachment_kind
@@ -1231,7 +1356,7 @@ fn replaying() -> bool {
 }
 
 /// Флаг в settings: события чатов перепроиграны после обновления.
-pub const REPLAY_FLAG: &str = "chat_replay_v1";
+pub const REPLAY_FLAG: &str = "chat_replay_v2";
 
 /// Шаги после миграции схемы (вызывается при каждом открытии узла, тяжёлое — один раз):
 /// - создатель старых чатов (`created_by` пуст) — устройство первого `conversation/upsert` в журнале;
@@ -1408,11 +1533,12 @@ struct ChatRow {
 
 fn chat_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<ChatRow>> {
     conn.query_row(
-        "SELECT deleted_at FROM conversations WHERE conversation_id=?1",
+        "SELECT deleted_at IS NOT NULL OR conversation_id IN (SELECT conversation_id FROM chat_trashed)
+         FROM conversations WHERE conversation_id=?1",
         params![id],
         |r| {
             Ok(ChatRow {
-                deleted: r.get::<_, Option<String>>(0)?.is_some(),
+                deleted: r.get(0)?,
             })
         },
     )
@@ -1548,7 +1674,8 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
     )> = {
         let mut stmt = conn.prepare(
             "SELECT conversation_id, title, kind, members, created_at, created_by, pinned_message_id, pinned_by
-             FROM conversations WHERE deleted_at IS NULL ORDER BY created_at",
+             FROM conversations WHERE deleted_at IS NULL
+               AND conversation_id NOT IN (SELECT conversation_id FROM chat_trashed) ORDER BY created_at",
         )?;
         let mapped = stmt.query_map([], |r| {
             Ok((
@@ -1647,6 +1774,7 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
             "pinned_by": if pinned_message_id.is_some() { pinned_by } else { None },
             // Детский профиль не модерирует никогда, даже свой чат (API всё равно ответит child_forbidden).
             "can_moderate": adult && may_moderate(&conn, &id, &me)?,
+            "can_delete": adult && (may_moderate(&conn, &id, &me)? || is_main_device(&conn, &me)?),
         }));
     }
     Ok(Json(json!({ "chats": out })))
@@ -2232,17 +2360,115 @@ pub async fn chat_delete(
             ));
         }
     }
-    require_moderator(&node, &conversation_id, &me)?;
+    require_deleter(&node, &conversation_id, &me)?;
     let event = create_local_event(
         &node,
         "conversation",
-        "delete",
+        "trash",
         &conversation_id,
-        json!({ "conversation_id": conversation_id, "deleted_at": at }),
+        json!({ "conversation_id": conversation_id }),
     )?;
-    flush_redactions(&node);
+    Ok(Json(json!({
+        "conversation_id": conversation_id, "scope": "all", "deleted": true, "event_id": event.event_id,
+        "purge_at": purge_at(&event.created_at),
+    })))
+}
+
+fn is_main_device(conn: &Connection, me: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM networks WHERE owner_device_id=?1)",
+        params![me],
+        |r| r.get(0),
+    )
+}
+
+/// Удалять и восстанавливать чат у всех может взрослый: создатель или главное устройство семьи, не отключённые.
+fn require_deleter(node: &Arc<Node>, conv: &str, me: &str) -> ChatResult<()> {
+    if !is_adult(node) {
+        return Err(ChatError::child_forbidden());
+    }
+    let conn = node.db.lock().expect("db lock");
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM devices WHERE device_id=?1",
+            params![me],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if status.as_deref() == Some("revoked")
+        || crate::family_keys::is_revoked(&conn, me)
+        || !(may_moderate(&conn, conv, me)? || is_main_device(&conn, me)?)
+    {
+        return Err(ChatError::not_owner());
+    }
+    Ok(())
+}
+
+fn purge_at(deleted_at: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(deleted_at)
+        .ok()
+        .map(|t| {
+            (t + chrono::Duration::days(TRASH_DAYS))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        })
+}
+
+/// Корзина: удалённые чаты, которые это устройство может восстановить.
+pub async fn chat_trash_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>> {
+    if !is_adult(&node) {
+        return Ok(Json(json!({ "chats": [] })));
+    }
+    let me = node.identity().device_id;
+    let conn = node.db.lock().expect("db lock");
+    // Свои чаты, а на главном устройстве — все.
+    let mut stmt = conn.prepare(
+        "SELECT c.conversation_id, c.title, MIN(t.at) FROM chat_trashed t
+           JOIN conversations c ON c.conversation_id=t.conversation_id
+          WHERE c.created_by=?1 OR IFNULL(c.created_by, '')=''
+             OR EXISTS (SELECT 1 FROM networks WHERE owner_device_id=?1)
+          GROUP BY c.conversation_id ORDER BY MIN(t.at) DESC",
+    )?;
+    let rows = stmt.query_map(params![me], |r| {
+        let at: String = r.get(2)?;
+        Ok(json!({
+            "conversation_id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+            "deleted_at": at, "purge_at": purge_at(&at),
+        }))
+    })?;
+    let chats = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "chats": chats })))
+}
+
+pub async fn chat_restore(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+) -> ChatResult<Json<Value>> {
+    // Просроченное стирается до проверки: восстановить после срока нельзя.
+    let _ = purge_trash(&node, chrono::Utc::now());
+    let me = node.identity().device_id;
+    // Восстановление отменяет все действующие удаления этого чата.
+    let cancels: serde_json::Map<String, Value> = {
+        let conn = node.db.lock().expect("db lock");
+        let mut stmt =
+            conn.prepare("SELECT device_id, seq FROM chat_trashed WHERE conversation_id=?1")?;
+        let rows = stmt.query_map(params![conversation_id], |r| {
+            Ok((r.get::<_, String>(0)?, Value::from(r.get::<_, i64>(1)?)))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if cancels.is_empty() {
+        return Err(ChatError::chat_not_found());
+    }
+    require_deleter(&node, &conversation_id, &me)?;
+    let event = create_local_event(
+        &node,
+        "conversation",
+        "restore",
+        &conversation_id,
+        json!({ "conversation_id": conversation_id, "cancels": cancels }),
+    )?;
     Ok(Json(
-        json!({ "conversation_id": conversation_id, "scope": "all", "deleted": true, "event_id": event.event_id }),
+        json!({ "conversation_id": conversation_id, "restored": true, "event_id": event.event_id }),
     ))
 }
 

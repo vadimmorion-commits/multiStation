@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { askProof } from './ProofDialog';
+import { MainDevice } from './MainDevice';
 import { nodeApi, Lang } from '../api';
 import { useDeviceRole } from '../lib/deviceRole';
 import { errorText } from '../lib/humanError';
@@ -856,6 +857,8 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
             );
           })}
         </div>
+
+        {network && <MainDevice lang={lang} devices={devices} child={childProfile} onNotify={onNotify} reload={reload} />}
 
         {revoked.length > 0 && (
           <div className="ms-card p-4 space-y-1.5" data-testid="family-revoked">

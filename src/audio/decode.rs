@@ -217,7 +217,10 @@ impl Ffmpeg {
                 .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
                 .unwrap_or(0) as u32
         };
-        let codec = stream["codec_name"].as_str().unwrap_or_default().to_string();
+        let codec = stream["codec_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let source_rate = number(&stream["sample_rate"]);
         let source_channels = number(&stream["channels"]) as u16;
         if codec.is_empty() || source_rate == 0 || source_channels == 0 {
@@ -225,18 +228,30 @@ impl Ffmpeg {
         }
         let dsd = codec.starts_with("dsd");
         // DSD переводится в PCM; частоты выше 192 кГц устройства обычно не принимают.
-        let rate = if source_rate > 192_000 { 176_400 } else { source_rate };
-        let channels = source_channels.min(2);
-        let bits = match number(&stream["bits_per_raw_sample"]).max(number(&stream["bits_per_sample"])) {
-            b @ 8..=32 if !dsd => b as u16,
-            _ => 24,
+        let rate = if source_rate > 192_000 {
+            176_400
+        } else {
+            source_rate
         };
+        let channels = source_channels.min(2);
+        let bits =
+            match number(&stream["bits_per_raw_sample"]).max(number(&stream["bits_per_sample"])) {
+                b @ 8..=32 if !dsd => b as u16,
+                _ => 24,
+            };
         let duration = json["format"]["duration"]
             .as_str()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0.0);
         let mut child = tool(ffmpeg)
-            .args(["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-ss"])
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-ss",
+            ])
             .arg(format!("{:.3}", start.max(0.0)))
             .arg("-i")
             .arg(path)

@@ -140,6 +140,7 @@ export function mapChat(c: any): any {
     lastSender: c.last_sender_name || '',
     lastDeleted: Boolean(c.last_deleted),
     canModerate: Boolean(c.can_moderate),
+    canDelete: Boolean(c.can_delete),
     muted: c.muted === true,
     mutedUntil: c.muted === true && c.muted_until ? Date.parse(c.muted_until) || undefined : undefined,
     // Заглушка есть в узле, если он вообще отдаёт поле muted.
@@ -1469,4 +1470,51 @@ export async function revealDeviceDoc(id: string): Promise<void> {
 
 export function deviceDocUrl(id: string): string {
   return `/api/docs/${encodeURIComponent(id)}/content`;
+}
+
+export interface TrashedChat {
+  conversation_id: string;
+  title: string;
+  deleted_at: string;
+  purge_at: string | null;
+}
+
+export async function fetchTrashedChats(): Promise<TrashedChat[]> {
+  return (await fetchJson('/api/chats/trash')).chats ?? [];
+}
+
+export async function restoreChat(chatId: string): Promise<void> {
+  await fetchJson(`/api/chats/${encodeURIComponent(chatId)}/restore`, 'POST', {});
+}
+
+export interface FamilyOwnership {
+  me: string;
+  owner_device_id: string;
+  backup_device_id: string | null;
+  has_recovery_code: boolean;
+  outdated: string[];
+}
+
+export async function fetchOwnership(): Promise<FamilyOwnership> {
+  return fetchJson('/api/family/ownership');
+}
+
+export async function setBackupDevice(deviceId: string | null, proof: Record<string, string> = {}): Promise<void> {
+  await fetchJson('/api/family/backup', 'POST', { ...proof, device_id: deviceId });
+}
+
+export async function transferOwnership(deviceId: string, proof: Record<string, string> = {}): Promise<void> {
+  await fetchJson('/api/family/transfer', 'POST', { ...proof, device_id: deviceId });
+}
+
+export async function newRecoveryCode(proof: Record<string, string> = {}): Promise<string> {
+  return (await fetchJson('/api/family/recovery-code', 'POST', proof)).code;
+}
+
+export async function takeoverFamily(code: string, proof: Record<string, string> = {}): Promise<void> {
+  await fetchJson('/api/family/takeover', 'POST', { ...proof, code });
+}
+
+export async function reportDevice(deviceId: string): Promise<void> {
+  await fetchJson('/api/family/report', 'POST', { device_id: deviceId });
 }

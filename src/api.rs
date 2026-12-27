@@ -438,6 +438,14 @@ pub fn local_router(node: Arc<Node>) -> Router {
             get(crate::chat::chats_list).post(crate::chat::chat_create),
         )
         .route("/api/chats/{id}", delete(crate::chat::chat_delete))
+        .route("/api/chats/trash", get(crate::chat::chat_trash_list))
+        .route("/api/family/ownership", get(family_ownership))
+        .route("/api/family/backup", post(family_backup))
+        .route("/api/family/transfer", post(family_transfer))
+        .route("/api/family/recovery-code", post(family_recovery_code))
+        .route("/api/family/takeover", post(family_takeover))
+        .route("/api/family/report", post(family_report))
+        .route("/api/chats/{id}/restore", post(crate::chat::chat_restore))
         .route(
             "/api/chats/{id}/messages",
             get(crate::chat::chat_messages).post(crate::chat::chat_message_create),
@@ -1635,6 +1643,95 @@ async fn device_revoke(
     // Отключённое устройство знало ключ контактов семьи: заменяем его и уведомляем контакты.
     crate::contacts::rotate_after_revoke(&node).await;
     Ok(Json(json!({ "revoked": true, "event_id": event.event_id })))
+}
+
+/// «Потеряно или чужое, отключите»: с любого устройства, в том числе детского. Само ничего не отключает.
+async fn family_report(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let (network_id, _, _) = require_network(&node)?;
+    let parsed = body_json(&body);
+    let device_id = parsed
+        .get("device_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("device_id is required"))?;
+    let name: String = {
+        let conn = conn_lock(&node);
+        conn.query_row(
+            "SELECT name FROM devices WHERE device_id=?1 AND network_id=?2 AND status='active'",
+            params![device_id, network_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("device not found"))?
+    };
+    create_local_event(
+        &node,
+        "device_report",
+        "add",
+        device_id,
+        json!({ "device_id": device_id, "name": name, "reporter": node.identity().name }),
+    )?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn family_ownership(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let (network_id, _, owner_device_id) = require_network(&node)?;
+    let me = node.identity().device_id;
+    let conn = conn_lock(&node);
+    let current = crate::ownership::bundle(&conn);
+    Ok(Json(json!({
+        "me": me,
+        "owner_device_id": owner_device_id,
+        "backup_device_id": current.backup.map(|b| b.to).filter(|to| !to.is_empty()),
+        "has_recovery_code": current.recovery.is_some(),
+        "outdated": crate::ownership::outdated(&conn, &network_id, &me)?,
+    })))
+}
+
+/// Главное устройство назначает запасное; `device_id: null` снимает назначение.
+async fn family_backup(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    with_proof(&body, |p| security::confirm(&node, p))?;
+    crate::ownership::designate(&node, parsed.get("device_id").and_then(Value::as_str))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn family_transfer(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    let to = parsed
+        .get("device_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("device_id is required"))?;
+    with_proof(&body, |p| security::confirm(&node, p))?;
+    crate::ownership::transfer(&node, to)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn family_recovery_code(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    with_proof(&body, |p| security::confirm(&node, p))?;
+    Ok(Json(
+        json!({ "code": crate::ownership::new_recovery_code(&node)? }),
+    ))
+}
+
+/// Главное потеряно или взломано: объявляет запасное, а с кодом восстановления — любое устройство семьи
+/// (код доказывает, что за ним взрослый, поэтому детский профиль здесь не мешает).
+async fn family_takeover(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    let code = parsed
+        .get("code")
+        .and_then(Value::as_str)
+        .filter(|c| !c.trim().is_empty());
+    if code.is_none() {
+        crate::child_mode::require_adult(&node, "family takeover")?;
+        with_proof(&body, |p| security::confirm(&node, p))?;
+    }
+    crate::ownership::takeover(&node, code)?;
+    // Отключённое устройство знало ключ контактов семьи.
+    crate::contacts::rotate_after_revoke(&node).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn device_approve(
@@ -4117,6 +4214,7 @@ async fn search(
         "SELECT entity_type, entity_id, title, snippet(search_fts, 2, '', '', '…', 12)
          FROM search_fts WHERE search_fts MATCH ?1
            AND NOT (entity_type='message' AND entity_id IN (SELECT message_id FROM chat_hidden_local))
+           AND NOT (entity_type='conversation' AND entity_id IN (SELECT conversation_id FROM chat_trashed))
          ORDER BY rank LIMIT 50",
     )?;
     let rows = stmt.query_map(params![match_expr], |r| {
@@ -4677,7 +4775,9 @@ async fn peer_join(
         rows.collect::<Result<Vec<_>, _>>()?
     };
     let proof = crypto::invite_proof(&invite_secret_expected, &existing_network_id, &device_id);
+    let ownership = crate::ownership::bundle(&conn_lock(&node));
     Ok(Json(json!({
+        "ownership": ownership,
         "network_id": existing_network_id,
         "name": network_name,
         "owner_device_id": owner_device_id,
@@ -4708,13 +4808,22 @@ async fn peer_keys(
         return Err(AppError::forbidden("network mismatch"));
     }
     let incoming: Vec<crate::family_keys::Entry> = serde_json::from_value(request["keys"].clone())?;
+    if request.get("ownership").is_some() {
+        let ownership: crate::ownership::Bundle =
+            serde_json::from_value(request["ownership"].clone())?;
+        crate::ownership::merge(&node, &ownership)?;
+        crate::ownership::note_capable(&node, &auth.device_id);
+    }
     crate::family_keys::merge(&node, &incoming)?;
     let conn = conn_lock(&node);
     // Связка могла только что сообщить, что сам спрашивающий отозван.
     if crate::family_keys::is_revoked(&conn, &auth.device_id) {
         return Err(AppError::forbidden("device access has been revoked"));
     }
-    Ok(Json(json!({ "keys": crate::family_keys::load(&conn) })))
+    Ok(Json(json!({
+        "keys": crate::family_keys::load(&conn),
+        "ownership": crate::ownership::bundle(&conn),
+    })))
 }
 
 /// Пришёл ли запрос peer API по TLS.

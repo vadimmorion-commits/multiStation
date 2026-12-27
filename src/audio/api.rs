@@ -67,7 +67,9 @@ pub async fn play(State(node): State<Arc<Node>>, Json(body): Json<Play>) -> AppR
     // Закрытые родителем папки закрыты и для этого проигрывателя.
     if !crate::child_mode::path_visible(crate::child_mode::child_policy(&node).as_ref(), &path) {
         crate::child_mode::log_block(&node, "POST /api/audio/play", &path, "blocked_path");
-        return Err(crate::child_mode::forbidden("this folder is closed by a parent"));
+        return Err(crate::child_mode::forbidden(
+            "this folder is closed by a parent",
+        ));
     }
     if let Some(v) = body.volume {
         player().set_volume(v);

@@ -185,6 +185,7 @@ export function useChatActions(p: Params) {
               lastSender: sc.lastSender,
               lastDeleted: sc.lastDeleted,
               canModerate: sc.canModerate,
+              canDelete: sc.canDelete,
               untitled: sc.untitled,
               muteSupported: sc.muteSupported && old.muteSupported !== false,
               // Заглушка меняется только этим устройством: пока идёт наш запрос, не затираем её ответом списка.

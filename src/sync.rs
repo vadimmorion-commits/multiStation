@@ -591,6 +591,9 @@ pub async fn join_network(node: Arc<Node>, invite_code: &str) -> AppResult<Value
                 ],
             )?;
         }
+        if let Some(history) = response.get("ownership") {
+            crate::ownership::adopt(&tx, &serde_json::from_value(history.clone())?)?;
+        }
         tx.commit()?;
     }
     // Вход шёл с проверкой сертификата владельца по ключу из приглашения: простой HTTP с ним больше не нужен.

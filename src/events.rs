@@ -452,7 +452,7 @@ pub fn apply_remote_event_tx(
     )?;
 
     if event.entity_type == "device" && event.op == "add" {
-        if event.device_id != owner_device_id {
+        if !crate::ownership::was_owner(conn, &network_id, &event.device_id, event.seq)? {
             return Err(AppError::forbidden(
                 "device.add must be signed by the network owner",
             ));
@@ -466,7 +466,7 @@ pub fn apply_remote_event_tx(
         let owner_key: Option<(String, String)> = conn
             .query_row(
                 "SELECT public_key, status FROM devices WHERE device_id=?1 AND network_id=?2",
-                params![owner_device_id, network_id],
+                params![event.device_id, network_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -498,7 +498,7 @@ pub fn apply_remote_event_tx(
         }
         stored = verify_any(event, &public_key)?;
         if event.entity_type == "device" && event.op == "revoke" {
-            if event.device_id != owner_device_id {
+            if !crate::ownership::was_owner(conn, &network_id, &event.device_id, event.seq)? {
                 return Err(AppError::forbidden(
                     "only the network owner can revoke devices",
                 ));
@@ -908,6 +908,43 @@ fn apply_projection_tx_conn(
         | ("reaction", _)
         | ("message_star", _) => {
             crate::chat::project(conn, event)?;
+        }
+        // Сообщение о пропавшем или чужом устройстве: срочное уведомление взрослым (и главному).
+        ("device_report", "add") => {
+            let me: Option<String> = conn
+                .query_row("SELECT value FROM settings WHERE key='identity'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?
+                .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+                .and_then(|v| v["device_id"].as_str().map(str::to_string));
+            let show = match &me {
+                Some(id) => {
+                    id != &event.device_id
+                        && !crate::child_mode::was_child(conn, id, i64::MAX as u64)?
+                }
+                None => false,
+            };
+            if show {
+                let text = |key: &str| {
+                    let value = event.payload[key].as_str().unwrap_or_default();
+                    value.chars().take(80).collect::<String>()
+                };
+                conn.execute(
+                    "INSERT OR IGNORE INTO notifications(notification_id, kind, title, body, entity_id, created_at, silent)
+                     VALUES(?1, 'devices', 'Срочно: проблема с устройством', ?2, ?3, ?4, 0)",
+                    params![
+                        format!("report:{}", event.event_id),
+                        format!(
+                            "«{}» сообщает: «{}» потеряно или чужое, отключите",
+                            text("reporter"),
+                            text("name")
+                        ),
+                        event.entity_id,
+                        event.created_at
+                    ],
+                )?;
+            }
         }
         ("file", "upsert") => {
             let payload: FileMetaPayload = serde_json::from_value(event.payload.clone())?;

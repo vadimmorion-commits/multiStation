@@ -55,7 +55,11 @@ pub fn player() -> &'static Player {
 
 impl Player {
     pub fn status(&self) -> Status {
-        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut s = self
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if s.state.is_empty() {
             s.state = "idle";
         }
@@ -198,7 +202,8 @@ fn run(
         }
         let pending = sink.pending()?;
         // Позиция считается по тому, что уже прозвучало; буфер переведён в частоту файла.
-        let position = request.position + written.saturating_sub(pending) as f64 / f64::from(info.rate);
+        let position =
+            request.position + written.saturating_sub(pending) as f64 / f64::from(info.rate);
         let bit_perfect = exact && volume.load(Ordering::Relaxed) == 100;
         update(&|s| {
             s.position = position;
@@ -209,7 +214,9 @@ fn run(
                 return Ok(());
             }
             // Ждём ровно остаток буфера: дольше в монопольном режиме он может пойти по кругу.
-            std::thread::sleep(Duration::from_secs_f64(pending as f64 / f64::from(info.rate)));
+            std::thread::sleep(Duration::from_secs_f64(
+                pending as f64 / f64::from(info.rate),
+            ));
             return Ok(());
         }
         let frames = sink.push(&chunk[at..])?;
@@ -283,7 +290,11 @@ mod tests {
         assert!(s.bit_perfect && s.position > 0.4, "{}", s.position);
         player.play(request(&file, "null", false, 0.4));
         let s = wait(&player, |s| s.state == "ended");
-        assert!(!s.bit_perfect && s.position >= 0.45 && s.position <= 0.61, "{}", s.position);
+        assert!(
+            !s.bit_perfect && s.position >= 0.45 && s.position <= 0.61,
+            "{}",
+            s.position
+        );
         player.play(request(&dir.path().join("no.wav"), "null", false, 0.0));
         assert_eq!(wait(&player, |s| s.state == "error").error, "file_missing");
         player.play(request(&file, "null", false, 0.0));
@@ -296,7 +307,10 @@ mod tests {
     fn packs_samples_for_the_device() {
         let mut out = [0u8; 12];
         wasapi::pack(&[0x1234_5600, 0x7F00_0000], 1, 2, 24, &mut out);
-        assert_eq!(out, [0x56, 0x34, 0x12, 0x56, 0x34, 0x12, 0, 0, 0x7F, 0, 0, 0x7F]);
+        assert_eq!(
+            out,
+            [0x56, 0x34, 0x12, 0x56, 0x34, 0x12, 0, 0, 0x7F, 0, 0, 0x7F]
+        );
         let mut out = [0u8; 4];
         wasapi::pack(&[0x1234_0000, -65536], 2, 2, 16, &mut out);
         assert_eq!(out, [0x34, 0x12, 0xFF, 0xFF]);
@@ -305,12 +319,25 @@ mod tests {
     /// Форматы, которые делает установленный ffmpeg (без него проверка пропускается).
     #[test]
     fn decodes_common_formats() {
-        let Some(ffmpeg) = decode::find_tool("ffmpeg") else { return };
+        let Some(ffmpeg) = decode::find_tool("ffmpeg") else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
-        for name in ["a.flac", "a.aiff", "a.mp3", "a.m4a", "alac.m4a", "a.ogg", "a.wma", "a.wv"] {
+        for name in [
+            "a.flac", "a.aiff", "a.mp3", "a.m4a", "alac.m4a", "a.ogg", "a.wma", "a.wv",
+        ] {
             let file = dir.path().join(name);
             let mut cmd = std::process::Command::new(&ffmpeg);
-            cmd.args(["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "1"]);
+            cmd.args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                "1",
+            ]);
             if name.starts_with("alac") {
                 cmd.args(["-c:a", "alac"]);
             }
@@ -318,7 +345,8 @@ mod tests {
                 continue;
             }
             for start in [0.0, 0.5] {
-                let mut source = decode::open(&file, start).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let mut source =
+                    decode::open(&file, start).unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert_eq!(source.info().channels, 2, "{name}");
                 let (mut chunk, mut frames) = (Vec::new(), 0);
                 while source.read(&mut chunk).unwrap() {
@@ -326,7 +354,10 @@ mod tests {
                 }
                 let seconds = frames as f64 / f64::from(source.info().rate);
                 println!("{name} from {start}: {seconds:.3}s {}", source.info().codec);
-                assert!((seconds - (1.0 - start)).abs() < 0.15, "{name} {start}: {seconds}");
+                assert!(
+                    (seconds - (1.0 - start)).abs() < 0.15,
+                    "{name} {start}: {seconds}"
+                );
             }
         }
     }
@@ -341,9 +372,12 @@ mod tests {
         player.set_volume(100);
         for device in devices().unwrap() {
             println!("device: {} (default {})", device.name, device.default);
-            for (rate, bits, exclusive) in
-                [(44_100, 16, false), (44_100, 16, true), (96_000, 24, true), (192_000, 24, true)]
-            {
+            for (rate, bits, exclusive) in [
+                (44_100, 16, false),
+                (44_100, 16, true),
+                (96_000, 24, true),
+                (192_000, 24, true),
+            ] {
                 let file = dir.path().join(format!("{rate}.wav"));
                 silent_wav(&file, rate, bits, 0.4);
                 player.play(request(&file, &device.id, exclusive, 0.0));
