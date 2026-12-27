@@ -169,6 +169,13 @@ pub fn maintenance(node: &Node) {
     }
 }
 
+fn header(data: &[u8]) -> AppResult<Header> {
+    let bad = || AppError::bad_request("this is not a family passport file");
+    let rest = data.strip_prefix(MAGIC).ok_or_else(bad)?;
+    let split = rest.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
+    serde_json::from_slice(&rest[..split]).map_err(|_| bad())
+}
+
 fn open(data: &[u8], code: &str) -> AppResult<Value> {
     let bad = || AppError::bad_request("this is not a family passport file");
     let rest = data.strip_prefix(MAGIC).ok_or_else(bad)?;
@@ -200,6 +207,26 @@ pub fn restore(node: &Node, data: &[u8], code: &str) -> AppResult<Value> {
         return Err(AppError::bad_request(
             "create the family first, then restore the passport",
         ));
+    }
+    // Паспорт подписывает всё от имени семьи, поэтому чужой файл опасен. Там, где код восстановления уже есть,
+    // принимается только сделанный с ним; перенос — только главным устройством (в новой семье это её создатель).
+    {
+        // До блокировки базы: `network_id` берёт ту же блокировку.
+        let me = node.identity().device_id;
+        let network_id = node.network_id().unwrap_or_default();
+        let conn = node.db.lock().expect("db lock");
+        if crate::ownership::owner_of(&conn, &network_id)?.as_deref() != Some(me.as_str()) {
+            return Err(AppError::forbidden(
+                "restore the family passport on the main device",
+            ));
+        }
+        if let Some(key) = crate::ownership::bundle(&conn).recovery {
+            if header(data)?.recovery_public != key.to {
+                return Err(AppError::forbidden(
+                    "this passport was not made with the current recovery code of this family",
+                ));
+            }
+        }
     }
     let passport = open(data, code)?;
     let list = |key: &str| passport[key].as_array().cloned().unwrap_or_default();

@@ -266,7 +266,7 @@ export function useChatActions(p: Params) {
 
   // ---------- отправка ----------
 
-  type SendOpts = { replyTo?: string | null; forwardedFrom?: string | null };
+  type SendOpts = { replyTo?: string | null; forwardedFrom?: string | null; attachment?: ChatMessage['attachment'] };
 
   // Статус определяется ответом узла; при ошибке сообщение помечается «не отправлено» и остаётся для повтора.
   const deliverMessage = (chatId: string, msgId: string, text: string, opts?: SendOpts) => {
@@ -292,21 +292,20 @@ export function useChatActions(p: Params) {
     const msg = findMessage(chatId, msgId);
     if (!msg) return;
     setMessageStatus(chatId, msgId, 'queued');
-    deliverMessage(chatId, msgId, msg.text, { replyTo: msg.replyTo?.id, forwardedFrom: msg.forwardedFrom });
+    deliverMessage(chatId, msgId, msg.text, { replyTo: msg.replyTo?.id, forwardedFrom: msg.forwardedFrom, attachment: msg.attachment });
   };
 
   const sendMessage = (
     chatId: string,
     text: string,
     replyTo?: SendReply,
-    asVoice?: boolean,
     attachment?: ChatMessage['attachment']
   ) => {
-    const real = !asVoice && !attachment && !isLocalChat(chatId);
+    const real = !isLocalChat(chatId);
     const now = new Date();
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const msgId = `m-${Date.now()}`;
-    if (real) deliverMessage(chatId, msgId, text, { replyTo: replyTo?.id || null });
+    if (real) deliverMessage(chatId, msgId, text, { replyTo: replyTo?.id || null, attachment });
     patchChat(chatId, (c) => ({
       ...c,
       lastTime: time,
@@ -322,11 +321,7 @@ export function useChatActions(p: Params) {
           dateGroup: localDateKey(now),
           status: real ? 'queued' : 'sent',
           replyTo,
-          attachment: attachment
-            ? attachment
-            : asVoice
-              ? { type: 'voice', title: 'Voice Note', meta: 'Opus · 32 KB', duration: '0:12' }
-              : undefined,
+          attachment,
           reactions: [],
           createdMs: now.getTime(),
         },
@@ -507,7 +502,7 @@ export function useChatActions(p: Params) {
     if (!target || isLocalChat(targetChatId)) return;
     const from = msg.forwardedFrom || (msg.isMe ? p.selfName : msg.senderName);
     api
-      .sendMessage(targetChatId, msg.text, { forwardedFrom: from })
+      .sendMessage(targetChatId, msg.text, { forwardedFrom: from, attachment: msg.attachment })
       .then(() => {
         notifyRef.current(t('chat_fwd_done').replace('{name}', chatTitle(target, lang)));
         refreshChatList();

@@ -384,6 +384,85 @@ pub fn was_child(conn: &Connection, device_id: &str, seq: u64) -> rusqlite::Resu
     Ok(role.as_deref() == Some(crate::roles::ROLE_CHILD))
 }
 
+/// Можно ли считать устройство взрослым там, где решается судьба семьи (голоса, выборы, запасное главное).
+/// Свою роль устройство объявляет само, поэтому слову «я снова взрослое» после детского профиля здесь не верят:
+/// нужно подтверждение главного устройства (`device_role/confirm`).
+pub fn trusted_adult(conn: &Connection, device_id: &str) -> rusqlite::Result<bool> {
+    let last: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT seq, role FROM device_role_history WHERE device_id=?1 ORDER BY seq DESC LIMIT 1",
+            params![device_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let child_seq: Option<i64> = conn.query_row(
+        "SELECT MAX(seq) FROM device_role_history WHERE device_id=?1 AND role=?2",
+        params![device_id, crate::roles::ROLE_CHILD],
+        |r| r.get(0),
+    )?;
+    let Some(child_seq) = child_seq else {
+        return Ok(true);
+    };
+    if last.is_some_and(|(_, role)| role == crate::roles::ROLE_CHILD) {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM device_role_confirmed WHERE device_id=?1 AND upto>=?2)",
+        params![device_id, child_seq],
+        |r| r.get(0),
+    )
+}
+
+/// Проекция `device_role/confirm`: главное устройство подтверждает, что бывшее детское снова взрослое
+/// (до номера `upto` объявления о детском профиле — более позднее объявление подтверждение отменяет).
+pub fn project_confirm(conn: &Connection, event: &crate::events::Event) -> AppResult<()> {
+    let device = event.payload["device_id"].as_str().unwrap_or_default();
+    let upto = event.payload["upto"].as_i64().unwrap_or_default();
+    if device == event.device_id
+        || !crate::ownership::was_owner(conn, &event.network_id, &event.device_id, event.seq)?
+    {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO device_role_confirmed(device_id, upto) VALUES(?1, ?2)
+         ON CONFLICT(device_id) DO UPDATE SET upto=MAX(upto, excluded.upto)",
+        params![device, upto],
+    )?;
+    Ok(())
+}
+
+/// Главное устройство подтверждает, что устройством снова пользуется взрослый.
+pub fn confirm_adult(node: &Node, device_id: &str) -> AppResult<()> {
+    let upto: Option<i64> = {
+        // До блокировки базы: `network_id` берёт ту же блокировку.
+        let network_id = node.network_id().unwrap_or_default();
+        let conn = node.db.lock().expect("db lock");
+        if crate::ownership::owner_of(&conn, &network_id)?.as_deref()
+            != Some(node.identity().device_id.as_str())
+        {
+            return Err(crate::error::AppError::forbidden(
+                "only the main device can do this",
+            ));
+        }
+        conn.query_row(
+            "SELECT MAX(seq) FROM device_role_history WHERE device_id=?1 AND role=?2",
+            params![device_id, crate::roles::ROLE_CHILD],
+            |r| r.get(0),
+        )?
+    };
+    let upto = upto.ok_or_else(|| {
+        crate::error::AppError::bad_request("this device has never been a child one")
+    })?;
+    crate::events::create_local_event(
+        node,
+        "device_role",
+        "confirm",
+        device_id,
+        json!({ "device_id": device_id, "upto": upto }),
+    )?;
+    Ok(())
+}
+
 /// Проекция `device_role/set`: устройство объявляет свою роль само (подпись проверена журналом).
 pub fn project_role(conn: &Connection, event: &crate::events::Event) -> AppResult<()> {
     let device = event.payload["device_id"].as_str().unwrap_or_default();

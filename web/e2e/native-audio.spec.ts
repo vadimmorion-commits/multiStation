@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 
+// Тестовые записи крошечные, а мелкие звуковые файлы по умолчанию скрыты (галочка «Звуки»).
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('multistation_show_sounds_v1', '1')));
+
 // Свой проигрыватель на ПК: страница управляет узлом. Ответы /api/audio подменены — звука нет.
 const KEY = 'multistation_dpp_settings_v1';
 const item = (id: string, title: string) => ({ id, title, path: `C:/music/${title}`, kind: 'audio', size: 1000, mtime: 1_700_000_000, created_at: '2026-01-01T00:00:00Z', stream_url: `/api/media/local/${id}/stream` });

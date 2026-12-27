@@ -99,6 +99,7 @@ class MainActivity : Activity() {
     private var backProbePending = false
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraShot: Uri? = null
     private var permissionRequest: PermissionRequest? = null
     private var pendingLegacyDownload: (() -> Unit)? = null
     @Volatile
@@ -356,6 +357,9 @@ class MainActivity : Activity() {
     private fun openFileChooser(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
         fileCallback?.onReceiveValue(null)
         fileCallback = null
+        cameraShot = null
+        // <input capture>: сразу камера, а не список файлов.
+        if (params.isCaptureEnabled) return openCamera(callback)
         val mimes = mutableListOf<String>()
         var wildcard = params.acceptTypes.isEmpty()
         for (raw in params.acceptTypes) {
@@ -386,11 +390,48 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Снимок камерой для вложения в чат: камера пишет в файл в кэше, страница получает его как выбранный. */
+    private fun openCamera(callback: ValueCallback<Array<Uri>>): Boolean {
+        fileCallback = callback
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_SHOT)
+        } else {
+            startCamera()
+        }
+        return true
+    }
+
+    private fun startCamera() {
+        try {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            // Прежние снимки уже загружены в программу: в кэше не копятся.
+            dir.listFiles()?.forEach { it.delete() }
+            val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.clipData = ClipData.newRawUri("", uri)
+            cameraShot = uri
+            startActivityForResult(intent, REQ_FILE_CHOOSER)
+        } catch (_: Throwable) {
+            cameraShot = null
+            fileCallback?.onReceiveValue(null)
+            fileCallback = null
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_FILE_CHOOSER) {
             val cb = fileCallback
             fileCallback = null
+            val shot = cameraShot
+            cameraShot = null
             if (cb == null) return
+            if (shot != null) {
+                cb.onReceiveValue(if (resultCode == RESULT_OK) arrayOf(shot) else null)
+                return
+            }
             val uris: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
                 val clip: ClipData? = data.clipData
                 if (clip != null && clip.itemCount > 0) {
@@ -576,6 +617,14 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             REQ_SCAN_ACCESS -> publishAccess()
+            REQ_CAMERA_SHOT -> {
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    startCamera()
+                } else {
+                    fileCallback?.onReceiveValue(null)
+                    fileCallback = null
+                }
+            }
             REQ_WEB_PERMISSION -> {
                 val req = permissionRequest
                 permissionRequest = null
@@ -1296,6 +1345,7 @@ class MainActivity : Activity() {
         private const val REQ_WRITE_DOWNLOAD = 14
         private const val REQ_SCAN = 15
         private const val REQ_SCAN_ACCESS = 16
+        private const val REQ_CAMERA_SHOT = 17
         private const val TAG = "DppMain"
         /** Закрыть верхнее окно/меню (Escape), иначе шаг назад по разделам SPA, иначе 'exit'. */
         private const val BACK_JS =

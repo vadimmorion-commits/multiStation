@@ -5,6 +5,7 @@
 import { ApiError, uiLang } from './lib/humanError';
 import { dateKeyOfIso } from './lib/dates';
 import { tr } from './i18n';
+import { attachmentLabel } from './lib/attachmentLabel';
 import type {
   DiagStatus,
   NetDiagCheck,
@@ -185,7 +186,66 @@ export function mapMessage(m: any, myId: string | null, names?: Record<string, s
     createdMs: Number.isNaN(createdMs) ? undefined : createdMs,
     hasAttachment: !m.deleted && Boolean(m.attachment_hash || m.attachment_kind),
     attachmentKind: m.deleted ? undefined : m.attachment_kind || undefined,
+    attachment: attachmentOf(m),
   };
+}
+
+/** Вложение, которое можно показать; у старых сообщений без имени и размера остаётся серая заглушка. */
+function attachmentOf(m: any) {
+  const type = m.attachment_kind;
+  if (m.deleted || !m.attachment_hash || !m.attachment_size) return undefined;
+  if (type !== 'photo' && type !== 'file' && type !== 'voice') return undefined;
+  const secs = Number(m.attachment_duration) || 0;
+  return {
+    type: type as 'photo' | 'file' | 'voice',
+    title: String(m.attachment_name || (type === 'photo' ? 'photo.jpg' : 'file')),
+    meta: fmtSize(m.attachment_size),
+    hash: String(m.attachment_hash),
+    size: Number(m.attachment_size),
+    thumb: m.attachment_thumb || undefined,
+    local: Boolean(m.attachment_local),
+    duration: secs ? `${Math.floor(secs / 60)}:${pad(secs % 60)}` : undefined,
+  };
+}
+
+export const attachmentUrl = (hash: string) => `/api/attachments/${encodeURIComponent(hash)}`;
+
+/** Скачать вложение с другого устройства семьи; false — загрузка уже идёт. */
+export async function fetchAttachment(hash: string): Promise<boolean> {
+  const res = await fetchJson(`${attachmentUrl(hash)}/fetch`, 'POST');
+  return Boolean(res?.complete);
+}
+
+/** Загрузить содержимое вложения на узел перед отправкой сообщения (с ходом загрузки). */
+export function uploadAttachment(
+  chatId: string,
+  blob: Blob,
+  info: { kind: string; name: string; duration?: number },
+  onProgress: (part: number) => void,
+  signal?: AbortSignal
+): Promise<{ hash: string; name: string; size: number }> {
+  const query = new URLSearchParams({ kind: info.kind, name: info.name });
+  if (info.duration) query.set('duration', String(info.duration));
+  const path = `/api/chats/${encodeURIComponent(chatId)}/attachments?${query}`;
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data: any = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // пустой ответ
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.hash) resolve(data);
+      else reject(new ApiError(xhr.status, data?.error || '', path, data?.code || ''));
+    };
+    xhr.onerror = () => reject(new ApiError(0, '', path));
+    xhr.onabort = () => reject(new ApiError(0, 'aborted', path));
+    signal?.addEventListener('abort', () => xhr.abort());
+    xhr.send(blob);
+  });
 }
 
 /** Сообщения чата с признаком «чат удалён у всех». Цитаты ответов достраиваются по загруженному списку. */
@@ -204,7 +264,11 @@ export async function fetchMessagesFull(
       id: m.replyTo.id,
       senderName: src && !src.isMe ? src.senderName : '',
       senderMine: src ? Boolean(src.isMe) : undefined,
-      preview: src ? (src.deleted ? '' : String(src.text).slice(0, 65)) : '',
+      preview: src
+        ? src.deleted
+          ? ''
+          : String(src.text || (src.attachment ? attachmentLabel(src.attachment.type, src.attachment.title, uiLang()) : '')).slice(0, 65)
+        : '',
     };
   }
   return { messages: list, chatDeleted: Boolean(res?.chat_deleted) };
@@ -365,12 +429,20 @@ export async function deleteEvent(id: string): Promise<void> {
 export async function sendMessage(
   chatId: string,
   text: string,
-  opts?: { replyTo?: string | null; forwardedFrom?: string | null }
+  opts?: {
+    replyTo?: string | null;
+    forwardedFrom?: string | null;
+    attachment?: { hash?: string; type: string; thumb?: string } | null;
+  }
 ): Promise<{ message_id?: string }> {
+  const att = opts?.attachment?.hash ? opts.attachment : null;
   return fetchJson(`/api/chats/${encodeURIComponent(chatId)}/messages`, 'POST', {
     body: text,
     reply_to: opts?.replyTo || null,
     forwarded_from: opts?.forwardedFrom || null,
+    attachment_hash: att?.hash || null,
+    attachment_kind: att?.type || null,
+    attachment_thumb: att?.thumb || null,
   });
 }
 
@@ -1497,6 +1569,8 @@ export async function restoreChat(chatId: string): Promise<void> {
 export interface FamilyOwnership {
   me: string;
   voters: string[];
+  /** Бывшие детские устройства, которые главное ещё не подтвердило как взрослые. */
+  unconfirmed: string[];
   votes_needed: number | null;
   votes: { by: string; to: string }[];
   owner_device_id: string;
@@ -1550,6 +1624,10 @@ export interface PassportRestored {
 
 export async function restorePassport(data: string, code: string, proof: Record<string, string>): Promise<PassportRestored> {
   return fetchJson('/api/family/passport/restore', 'POST', { ...proof, data, code });
+}
+
+export async function confirmAdultDevice(deviceId: string, proof: Record<string, string> = {}): Promise<void> {
+  await fetchJson('/api/family/confirm-adult', 'POST', { ...proof, device_id: deviceId });
 }
 
 export async function takeoverFamily(code: string, proof: Record<string, string> = {}): Promise<void> {

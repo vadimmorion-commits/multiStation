@@ -435,6 +435,15 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             }
         }
     });
+    // Голосовые из чата скачиваются сами (отдельно, чтобы долгая загрузка не задерживала синхронизацию).
+    let voice_node = Arc::clone(&node);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            tick.tick().await;
+            crate::attachments::auto_fetch(&voice_node).await;
+        }
+    });
     // Фоновая синхронизация со всеми активными устройствами семьи: раз в `sync_interval_secs` (по умолчанию 300 секунд,
     // 0 выключает). Первый проход через ~20 секунд после запуска. Параллельно проход не идёт (см. `BgSyncGuard`).
     let sync_node = Arc::clone(&node);

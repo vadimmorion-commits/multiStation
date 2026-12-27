@@ -132,6 +132,9 @@ function collectBranchPaths(nodes: FolderTreeNode[]): string[] {
   return out;
 }
 
+/** Больше стольких папок с подпапками — дерево открывается свёрнутым. */
+const BIG_TREE_BRANCHES = 60;
+
 interface FolderTreePanelProps {
   lang: Lang;
   paths: string[];
@@ -155,11 +158,19 @@ export const FolderTreePanel: React.FC<FolderTreePanelProps> = ({
 
   // Default to expanded branches so users immediately see how folders diverge;
   // collapsing any branch still displays its recursive totalCount immediately.
-  const [collapsedSet, setCollapsedSet] = useState<Set<string>>(() => new Set());
+  // Пока человек сам ничего не сворачивал: в большой библиотеке раскрыт только верхний уровень, иначе тысячи
+  // строк дерева надолго занимают страницу.
+  const [userCollapsed, setCollapsedSet] = useState<Set<string> | null>(null);
+  const defaultCollapsed = useMemo(() => {
+    if (branchPaths.length <= BIG_TREE_BRANCHES) return new Set<string>();
+    const top = new Set(roots.map((r) => r.path));
+    return new Set(branchPaths.filter((p) => !top.has(p)));
+  }, [roots, branchPaths]);
+  const collapsedSet = userCollapsed ?? defaultCollapsed;
 
   const toggleExpanded = (path: string) => {
     setCollapsedSet((prev) => {
-      const next = new Set(prev);
+      const next = new Set(prev ?? defaultCollapsed);
       if (next.has(path)) next.delete(path);
       else next.add(path);
       return next;

@@ -14,6 +14,8 @@ import { localDateKey } from '../lib/dates';
 import { isChatMuted } from '../lib/chatLabels';
 import { Icon } from './Icons';
 import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
+import { ChatAttachComposer, ChatAttachmentView } from './ChatAttachments';
+import { attachmentLabel } from '../lib/attachmentLabel';
 import { TrashedChats } from './TrashedChats';
 import { ChatMenuAction, ChatMessageMenu } from './ChatMessageMenu';
 import { ChatStarredPanel } from './ChatStarredPanel';
@@ -37,7 +39,6 @@ interface ChatsSectionProps {
     chatId: string,
     text: string,
     replyTo?: { id?: string; senderName: string; preview: string; senderMine?: boolean },
-    asVoice?: boolean,
     attachment?: ChatMessage['attachment']
   ) => void;
   /** Возвращает id созданного чата или пустую строку, если создать не удалось. */
@@ -68,8 +69,7 @@ interface ChatsSectionProps {
   onNotify: (msg: string) => void;
 }
 
-// Реальных звонков из чата пока нет (вызовы смотрим отдельно); вложения и голос в чате не отправляются
-// (нужны загрузка файла и скачивание по attachment_hash), поэтому кнопок и имитаций для них нет.
+// Реальных звонков из чата пока нет (вызовы смотрим отдельно).
 const SHOW_CALL_BUTTONS = false;
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👏', '🙏'];
@@ -450,13 +450,16 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
   };
 
   const handleSend = () => {
-    if (!activeChat || !currentDraft.trim()) return;
-    if (currentDraft.trim().length > MAX_LEN) {
+    if (currentDraft.trim()) sendNow(currentDraft.trim());
+  };
+  const sendNow = (text: string, attachment?: ChatMessage['attachment']) => {
+    if (!activeChat) return;
+    if (text.length > MAX_LEN) {
       onNotify(tr(lang, 'chat_text_too_long'));
       return;
     }
     stickRef.current = true;
-    onSendMessage(activeChat.id, currentDraft.trim(), replyTo ?? undefined);
+    onSendMessage(activeChat.id, text, replyTo ?? undefined, attachment);
     setDrafts((prev) => ({ ...prev, [activeChat.id]: '' }));
     setReplyTo(null);
     setShowComposerEmoji(false);
@@ -531,12 +534,12 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
         label: tr(lang, 'chat_act_reply'),
         icon: 'reply',
         onSelect: () => {
-          setReplyTo({ id: msg.id, senderName: msg.senderName, preview: msg.text.slice(0, 65), senderMine: msg.isMe });
+          setReplyTo({ id: msg.id, senderName: msg.senderName, preview: (msg.text || (msg.attachment ? attachmentLabel(msg.attachment.type, msg.attachment.title, lang) : '')).slice(0, 65), senderMine: msg.isMe });
           close();
         },
       });
     }
-    if (real && hasText && forwardTargets.length > 1) {
+    if (real && (hasText || msg.attachment?.hash) && forwardTargets.length > 1) {
       list.push({
         id: 'forward',
         label: tr(lang, 'chat_act_forward'),
@@ -1672,8 +1675,12 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                             </div>
                           )}
 
+                          {msg.attachment?.hash && !msg.deleted && (
+                            <ChatAttachmentView attachment={msg.attachment} lang={lang} onOpenPhoto={onOpenPhotoLightbox} />
+                          )}
+
                           {/* Attachment */}
-                          {msg.attachment &&
+                          {msg.attachment && !msg.attachment.hash &&
                             msg.attachment.type === 'photo' &&
                             msg.attachment.imageSrc && (
                               <button
@@ -1694,7 +1701,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                               </button>
                             )}
 
-                          {msg.attachment && msg.attachment.type === 'file' && (
+                          {msg.attachment && !msg.attachment.hash && msg.attachment.type === 'file' && (
                             <div className="mb-2 p-2.5 rounded-lg bg-[var(--bg-subtle)] flex items-center gap-3">
                               <Icon name="files" size={18} className="text-[var(--accent)]" />
                               <div className="min-w-0">
@@ -1868,6 +1875,16 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                       </button>
                     ))}
                   </div>
+                )}
+
+                {!isLocalChatId(activeChat.id) && (
+                  <ChatAttachComposer
+                    key={activeChat.id}
+                    chatId={activeChat.id}
+                    lang={lang}
+                    onNotify={onNotify}
+                    onSend={(attachment) => sendNow(currentDraft.trim(), attachment)}
+                  />
                 )}
 
                 {/* Mobile Single-Row Sticky Input Bar (< sm) */}

@@ -151,6 +151,10 @@ function mapFramePhoto(p: any): PhotoItem {
   return mapFramePhotoItem(p, photoRawUrl);
 }
 
+const SHOW_SOUNDS_KEY = 'multistation_show_sounds_v1';
+/** Звуковой файл меньше полумегабайта — это звук программы или игры, а не песня. */
+const isSound = (i: LocalMediaItem) => i.kind === 'audio' && i.size < 500_000;
+
 function mapStream(s: any): ExternalStream {
   return {
     id: s.source_id,
@@ -278,6 +282,12 @@ export default function App() {
   const [activeVideoId, setActiveVideoId] = useState<string>('');
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [queueOrder, setQueueOrder] = useState<string[]>([]);
+  // Поиск по номеру — через таблицу: перебором на десятках тысяч песен интерфейс зависал на секунды.
+  const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
+  const queueTracks = useMemo(
+    () => queueOrder.map((id) => trackById.get(id)).filter(Boolean) as MusicTrack[],
+    [queueOrder, trackById],
+  );
   const [localMedia, setLocalMedia] = useState<LocalMediaItem[]>([]);
   const [scanStatus, setScanStatus] = useState<LocalMediaScanStatus | null>(null);
   const [shareFiles, setShareFiles] = useState<LocalMediaItem[] | null>(null);
@@ -617,7 +627,7 @@ export default function App() {
   const activeVideoPosSec = videoPositions[activeVideo?.id ?? ''] ?? activeVideo?.progressSec ?? 0;
 
   const orderedIds = (): string[] => {
-    const ordered = queueOrder.filter((id) => tracks.some((t) => t.id === id));
+    const ordered = queueOrder.filter((id) => trackById.has(id));
     return ordered.length > 0 ? ordered : tracks.map((t) => t.id);
   };
 
@@ -825,6 +835,28 @@ export default function App() {
   };
 
   // ---- Локальная медиатека узла
+  // Мелкие звуковые файлы (звуки игр и программ) — не музыка: пока не включили, их нет ни в списке, ни в очереди.
+  const [showSounds, setShowSounds] = useState(() => localStorage.getItem(SHOW_SOUNDS_KEY) === '1');
+  const showSoundsRef = useRef(showSounds);
+  const soundsCount = useMemo(() => localMedia.filter(isSound).length, [localMedia]);
+  const applyTracks = (items: LocalMediaItem[]) => {
+    const newTracks = items
+      .filter((i) => i.kind === 'audio' && (showSoundsRef.current || !isSound(i)))
+      .map(mapLocalTrack);
+    setTracks(newTracks);
+    setQueueOrder((prev) => {
+      const ids = new Set(newTracks.map((t) => t.id));
+      const kept = prev.filter((id) => ids.has(id));
+      const keptSet = new Set(kept);
+      return [...kept, ...newTracks.filter((t) => !keptSet.has(t.id)).map((t) => t.id)];
+    });
+  };
+  const toggleSounds = (on: boolean) => {
+    showSoundsRef.current = on;
+    setShowSounds(on);
+    localStorage.setItem(SHOW_SOUNDS_KEY, on ? '1' : '0');
+    applyTracks(localMedia);
+  };
   const mediaLoaded = useRef(false);
   const reloadLocalMedia = async (): Promise<number> => {
     const ru = settings.lang === 'ru';
@@ -837,14 +869,7 @@ export default function App() {
           return pos && pos > 0 ? { ...v, progressSec: pos } : v;
         }),
       );
-      const newTracks = items.filter((i) => i.kind === 'audio').map(mapLocalTrack);
-      setTracks(newTracks);
-      setQueueOrder((prev) => {
-        const ids = new Set(newTracks.map((t) => t.id));
-        const kept = prev.filter((id) => ids.has(id));
-        const keptSet = new Set(kept);
-        return [...kept, ...newTracks.filter((t) => !keptSet.has(t.id)).map((t) => t.id)];
-      });
+      applyTracks(items);
     };
     try {
       // Первую страницу показываем только при первой загрузке: при обновлении список не должен укорачиваться.
@@ -2507,6 +2532,9 @@ export default function App() {
                 photos={photos}
                 videos={videos}
                 tracks={tracks}
+                soundsCount={soundsCount}
+                showSounds={showSounds}
+                onToggleSounds={toggleSounds}
                 queueOrder={queueOrder}
                 streams={streams}
                 plugins={plugins}
@@ -3090,7 +3118,7 @@ export default function App() {
             volume={settings.outputVolume}
             muted={musicMuted}
             eqPreset={eqPreset}
-            queue={queueOrder.map((id) => tracks.find((t) => t.id === id)).filter(Boolean) as MusicTrack[]}
+            queue={queueTracks}
             callState={callState}
             incomingCall={incomingCall}
             incomingAlert={incomingAlert}

@@ -865,6 +865,7 @@ fn apply_projection_tx_conn(
             )?;
         }
         ("device_role", "set") => crate::child_mode::project_role(conn, event)?,
+        ("device_role", "confirm") => crate::child_mode::project_confirm(conn, event)?,
         ("note", "upsert") => apply_note_upsert(conn, event)?,
         ("note", "delete") => {
             if tombstone_blocks(conn, "note", &event.entity_id, event)? {
@@ -1008,6 +1009,11 @@ fn apply_projection_tx_conn(
                 return Ok(());
             }
             let hash = found.map(|(hash, _)| hash);
+            // Записи нет — нечего и удалять: надгробие «впрок», без проверки владельца, ставить нельзя. Свои
+            // события владельца приходят по порядку, так что его удаление записи не обгоняет.
+            if hash.is_none() {
+                return Ok(());
+            }
             upsert_tombstone(conn, "file", &event.entity_id, event, &event.created_at)?;
             conn.execute(
                 "DELETE FROM files WHERE file_id=?1",
@@ -1225,6 +1231,17 @@ pub struct MessagePayload {
     pub attachment_hash: Option<String>,
     #[serde(default)]
     pub attachment_kind: Option<String>,
+    /// Имя, тип, размер, длительность и миниатюра вложения; у событий прежних версий их нет.
+    #[serde(default)]
+    pub attachment_name: Option<String>,
+    #[serde(default)]
+    pub attachment_mime: Option<String>,
+    #[serde(default)]
+    pub attachment_size: Option<i64>,
+    #[serde(default)]
+    pub attachment_duration: Option<i64>,
+    #[serde(default)]
+    pub attachment_thumb: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1636,6 +1653,22 @@ mod file_field_tests {
             .query_row("SELECT COUNT(*) FROM files WHERE file_id='f1'", [], |r| {
                 r.get(0)
             })
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn delete_of_an_unknown_file_leaves_no_tombstone() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::SCHEMA).unwrap();
+        let delete = event_of("file", "delete", "ghost", json!({"file_id": "ghost"}), 2);
+        apply_projection_tx_conn(&conn, &delete, "d").unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tombstones WHERE entity_id='ghost'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(left, 0);
     }

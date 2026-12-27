@@ -102,6 +102,11 @@ export const FamilyPassportCard: React.FC<{ lang: string; onNotify: (msg: string
       )}
       <div className="pt-2 border-t border-[var(--border-soft)] space-y-2">
         <p className="text-[var(--text-secondary)]">{ru ? 'Восстановить из файла' : 'Restore from a file'}</p>
+        <p className="text-[var(--status-warn)]">
+          {ru
+            ? 'Загружайте только свой файл со своим кодом. Присланный кем-то файл или код может подменить контакты семьи и добавить чужие записи. Восстановление делается на главном устройстве.'
+            : 'Load only your own file with your own code. A file or code sent by someone else can replace family contacts and add foreign records. Restore on the main device.'}
+        </p>
         <input
           type="file"
           className="text-xs"

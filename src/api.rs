@@ -447,6 +447,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/family/report", post(family_report))
         .route("/api/family/vote", post(family_vote))
         .route("/api/family/passport", get(family_passport))
+        .route("/api/family/confirm-adult", post(family_confirm_adult))
         .route("/api/family/passport/export", post(family_passport_export))
         .route(
             "/api/family/passport/restore",
@@ -485,6 +486,14 @@ pub fn local_router(node: Arc<Node>) -> Router {
             axum::routing::put(crate::chat::message_star),
         )
         .route("/api/starred", get(crate::chat::starred_list))
+        .route(
+            "/api/chats/{id}/attachments",
+            post(chat_attachment_upload).layer(DefaultBodyLimit::max(
+                crate::attachments::MAX_ATTACHMENT as usize + 1024,
+            )),
+        )
+        .route("/api/attachments/{hash}", get(attachment_download))
+        .route("/api/attachments/{hash}/fetch", post(attachment_fetch))
         .route("/api/files", get(files_list).post(file_upload))
         .route("/api/files/{id}", delete(file_delete))
         .route("/api/files/{id}/download", get(file_download))
@@ -810,7 +819,7 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     h.insert("referrer-policy", "no-referrer".parse().expect("header"));
     h.insert(
         "permissions-policy",
-        "camera=(), microphone=(), geolocation=()"
+        "camera=(), microphone=(self), geolocation=()"
             .parse()
             .expect("header"),
     );
@@ -969,6 +978,10 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
+        .route(
+            "/api/peer/attachments/{hash}/chunks/{idx}",
+            get(peer_attachment_chunk),
+        )
         .layer(guard)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&node),
@@ -1695,6 +1708,7 @@ async fn family_ownership(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .collect();
     Ok(Json(json!({
         "voters": voters,
+        "unconfirmed": crate::ownership::unconfirmed_adults(&conn, &network_id)?,
         "votes_needed": crate::ownership::votes_needed(voters.len()),
         "votes": votes,
         "me": me,
@@ -1712,6 +1726,22 @@ async fn family_vote(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Js
     with_proof(&body, |p| security::confirm(&node, p))?;
     crate::child_mode::publish_role(&node)?;
     crate::ownership::vote(&node, parsed.get("device_id").and_then(Value::as_str))?;
+    sync_soon(&node);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn family_confirm_adult(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "family role")?;
+    with_proof(&body, |p| security::confirm(&node, p))?;
+    let parsed = body_json(&body);
+    let device_id = parsed
+        .get("device_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::bad_request("device_id is required"))?;
+    crate::child_mode::confirm_adult(&node, device_id)?;
     sync_soon(&node);
     Ok(Json(json!({ "ok": true })))
 }
@@ -2488,6 +2518,74 @@ fn index_media_store(node: &Node) -> AppResult<()> {
 }
 
 /// Запускает скан в фоне и сразу отвечает; прогресс — в `/api/media/local/scan/status`.
+/// Сколько файлов записывается за один захват базы.
+const INDEX_BATCH: usize = 200;
+
+/// Заносит найденные файлы в медиатеку: сведения о файле читаются без блокировки базы, запись — одной
+/// транзакцией на порцию.
+fn index_scanned_files<K: AsRef<str>>(
+    node: &Node,
+    files: &[(std::path::PathBuf, K)],
+) -> AppResult<()> {
+    let now = now_str();
+    for batch in files.chunks(INDEX_BATCH) {
+        if node
+            .media_scan
+            .cancel_flag()
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            break;
+        }
+        let found: Vec<_> = batch
+            .iter()
+            .filter_map(|(path, kind)| {
+                let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+                Some((path, kind.as_ref(), meta))
+            })
+            .collect();
+        let mut conn = conn_lock(node);
+        let tx = conn.transaction()?;
+        for (path, kind, meta) in &found {
+            let path_str = path.to_string_lossy().to_string();
+            let id = format!("lm-{}", &crypto::sha256_hex(path_str.as_bytes())[..16]);
+            let title = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&path_str)
+                .to_string();
+            let size = meta.len() as i64;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if *kind == "photo" {
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_photos(path, size, mtime) VALUES(?1, ?2, ?3)",
+                    params![path_str, size, mtime],
+                )?;
+                node.media_scan.add_indexed();
+                continue;
+            }
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, title, path_str, kind, size, mtime, now],
+            )?;
+            if inserted == 0 {
+                // Пересканирование обновляет только изменившиеся файлы.
+                tx.execute(
+                    "UPDATE local_media SET title=?2, kind=?3, size=?4, mtime=?5, tags_done=0 WHERE path=?1 AND (mtime<>?5 OR size<>?4 OR title<>?2 OR kind<>?3)",
+                    params![path_str, title, kind, size, mtime],
+                )?;
+            }
+            node.media_scan.add_indexed();
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     if !node.media_scan.begin() {
         return Ok(Json(json!({ "started": false, "running": true })));
@@ -2532,60 +2630,13 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
             return;
         }
         worker.media_scan.start_indexing(scan.files.len());
-        let now = now_str();
-        let result = (|| -> AppResult<()> {
-            let conn = conn_lock(&worker);
-            for (path, kind) in &scan.files {
-                if worker
-                    .media_scan
-                    .cancel_flag()
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    break;
-                }
-                let Ok(meta) = std::fs::metadata(path) else {
-                    continue;
-                };
-                if !meta.is_file() {
-                    continue;
-                }
-                let path_str = path.to_string_lossy().to_string();
-                let id = format!("lm-{}", &crypto::sha256_hex(path_str.as_bytes())[..16]);
-                let title = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&path_str)
-                    .to_string();
-                let size = meta.len() as i64;
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                if *kind == "photo" {
-                    conn.execute(
-                        "INSERT OR REPLACE INTO local_photos(path, size, mtime) VALUES(?1, ?2, ?3)",
-                        params![path_str, size, mtime],
-                    )?;
-                    worker.media_scan.add_indexed();
-                    continue;
-                }
-                let inserted = conn.execute(
-                    "INSERT OR IGNORE INTO local_media(id, title, path, kind, size, mtime, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![id, title, path_str, kind, size, mtime, now],
-                )?;
-                if inserted == 0 {
-                    // Пересканирование обновляет только изменившиеся файлы.
-                    conn.execute(
-                        "UPDATE local_media SET title=?2, kind=?3, size=?4, mtime=?5, tags_done=0 WHERE path=?1 AND (mtime<>?5 OR size<>?4 OR title<>?2 OR kind<>?3)",
-                        params![path_str, title, kind, size, mtime],
-                    )?;
-                }
-                worker.media_scan.add_indexed();
-            }
-            Ok(())
-        })();
+        // Запись в базу — не на потоках веб-сервера и порциями: между порциями база свободна, и программа
+        // отвечает, даже когда файлов десятки тысяч.
+        let index_node = Arc::clone(&worker);
+        let files = scan.files;
+        let result = tokio::task::spawn_blocking(move || index_scanned_files(&index_node, &files))
+            .await
+            .unwrap_or_else(|e| Err(AppError::internal(format!("index task: {e}"))));
         match result {
             Ok(()) => {
                 let cancelled = worker
@@ -2619,33 +2670,49 @@ async fn local_media_scan_cancel(State(node): State<Arc<Node>>) -> AppResult<Jso
 
 /// Удаляет записи, чьих файлов больше нет на диске.
 async fn local_media_cleanup(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let entries: Vec<(String, String)> = {
-        let conn = conn_lock(&node);
+    tokio::task::spawn_blocking(move || cleanup_missing_media(&node))
+        .await
+        .map_err(|e| AppError::internal(format!("cleanup task: {e}")))?
+}
+
+/// Диск проверяется без блокировки базы: на тысячах файлов это долго.
+fn cleanup_missing_media(node: &Node) -> AppResult<Json<Value>> {
+    let (entries, photos): (Vec<(String, String)>, Vec<String>) = {
+        let conn = conn_lock(node);
         let mut stmt = conn.prepare("SELECT id, path FROM local_media")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        rows.collect::<Result<Vec<_>, _>>()?
+        let entries = rows.collect::<Result<Vec<_>, _>>()?;
+        let photos = conn
+            .prepare("SELECT path FROM local_photos")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        (entries, photos)
     };
+    let gone_media: Vec<&String> = entries
+        .iter()
+        .filter(|(_, path)| {
+            if crate::media_bridge::is_content_uri(path) {
+                !crate::media_bridge::exists(path)
+            } else {
+                !std::path::Path::new(path).is_file()
+            }
+        })
+        .map(|(id, _)| id)
+        .collect();
+    let gone_photos: Vec<&String> = photos
+        .iter()
+        .filter(|path| !std::path::Path::new(path).is_file())
+        .collect();
     let mut removed = 0usize;
-    let conn = conn_lock(&node);
-    for (id, path) in &entries {
-        let gone = if crate::media_bridge::is_content_uri(path) {
-            !crate::media_bridge::exists(path)
-        } else {
-            !std::path::Path::new(path).is_file()
-        };
-        if gone {
-            removed += conn.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
-        }
+    let mut conn = conn_lock(node);
+    let tx = conn.transaction()?;
+    for id in gone_media {
+        removed += tx.execute("DELETE FROM local_media WHERE id=?1", params![id])?;
     }
-    let photos: Vec<String> = conn
-        .prepare("SELECT path FROM local_photos")?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    for path in &photos {
-        if !std::path::Path::new(path).is_file() {
-            removed += conn.execute("DELETE FROM local_photos WHERE path=?1", params![path])?;
-        }
+    for path in gone_photos {
+        removed += tx.execute("DELETE FROM local_photos WHERE path=?1", params![path])?;
     }
+    tx.commit()?;
     Ok(Json(
         json!({ "checked": entries.len() + photos.len(), "removed": removed }),
     ))
@@ -4965,6 +5032,7 @@ async fn peer_tls_guard(
     let path = req.uri().path().to_string();
     let family = path.starts_with("/api/peer/sync/")
         || path.starts_with("/api/peer/files/")
+        || path.starts_with("/api/peer/attachments/")
         || matches!(
             path.as_str(),
             "/api/peer/keys" | "/api/peer/tunnel/poll" | "/api/peer/tunnel/reply"
@@ -5177,6 +5245,154 @@ async fn peer_file_chunk(
     {
         let conn = conn_lock(&node);
         access::require_grant(&conn, &auth.network_id, &auth.device_id, "disks", "read")?;
+    }
+    let bytes = files::local_chunk(&node, &hash, idx)?;
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/octet-stream".to_string(),
+        )],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct AttachmentUploadQuery {
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    duration: Option<i64>,
+}
+
+/// Содержимое вложения перед отправкой сообщения в чат `id`.
+async fn chat_attachment_upload(
+    State(node): State<Arc<Node>>,
+    Path(conversation_id): Path<String>,
+    QueryExtractor(query): QueryExtractor<AttachmentUploadQuery>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    let _slot = node.dos.try_upload_slot().ok_or_else(|| {
+        AppError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "too many concurrent uploads, try again later",
+        )
+    })?;
+    let exists = conn_lock(&node)
+        .query_row(
+            "SELECT 1 FROM conversations WHERE conversation_id=?1 AND deleted_at IS NULL",
+            params![conversation_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some();
+    if !exists {
+        return Err(AppError::not_found("chat not found").with_code("chat_not_found"));
+    }
+    Ok(Json(crate::attachments::upload(
+        &node,
+        &query.kind,
+        &query.name,
+        query.duration,
+        &body,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct AttachmentDownloadQuery {
+    #[serde(default)]
+    dl: Option<u8>,
+}
+
+/// Вложение, лежащее на этом устройстве. Тип определяется по содержимому: показываются только картинки и звук,
+/// остальное всегда отдаётся на сохранение.
+async fn attachment_download(
+    State(node): State<Arc<Node>>,
+    Path(hash): Path<String>,
+    QueryExtractor(query): QueryExtractor<AttachmentDownloadQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let (kind, meta) = crate::attachments::referenced(&node, &hash)?;
+    let bytes = crate::attachments::read(&node, &hash, meta.size.unwrap_or(0).max(0) as u64)?;
+    let head = &bytes[..bytes.len().min(16)];
+    let shown = match kind.as_str() {
+        "photo" => crate::attachments::sniff_image(head),
+        "voice" => crate::attachments::sniff_audio(head),
+        _ => None,
+    };
+    let inline = shown.is_some() && query.dl.is_none();
+    let name = crate::attachments::clean_name(meta.name.as_deref().unwrap_or("file"));
+    let len = bytes.len() as u64;
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let (status, start, end) = match parse_range(range, len) {
+        RangeResult::Full => (axum::http::StatusCode::OK, 0, len.saturating_sub(1)),
+        RangeResult::Partial(a, b) => (axum::http::StatusCode::PARTIAL_CONTENT, a, b),
+        RangeResult::Unsatisfiable => {
+            return Ok((
+                axum::http::StatusCode::RANGE_NOT_SATISFIABLE,
+                [(axum::http::header::CONTENT_RANGE, format!("bytes */{len}"))],
+            )
+                .into_response())
+        }
+    };
+    let mut res = (
+        status,
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                shown.unwrap_or("application/octet-stream").to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                content_disposition(&name, inline),
+            ),
+            (axum::http::header::ACCEPT_RANGES, "bytes".to_string()),
+        ],
+        bytes[start as usize..=end as usize].to_vec(),
+    )
+        .into_response();
+    if status == axum::http::StatusCode::PARTIAL_CONTENT {
+        if let Ok(value) = format!("bytes {start}-{end}/{len}").parse() {
+            res.headers_mut()
+                .insert(axum::http::header::CONTENT_RANGE, value);
+        }
+    }
+    Ok(res)
+}
+
+async fn attachment_fetch(
+    State(node): State<Arc<Node>>,
+    Path(hash): Path<String>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(crate::attachments::fetch(&node, &hash).await?))
+}
+
+/// Кусок вложения для другого устройства своей семьи: только из живого сообщения.
+async fn peer_attachment_chunk(
+    State(node): State<Arc<Node>>,
+    Path((hash, idx)): Path<(String, u64)>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    verify_peer_request(
+        &node,
+        &headers,
+        "GET",
+        &format!("/api/peer/attachments/{hash}/chunks/{idx}"),
+        &[],
+    )?;
+    let sent = conn_lock(&node)
+        .query_row(
+            "SELECT 1 FROM messages WHERE attachment_hash=?1 AND deleted_at IS NULL LIMIT 1",
+            params![hash],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some();
+    if !sent {
+        return Err(AppError::not_found("attachment not found"));
     }
     let bytes = files::local_chunk(&node, &hash, idx)?;
     Ok((

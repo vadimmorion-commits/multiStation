@@ -101,6 +101,23 @@ export const MainDevice: React.FC<Props> = ({ lang, devices, child, onNotify, re
 
       {isMain && !child && (
         <>
+          {own.unconfirmed.map((id) => (
+            <div key={id} className="space-y-1" data-testid="main-unconfirmed">
+              <p className="text-[var(--status-warn)]">
+                {ru
+                  ? `«${name(id)}» было детским и теперь называет себя взрослым. Пока вы это не подтвердите, оно не голосует и не может стать главным.`
+                  : `"${name(id)}" was a child device and now says it is an adult one. Until you confirm, it cannot vote or become main.`}
+              </p>
+              <button
+                type="button"
+                className="ms-btn-secondary text-xs min-h-9"
+                data-testid="main-confirm-adult"
+                onClick={() => act(true, (p) => api.confirmAdultDevice(id, p), ru ? 'Подтверждено' : 'Confirmed')}
+              >
+                {ru ? 'Да, им пользуется взрослый' : 'Yes, an adult uses it'}
+              </button>
+            </div>
+          ))}
           {own.outdated.length > 0 && (
             <p className="text-[var(--status-warn)]">
               {(ru ? 'Сначала обновите и подключите к сети: ' : 'Update and connect these first: ') + own.outdated.join(', ')}

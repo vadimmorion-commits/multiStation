@@ -142,6 +142,11 @@ const CHAT_ERROR_CODES: Record<string, { kind: ErrorKind; retryable: boolean }> 
   chat_deleted: { kind: 'info', retryable: false },
   too_long: { kind: 'warn', retryable: false },
   empty: { kind: 'info', retryable: false },
+  bad_attachment: { kind: 'warn', retryable: false },
+  attachment_empty: { kind: 'warn', retryable: false },
+  attachment_too_large: { kind: 'warn', retryable: false },
+  attachment_not_found: { kind: 'warn', retryable: false },
+  attachment_unavailable: { kind: 'info', retryable: true },
 };
 
 function contextTitle(ctx: ErrorContext | undefined, lang: Lang): string | undefined {

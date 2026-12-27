@@ -743,19 +743,33 @@ pub async fn frame_list(
             .collect();
         return Ok(Json(json!({ "photos": photos, "total": total })));
     }
-    let dirs = configured_dirs(&node);
+    tokio::task::spawn_blocking(move || frame_from_disk(&node, &docs, &page))
+        .await
+        .map_err(|e| AppError::internal(format!("photo list task: {e}")))?
+}
+
+fn frame_from_disk(
+    node: &Node,
+    docs: &std::collections::HashSet<String>,
+    page: &Page,
+) -> AppResult<Json<Value>> {
+    let dirs = configured_dirs(node);
     let mut found: Vec<PathBuf> = Vec::new();
     for dir in &dirs {
         collect_images(dir, &mut found, 0);
     }
-    {
+    // Пути читаем сразу и отпускаем базу: проверка тысяч файлов на диске не должна её держать.
+    let scanned: Vec<String> = {
         let conn = node.db.lock().expect("db lock");
         let mut stmt = conn.prepare("SELECT path FROM local_photos ORDER BY mtime DESC")?;
-        let scanned = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    {
         let key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
         let mut seen: std::collections::HashSet<String> = found.iter().map(|p| key(p)).collect();
         for path in scanned {
-            let path = PathBuf::from(path?);
+            let path = PathBuf::from(path);
             if found.len() >= MAX_LIBRARY_PHOTOS {
                 break;
             }
@@ -765,7 +779,7 @@ pub async fn frame_list(
         }
     }
     // Детский профиль не видит фото из запрещённых родителем папок.
-    if let Some(policy) = crate::child_mode::child_policy(&node) {
+    if let Some(policy) = crate::child_mode::child_policy(node) {
         let blocked = crate::roles::BlockedPaths::from_policy(&policy);
         if !blocked.is_empty() {
             found.retain(|p| blocked.allows(&p.to_string_lossy()));

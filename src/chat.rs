@@ -108,6 +108,20 @@ impl ChatError {
             "Очистить или удалить чат у всех может только тот, кто его создал.",
         )
     }
+    fn bad_attachment() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_attachment",
+            "unknown attachment",
+        )
+    }
+    fn attachment_not_found() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "attachment_not_found",
+            "attachment is not on this device",
+        )
+    }
     fn child_forbidden() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,
@@ -238,6 +252,12 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     add_column(conn, "conversations", "deleted_at", "TEXT")?;
     // seq события создания: доставка и очистка по причинности без поиска по журналу.
     add_column(conn, "messages", "create_seq", "INTEGER")?;
+    add_column(conn, "messages", "attachment_name", "TEXT")?;
+    add_column(conn, "messages", "attachment_mime", "TEXT")?;
+    add_column(conn, "messages", "attachment_size", "INTEGER")?;
+    add_column(conn, "messages", "attachment_duration", "INTEGER")?;
+    add_column(conn, "messages", "attachment_thumb", "TEXT")?;
+    conn.execute_batch(crate::attachments::SCHEMA)?;
     // Закрепление по причинности: seq и вектор deps события, которое закрепило.
     add_column(conn, "conversations", "pinned_seq", "INTEGER")?;
     add_column(conn, "conversations", "pinned_deps", "TEXT")?;
@@ -338,12 +358,14 @@ CREATE VIEW chat_trashed AS
     SELECT t.conversation_id, t.device_id, t.seq, t.at FROM conversation_trash t
       JOIN conversations c ON c.conversation_id = t.conversation_id
      WHERE t.trashed = 1 AND c.deleted_at IS NULL
-       AND (t.device_id = c.created_by OR IFNULL(c.created_by, '') = ''
+       AND (t.device_id = c.created_by
+            OR (IFNULL(c.created_by, '') = '' AND NOT EXISTS (SELECT 1 FROM networks))
             OR t.device_id IN (SELECT owner_device_id FROM networks)
             OR EXISTS (SELECT 1 FROM owner_history o WHERE o.device_id = t.device_id AND t.seq <= o.until_seq))
        AND NOT EXISTS (SELECT 1 FROM conversation_untrash u
                         WHERE u.conversation_id = t.conversation_id AND u.device_id = t.device_id AND u.seq >= t.seq
-                          AND (u.by_device = c.created_by OR IFNULL(c.created_by, '') = ''
+                          AND (u.by_device = c.created_by
+                               OR (IFNULL(c.created_by, '') = '' AND NOT EXISTS (SELECT 1 FROM networks))
                                OR u.by_device IN (SELECT owner_device_id FROM networks)
                                OR u.by_device IN (SELECT device_id FROM owner_history)))
        AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.device_id = t.device_id AND d.status = 'revoked');
@@ -378,8 +400,8 @@ pub fn may_delete_for_all(
     actor == sender
 }
 
-/// Кто может очистить или удалить чат у всех: создатель. У старых чатов без `created_by` любое устройство
-/// (в API дополнительно требуется взрослый профиль). Шаг 4 плана добавит роли owner/admin.
+/// Кто может очистить или удалить чат у всех: создатель. У старых чатов без `created_by` — только главное
+/// устройство семьи, а вне семьи само устройство (в API дополнительно требуется взрослый профиль). Шаг 4 плана добавит роли owner/admin.
 pub fn may_moderate(
     conn: &Connection,
     conversation_id: &str,
@@ -394,8 +416,26 @@ pub fn may_moderate(
         .optional()?;
     Ok(match created_by.flatten() {
         Some(c) if !c.is_empty() => c == actor,
-        _ => true,
+        _ => conn
+            .query_row("SELECT owner_device_id FROM networks LIMIT 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .is_none_or(|owner| owner == actor),
     })
+}
+
+/// Может ли автор события распоряжаться корзиной чата: создатель или главное устройство (в том числе прежнее,
+/// для того, что сделано до смены). Чат, которого здесь ещё нет, проверит представление `chat_trashed`.
+fn may_trash(conn: &Connection, id: &str, event: &Event) -> rusqlite::Result<bool> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE conversation_id=?1)",
+        params![id],
+        |r| r.get(0),
+    )?;
+    Ok(!known
+        || may_moderate(conn, id, &event.device_id)?
+        || crate::ownership::was_owner(conn, &event.network_id, &event.device_id, event.seq)?)
 }
 
 // ---------- Проекции ----------
@@ -514,7 +554,8 @@ fn wipe_message(conn: &Connection, message_id: &str, deleted_at: &str) -> Result
         .optional()?;
     conn.execute(
         "UPDATE messages SET body='', deleted_at=COALESCE(deleted_at, ?2), attachment_hash=NULL, attachment_kind=NULL,
-                             forwarded_from=NULL
+                             attachment_name=NULL, attachment_mime=NULL, attachment_size=NULL,
+                             attachment_duration=NULL, attachment_thumb=NULL, forwarded_from=NULL
          WHERE message_id=?1",
         params![message_id, deleted_at],
     )?;
@@ -836,7 +877,9 @@ pub const TRASH_DAYS: i64 = 30;
 /// самого чата, не теряется; устройство в детском профиле корзиной не управляет.
 fn conversation_trash(conn: &Connection, event: &Event) -> Result<(), AppError> {
     let id = event.entity_id.clone();
-    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+    if crate::child_mode::was_child(conn, &event.device_id, event.seq)?
+        || !may_trash(conn, &id, event)?
+    {
         return Ok(());
     }
     let at = normalize_ts(&event.created_at).unwrap_or_else(now);
@@ -857,7 +900,9 @@ fn conversation_trash(conn: &Connection, event: &Event) -> Result<(), AppError> 
 }
 
 fn conversation_restore(conn: &Connection, event: &Event) -> Result<(), AppError> {
-    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+    if crate::child_mode::was_child(conn, &event.device_id, event.seq)?
+        || !may_trash(conn, &event.entity_id, event)?
+    {
         return Ok(());
     }
     let Some(cancels) = event.payload["cancels"].as_object() else {
@@ -1082,10 +1127,33 @@ fn message_create_with(
     } else {
         String::new()
     };
+    // Сведения о вложении пришли из сети: проверяются тут, негодное не сохраняется.
+    let attachment = if alive {
+        crate::attachments::sanitize(
+            payload.attachment_hash.as_deref(),
+            payload.attachment_kind.as_deref(),
+            crate::attachments::Meta {
+                name: payload.attachment_name.clone(),
+                mime: payload.attachment_mime.clone(),
+                size: payload.attachment_size,
+                duration: payload.attachment_duration,
+                thumb: payload.attachment_thumb.clone(),
+            },
+        )
+    } else {
+        None
+    };
+    let (att_hash, att_kind, att) = match attachment {
+        Some((hash, kind, meta)) => (Some(hash), Some(kind), meta),
+        None => (None, None, crate::attachments::Meta::default()),
+    };
+    let att_name = att.name.clone();
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO messages(message_id, conversation_id, sender_device_id, sender_name, body, created_at,
-                                        reply_to, forwarded_from, attachment_hash, attachment_kind, deleted_at, create_seq)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                        reply_to, forwarded_from, attachment_hash, attachment_kind, deleted_at, create_seq,
+                                        attachment_name, attachment_mime, attachment_size, attachment_duration,
+                                        attachment_thumb)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             mid,
             conv,
@@ -1095,10 +1163,15 @@ fn message_create_with(
             payload.created_at,
             payload.reply_to,
             if alive { payload.forwarded_from.clone() } else { None },
-            if alive { payload.attachment_hash.clone() } else { None },
-            if alive { payload.attachment_kind.clone() } else { None },
+            att_hash,
+            att_kind.clone(),
             deleted_at,
-            event.seq as i64
+            event.seq as i64,
+            att.name,
+            att.mime,
+            att.size,
+            att.duration,
+            att.thumb
         ],
     )?;
     if !alive {
@@ -1143,10 +1216,10 @@ fn message_create_with(
             .unwrap_or(true);
         if sender != local && !hidden_locally && addressed && !is_trashed(conn, &conv)? {
             let title = if body.trim().is_empty() {
-                payload
-                    .attachment_kind
-                    .clone()
-                    .unwrap_or_else(|| "message".to_string())
+                match &att_kind {
+                    Some(kind) => crate::attachments::label(kind, att_name.as_deref()),
+                    None => "Сообщение".to_string(),
+                }
             } else {
                 body.chars().take(120).collect()
             };
@@ -1182,7 +1255,8 @@ fn message_row(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<M
 /// сообщение (текст ему придёт последней правкой).
 fn edited_stub(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<Value>> {
     conn.query_row(
-        "SELECT conversation_id, sender_name, created_at, reply_to, forwarded_from, attachment_hash, attachment_kind
+        "SELECT conversation_id, sender_name, created_at, reply_to, forwarded_from, attachment_hash, attachment_kind,
+                attachment_name, attachment_mime, attachment_size, attachment_duration, attachment_thumb
          FROM messages WHERE message_id=?1",
         params![message_id],
         |r| {
@@ -1196,6 +1270,11 @@ fn edited_stub(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<V
                 "forwarded_from": r.get::<_, Option<String>>(4)?,
                 "attachment_hash": r.get::<_, Option<String>>(5)?,
                 "attachment_kind": r.get::<_, Option<String>>(6)?,
+                "attachment_name": r.get::<_, Option<String>>(7)?,
+                "attachment_mime": r.get::<_, Option<String>>(8)?,
+                "attachment_size": r.get::<_, Option<i64>>(9)?,
+                "attachment_duration": r.get::<_, Option<i64>>(10)?,
+                "attachment_thumb": r.get::<_, Option<String>>(11)?,
                 "body": "",
             }))
         },
@@ -1340,6 +1419,11 @@ pub fn project_redacted(conn: &Connection, event: &Event) -> Result<(), AppError
         forwarded_from: str_field(p, "forwarded_from"),
         attachment_hash: str_field(p, "attachment_hash"),
         attachment_kind: str_field(p, "attachment_kind"),
+        attachment_name: str_field(p, "attachment_name"),
+        attachment_mime: str_field(p, "attachment_mime"),
+        attachment_size: p["attachment_size"].as_i64(),
+        attachment_duration: p["attachment_duration"].as_i64(),
+        attachment_thumb: str_field(p, "attachment_thumb"),
     };
     message_create_with(conn, event, payload)
 }
@@ -1493,6 +1577,7 @@ pub fn flush_redactions(node: &Node) {
                 .query_row(
                     "SELECT (SELECT COUNT(*) FROM messages WHERE attachment_hash=?1 AND deleted_at IS NULL)
                           + (SELECT COUNT(*) FROM files WHERE hash=?1)
+                          + (SELECT COUNT(*) FROM chat_uploads WHERE hash=?1)
                           + (SELECT COUNT(*) FROM file_objects WHERE hash=?1)",
                     params![hash],
                     |r| r.get(0),
@@ -1504,6 +1589,9 @@ pub fn flush_redactions(node: &Node) {
             let dir = node.data_dir.join("blobs").join(&hash);
             if dir.is_dir() {
                 let _ = std::fs::remove_dir_all(&dir);
+            }
+            if let Ok(conn) = node.db.lock() {
+                let _ = conn.execute("DELETE FROM file_chunks WHERE hash=?1", params![hash]);
             }
         }
         if let Ok(conn) = node.db.lock() {
@@ -1728,11 +1816,24 @@ pub async fn chats_list(State(node): State<Arc<Node>>) -> ChatResult<Json<Value>
         let last: Option<(String, String, Option<String>, String)> = conn
             .query_row(
                 &format!(
-                    "SELECT m.body, m.created_at, m.deleted_at, m.sender_name FROM messages m
+                    "SELECT m.body, m.created_at, m.deleted_at, m.sender_name, m.attachment_kind, m.attachment_name
+                     FROM messages m
                      WHERE m.conversation_id=?3 AND {VISIBLE} ORDER BY m.created_at DESC LIMIT 1"
                 ),
                 params![me, cleared, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    let mut body: String = r.get(0)?;
+                    // Сообщение без текста: в списке вместо пустой строки — что вложено.
+                    if let Some(kind) = r.get::<_, Option<String>>(4)? {
+                        if body.trim().is_empty() {
+                            body = crate::attachments::label(
+                                &kind,
+                                r.get::<_, Option<String>>(5)?.as_deref(),
+                            );
+                        }
+                    }
+                    Ok((body, r.get(1)?, r.get(2)?, r.get(3)?))
+                },
             )
             .optional()?;
         let read_upto = my_read_upto(&conn, &id, &me)?;
@@ -1902,7 +2003,8 @@ pub async fn chat_messages(
                 COALESCE(m.create_seq, (SELECT e.seq FROM events e WHERE e.entity_type='message' AND e.entity_id=m.message_id
                    AND e.device_id=m.sender_device_id AND e.op='create' LIMIT 1)),
                 (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id=?1 AND ms.read_at IS NOT NULL),
-                (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id<>?1 AND ms.read_at IS NOT NULL)
+                (SELECT COUNT(*) FROM message_status ms WHERE ms.message_id=m.message_id AND ms.device_id<>?1 AND ms.read_at IS NOT NULL),
+                m.attachment_name, m.attachment_size, m.attachment_duration, m.attachment_thumb
          FROM messages m
          WHERE m.conversation_id=?3 AND {VISIBLE}
            AND (?4 = '' OR m.created_at < ?4) AND (?5 = '' OR m.created_at > ?5)
@@ -1940,7 +2042,19 @@ pub async fn chat_messages(
                     .unwrap_or_default()
             };
             let is_starred = !deleted && starred.contains(&message_id);
+            let att_size: Option<i64> = r.get(16)?;
+            let att_local = match (r.get::<_, Option<String>>(8)?, att_size) {
+                (Some(hash), Some(size)) if !deleted => {
+                    crate::attachments::is_local(&node, &hash, size as u64)
+                }
+                _ => false,
+            };
             Ok(json!({
+                "attachment_name": r.get::<_, Option<String>>(15)?,
+                "attachment_size": att_size,
+                "attachment_duration": r.get::<_, Option<i64>>(17)?,
+                "attachment_thumb": r.get::<_, Option<String>>(18)?,
+                "attachment_local": att_local,
                 "message_id": message_id,
                 "conversation_id": r.get::<_, String>(1)?,
                 "sender_device_id": sender_device_id,
@@ -2036,7 +2150,36 @@ pub struct MessageCreateRequest {
     #[serde(default)]
     attachment_kind: Option<String>,
     #[serde(default)]
+    attachment_thumb: Option<String>,
+    #[serde(default)]
     forwarded_from: Option<String>,
+}
+
+/// Вложение исходящего сообщения: хэш должен быть загружен на это устройство или уже быть в семейной переписке.
+fn outgoing_attachment(
+    node: &Arc<Node>,
+    body: &MessageCreateRequest,
+) -> ChatResult<Option<(String, String, crate::attachments::Meta)>> {
+    let Some(hash) = body.attachment_hash.as_deref().filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    let kind = body.attachment_kind.as_deref().unwrap_or("file");
+    if !valid_blob_hash(hash) || !crate::attachments::KINDS.contains(&kind) {
+        return Err(ChatError::bad_attachment());
+    }
+    if kind == "file" && !is_adult(node) {
+        crate::child_mode::log_block(node, "POST /api/chats/messages", "", "child_file");
+        return Err(ChatError::child_forbidden());
+    }
+    let found = {
+        let conn = node.db.lock().expect("db lock");
+        crate::attachments::find(&conn, hash, kind)?
+    };
+    let mut meta = found.ok_or_else(ChatError::attachment_not_found)?;
+    if body.attachment_thumb.is_some() {
+        meta.thumb = body.attachment_thumb.clone();
+    }
+    Ok(crate::attachments::sanitize(Some(hash), Some(kind), meta))
 }
 
 fn check_body(body: &str) -> ChatResult<()> {
@@ -2055,6 +2198,7 @@ pub async fn chat_message_create(
     if body.body.trim().is_empty() && body.attachment_hash.as_deref().unwrap_or("").is_empty() {
         return Err(ChatError::empty());
     }
+    let attachment = outgoing_attachment(&node, &body)?;
     {
         let conn = node.db.lock().expect("db lock");
         match chat_row(&conn, &conversation_id)? {
@@ -2073,24 +2217,36 @@ pub async fn chat_message_create(
             "queued"
         }
     };
-    let event = create_local_event(
-        &node,
-        "message",
-        "create",
-        &message_id,
-        json!({
-            "message_id": message_id,
-            "conversation_id": conversation_id,
-            "sender_device_id": identity.device_id,
-            "sender_name": identity.name,
-            "body": body.body,
-            "created_at": now(),
-            "reply_to": body.reply_to,
-            "forwarded_from": body.forwarded_from,
-            "attachment_hash": body.attachment_hash,
-            "attachment_kind": body.attachment_kind,
-        }),
-    )?;
+    let mut payload = json!({
+        "message_id": message_id,
+        "conversation_id": conversation_id,
+        "sender_device_id": identity.device_id,
+        "sender_name": identity.name,
+        "body": body.body,
+        "created_at": now(),
+        "reply_to": body.reply_to,
+        "forwarded_from": body.forwarded_from,
+        "attachment_hash": null,
+        "attachment_kind": null,
+    });
+    if let Some((hash, kind, meta)) = &attachment {
+        payload["attachment_hash"] = json!(hash);
+        payload["attachment_kind"] = json!(kind);
+        payload["attachment_name"] = json!(meta.name);
+        payload["attachment_mime"] = json!(meta.mime);
+        payload["attachment_size"] = json!(meta.size);
+        payload["attachment_duration"] = json!(meta.duration);
+        payload["attachment_thumb"] = json!(meta.thumb);
+    }
+    let event = create_local_event(&node, "message", "create", &message_id, payload)?;
+    if let Some((hash, kind, _)) = &attachment {
+        // Сообщение создано: ссылку держит оно, запись «загружено, но не отправлено» больше не нужна.
+        let conn = node.db.lock().expect("db lock");
+        conn.execute(
+            "DELETE FROM chat_uploads WHERE hash=?1 AND kind=?2",
+            params![hash, kind],
+        )?;
+    }
     Ok(Json(
         json!({ "message_id": message_id, "event_id": event.event_id, "delivery_status": delivery_status }),
     ))

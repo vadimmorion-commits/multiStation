@@ -242,9 +242,10 @@ fn focus_existing_window(profile_dir: &Path) -> bool {
 /// Окно появляется не сразу, а браузер может вернуть свой значок после загрузки страницы — поэтому несколько попыток.
 #[cfg(windows)]
 fn brand_window(profile_dir: &Path) {
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, SendMessageTimeoutW, ICON_BIG, ICON_SMALL, SMTO_ABORTIFHUNG,
-        WM_SETICON,
+        WM_GETICON, WM_SETICON,
     };
 
     fn icon(px: u32) -> usize {
@@ -262,35 +263,70 @@ fn brand_window(profile_dir: &Path) {
             ) as usize
         })
     }
-    static ICONS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    let (big, small) = *ICONS.get_or_init(|| (icon(64), icon(32)));
     let profile = profile_dir.to_path_buf();
     // Без потока остаётся значок браузера — не повод падать.
     let _ = std::thread::Builder::new()
         .name("ui-window-icon".into())
         .spawn(move || {
-            for _ in 0..40 {
-                std::thread::sleep(std::time::Duration::from_millis(500));
+            // Значки ровно под масштаб экрана: растянутый или ужатый Windows значок на панели задач мылится.
+            let mut icons: Option<(u32, usize, usize)> = None;
+            let mut seen = false;
+            for attempt in 0u32.. {
+                // Первые 20 секунд часто, дальше редко: браузер возвращает свой значок после перезагрузки страницы.
+                std::thread::sleep(std::time::Duration::from_millis(if attempt < 40 {
+                    500
+                } else {
+                    3000
+                }));
                 let Some(window) = profile_browser_pid(&profile).and_then(find_app_window) else {
+                    if attempt < 40 {
+                        continue;
+                    }
+                    break;
+                };
+                // SAFETY: функция только читает масштаб окна.
+                let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+                if icons.is_none_or(|(have, _, _)| have != dpi) {
+                    // Панель задач рисует значок в 24 точки, заголовок окна — в 16 (при масштабе 100 %).
+                    icons = Some((dpi, icon(24 * dpi / 96), icon(16 * dpi / 96)));
+                    seen = false;
+                }
+                let Some((_, big, small)) = icons else {
                     continue;
                 };
                 for (kind, handle) in [(ICON_BIG, big), (ICON_SMALL, small)] {
                     if handle == 0 {
                         continue;
                     }
-                    // SAFETY: значок живёт до конца процесса; сообщение с ограничением по времени не зависнет.
+                    // Уже стоит наш значок — не трогаем, чтобы панель задач не перерисовывалась.
+                    let mut current = 0usize;
+                    // SAFETY: значок живёт до конца процесса; сообщения с ограничением по времени не зависнут.
                     unsafe {
-                        SendMessageTimeoutW(
-                            window,
-                            WM_SETICON,
-                            kind as usize,
-                            handle as isize,
-                            SMTO_ABORTIFHUNG,
-                            500,
-                            std::ptr::null_mut(),
-                        )
-                    };
+                        if seen {
+                            SendMessageTimeoutW(
+                                window,
+                                WM_GETICON,
+                                kind as usize,
+                                0,
+                                SMTO_ABORTIFHUNG,
+                                500,
+                                &mut current,
+                            );
+                        }
+                        if current != handle {
+                            SendMessageTimeoutW(
+                                window,
+                                WM_SETICON,
+                                kind as usize,
+                                handle as isize,
+                                SMTO_ABORTIFHUNG,
+                                500,
+                                std::ptr::null_mut(),
+                            );
+                        }
+                    }
                 }
+                seen = true;
             }
         });
 }

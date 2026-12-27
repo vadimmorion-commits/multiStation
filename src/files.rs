@@ -65,6 +65,12 @@ pub fn store_file(
              VALUES(?1, ?2, 1, ?3)",
             params![hash, identity.device_id, now],
         )?;
+        for (idx, chunk) in bytes.chunks(CHUNK_SIZE).enumerate() {
+            conn.execute(
+                "INSERT OR REPLACE INTO file_chunks(hash, idx, size) VALUES(?1, ?2, ?3)",
+                params![hash, idx as i64, chunk.len() as i64],
+            )?;
+        }
         index_for_search(&conn, "file", &file_id, name, "")?;
     }
     if share {

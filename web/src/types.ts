@@ -277,6 +277,11 @@ export interface ChatMessage {
     meta: string;
     imageSrc?: string;
     duration?: string;
+    /** Настоящее вложение: хэш содержимого, размер, миниатюра (base64 JPEG) и есть ли оно на этом устройстве. */
+    hash?: string;
+    size?: number;
+    thumb?: string;
+    local?: boolean;
   };
   reactions: ChatReaction[];
   transportUsed?: string;

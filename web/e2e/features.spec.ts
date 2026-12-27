@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 
+// Тестовые записи крошечные, а мелкие звуковые файлы по умолчанию скрыты (галочка «Звуки»).
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('multistation_show_sounds_v1', '1')));
+
 async function api(page: any, path: string, method = 'GET', body?: unknown) {
   return page.evaluate(
     async ([p, m, b]: any) => {

@@ -1,5 +1,8 @@
 import { test, expect, Page } from '@playwright/test';
 
+// Тестовые записи крошечные, а мелкие звуковые файлы по умолчанию скрыты (галочка «Звуки»).
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('multistation_show_sounds_v1', '1')));
+
 // Автопоиск: фото, музыка, видео, документы и книги находятся без выбора файлов (образцы — в global-setup.ts).
 
 test.describe.configure({ mode: 'serial' });

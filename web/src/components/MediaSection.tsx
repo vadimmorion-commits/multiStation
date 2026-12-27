@@ -26,6 +26,7 @@ import { ScrollTabs } from './ScrollTabs';
 import { VideoThumb } from './VideoThumb';
 import { NativeAudioSettings } from './NativeAudioSettings';
 import { Chunked } from './Chunked';
+import { ChatConfirmDialog } from './ChatConfirmDialog';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
 import {
@@ -135,6 +136,9 @@ interface MediaSectionProps {
   photos: PhotoItem[];
   videos: VideoItem[];
   tracks: MusicTrack[];
+  soundsCount: number;
+  showSounds: boolean;
+  onToggleSounds: (on: boolean) => void;
   queueOrder: string[];
   streams: ExternalStream[];
   plugins: CodecPlugin[];
@@ -183,6 +187,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   photos,
   videos,
   tracks,
+  soundsCount,
+  showSounds,
+  onToggleSounds,
   queueOrder,
   streams,
   plugins,
@@ -228,6 +235,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const childProfile = role.child;
 
   const [prefs, setPrefs] = useState<MediaSectionPrefs>(loadMediaPrefs);
+  const [askSounds, setAskSounds] = useState(false);
   const [mediaQuery, setMediaQuery] = useState('');
   const [showLocalSettings, setShowLocalSettings] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -435,7 +443,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const orderedTracks = useMemo(() => {
     const map = new Map(tracks.map((t) => [t.id, t]));
     const inOrder = queueOrder.map((id) => map.get(id)).filter(Boolean) as MusicTrack[];
-    const missing = tracks.filter((t) => !queueOrder.includes(t.id));
+    const queued = new Set(queueOrder);
+    const missing = tracks.filter((t) => !queued.has(t.id));
     return [...inOrder, ...missing];
   }, [tracks, queueOrder]);
 
@@ -2039,6 +2048,29 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         if (contextMenuItem) setContextMenuItem(null);
       }}
     >
+      {askSounds && (
+        <ChatConfirmDialog
+          title={lang === 'ru' ? 'Показать звуки?' : 'Show sounds?'}
+          text={
+            lang === 'ru'
+              ? `Мелких звуковых файлов: ${soundsCount}. Если их тысячи, программа может работать с задержками.`
+              : `Small sound files: ${soundsCount}. With thousands of them the app may lag.`
+          }
+          choices={[
+            {
+              id: 'show-sounds',
+              label: lang === 'ru' ? 'Показать' : 'Show',
+              onSelect: () => {
+                setAskSounds(false);
+                onToggleSounds(true);
+              },
+            },
+          ]}
+          cancelLabel={lang === 'ru' ? 'Отмена' : 'Cancel'}
+          onCancel={() => setAskSounds(false)}
+          testId="show-sounds-dialog"
+        />
+      )}
       {!childProfile && <PhoneAccessNotice lang={lang} onScan={triggerScan} />}
 
       {/* 1. Compact Unified Header */}
@@ -2495,6 +2527,23 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                     )}
                   </select>
                 </div>
+
+                {libTab === 'music' && soundsCount > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="show-sounds"
+                      checked={showSounds}
+                      onChange={(e) => (e.target.checked ? setAskSounds(true) : onToggleSounds(false))}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>
+                      {lang === 'ru'
+                        ? `Показывать звуки (мелкие файлы): ${soundsCount}`
+                        : `Show sounds (small files): ${soundsCount}`}
+                    </span>
+                  </label>
+                )}
 
                 {libTab === 'photos' && (
                   <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">

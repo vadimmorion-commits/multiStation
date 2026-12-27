@@ -5,6 +5,7 @@ pub mod analytics;
 pub mod android;
 pub mod api;
 pub mod applog;
+pub mod attachments;
 pub mod audio;
 pub mod autostart;
 pub mod backup;

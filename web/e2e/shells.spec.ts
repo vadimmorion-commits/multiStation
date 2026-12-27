@@ -1,5 +1,8 @@
 import { test, expect, Page, Locator } from '@playwright/test';
 
+// Тестовые записи крошечные, а мелкие звуковые файлы по умолчанию скрыты (галочка «Звуки»).
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('multistation_show_sounds_v1', '1')));
+
 // Выбор оболочки из шапки и Настроек; «Воздушная»: без бокового меню, нижний док с «Ещё».
 
 const KEY = 'multistation_dpp_settings_v1';

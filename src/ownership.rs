@@ -27,6 +27,9 @@ const VOTES: &str = "ownership_votes";
 const MAX_CHAIN: usize = 100;
 /// Сколько действует голос.
 const VOTE_SECS: i64 = 14 * 24 * 3600;
+/// Насколько старой может быть запись о выборах, когда она доходит до устройства: дата в ней — слово избранного,
+/// и без предела задним числом оживали бы давно истёкшие голоса. Не бывшее в сети дольше приглашают заново.
+const ELECTION_SECS: i64 = 30 * 24 * 3600;
 const CLOCK_SKEW_SECS: i64 = 24 * 3600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,7 +154,7 @@ pub fn voters(conn: &Connection, network_id: &str) -> rusqlite::Result<Vec<Strin
     let mut out = Vec::new();
     for id in rows {
         let id = id?;
-        if !crate::child_mode::was_child(conn, &id, i64::MAX as u64)? {
+        if crate::child_mode::trusted_adult(conn, &id)? {
             out.push(id);
         }
     }
@@ -234,7 +237,8 @@ fn apply_change(conn: &Connection, network_id: &str, r: &Record) -> AppResult<bo
                 .backup
                 .as_ref()
                 .is_some_and(|b| b.gen == r.gen && b.at > d.at && b.to != r.to);
-            d.kind == "designate"
+            crate::child_mode::trusted_adult(conn, &r.to)?
+                && d.kind == "designate"
                 && d.gen == r.gen
                 && d.from == r.from
                 && d.to == r.to
@@ -264,7 +268,10 @@ fn apply_change(conn: &Connection, network_id: &str, r: &Record) -> AppResult<bo
                 })
                 .map(|v| v.by.as_str())
                 .collect();
-            eligible.contains(&r.to)
+            let now = crypto::now_unix();
+            r.at >= now.saturating_sub(ELECTION_SECS)
+                && r.at <= now.saturating_add(CLOCK_SKEW_SECS)
+                && eligible.contains(&r.to)
                 && votes_needed(eligible.len()).is_some_and(|need| supporters.len() >= need)
                 && signed_by(conn, network_id, r, &r.to)
         }
@@ -517,12 +524,42 @@ fn require_target(node: &Node, m: &Me, device_id: &str) -> AppResult<()> {
     }
 }
 
+/// Запасным и новым главным по передаче может быть только взрослое устройство (детское берёт роль лишь кодом).
+fn require_adult_target(node: &Node, device_id: &str) -> AppResult<()> {
+    let conn = node.db.lock().expect("db lock");
+    if crate::child_mode::trusted_adult(&conn, device_id)? {
+        Ok(())
+    } else {
+        Err(AppError::forbidden(
+            "a child device cannot be the main one; confirm it is used by an adult first",
+        ))
+    }
+}
+
+/// Бывшие детские устройства, объявившие себя взрослыми, но ещё не подтверждённые главным.
+pub fn unconfirmed_adults(conn: &Connection, network_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT device_id FROM devices WHERE network_id=?1 AND status='active'")?;
+    let ids = stmt.query_map([network_id], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for id in ids {
+        let id = id?;
+        if !crate::child_mode::was_child(conn, &id, i64::MAX as u64)?
+            && !crate::child_mode::trusted_adult(conn, &id)?
+        {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
 /// Главное устройство назначает запасное (`None` — снять назначение).
 pub fn designate(node: &Node, to: Option<&str>) -> AppResult<()> {
     let m = me(node)?;
     m.require_main()?;
     if let Some(to) = to {
         require_target(node, &m, to)?;
+        require_adult_target(node, to)?;
         require_updated(node, &m)?;
     }
     let previous = m.current.backup.as_ref().map_or(0, |b| b.at);
@@ -599,6 +636,7 @@ pub fn transfer(node: &Node, to: &str) -> AppResult<()> {
     let m = me(node)?;
     m.require_main()?;
     require_target(node, &m, to)?;
+    require_adult_target(node, to)?;
     require_updated(node, &m)?;
     let mut record = m.record("transfer", to, crypto::now_unix());
     record.old_seq = old_seq(node, &m.id);
@@ -699,4 +737,203 @@ pub fn takeover(node: &Node, code: Option<&str>) -> AppResult<()> {
         json!({ "device_id": m.owner, "revoked_at": crypto::now_rfc3339(), "reason": "main device replaced" }),
     )?;
     crate::family_keys::rotate(node)
+}
+
+/// Замечания проверки безопасности: выборы, роли и права в чатах на настоящей схеме базы.
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::db::NodeConfig;
+    use crate::events::Event;
+    use std::sync::Arc;
+
+    const NET: &str = "net";
+
+    fn family(ids: &[&str]) -> (tempfile::TempDir, Arc<Node>, Vec<SigningKey>) {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "t".into(),
+            local_port: 0,
+            peer_port: 0,
+            advertise_url: None,
+        })
+        .unwrap();
+        let mut keys = Vec::new();
+        {
+            let conn = node.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO networks(network_id, name, owner_device_id, created_at, invite_secret) VALUES(?1, 'f', ?2, 'x', 's')",
+                params![NET, ids[0]],
+            )
+            .unwrap();
+            for (i, id) in ids.iter().enumerate() {
+                let key = SigningKey::from_bytes(&[i as u8 + 1; 32]);
+                conn.execute(
+                    "INSERT INTO devices(device_id, network_id, name, public_key, address, status, joined_at)
+                     VALUES(?1, ?2, ?1, ?3, '', 'active', 'x')",
+                    params![id, NET, crypto::public_key_b64(&key)],
+                )
+                .unwrap();
+                keys.push(key);
+            }
+        }
+        (dir, node, keys)
+    }
+
+    fn role(conn: &Connection, device: &str, seq: u64, role: &str) {
+        conn.execute(
+            "INSERT INTO device_role_history(device_id, seq, role, created_at) VALUES(?1, ?2, ?3, 'x')",
+            params![device, seq as i64, role],
+        )
+        .unwrap();
+    }
+
+    fn record(kind: &str, to: &str, at: i64, by: &str, key: &SigningKey) -> Record {
+        sign(
+            NET,
+            key,
+            Record {
+                kind: kind.into(),
+                gen: 1,
+                from: "main".into(),
+                to: to.into(),
+                at,
+                old_seq: 0,
+                sig: String::new(),
+                warrant: None,
+                by: by.into(),
+                votes: Vec::new(),
+            },
+        )
+    }
+
+    fn event(
+        device: &str,
+        seq: u64,
+        entity: &str,
+        op: &str,
+        id: &str,
+        payload: serde_json::Value,
+    ) -> Event {
+        Event {
+            event_id: format!("{device}-{seq}"),
+            network_id: NET.into(),
+            device_id: device.into(),
+            seq,
+            entity_type: entity.into(),
+            op: op.into(),
+            entity_id: id.into(),
+            payload,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            deps: Default::default(),
+            signature: String::new(),
+            payload_hash: None,
+            sig2: None,
+            redacted: false,
+        }
+    }
+
+    #[test]
+    fn child_that_calls_itself_adult_does_not_vote() {
+        let (_d, node, _k) = family(&["main", "a", "kid"]);
+        let conn = node.db.lock().unwrap();
+        role(&conn, "kid", 1, "child");
+        role(&conn, "kid", 2, "adult");
+        assert_eq!(voters(&conn, NET).unwrap(), vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn backdated_election_does_not_revive_expired_votes() {
+        let (_d, node, k) = family(&["main", "a", "b"]);
+        let conn = node.db.lock().unwrap();
+        let old = crypto::now_unix() - 200 * 24 * 3600;
+        let mut election = record("election", "a", old, "", &k[1]);
+        election.votes = vec![
+            record("vote", "a", old, "a", &k[1]),
+            record("vote", "a", old, "b", &k[2]),
+        ];
+        assert!(!apply_change(&conn, NET, &election).unwrap());
+    }
+
+    #[test]
+    fn child_device_cannot_take_over_as_backup() {
+        let (_d, node, k) = family(&["main", "kid"]);
+        let conn = node.db.lock().unwrap();
+        role(&conn, "kid", 1, "child");
+        let now = crypto::now_unix();
+        let mut takeover = record("takeover", "kid", now, "", &k[1]);
+        takeover.warrant = Some(Box::new(record("designate", "kid", now, "", &k[0])));
+        assert!(!apply_change(&conn, NET, &takeover).unwrap());
+    }
+
+    #[test]
+    fn chat_without_creator_is_moderated_by_the_main_device_only() {
+        let (_d, node, _k) = family(&["main", "a"]);
+        let conn = node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO conversations(conversation_id, title, created_at) VALUES('c', 't', 'x')",
+            [],
+        )
+        .unwrap();
+        assert!(!crate::chat::may_moderate(&conn, "c", "a").unwrap());
+        assert!(crate::chat::may_moderate(&conn, "c", "main").unwrap());
+    }
+
+    #[test]
+    fn stranger_cannot_trash_or_restore_a_chat() {
+        let (_d, node, _k) = family(&["main", "a", "b"]);
+        let conn = node.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO conversations(conversation_id, title, created_at, created_by) VALUES('c', 't', 'x', 'a')",
+            [],
+        )
+        .unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        crate::chat::project(
+            &conn,
+            &event("b", 1, "conversation", "trash", "c", json!({})),
+        )
+        .unwrap();
+        crate::chat::project(
+            &conn,
+            &event(
+                "b",
+                2,
+                "conversation",
+                "restore",
+                "c",
+                json!({"cancels": {"a": 5}}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            (count("conversation_trash"), count("conversation_untrash")),
+            (0, 0)
+        );
+        crate::chat::project(
+            &conn,
+            &event("a", 1, "conversation", "trash", "c", json!({})),
+        )
+        .unwrap();
+        crate::chat::project(
+            &conn,
+            &event(
+                "main",
+                1,
+                "conversation",
+                "restore",
+                "c",
+                json!({"cancels": {"a": 1}}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            (count("conversation_trash"), count("conversation_untrash")),
+            (1, 1)
+        );
+    }
 }

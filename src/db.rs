@@ -543,6 +543,10 @@ CREATE TABLE IF NOT EXISTS role_blocks (
 
 -- Роли устройств семьи из журнала (событие `device_role/set`, подписано самим устройством): роль на момент
 -- события устройства с номером seq — последняя запись этого устройства с меньшим seq.
+CREATE TABLE IF NOT EXISTS device_role_confirmed (
+    device_id TEXT PRIMARY KEY,
+    upto      INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS device_role_history (
     device_id  TEXT NOT NULL,
     seq        INTEGER NOT NULL,

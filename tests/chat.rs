@@ -2362,3 +2362,196 @@ async fn family_passport_is_restored_only_with_the_recovery_code() {
     let notes = other.get("/api/notes").await;
     assert!(notes.to_string().contains("секретная-строка"), "{notes}");
 }
+
+/// Чужой «паспорт» с чужим кодом не попадает в семью, у которой есть свой код восстановления.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn family_passport_of_another_family_is_refused() {
+    let (evil, _e) = pair().await;
+    let (a, _b) = pair().await;
+    let code = evil.post("/api/family/recovery-code", json!({})).await["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    evil.post("/api/notes", json!({ "title": "подложено", "body": "x" }))
+        .await;
+    let file = evil.post("/api/family/passport/export", json!({})).await["data"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    a.post("/api/family/recovery-code", json!({})).await;
+    let (status, _) = a
+        .send(
+            reqwest::Method::POST,
+            "/api/family/passport/restore",
+            Some(json!({ "data": file, "code": code })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!a.get("/api/notes").await.to_string().contains("подложено"));
+}
+
+/// Бывшее детское устройство голосует только после подтверждения главным.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn former_child_votes_only_after_the_main_device_confirms() {
+    let (a, b) = pair().await;
+    let c = join_third(&a, "C").await;
+    set_child(&b).await;
+    sync_all(&[&b, &a, &c]).await;
+    b.put("/api/roles/policy", json!({ "role": "adult" })).await;
+    sync_all(&[&b, &a, &c]).await;
+    let status = a.get("/api/family/ownership").await;
+    assert_eq!(status["voters"], json!([c.id()]), "{status}");
+    assert_eq!(status["unconfirmed"], json!([b.id()]), "{status}");
+    a.post("/api/family/confirm-adult", json!({ "device_id": b.id() }))
+        .await;
+    sync_all(&[&a, &b, &c]).await;
+    let status = c.get("/api/family/ownership").await;
+    assert_eq!(status["voters"].as_array().unwrap().len(), 2, "{status}");
+    assert_eq!(status["unconfirmed"], json!([]));
+}
+
+// ---------- Вложения ----------
+
+const JPEG: &[u8] = &[
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 1, 2, 3, 4,
+];
+
+impl TestNode {
+    async fn upload(&self, chat: &str, query: &str, bytes: &[u8]) -> (StatusCode, Value) {
+        let resp = self
+            .client
+            .post(format!(
+                "{}/api/chats/{chat}/attachments?{query}",
+                self.local
+            ))
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .expect("upload");
+        let status = resp.status();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn download(&self, hash: &str) -> (StatusCode, String, Vec<u8>) {
+        let resp = self
+            .client
+            .get(format!("{}/api/attachments/{hash}", self.local))
+            .send()
+            .await
+            .expect("download");
+        let status = resp.status();
+        let kind = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        (status, kind, resp.bytes().await.unwrap().to_vec())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachments_reach_the_peer_and_disappear_with_the_message() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Семья").await;
+
+    // Негодное не принимается: чужой вид, «фото», которое не картинка, неизвестный и непроверенный хэш.
+    for query in ["kind=video&name=a", "kind=photo&name=a.jpg"] {
+        let (code, err) = a.upload(&chat, query, b"<html></html>").await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert_eq!(err["code"], "bad_attachment");
+    }
+    for hash in ["0".repeat(64), "..".to_string()] {
+        let (code, _) = a
+            .send(
+                reqwest::Method::POST,
+                &format!("/api/chats/{chat}/messages"),
+                Some(json!({"body": "", "attachment_hash": hash, "attachment_kind": "photo"})),
+            )
+            .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+
+    let (code, up) = a.upload(&chat, "kind=photo&name=..%2Fcat.jpg", JPEG).await;
+    assert_eq!(code, StatusCode::OK, "{up}");
+    let hash = up["hash"].as_str().unwrap().to_string();
+    let sent = a
+        .post(
+            &format!("/api/chats/{chat}/messages"),
+            json!({"body": "", "attachment_hash": hash, "attachment_kind": "photo"}),
+        )
+        .await["message_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(a.chat(&chat).await.unwrap()["last_body"], "📷 Фото");
+
+    sync_both(&a, &b).await;
+    let got = b.messages(&chat).await;
+    let m = find(&got, &sent);
+    assert_eq!(m["attachment_name"], "cat.jpg");
+    assert_eq!(m["attachment_size"], JPEG.len());
+    assert_eq!(m["attachment_local"], false);
+    // Пока не скачано, на устройстве содержимого нет; после скачивания — те же байты.
+    assert_eq!(b.download(&hash).await.0, StatusCode::NOT_FOUND);
+    let res = b
+        .post(&format!("/api/attachments/{hash}/fetch"), json!({}))
+        .await;
+    assert_eq!(res["complete"], true);
+    let (code, kind, bytes) = b.download(&hash).await;
+    assert_eq!(
+        (code, kind.as_str(), bytes.as_slice()),
+        (StatusCode::OK, "image/jpeg", JPEG)
+    );
+    assert_eq!(
+        find(&b.messages(&chat).await, &sent)["attachment_local"],
+        true
+    );
+
+    // Удаление у всех убирает и файл на обоих устройствах.
+    a.delete(&format!("/api/messages/{sent}?scope=all")).await;
+    sync_both(&a, &b).await;
+    for n in [&a, &b] {
+        dpp::chat::flush_redactions(&n.node);
+        assert_eq!(n.download(&hash).await.0, StatusCode::NOT_FOUND);
+        assert!(!n.node.data_dir.join("blobs").join(&hash).exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_sends_photo_and_voice_but_not_files() {
+    let (a, b) = pair().await;
+    let chat = a.new_chat("Семья").await;
+    sync_both(&a, &b).await;
+    let (code, up) = a.upload(&chat, "kind=file&name=doc.txt", b"text").await;
+    assert_eq!(code, StatusCode::OK, "{up}");
+    let file = up["hash"].as_str().unwrap().to_string();
+    a.post(
+        &format!("/api/chats/{chat}/messages"),
+        json!({"body": "", "attachment_hash": file, "attachment_kind": "file"}),
+    )
+    .await;
+    sync_both(&a, &b).await;
+    set_child(&b).await;
+
+    let (code, err) = b.upload(&chat, "kind=file&name=a.txt", b"mine").await;
+    assert_eq!(code, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["code"], "child_forbidden");
+    // И чужой файл из переписки ребёнок не пересылает.
+    let (code, _) = b
+        .send(
+            reqwest::Method::POST,
+            &format!("/api/chats/{chat}/messages"),
+            Some(json!({"body": "", "attachment_hash": file, "attachment_kind": "file"})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+
+    let (code, up) = b.upload(&chat, "kind=photo&name=a.jpg", JPEG).await;
+    assert_eq!(code, StatusCode::OK, "{up}");
+    b.post(
+        &format!("/api/chats/{chat}/messages"),
+        json!({"body": "", "attachment_hash": up["hash"], "attachment_kind": "photo"}),
+    )
+    .await;
+}
