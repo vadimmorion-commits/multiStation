@@ -295,8 +295,8 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
               </label>
               <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]" data-testid="msx-howto">
                 {t(
-                  'Портал Media Station X: впишите тот же адрес, что вводите на телевизоре (например, example.com), сохраните и нажмите «Смотреть» в «Кинотеатре». Откроется отдельное окно со сторонней веб-версией Media Station X (msx.benzac.de); программа не отвечает за то, что показывает портал.',
-                  'Media Station X portal: type the same address you enter on the TV (for example, example.com), save it and press Play in Cinema. A separate window opens with the third-party web version of Media Station X (msx.benzac.de); the app is not responsible for what the portal shows.',
+                  'Портал Media Station X: впишите тот же адрес, что вводите на телевизоре (например, http://example.com/portal), сохраните и нажмите «Смотреть» в «Кинотеатре». Откроется отдельное окно со сторонней веб-версией портала; программа не отвечает за то, что он показывает.',
+                  'Media Station X portal: type the same address you enter on the TV (for example, http://example.com/portal), save it and press Play in Cinema. A separate window opens with the third-party web version of the portal; the app is not responsible for what the portal shows.',
                 )}
               </p>
               {formError && <SoftNotice>{formError}</SoftNotice>}

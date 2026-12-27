@@ -2,7 +2,7 @@ use crate::crypto;
 use crate::db::{index_for_search, Node};
 use crate::error::{AppError, AppResult};
 use crate::events::{create_local_event, FileMetaPayload};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -442,6 +442,112 @@ pub fn file_id_for_hash(node: &Node, hash: &str) -> AppResult<Option<String>> {
 
 pub fn delete_chunk_file(path: &Path) {
     let _ = std::fs::remove_file(path);
+}
+
+/// Ссылается ли ещё кто-то на содержимое с этим хэшем: другой файл с тем же содержимым или вложение сообщения.
+pub fn hash_in_use(conn: &Connection, hash: &str) -> AppResult<bool> {
+    let file: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM files WHERE hash=?1 LIMIT 1",
+            params![hash],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if file.is_some() {
+        return Ok(true);
+    }
+    let attachment: Option<i64> = conn
+        .query_row(
+            // У удалённых сообщений вложение отвязано (attachment_hash=NULL), поэтому фильтр не нужен.
+            "SELECT 1 FROM messages WHERE attachment_hash=?1 LIMIT 1",
+            params![hash],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(attachment.is_some())
+}
+
+/// Убирает из базы служебные записи содержимого (`file_chunks`, `file_locations`, `transfers`, `file_objects`),
+/// если на этот хэш больше никто не ссылается. `true` — записи удалены.
+pub fn release_hash_rows(conn: &Connection, hash: &str) -> AppResult<bool> {
+    if hash_in_use(conn, hash)? {
+        return Ok(false);
+    }
+    conn.execute("DELETE FROM file_chunks WHERE hash=?1", params![hash])?;
+    conn.execute("DELETE FROM file_locations WHERE hash=?1", params![hash])?;
+    conn.execute("DELETE FROM transfers WHERE hash=?1", params![hash])?;
+    conn.execute("DELETE FROM file_objects WHERE hash=?1", params![hash])?;
+    Ok(true)
+}
+
+/// Убирает с диска куски содержимого, на которое больше нет ссылок (после удаления файла, в том числе по событию
+/// семьи). Возвращает число удалённых кусков. Исходные файлы пользователя вне `data_dir` не затрагиваются.
+pub fn cleanup_orphan_chunks(node: &Node, hash: &str) -> AppResult<u64> {
+    let dir = blob_dir(node, hash)?;
+    let freed = {
+        let conn = node.db.lock().expect("db lock");
+        release_hash_rows(&conn, hash)?
+    };
+    if !freed {
+        return Ok(0);
+    }
+    let mut removed = 0u64;
+    if dir.exists() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().ends_with(".chunk") {
+                    removed += 1;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(removed)
+}
+
+/// Удаление файла на узле: подписанное событие семьи (как у заметок) и уборка кусков, если содержимое больше
+/// не нужно ни другому файлу, ни вложению сообщения. Исходный файл пользователя не трогаем: узел удаляет только
+/// свои копии в `data_dir/blobs` и запись о файле.
+pub fn delete_file(node: &Arc<Node>, file_id: &str) -> AppResult<Value> {
+    let hash: String = {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
+            "SELECT hash FROM files WHERE file_id=?1",
+            params![file_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("file not found"))?
+    };
+    let event_id = if node.network_id().is_some() {
+        let identity = node.identity();
+        let event = create_local_event(
+            node,
+            "file",
+            "delete",
+            file_id,
+            json!({
+                "file_id": file_id,
+                "deleted_at": crypto::now_rfc3339(),
+                "deleted_by": identity.name,
+            }),
+        )?;
+        Some(event.event_id)
+    } else {
+        // Вне сети событие записать некуда: удаляем только локальную запись.
+        let conn = node.db.lock().expect("db lock");
+        conn.execute("DELETE FROM files WHERE file_id=?1", params![file_id])?;
+        crate::db::remove_from_search(&conn, "file", file_id)?;
+        release_hash_rows(&conn, &hash)?;
+        None
+    };
+    let freed_chunks = cleanup_orphan_chunks(node, &hash)?;
+    Ok(json!({
+        "deleted": true,
+        "file_id": file_id,
+        "event_id": event_id,
+        "freed_chunks": freed_chunks,
+    }))
 }
 
 /// Swarm-режим загрузки: недостающие блоки качаются параллельно с нескольких

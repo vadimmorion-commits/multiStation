@@ -1,84 +1,109 @@
-# Рисует icons/multistation.ico (16..256 px) по мотивам web/public/favicon.svg.
+# Рисует значок программы: icons/multistation.ico, favicon.ico, favicon.svg, icon-256.png и PNG для Android.
+# Тёмная плитка с голубым кантом. Векторные значки Android (res/drawable) и BrandMark в вебе повторяют этот рисунок.
 # Запуск: powershell -ExecutionPolicy Bypass -File scripts/make_ico.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$out = Join-Path $root 'icons\multistation.ico'
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent $out) | Out-Null
-
 Add-Type -AssemblyName System.Drawing
 
-function New-IconPng([int]$size) {
+$dark = [System.Drawing.ColorTranslator]::FromHtml('#0F172A')
+$blue = [System.Drawing.ColorTranslator]::FromHtml('#38BDF8')
+$white = [System.Drawing.Color]::White
+
+function New-IconPng([int]$size, [bool]$circle = $false) {
   $bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $g.Clear([System.Drawing.Color]::Transparent)
-  $s = [single]($size / 64.0)
+  $g.SmoothingMode = 'AntiAlias'
+  $g.PixelOffsetMode = 'HighQuality'
+  $g.ScaleTransform([single]($size / 64.0), [single]($size / 64.0))
+  # В мелких размерах линии толще, центральная точка убрана.
+  $small = $size -le 24
 
   $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $r = [single](16 * $s)
-  $w = [single]$size
-  $path.AddArc([single]0, [single]0, $r, $r, 180, 90)
-  $path.AddArc([single]($w - $r), [single]0, $r, $r, 270, 90)
-  $path.AddArc([single]($w - $r), [single]($w - $r), $r, $r, 0, 90)
-  $path.AddArc([single]0, [single]($w - $r), $r, $r, 90, 90)
-  $path.CloseFigure()
-  $bg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 15, 23, 42))
-  $g.FillPath($bg, $path)
+  if ($circle) {
+    $path.AddEllipse(0, 0, 64, 64)
+  } else {
+    $d = 28
+    $path.AddArc(0, 0, $d, $d, 180, 90)
+    $path.AddArc(64 - $d, 0, $d, $d, 270, 90)
+    $path.AddArc(64 - $d, 64 - $d, $d, $d, 0, 90)
+    $path.AddArc(0, 64 - $d, $d, $d, 90, 90)
+    $path.CloseFigure()
+  }
+  $g.FillPath((New-Object System.Drawing.SolidBrush($dark)), $path)
+  # Кант: внутренняя половина обводки двойной ширины.
+  $rim = if ($small) { 5 } else { 4 }
+  $g.SetClip($path)
+  $g.DrawPath((New-Object System.Drawing.Pen($blue, [single](2 * $rim))), $path)
+  $g.ResetClip()
 
-  $penDash = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(72, 56, 189, 248), [single](2.5 * $s))
-  $penDash.DashPattern = [single[]]@(1.6, 1.6)
-  $g.DrawEllipse($penDash, [single](11 * $s), [single](11 * $s), [single](42 * $s), [single](42 * $s))
+  $k = if ($circle) { 0.76 } else { 0.84 }
+  $g.TranslateTransform(32, 32)
+  $g.ScaleTransform($k, $k)
+  $g.TranslateTransform(-32, -32)
 
-  $penTri = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(178, 56, 189, 248), [single](2.5 * $s))
-  $penTri.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+  $pen = New-Object System.Drawing.Pen($blue, [single]$(if ($small) { 6.5 } else { 5 }))
+  $pen.LineJoin = 'Round'
   $pts = [System.Drawing.PointF[]]@(
-    (New-Object System.Drawing.PointF([single](32 * $s), [single](16 * $s))),
-    (New-Object System.Drawing.PointF([single](45 * $s), [single](40 * $s))),
-    (New-Object System.Drawing.PointF([single](19 * $s), [single](40 * $s)))
+    (New-Object System.Drawing.PointF(32, 13)),
+    (New-Object System.Drawing.PointF(52, 48)),
+    (New-Object System.Drawing.PointF(12, 48))
   )
-  $g.DrawPolygon($penTri, $pts)
-
-  $cyan = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 56, 189, 248))
-  $white = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 248, 250, 252))
-  $g.FillEllipse($cyan, [single](25.5 * $s), [single](24.5 * $s), [single](13 * $s), [single](13 * $s))
-  $g.FillEllipse($white, [single](28 * $s), [single](11 * $s), [single](8 * $s), [single](8 * $s))
-  $g.FillEllipse($white, [single](42 * $s), [single](37 * $s), [single](8 * $s), [single](8 * $s))
-  $g.FillEllipse($white, [single](14 * $s), [single](37 * $s), [single](8 * $s), [single](8 * $s))
+  $g.DrawPolygon($pen, $pts)
+  $r = if ($small) { 9.5 } else { 8.5 }
+  $nodeBrush = New-Object System.Drawing.SolidBrush($white)
+  foreach ($p in $pts) {
+    $g.FillEllipse($nodeBrush, [single]($p.X - $r), [single]($p.Y - $r), [single](2 * $r), [single](2 * $r))
+  }
+  if (-not $small) {
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush($blue)), [single]25, [single]29.5, [single]14, [single]14)
+  }
 
   $g.Dispose()
   $ms = New-Object System.IO.MemoryStream
   $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
-  $bytes = $ms.ToArray()
-  $ms.Dispose()
-  return $bytes
+  return , $ms.ToArray()
 }
 
-$sizes = @(256, 64, 48, 32, 16)
-$pngs = New-Object System.Collections.ArrayList
-foreach ($s in $sizes) {
-  $bytes = [byte[]](New-IconPng $s)
-  [void]$pngs.Add($bytes)
-  Write-Host "  rendered ${s}px: $($bytes.Length) bytes"
-}
-
+$sizes = @(16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)
+$pngs = foreach ($s in $sizes) { , (New-IconPng $s) }
 $ms = New-Object System.IO.MemoryStream
 $bw = New-Object System.IO.BinaryWriter($ms)
 $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
 $offset = 6 + 16 * $sizes.Count
 for ($i = 0; $i -lt $sizes.Count; $i++) {
-  $s = $sizes[$i]
-  $png = [byte[]]$pngs[$i]
-  $dim = if ($s -ge 256) { 0 } else { $s }
-  $bw.Write([byte]$dim); $bw.Write([byte]$dim)
-  $bw.Write([byte]0); $bw.Write([byte]0)
+  $dim = [byte]($sizes[$i] % 256)
+  $bw.Write($dim); $bw.Write($dim); $bw.Write([byte]0); $bw.Write([byte]0)
   $bw.Write([uint16]1); $bw.Write([uint16]32)
-  $bw.Write([uint32]$png.Length)
+  $bw.Write([uint32]$pngs[$i].Length)
   $bw.Write([uint32]$offset)
-  $offset += $png.Length
+  $offset += $pngs[$i].Length
 }
 foreach ($png in $pngs) { $bw.Write([byte[]]$png) }
 $bw.Flush()
-$all = $ms.ToArray()
-[System.IO.File]::WriteAllBytes($out, $all)
-Write-Host "ICO written: $out ($($all.Length) bytes)"
+$ico = $ms.ToArray()
+[System.IO.File]::WriteAllBytes((Join-Path $root 'icons\multistation.ico'), $ico)
+[System.IO.File]::WriteAllBytes((Join-Path $root 'web\public\favicon.ico'), $ico)
+[System.IO.File]::WriteAllBytes((Join-Path $root 'web\public\icon-256.png'), (New-IconPng 256))
+
+$svg = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#0F172A" stroke="#38BDF8" stroke-width="4"/>
+  <g transform="translate(5.12 5.12) scale(.84)">
+    <path d="M32 13L52 48H12Z" fill="none" stroke="#38BDF8" stroke-width="5" stroke-linejoin="round"/>
+    <circle cx="32" cy="13" r="8.5" fill="#fff"/>
+    <circle cx="52" cy="48" r="8.5" fill="#fff"/>
+    <circle cx="12" cy="48" r="8.5" fill="#fff"/>
+    <circle cx="32" cy="36.5" r="7" fill="#38BDF8"/>
+  </g>
+</svg>
+'@
+[System.IO.File]::WriteAllText((Join-Path $root 'web\public\favicon.svg'), $svg)
+
+$densities = @{ mdpi = 48; hdpi = 72; xhdpi = 96; xxhdpi = 144; xxxhdpi = 192 }
+foreach ($d in $densities.Keys) {
+  $dir = Join-Path $root "android\app\src\main\res\mipmap-$d"
+  [System.IO.File]::WriteAllBytes((Join-Path $dir 'ic_launcher.png'), (New-IconPng $densities[$d]))
+  [System.IO.File]::WriteAllBytes((Join-Path $dir 'ic_launcher_round.png'), (New-IconPng $densities[$d] $true))
+}
+Write-Host "Значки обновлены ($($ico.Length) байт в .ico)"

@@ -6,7 +6,7 @@ const KEY = 'multistation_dpp_settings_v1';
 const PHONE = { width: 390, height: 844 };
 const SMALL = { width: 360, height: 740 };
 const DESK = { width: 1280, height: 800 };
-const DOCK = ['Обзор', 'Чаты и звонки', 'Медиа', 'Файлы', 'Сеть', 'Ещё'];
+const DOCK = ['Обзор', 'Чаты', 'Медиа', 'Файлы', 'Сеть', 'Ещё'];
 
 async function open(page: Page, size: { width: number; height: number }, settings?: Record<string, unknown>) {
   await page.setViewportSize(size);

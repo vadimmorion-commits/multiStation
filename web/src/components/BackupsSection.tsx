@@ -3,6 +3,7 @@ import { AppSettings, BackupSnapshot } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { RecoveryPanel } from './RecoveryPanel';
+import { ChatConfirmDialog } from './ChatConfirmDialog';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
 import { notifyError } from '../lib/notify';
@@ -137,12 +138,12 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <section className="lg:col-span-7 ms-card p-6 space-y-4">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
-            {lang === 'ru' ? 'Создать снимок или офлайн-пакет' : 'Create Snapshot or Offline Bundle'}
+            {lang === 'ru' ? 'Создать резервную копию или офлайн-пакет' : 'Create Backup or Offline Bundle'}
           </h2>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
             {lang === 'ru'
-              ? 'Снимок включает журнал событий SQLite, проекции, настройки сети и ключи устройства. Укажите пароль для шифрования AES-256-GCM.'
-              : 'Snapshots include your SQLite event log, projections, network settings, and device keys. Add a passphrase for AES-256-GCM encryption.'}
+              ? 'Копия включает базу данных устройства (заметки, задачи, чаты, список файлов), настройки сети и ключи устройства. Укажите пароль для шифрования AES-256-GCM.'
+              : 'A backup includes the device database (notes, tasks, chats, file list), network settings, and device keys. Add a passphrase for AES-256-GCM encryption.'}
           </p>
 
           <div className="space-y-1.5">
@@ -307,7 +308,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
                 <Icon name={bk.kind === 'bundle' ? 'usb' : 'backup'} size={15} className="text-[var(--accent)]" />
                 <span>{bk.id}</span>
                 <span className="text-xs font-normal text-[var(--text-muted)]">
-                  · {bk.kind === 'bundle' ? '.dpp-bundle' : 'SQLite Snapshot'}
+                  · {bk.kind === 'bundle' ? '.dpp-bundle' : lang === 'ru' ? 'Копия базы данных' : 'Database snapshot'}
                 </span>
               </div>
               <div className="text-xs text-[var(--text-muted)] tabular-nums">
@@ -323,7 +324,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
                   {lang === 'ru' ? 'Проверен' : 'Verified'}
                 </span>
               )}
-              {!childProfile && restoreId !== bk.id && (
+              {!childProfile && (
                 <button
                   type="button"
                   onClick={() => setRestoreId(bk.id)}
@@ -333,30 +334,33 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
                 </button>
               )}
               {!childProfile && restoreId === bk.id && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => doRestore(bk)}
-                    disabled={restoreBusy}
-                    className="ms-btn-primary text-xs py-1.5 px-3 disabled:opacity-50"
-                  >
-                    {restoreBusy
-                      ? lang === 'ru'
-                        ? 'Восстановление…'
-                        : 'Restoring…'
-                      : lang === 'ru'
-                        ? 'Подтвердить восстановление'
-                        : 'Confirm restore'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRestoreId(null)}
-                    disabled={restoreBusy}
-                    className="ms-btn-secondary text-xs py-1.5 px-3 disabled:opacity-50"
-                  >
-                    {lang === 'ru' ? 'Отмена' : 'Cancel'}
-                  </button>
-                </div>
+                <ChatConfirmDialog
+                  title={lang === 'ru' ? 'Восстановить данные из копии?' : 'Restore data from this backup?'}
+                  text={
+                    lang === 'ru'
+                      ? 'Данные на этом устройстве будут заменены содержимым копии: заметки, задачи, чаты, список файлов, настройки сети и ключи устройства станут такими, какими были на момент копии. Всё, что появилось после неё, пропадёт. Сами файлы на диске и список копий останутся, страница перезагрузится.'
+                      : 'Data on this device will be replaced by the contents of the backup: notes, tasks, chats, file list, network settings and device keys will be as they were when the backup was made. Anything added since then will be lost. Files on disk and the backup list stay; the page will reload.'
+                  }
+                  choices={[
+                    {
+                      id: 'restore',
+                      label: restoreBusy
+                        ? lang === 'ru'
+                          ? 'Восстановление…'
+                          : 'Restoring…'
+                        : lang === 'ru'
+                          ? 'Восстановить'
+                          : 'Restore',
+                      danger: true,
+                      onSelect: () => doRestore(bk),
+                    },
+                  ]}
+                  cancelLabel={lang === 'ru' ? 'Отмена' : 'Cancel'}
+                  onCancel={() => {
+                    if (!restoreBusy) setRestoreId(null);
+                  }}
+                  testId="backup-restore-dialog"
+                />
               )}
             </div>
           </div>

@@ -849,13 +849,15 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) =
 };
 
 export const BrandMark: React.FC<{ size?: number }> = ({ size = 34 }) => (
-  <svg width={size} height={size} viewBox="0 0 40 40" fill="none" aria-hidden="true" className="shrink-0">
-    <rect width="40" height="40" rx="11" fill="var(--accent-soft)" stroke="var(--accent)" strokeOpacity="0.4" strokeWidth="1.2" />
-    <circle cx="20" cy="20" r="12.5" stroke="var(--accent)" strokeOpacity="0.35" strokeWidth="1.4" strokeDasharray="3 3" />
-    <path d="M20 10.5L28.5 25.5H11.5L20 10.5Z" stroke="var(--accent)" strokeWidth="1.6" strokeLinejoin="round" />
-    <circle cx="20" cy="19.5" r="3.6" fill="var(--accent)" />
-    <circle cx="20" cy="10" r="2.2" fill="var(--text-primary)" />
-    <circle cx="28.8" cy="25.8" r="2.2" fill="var(--text-primary)" />
-    <circle cx="11.2" cy="25.8" r="2.2" fill="var(--text-primary)" />
+  // Тот же рисунок и те же цвета, что у значка программы (scripts/make_ico.ps1), в любой теме.
+  <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true" className="shrink-0">
+    <rect x="2" y="2" width="60" height="60" rx="12" fill="#0F172A" stroke="#38BDF8" strokeWidth="4" />
+    <g transform="translate(5.12 5.12) scale(.84)">
+      <path d="M32 13L52 48H12Z" stroke="#38BDF8" strokeWidth="5" strokeLinejoin="round" />
+      <circle cx="32" cy="13" r="8.5" fill="#fff" />
+      <circle cx="52" cy="48" r="8.5" fill="#fff" />
+      <circle cx="12" cy="48" r="8.5" fill="#fff" />
+      <circle cx="32" cy="36.5" r="7" fill="#38BDF8" />
+    </g>
   </svg>
 );

@@ -52,7 +52,13 @@ const FILES = {
 };
 
 async function openFiles(page: Page, size = DESK) {
-  await page.route('**/api/files', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: FILES }) : r.continue()));
+  await page.route('**/api/files', async (r) => {
+    if (r.request().method() !== 'GET') return r.continue();
+    // Файл «alpha» — этого устройства, остальные чужие: удалить можно только свой.
+    const status = await (await r.fetch({ url: new URL('/api/status', r.request().url()).toString() })).json();
+    const files = FILES.files.map((f) => (f.file_id === 'a' ? { ...f, owner_device_id: status.identity.device_id } : f));
+    return r.fulfill({ json: { files } });
+  });
   await open(page, size);
   if (size.width < 1024) await page.getByRole('button', { name: 'Файлы и документы' }).last().click();
   else await nav(page, 'Файлы и документы').click();
@@ -88,9 +94,10 @@ test('файлы: сортировка по колонкам, простой с�
     await expect(page.getByTitle('Удалить')).toHaveCount(0);
     return;
   }
-  // удаление по-прежнему спрашивает подтверждение
-  await page.getByTitle('Удалить').first().click();
-  await expect(page.getByRole('group', { name: /Удалить/ })).toBeVisible();
+  // кнопка есть только у своего файла, удаление спрашивает подтверждение
+  await expect(page.locator('main').getByTitle('Удалить')).toHaveCount(1);
+  await page.locator('main').getByTitle('Удалить').click();
+  await expect(page.getByTestId('file-delete-dialog')).toBeVisible();
 });
 
 test('кинотеатр: пустой список, свои источники, прямой файл и «открыть отдельно» с подтверждением', async ({ page }) => {

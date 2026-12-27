@@ -86,7 +86,7 @@ ru.RemoveBackupsQuestion=Удалить также резервные копии
 uk.RemoveBackupsQuestion=Видалити також резервні копії налаштувань «Мій ПК»?%n%n%1%n%nЦе знімки, які помічник «Мій ПК» зберігав перед кожною зміною налаштувань Windows (для всіх користувачів цього комп'ютера). Без них відкотити зміни, зроблені через «Мій ПК», буде неможливо. Якщо не впевнені, натисніть «Ні»: копії залишаться.
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "{cm:AutostartTask}"; Flags: unchecked
 
 [InstallDelete]

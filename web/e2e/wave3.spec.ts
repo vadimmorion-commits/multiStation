@@ -205,7 +205,7 @@ async function openMockedChat(page: Page, list: () => any[]) {
   );
   await page.route('**/api/chats/conv-e2e-mute/read', (route) => route.fulfill({ json: { marked: 0 } }));
   await page.goto(process.env.DPP_URL!);
-  await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
+  await page.getByRole('button', { name: 'Чаты' }).first().click();
   // на телефоне сначала список «Все чаты»: переписка открывается нажатием (чат в подмене один, название может быть пустым)
   await page.getByTestId('chat-list-item').first().click();
   await expect(page.getByTestId('chat-msg').first()).toBeVisible();
@@ -257,7 +257,7 @@ test('чат без названия: «Чат» меняется вместе �
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: 'Внешний вид и темы' }).first().click();
   await page.getByRole('button', { name: 'English' }).click();
-  await page.getByRole('button', { name: 'Chats & Calls' }).first().click();
+  await page.getByRole('button', { name: 'Chats' }).first().click();
   await expect(page.getByTestId('chat-list-item').first()).toContainText('Chat');
 });
 

@@ -23,7 +23,7 @@ test('семейный чат: сообщение отображается со 
   expect(created).toBeLessThan(300);
   await page.reload();
 
-  await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
+  await page.getByRole('button', { name: 'Чаты' }).first().click();
   await page.locator('aside').getByText(title).first().click();
 
   // пустое состояние и отсутствие заглушек

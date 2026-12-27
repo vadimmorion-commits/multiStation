@@ -13,7 +13,7 @@ import {
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { VideoThumb } from './VideoThumb';
-import { SHOW_CALLS } from '../lib/hiddenFeatures';
+import { SHOW_ACCESS_REQUESTS, SHOW_CALLS } from '../lib/hiddenFeatures';
 import { planTransportRoute } from '../data/transports';
 import { nodeApi } from '../api';
 import { ConditionSource, detectedLabel, formatCheckTime } from '../lib/netcond';
@@ -28,6 +28,10 @@ const FALLBACK_WIDGETS: DashWidget[] = [
   { id: 'access_requests', w: 5 },
   { id: 'devices', w: 5 },
 ];
+
+/** Плитка «Запросы доступа» пуста, пока заявок нет в API узла: скрываем её тем же признаком. */
+const withoutHiddenWidgets = (list: DashWidget[]): DashWidget[] =>
+  SHOW_ACCESS_REQUESTS ? list : list.filter((w) => w.id !== 'access_requests');
 
 interface OverviewSectionProps {
   settings: AppSettings;
@@ -101,19 +105,19 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
 
   const scope = `device-${nodeInfo?.deviceId || 'local'}`;
   const [catalog, setCatalog] = React.useState<{ id: string; title: string; min_w: number; min_h: number }[]>([]);
-  const [defaultWidgets, setDefaultWidgets] = React.useState<DashWidget[]>(FALLBACK_WIDGETS);
-  const [widgets, setWidgets] = React.useState<DashWidget[]>(FALLBACK_WIDGETS);
+  const [defaultWidgets, setDefaultWidgets] = React.useState<DashWidget[]>(() => withoutHiddenWidgets(FALLBACK_WIDGETS));
+  const [widgets, setWidgets] = React.useState<DashWidget[]>(() => withoutHiddenWidgets(FALLBACK_WIDGETS));
   const [editing, setEditing] = React.useState(false);
   const [dragFrom, setDragFrom] = React.useState<number | null>(null);
 
   React.useEffect(() => {
     nodeApi('/api/dashboard/layouts')
       .then((r) => {
-        setCatalog(r.catalog || []);
-        const def: DashWidget[] = (r.default?.widgets || []).map((w: any) => ({ id: w.id, w: w.w }));
+        setCatalog((r.catalog || []).filter((c: any) => SHOW_ACCESS_REQUESTS || c.id !== 'access_requests'));
+        const def: DashWidget[] = withoutHiddenWidgets((r.default?.widgets || []).map((w: any) => ({ id: w.id, w: w.w })));
         if (def.length) setDefaultWidgets(def);
         const saved = (r.layouts || []).find((l: any) => l.scope === scope);
-        const list: DashWidget[] = (saved?.layout?.widgets || def).map((w: any) => ({ id: w.id, w: w.w }));
+        const list: DashWidget[] = withoutHiddenWidgets((saved?.layout?.widgets || def).map((w: any) => ({ id: w.id, w: w.w })));
         if (list.length || saved) setWidgets(list);
       })
       .catch(() => {});
@@ -406,7 +410,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[var(--text-muted)]">
-                {lang === 'ru' ? 'Подключённые узлы семьи' : 'Connected Family Nodes'}
+                {lang === 'ru' ? 'Подключённые устройства семьи' : 'Connected Family Nodes'}
               </span>
               <button
                 type="button"
@@ -463,7 +467,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
   const applyTemplate = (t: string) => {
     const pick = (ids: string[], w: (id: string) => number): DashWidget[] =>
       ids.map((id) => ({ id, w: Math.max(w(id), catalog.find((c) => c.id === id)?.min_w || 3) }));
-    if (t === 'compact') setWidgets(pick(['network', 'media', 'access_requests', 'devices', 'messages', 'files'], () => 6));
+    if (t === 'compact') setWidgets(pick(SHOW_ACCESS_REQUESTS ? ['network', 'media', 'access_requests', 'devices', 'messages', 'files'] : ['network', 'media', 'devices', 'messages', 'files'], () => 6));
     else if (t === 'media') setWidgets(pick(['media', 'network', 'devices'], (id) => (id === 'media' ? 12 : 6)));
     else if (t === 'minimal') setWidgets(pick(['messages', 'files', 'devices'], () => 4));
     else setWidgets(defaultWidgets);
@@ -498,8 +502,8 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
               <span aria-hidden="true">·</span>
               <span>
                 {lang === 'ru'
-                  ? `Узел: ${localNode.name || nodeName}`
-                  : `Node: ${localNode.name || nodeName}`}
+                  ? `Устройство: ${localNode.name || nodeName}`
+                  : `Device: ${localNode.name || nodeName}`}
               </span>
               {showTechDetails && (
                 <>
@@ -624,6 +628,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
             </div>
           </button>
 
+          {SHOW_ACCESS_REQUESTS && (
           <button
             type="button"
             onClick={() => onNavigate('files')}
@@ -653,6 +658,7 @@ export const OverviewSection: React.FC<OverviewSectionProps> = ({
               </span>
             </div>
           </button>
+          )}
         </div>
       </section>
 

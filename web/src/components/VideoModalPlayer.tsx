@@ -415,11 +415,11 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
                     onChange={(e) => setVideoQuality(e.target.value)}
                     className="ms-select text-xs"
                   >
-                    <option value="Auto">Auto</option>
+                    <option value="Auto">{lang === 'ru' ? 'Авто' : 'Auto'}</option>
                     <option value="4K HDR">4K HDR</option>
                     <option value="1080p">1080p</option>
                     <option value="720p">720p</option>
-                    <option value="Original">Original</option>
+                    <option value="Original">{lang === 'ru' ? 'Оригинал' : 'Original'}</option>
                   </select>
                 </div>
                 <div className="space-y-1">

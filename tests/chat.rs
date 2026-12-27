@@ -2101,9 +2101,10 @@ async fn main_device_transfer_backup_takeover_and_forged_claims() {
             old_seq: 0,
             sig: "AAAA".into(),
             warrant: None,
+            by: String::new(),
+            votes: Vec::new(),
         }],
-        backup: None,
-        recovery: None,
+        ..Default::default()
     };
     dpp::ownership::merge(&c.node, &forged)
         .map_err(|e| e.message)
@@ -2198,4 +2199,166 @@ async fn child_reports_and_recovery_code_makes_it_main() {
     sync_all(&[&b, &c]).await;
     assert_eq!(main_of(&b).await, b.id());
     assert_eq!(main_of(&c).await, b.id());
+}
+
+async fn vote(node: &TestNode, to: &str) -> StatusCode {
+    node.send(
+        reqwest::Method::POST,
+        "/api/family/vote",
+        Some(json!({ "device_id": to })),
+    )
+    .await
+    .0
+}
+
+async fn try_takeover(node: &TestNode) -> StatusCode {
+    node.send(
+        reqwest::Method::POST,
+        "/api/family/takeover",
+        Some(json!({})),
+    )
+    .await
+    .0
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn single_adult_cannot_take_over_without_the_code() {
+    let (a, b) = pair().await;
+    let c = join_third(&a, "C").await;
+    set_child(&c).await;
+    sync_all(&[&c, &a, &b]).await;
+
+    assert_eq!(
+        b.get("/api/family/ownership").await["votes_needed"],
+        json!(null)
+    );
+    assert!(vote(&b, &b.id()).await.is_client_error());
+    assert!(
+        vote(&c, &b.id()).await.is_client_error(),
+        "ребёнок не голосует"
+    );
+    assert!(try_takeover(&b).await.is_client_error());
+    assert_eq!(main_of(&b).await, a.id());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn majority_of_adults_elects_a_new_main_device() {
+    let (a, b) = pair().await;
+    let c = join_third(&a, "C").await;
+    let d = join_third(&a, "D").await;
+    let kid = join_third(&a, "Kid").await;
+    set_child(&kid).await;
+    let all = [&kid, &a, &b, &c, &d];
+    sync_all(&all).await;
+    sync_all(&all).await;
+
+    let status = b.get("/api/family/ownership").await;
+    assert_eq!(status["voters"].as_array().unwrap().len(), 3, "{status}");
+    assert_eq!(status["votes_needed"], 2);
+    assert!(vote(&kid, &b.id()).await.is_client_error());
+    assert!(
+        vote(&b, &kid.id()).await.is_client_error(),
+        "ребёнка не выбирают"
+    );
+    assert!(
+        vote(&b, &a.id()).await.is_client_error(),
+        "главный не кандидат"
+    );
+
+    // Главное «выключено»: его дальше не синхронизируем. Одного голоса мало.
+    assert_eq!(vote(&b, &b.id()).await, StatusCode::OK);
+    assert!(try_takeover(&b).await.is_client_error());
+
+    // Голос отозван — старый голос больше не считается.
+    assert_eq!(vote(&c, &b.id()).await, StatusCode::OK);
+    sync_all(&[&c, &b, &d]).await;
+    let old_votes = dpp::ownership::bundle(&b.node.db.lock().unwrap()).votes;
+    assert_eq!(old_votes.len(), 2);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(vote(&c, "").await, StatusCode::OK);
+    sync_all(&[&c, &b, &d]).await;
+    assert!(try_takeover(&b).await.is_client_error(), "голос отозван");
+    dpp::ownership::merge(
+        &b.node,
+        &dpp::ownership::Bundle {
+            votes: old_votes,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.message)
+    .unwrap();
+    assert!(
+        try_takeover(&b).await.is_client_error(),
+        "старая копия голоса"
+    );
+
+    // Два голоса из трёх взрослых — хватает.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(vote(&d, &b.id()).await, StatusCode::OK);
+    sync_all(&[&d, &b, &c]).await;
+    assert_eq!(try_takeover(&b).await, StatusCode::OK);
+    sync_all(&[&b, &c, &d]).await;
+    for n in [&b, &c, &d] {
+        assert_eq!(main_of(n).await, b.id());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn family_passport_is_restored_only_with_the_recovery_code() {
+    let (a, b) = pair().await;
+    sync_all(&[&a, &b]).await;
+    let (status, _) = a
+        .send(
+            reqwest::Method::POST,
+            "/api/family/passport/export",
+            Some(json!({})),
+        )
+        .await;
+    assert!(status.is_client_error(), "без кода паспорт не делается");
+    let code = a.post("/api/family/recovery-code", json!({})).await["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    a.post(
+        "/api/notes",
+        json!({ "title": "Пароль от Wi-Fi", "body": "секретная-строка" }),
+    )
+    .await;
+    a.post("/api/tasks", json!({ "title": "Полить цветы" }))
+        .await;
+    sync_all(&[&a, &b]).await;
+
+    // Паспорт делает и не главное устройство.
+    let file = b.post("/api/family/passport/export", json!({})).await["data"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let raw = dpp::crypto::b64_decode(&file)
+        .map_err(|e| e.message)
+        .unwrap();
+    let readable = String::from_utf8_lossy(&raw).into_owned();
+    assert!(!readable.contains("секретная-строка") && !readable.contains("Полить"));
+
+    let (fresh, other) = pair().await;
+    let restore = |code: &str| json!({ "data": file, "code": code });
+    let (status, _) = fresh
+        .send(
+            reqwest::Method::POST,
+            "/api/family/passport/restore",
+            Some(restore("0000-0000")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let done = fresh
+        .post("/api/family/passport/restore", restore(&code))
+        .await;
+    assert_eq!(done["notes"], 1, "{done}");
+    assert_eq!(done["tasks"], 1, "{done}");
+    let again = fresh
+        .post("/api/family/passport/restore", restore(&code))
+        .await;
+    assert_eq!(again["notes"], 0, "повтор ничего не дублирует");
+    sync_both(&fresh, &other).await;
+    let notes = other.get("/api/notes").await;
+    assert!(notes.to_string().contains("секретная-строка"), "{notes}");
 }

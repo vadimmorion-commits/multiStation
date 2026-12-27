@@ -75,7 +75,7 @@ test('обрыв сети: «Нет связи с узлом» вместо «Fa
   await openSecurity(page);
   await page.route('**/api/security/password', (route) => route.abort('failed'));
   await trySetPassword(page);
-  await expectSoftToast(page, /Нет связи с узлом/);
+  await expectSoftToast(page, /Нет связи с программой/);
 });
 
 test('англоязычный текст сервера не показывается пользователю', async ({ page }) => {

@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     title          TEXT NOT NULL,
     done           INTEGER NOT NULL DEFAULT 0,
     due_date       TEXT,
+    priority       TEXT NOT NULL DEFAULT 'normal',
     notes          TEXT NOT NULL DEFAULT '',
     updated_at     TEXT NOT NULL,
     updated_by     TEXT NOT NULL,
@@ -716,6 +717,11 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
+    // Приоритет задачи у существующих баз: у старых задач он обычный.
+    let _ = conn.execute(
+        "ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'",
+        [],
+    );
     let _ = conn.execute("ALTER TABLE files ADD COLUMN tags TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN subtitles_url TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN poster_url TEXT", []);

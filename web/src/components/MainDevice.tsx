@@ -27,6 +27,7 @@ export const MainDevice: React.FC<Props> = ({ lang, devices, child, onNotify, re
   const [code, setCode] = useState('');
   const [newCode, setNewCode] = useState('');
   const [lost, setLost] = useState('');
+  const [candidate, setCandidate] = useState('');
   const [ask, setAsk] = useState<Ask | null>(null);
 
   const load = useCallback(() => {
@@ -49,6 +50,19 @@ export const MainDevice: React.FC<Props> = ({ lang, devices, child, onNotify, re
     return d ? displayName(d) : ru ? 'не выбрано' : 'none';
   };
   const others = devices.filter((d) => d.status === 'active' && !d.isMe);
+  const who = (id: string) => (id === own.me ? (ru ? 'это устройство' : 'this device') : name(id));
+  const votesForMe = own.votes.filter((v) => v.to === own.me).length;
+  const elected = own.votes_needed !== null && votesForMe >= own.votes_needed;
+  const myVote = own.votes.find((v) => v.by === own.me);
+  const takeoverAsk = () =>
+    setAsk({
+      title: ru ? 'Главное устройство потеряно или взломано?' : 'Is the main device lost or compromised?',
+      text: ru
+        ? 'Это устройство станет главным, прежнее будет отключено от семьи, ключи сменятся. Вернуть его можно только новым приглашением.'
+        : 'This device becomes main, the old one is removed and keys are changed.',
+      confirm: ru ? 'Стать главным' : 'Take over',
+      run: () => act(true, (p) => api.takeoverFamily('', p), ru ? 'Это устройство теперь главное' : 'This device is now main'),
+    });
 
   const act = async (proofNeeded: boolean, run: (proof: Record<string, string>) => Promise<unknown>, done: string) => {
     const proof: Proof | null = proofNeeded ? await askProof() : {};
@@ -124,12 +138,12 @@ export const MainDevice: React.FC<Props> = ({ lang, devices, child, onNotify, re
           </div>
           <button
             type="button"
-            className="ms-btn-secondary text-xs min-h-9"
+            className="ms-btn-secondary text-xs min-h-9 max-w-full whitespace-normal text-left"
             data-testid="main-recovery-new"
             onClick={() => act(true, async (p) => setNewCode(await api.newRecoveryCode(p)), '')}
           >
             {own.has_recovery_code
-              ? ru ? 'Новый код восстановления (старый перестанет действовать)' : 'New recovery code (replaces the old one)'
+              ? ru ? 'Заменить код восстановления (старый перестанет действовать)' : 'Replace the recovery code (the old one stops working)'
               : ru ? 'Создать код восстановления семьи' : 'Create a family recovery code'}
           </button>
           {newCode && (
@@ -148,27 +162,84 @@ export const MainDevice: React.FC<Props> = ({ lang, devices, child, onNotify, re
       )}
 
       {!isMain && isBackup && !child && (
-        <button
-          type="button"
-          className="ms-btn-secondary text-xs min-h-9"
-          data-testid="main-takeover"
-          onClick={() =>
-            setAsk({
-              title: ru ? 'Главное устройство потеряно или взломано?' : 'Is the main device lost or compromised?',
-              text: ru
-                ? 'Это устройство станет главным, прежнее будет отключено от семьи, ключи сменятся. Вернуть его можно только новым приглашением.'
-                : 'This device becomes main, the old one is removed and keys are changed.',
-              confirm: ru ? 'Стать главным' : 'Take over',
-              run: () => act(true, (p) => api.takeoverFamily('', p), ru ? 'Это устройство теперь главное' : 'This device is now main'),
-            })
-          }
-        >
+        <button type="button" className="ms-btn-secondary text-xs min-h-9" data-testid="main-takeover" onClick={takeoverAsk}>
           {ru ? 'Стать главным: прежнее потеряно или взломано' : 'Take over: the main device is lost'}
         </button>
       )}
 
+      {!isMain && !isBackup && !child && (
+        <div className="space-y-2" data-testid="main-voting">
+          {own.votes_needed === null ? (
+            <p className="text-[var(--text-secondary)]" data-testid="main-vote-none">
+              {ru
+                ? 'Голосовать некому: кроме главного нужно хотя бы два взрослых устройства. Если главное пропало, поможет код восстановления.'
+                : 'No vote possible: at least two adult devices besides the main one are needed. Use the recovery code.'}
+            </p>
+          ) : (
+            <>
+              <p className="text-[var(--text-secondary)]">
+                {ru
+                  ? `Если главное пропало: взрослые голосуют за новое. Нужно голосов: ${own.votes_needed} из ${own.voters.length}.`
+                  : `If the main device is lost, adults vote. Votes needed: ${own.votes_needed} of ${own.voters.length}.`}
+              </p>
+              {own.votes.map((v) => (
+                <p key={v.by} data-testid="main-vote-row">
+                  {who(v.by)} → {who(v.to)}
+                </p>
+              ))}
+              <div className="flex flex-wrap gap-2 items-center">
+                <select
+                  className="ms-input text-xs"
+                  data-testid="main-vote-target"
+                  aria-label={ru ? 'За кого голосовать' : 'Vote for'}
+                  value={candidate}
+                  onChange={(e) => setCandidate(e.target.value)}
+                >
+                  <option value="">{ru ? 'За кого голосовать' : 'Vote for'}</option>
+                  {own.voters.map((id) => (
+                    <option key={id} value={id}>
+                      {who(id)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="ms-btn-secondary text-xs min-h-9"
+                  data-testid="main-vote"
+                  disabled={!candidate}
+                  onClick={() => act(true, (p) => api.voteMainDevice(candidate, p), ru ? 'Голос учтён' : 'Vote recorded')}
+                >
+                  {ru ? 'Проголосовать' : 'Vote'}
+                </button>
+                {myVote && (
+                  <button
+                    type="button"
+                    className="ms-btn-secondary text-xs min-h-9"
+                    onClick={() => act(true, (p) => api.voteMainDevice(null, p), ru ? 'Голос отозван' : 'Vote withdrawn')}
+                  >
+                    {ru ? 'Отозвать мой голос' : 'Withdraw my vote'}
+                  </button>
+                )}
+              </div>
+              {elected && (
+                <button type="button" className="ms-btn-secondary text-xs min-h-9" data-testid="main-takeover" onClick={takeoverAsk}>
+                  {ru ? 'Стать главным: голосов достаточно' : 'Take over: elected'}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {!isMain && own.has_recovery_code && (
         <div className="flex flex-wrap gap-2 items-center">
+          {child && (
+            <p className="w-full text-[var(--text-secondary)]">
+              {ru
+                ? 'Детский режим на этом устройстве останется и после этого: он выключается паролем родителя.'
+                : 'Child mode stays on: it is switched off with the parent password.'}
+            </p>
+          )}
           <input
             className="ms-input text-xs"
             data-testid="main-recovery-input"

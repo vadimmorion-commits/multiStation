@@ -93,6 +93,7 @@ import { isChatMuted, localizeChats } from './lib/chatLabels';
 import {
   hydrate,
   saveNote as apiSaveNote,
+  deleteNote as apiDeleteNote,
   saveTask as apiSaveTask,
   toggleTask as apiToggleTask,
   saveLibraryEntry as apiSaveLibrary,
@@ -211,42 +212,6 @@ interface NavEntry {
   section: SectionId;
   mediaTab: MediaTab;
   depth: number;
-}
-
-/**
- * Приоритет задачи узел пока не хранит (в таблице tasks и API задач нет поля priority),
- * поэтому он запоминается на этом устройстве по id задачи и подмешивается после загрузки.
- */
-const TASK_PRIORITY_KEY = 'multistation_task_priority_v1';
-
-function loadTaskPriorities(): Record<string, TaskItem['priority']> {
-  try {
-    const raw = localStorage.getItem(TASK_PRIORITY_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function rememberTaskPriority(id: string, priority: TaskItem['priority']) {
-  try {
-    const map = loadTaskPriorities();
-    map[id] = priority;
-    localStorage.setItem(TASK_PRIORITY_KEY, JSON.stringify(map));
-  } catch {
-    // localStorage недоступен — приоритет останется только в текущей сессии
-  }
-}
-
-function applyTaskPriorities(tasks: TaskItem[]): TaskItem[] {
-  const map = loadTaskPriorities();
-  return tasks.map((t) => {
-    const saved = map[t.id];
-    const priority: TaskItem['priority'] =
-      saved === 'high' || saved === 'low' || saved === 'normal' ? saved : t.priority || 'normal';
-    return { ...t, priority };
-  });
 }
 
 export default function App() {
@@ -466,7 +431,7 @@ export default function App() {
             setActiveChatId(d.chats[0].id);
           }
           if (d.notes.length) setNotes(d.notes);
-          if (d.tasks.length) setTasks(applyTaskPriorities(d.tasks));
+          if (d.tasks.length) setTasks(d.tasks);
           if (d.library.length) setLibrary(d.library);
           if (d.files.length) setFiles(d.files);
           if (d.backups.length) setBackups(d.backups);
@@ -477,7 +442,7 @@ export default function App() {
           setChats(d.chats as ChatThread[]);
           setActiveChatId(d.chats.length ? d.chats[0].id : '');
           setNotes(d.notes);
-          setTasks(applyTaskPriorities(d.tasks));
+          setTasks(d.tasks);
           setLibrary(d.library);
           setFiles(d.files);
           setBackups(d.backups);
@@ -1613,7 +1578,7 @@ export default function App() {
           if (d.devices.length) setDevices(d.devices);
         }
         if (d.notes.length) setNotes(d.notes);
-        if (d.tasks.length) setTasks(applyTaskPriorities(d.tasks));
+        if (d.tasks.length) setTasks(d.tasks);
         if (d.files.length) setFiles(d.files);
         return chat.refreshMessages(activeChatId);
       })
@@ -2664,6 +2629,7 @@ export default function App() {
 
             {section === 'files' && (
               <FilesSection
+                myDeviceId={myDeviceId}
                 settings={settings}
                 files={files}
                 accessRequests={SHOW_ACCESS_REQUESTS ? accessRequests : []}
@@ -2688,7 +2654,7 @@ export default function App() {
                   ]);
                   showToast(
                     settings.lang === 'ru'
-                      ? `Файл «${name}» разбит на чанки 256 КБ и сохранён`
+                      ? `Файл «${name}» сохранён на устройстве (частями по 256 КБ)`
                       : `File "${name}" chunked (256 KB) and stored on node`
                   );
                 }}
@@ -2701,7 +2667,7 @@ export default function App() {
                     .catch((e) => notifyError(e, 'upload'));
                   showToast(
                     settings.lang === 'ru'
-                      ? `Файл «${file.name}» загружается на узел…`
+                      ? `Файл «${file.name}» загружается на устройство…`
                       : `Uploading "${file.name}" to node…`
                   );
                 }}
@@ -2711,7 +2677,7 @@ export default function App() {
                   const idx = files.findIndex((f) => f.id === id);
                   setFiles((prev) => prev.filter((f) => f.id !== id));
                   apiDeleteFile(id)
-                    .then(() => showToast(settings.lang === 'ru' ? 'Файл удалён с узла' : 'File deleted'))
+                    .then(() => showToast(settings.lang === 'ru' ? 'Файл удалён с устройства' : 'File deleted'))
                     .catch((e) => {
                       if (removed) {
                         setFiles((prev) =>
@@ -2741,7 +2707,7 @@ export default function App() {
                           const dropped = Number(res?.dropped_chunks) || 0;
                           showToast(
                             settings.lang === 'ru'
-                              ? `Файл переведён в «по требованию»: локальных блоков удалено с узла — ${dropped}`
+                              ? `Файл переведён в «по требованию»: локальных частей удалено с устройства — ${dropped}`
                               : `File set to on-demand: ${dropped} local chunks removed from node`
                           );
                         } else {
@@ -2774,10 +2740,10 @@ export default function App() {
                         showToast(
                           nextMode === 'network_read'
                             ? settings.lang === 'ru'
-                              ? 'Файл открыт для чтения устройствам сети (network_read)'
+                              ? 'Файл открыт для чтения другим устройствам семьи'
                               : 'File shared for reading by network devices (network_read)'
                             : settings.lang === 'ru'
-                              ? 'Файл закрыт от сети (private)'
+                              ? 'Файл закрыт для других устройств'
                               : 'File is private again (private)'
                         );
                       })
@@ -2854,6 +2820,16 @@ export default function App() {
                       return id;
                     });
                 }}
+                onDeleteNote={(id) => {
+                  setNotes((prev) => prev.filter((n) => n.id !== id));
+                  apiDeleteNote(id)
+                    .then(() => hydrate())
+                    .then((d) => setNotes(d.notes))
+                    .catch((e) => {
+                      notifyError(e, 'delete');
+                      hydrate().then((d) => setNotes(d.notes)).catch(() => {});
+                    });
+                }}
                 onCreateNote={() =>
                   setNotes((prev) => [
                     {
@@ -2886,13 +2862,10 @@ export default function App() {
                   );
                 }}
                 onAddTask={(title, dueDate, priority) => {
-                  apiSaveTask(null, { title, done: false, dueDate, note: '' })
-                    .then((savedId) => {
-                      if (savedId) rememberTaskPriority(savedId, priority);
-                      return hydrate();
-                    })
+                  apiSaveTask(null, { title, done: false, dueDate, note: '', priority })
+                    .then(() => hydrate())
                     .then((d) => {
-                      if (d.tasks.length) setTasks(applyTaskPriorities(d.tasks));
+                      if (d.tasks.length) setTasks(d.tasks);
                     })
                     .catch((e) => notifyError(e, 'save'));
                   setTasks((prev) => [
@@ -2908,6 +2881,7 @@ export default function App() {
                       done: found.done,
                       dueDate: found.dueDate || '',
                       note: found.note || '',
+                      priority: found.priority,
                     }).catch((e) => notifyError(e, 'save'));
                   }
                   setTasks((prev) =>
@@ -3035,7 +3009,7 @@ export default function App() {
                       updateSettings({ backupIntervalHours: saved || hours });
                       showToast(
                         settings.lang === 'ru'
-                          ? `Расписание авто-копий сохранено на узле: каждые ${saved || hours} ч.`
+                          ? `Расписание резервных копий сохранено на устройстве: каждые ${saved || hours} ч.`
                           : `Auto-backup schedule saved on node: every ${saved || hours}h`
                       );
                     })

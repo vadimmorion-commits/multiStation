@@ -29,7 +29,7 @@ async function openFreshChat(page: Page): Promise<string> {
   }, title);
   expect(status).toBeLessThan(300);
   await page.reload();
-  await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
+  await page.getByRole('button', { name: 'Чаты' }).first().click();
   await page.getByRole('button', { name: title }).first().click();
   await expect(page.getByTestId('chat-empty')).toBeVisible();
   return title;

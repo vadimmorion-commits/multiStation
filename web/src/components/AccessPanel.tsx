@@ -45,7 +45,7 @@ export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState }) => {
     const { password, ...second } = proof as { password?: string };
     await nodeApi('/api/security/password', 'POST', { current_password: password || null, new_password: newPassword, ...second });
     setNewPassword('');
-    onNotify(ru ? 'Пароль узла обновлён' : 'Node password updated');
+    onNotify(ru ? 'Пароль устройства обновлён' : 'Node password updated');
     await load();
   };
 
@@ -53,7 +53,7 @@ export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState }) => {
     const proof = await askProof();
     if (!proof) return;
     await nodeApi('/api/security/password/disable', 'POST', proof);
-    onNotify(ru ? 'Пароль узла отключён' : 'Node password disabled');
+    onNotify(ru ? 'Пароль устройства отключён' : 'Node password disabled');
     setRecovery([]);
     await load();
   };

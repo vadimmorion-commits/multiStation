@@ -1,4 +1,5 @@
 import { Lang, ThemeMeta } from './types';
+import { SHOW_CALLS } from './lib/hiddenFeatures';
 
 export const THEMES: ThemeMeta[] = [
   {
@@ -113,7 +114,7 @@ export const THEMES: ThemeMeta[] = [
 
 const dict: Record<Lang, Record<string, string>> = {
   ru: {
-    brandSub: 'Личный и семейный узел',
+    brandSub: 'Личное и семейное устройство',
     navGroupMain: 'Основное',
     navGroupMedia: 'Медиастанция',
     navGroupPersonal: 'Личное',
@@ -121,7 +122,7 @@ const dict: Record<Lang, Record<string, string>> = {
 
     nav_home: 'Домашний экран',
     nav_overview: 'Обзор',
-    nav_chats: 'Чаты и звонки',
+    nav_chats: SHOW_CALLS ? 'Чаты и звонки' : 'Чаты',
     nav_media: 'Медиа',
     nav_cinema: 'Кинотеатр',
     nav_files: 'Файлы и документы',
@@ -171,7 +172,7 @@ const dict: Record<Lang, Record<string, string>> = {
 
     // Overview
     ovTitle: 'Семейная станция «Дом»',
-    ovDesc: 'Локальный узел хранит чаты, медиатеку, документы и заметки на вашем диске. Другие устройства семьи подключаются напрямую по LAN или защищённым резервным каналам.',
+    ovDesc: 'Это устройство хранит чаты, медиатеку, документы и заметки на вашем диске. Другие устройства семьи подключаются напрямую по локальной сети (LAN) или защищённым резервным каналам.',
     ovQuickChat: 'Открыть чаты',
     ovQuickMedia: 'Открыть медиа',
     ovQuickCall: 'Позвонить семье',
@@ -181,7 +182,7 @@ const dict: Record<Lang, Record<string, string>> = {
     ovMetricApprovals: 'Запросы доступа',
     ovActiveChannel: 'Текущий режим связи',
     ovPendingApprovals: 'Запросы на доступ к файлам и медиа',
-    ovRecentActivity: 'Последние события узла',
+    ovRecentActivity: 'Последние события устройства',
     ovContinueWatch: 'Продолжить просмотр и прослушивание',
     ovResumeVideo: 'Продолжить видео',
     ovPlayMusic: 'Слушать музыку',
@@ -215,14 +216,14 @@ const dict: Record<Lang, Record<string, string>> = {
     msg_wrong_code_hint: 'Проверьте код и попробуйте ещё раз',
     msg_totp_len: 'Введите 6-значный код из приложения-аутентификатора',
     msg_pw_short: 'Пароль должен быть не короче 8 символов',
-    msg_net_down: 'Нет связи с узлом',
+    msg_net_down: 'Нет связи с программой',
     msg_net_down_hint: 'Проверьте, что приложение запущено',
-    msg_timeout: 'Узел не ответил вовремя',
+    msg_timeout: 'Программа не ответила вовремя',
     msg_timeout_hint: 'Подождите немного и попробуйте ещё раз',
     msg_check_input: 'Проверьте введённые данные',
     msg_protected_target: 'Это системная настройка Windows. Менять её отсюда небезопасно — мы её не тронули.',
     msg_login_again: 'Нужно войти заново',
-    msg_login_again_hint: 'Введите пароль узла ещё раз',
+    msg_login_again_hint: 'Введите пароль устройства ещё раз',
     msg_owner_only: 'Это действие доступно владельцу семьи',
     msg_owner_only_hint: 'Попросите владельца выполнить его со своего устройства',
     msg_not_found: 'Не нашли то, что искали',
@@ -341,7 +342,7 @@ const dict: Record<Lang, Record<string, string>> = {
     chat_trash_restored: 'Чат восстановлен',
     chat_trash_close: 'Закрыть',
     chat_delete_all_hint: 'Чат и все сообщения исчезнут у всех участников. 30 дней он хранится в «Удалённых чатах», и вы можете его восстановить, потом стирается навсегда.',
-    chat_delete_all_confirm: 'Удалить у всех',
+    chat_delete_all_confirm: 'Удалить',
     chat_delete_all_done: 'Чат удалён. 30 дней его можно восстановить в «Удалённых чатах»',
     chat_removed_elsewhere: 'Чат удалён и пропал из списка',
     chat_starred_title: 'Избранные сообщения',
@@ -385,7 +386,7 @@ const dict: Record<Lang, Record<string, string>> = {
     chat_mute_forever_hint: 'Пока вы сами не включите звук',
     chat_mute_done: 'Чат заглушён',
     chat_unmute_done: 'Звук чата включён',
-    chat_mute_unavailable: 'Этот узел пока не умеет заглушать чаты',
+    chat_mute_unavailable: 'Это устройство пока не умеет заглушать чаты',
     chat_muted_badge: 'Заглушён',
     chat_muted_until: 'Заглушён до {time}',
     chat_peers_recent: 'Недавно синхронизировалось: {n} из {total}',
@@ -409,7 +410,7 @@ const dict: Record<Lang, Record<string, string>> = {
 
     // Media
     mediaTitle: 'Локальный медиасервер',
-    mediaDesc: 'Фотографии, кино, музыка, внешние потоки и кодеки прямо с вашего узла без облаков.',
+    mediaDesc: 'Фотографии, кино, музыка, внешние потоки и кодеки прямо с вашего устройства, без облаков.',
     tabPhotos: 'Фото',
     tabVideo: 'Видео',
     tabMusic: 'Музыка',
@@ -421,7 +422,7 @@ const dict: Record<Lang, Record<string, string>> = {
     openExternal: 'Во внешнем плеере (mpv / ОС)',
     openAsk: 'Спрашивать каждый раз',
     eqTitle: 'Эквалайзер (10 полос)',
-    bassBoost: 'Подъём басов (Bass Boost)',
+    bassBoost: 'Подъём низких частот',
     normalize: 'Выравнивание громкости',
     queueTitle: 'Очередь воспроизведения',
     subtitles: 'Субтитры',
@@ -434,15 +435,15 @@ const dict: Record<Lang, Record<string, string>> = {
 
     // Files
     filesTitle: 'Файлы, документы и доступ',
-    filesDesc: 'Чанки по 256 КБ с проверкой SHA-256, рой-докачка и выдача доступа по подтверждению.',
+    filesDesc: 'Файлы хранятся частями по 256 КБ с проверкой целостности, докачиваются с нескольких устройств и открываются семье по подтверждению.',
     tabAllFiles: 'Все файлы',
     tabDocuments: 'Документы',
     tabProjectsDocs: 'Документы и проекты',
     tabSwarm: 'Рой-загрузка',
     tabApprovals: 'Запросы доступа',
     uploadDropTitle: 'Перетащите файлы сюда или выберите на диске',
-    uploadDropSub: 'Приватные файлы не покидают узел, пока вы явно не подтвердите доступ для семьи или гостя.',
-    uploadBtn: 'Загрузить на узел',
+    uploadDropSub: 'Приватные файлы не покидают устройство, пока вы явно не подтвердите доступ для семьи или гостя.',
+    uploadBtn: 'Загрузить на устройство',
     projectsNoteTitle: 'Почему «Проекты» объединены с документами',
     projectsNoteText: 'Вместо отдельного пустого раздела «Проекты» рабочие папки и документы собраны здесь как структурированные папки с общими правами и быстрым поиском.',
 
@@ -480,15 +481,15 @@ const dict: Record<Lang, Record<string, string>> = {
 
     // Backups
     bkTitle: 'Резервные копии и офлайн-перенос',
-    bkDesc: 'Зашифрованные снимки SQLite (AES-256-GCM) и переносимые пакеты (.dpp-bundle) для USB без сети.',
-    createSnapshot: 'Создать снимок сейчас',
+    bkDesc: 'Зашифрованные резервные копии базы устройства (AES-256-GCM) и переносимые пакеты (.dpp-bundle) для переноса на USB без сети.',
+    createSnapshot: 'Создать резервную копию сейчас',
     exportBundle: 'Экспорт пакета на USB',
     importBundle: 'Импорт пакета (.dpp-bundle)',
     scheduleLabel: 'Автоматический снимок каждые (часов)',
 
     // Settings
     setTitle: 'Настройки станции',
-    setDesc: 'Внешний вид, 12 тем, устройства звука и связи, шрифты, масштаб и безопасность узла.',
+    setDesc: 'Внешний вид, 12 тем, устройства звука и связи, шрифты, масштаб и безопасность устройства.',
     setAppearance: 'Внешний вид и темы',
     setDevices: 'Звук и устройства',
     setTypography: 'Шрифты и масштаб',
@@ -527,7 +528,7 @@ const dict: Record<Lang, Record<string, string>> = {
 
     // Help
     helpTitle: 'Справка по MultiStation',
-    helpDesc: 'Подробное руководство по узлу, чатам, медиасерверу, безопасности и работе без интернета.',
+    helpDesc: 'Подробное руководство по устройству, чатам, медиасерверу, безопасности и работе без интернета.',
 
     // Organizer
     orgTitle: 'Порядок и каталоги',
@@ -629,8 +630,8 @@ const dict: Record<Lang, Record<string, string>> = {
     orgCloseAsk: 'Правила изменены, но не сохранены. Закрыть без сохранения?',
     orgCloseStay: 'Остаться',
     orgCloseDiscard: 'Закрыть без сохранения',
-    orgLinkInterrupted: 'Связь с узлом прервалась. Операция могла продолжиться: проверьте результат в «Истории и корзине».',
-    orgFollowing: 'Следим за ходом на узле: связь временно прерывалась, применение при этом продолжается.',
+    orgLinkInterrupted: 'Связь с устройством прервалась. Операция могла продолжиться: проверьте результат в «Истории и корзине».',
+    orgFollowing: 'Следим за ходом на устройстве: связь временно прерывалась, применение при этом продолжается.',
     orgMoveWarnShort: 'В режиме «Перемещать» файлы исчезнут из исходных папок и окажутся в папке назначения. Вернуть их можно откатом в «Истории и корзине».',
     orgMoveWarnTitle: 'Оригиналы исчезнут из исходных папок',
     orgMoveWarnBody: 'Файлы будут перенесены в папку назначения, а не скопированы. Вернуть их на место можно откатом в «Истории и корзине». Заменяемые файлы и оригиналы, перенесённые на другой диск, сначала попадают в карантин и хранятся там по сроку хранения.',
@@ -715,7 +716,7 @@ const dict: Record<Lang, Record<string, string>> = {
 
     nav_home: 'Home screen',
     nav_overview: 'Overview',
-    nav_chats: 'Chats & Calls',
+    nav_chats: SHOW_CALLS ? 'Chats & Calls' : 'Chats',
     nav_media: 'Media',
     nav_cinema: 'Cinema',
     nav_files: 'Files & Docs',
@@ -933,7 +934,7 @@ const dict: Record<Lang, Record<string, string>> = {
     chat_trash_close: 'Close',
     chat_delete_all_title: 'Delete chat for everyone?',
     chat_delete_all_hint: 'The chat and all its messages disappear for everyone. It is kept for 30 days under "Deleted chats", where you can restore it, then erased for good.',
-    chat_delete_all_confirm: 'Delete for everyone',
+    chat_delete_all_confirm: 'Delete',
     chat_delete_all_done: 'Chat deleted. You can restore it for 30 days under "Deleted chats"',
     chat_removed_elsewhere: 'The chat was deleted and left the list',
     chat_starred_title: 'Starred messages',

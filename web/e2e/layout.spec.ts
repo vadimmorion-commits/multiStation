@@ -12,7 +12,7 @@ const SIZES = [
 ];
 const SECTIONS = [
   'Обзор',
-  'Чаты и звонки',
+  'Чаты',
   'Медиа',
   'Файлы и документы',
   'Заметки и дела',
@@ -175,7 +175,7 @@ for (const size of SIZES) {
         const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
         expect(Math.abs(bar.height - (3.5 * rem + 34))).toBeLessThanOrEqual(1);
         expect(toast.y + toast.height).toBeLessThanOrEqual(bar.y + 1);
-        await go(page, 'Чаты и звонки');
+        await go(page, 'Чаты');
         // окно чатов заканчивается ровно над нижним меню с отступом, страница не прокручивается
         // (ждём конца анимации появления раздела: она на долю секунды сдвигает окно)
         await expect
@@ -204,9 +204,9 @@ test('«Обзор» в две колонки уже на 1024px', async ({ page
   await page.setViewportSize({ width: 1024, height: 768 });
   await open(page);
   const media = (await page.locator('[data-widget="media"]').boundingBox())!;
-  const requests = (await page.locator('[data-widget="access_requests"]').boundingBox())!;
-  expect(Math.abs(media.y - requests.y)).toBeLessThanOrEqual(1);
-  expect(requests.x).toBeGreaterThan(media.x + media.width - 1);
+  const devices = (await page.locator('[data-widget="devices"]').boundingBox())!;
+  expect(Math.abs(media.y - devices.y)).toBeLessThanOrEqual(1);
+  expect(devices.x).toBeGreaterThan(media.x + media.width - 1);
   expect(await overflow(page)).toBeLessThanOrEqual(1);
 });
 

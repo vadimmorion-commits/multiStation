@@ -63,7 +63,7 @@ test('чат конкретному устройству: выбор адрес�
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(pc.url);
-    await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
+    await page.getByRole('button', { name: 'Чаты' }).first().click();
     await page.getByRole('button', { name: /Новый чат/ }).first().click();
     await page.getByTestId('chat-new-to').getByLabel('Телефон').check();
     await page.getByRole('button', { name: 'Создать', exact: true }).click();

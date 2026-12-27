@@ -445,6 +445,13 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/family/recovery-code", post(family_recovery_code))
         .route("/api/family/takeover", post(family_takeover))
         .route("/api/family/report", post(family_report))
+        .route("/api/family/vote", post(family_vote))
+        .route("/api/family/passport", get(family_passport))
+        .route("/api/family/passport/export", post(family_passport_export))
+        .route(
+            "/api/family/passport/restore",
+            post(family_passport_restore).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/api/chats/{id}/restore", post(crate::chat::chat_restore))
         .route(
             "/api/chats/{id}/messages",
@@ -479,6 +486,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
         )
         .route("/api/starred", get(crate::chat::starred_list))
         .route("/api/files", get(files_list).post(file_upload))
+        .route("/api/files/{id}", delete(file_delete))
         .route("/api/files/{id}/download", get(file_download))
         .route("/api/files/{id}/stream", get(file_stream))
         .route("/api/files/{id}/share", post(file_share))
@@ -1678,13 +1686,69 @@ async fn family_ownership(State(node): State<Arc<Node>>) -> AppResult<Json<Value
     let me = node.identity().device_id;
     let conn = conn_lock(&node);
     let current = crate::ownership::bundle(&conn);
+    let voters = crate::ownership::voters(&conn, &network_id)?;
+    let votes: Vec<Value> = current
+        .votes
+        .iter()
+        .filter(|v| !v.to.is_empty() && voters.contains(&v.by) && voters.contains(&v.to))
+        .map(|v| json!({ "by": v.by, "to": v.to }))
+        .collect();
     Ok(Json(json!({
+        "voters": voters,
+        "votes_needed": crate::ownership::votes_needed(voters.len()),
+        "votes": votes,
         "me": me,
         "owner_device_id": owner_device_id,
         "backup_device_id": current.backup.map(|b| b.to).filter(|to| !to.is_empty()),
         "has_recovery_code": current.recovery.is_some(),
         "outdated": crate::ownership::outdated(&conn, &network_id, &me)?,
     })))
+}
+
+/// Голос за новое главное; `device_id: null` отзывает голос.
+async fn family_vote(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
+    let parsed = body_json(&body);
+    crate::child_mode::require_adult(&node, "family vote")?;
+    with_proof(&body, |p| security::confirm(&node, p))?;
+    crate::child_mode::publish_role(&node)?;
+    crate::ownership::vote(&node, parsed.get("device_id").and_then(Value::as_str))?;
+    sync_soon(&node);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn family_passport(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "family passport")?;
+    Ok(Json(crate::passport::status(&node)?))
+}
+
+async fn family_passport_export(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "family passport")?;
+    Ok(Json(crate::passport::export(&node)?))
+}
+
+async fn family_passport_restore(
+    State(node): State<Arc<Node>>,
+    body: Bytes,
+) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "family passport")?;
+    with_proof(&body, |p| security::confirm(&node, p))?;
+    let parsed = body_json(&body);
+    let text = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::bad_request("data and code are required"))
+    };
+    let data = crypto::b64_decode(text("data")?)?;
+    Ok(Json(crate::passport::restore(&node, &data, text("code")?)?))
+}
+
+/// Голос не событие журнала: сразу обходим семью, а не ждём плановой синхронизации.
+fn sync_soon(node: &Arc<Node>) {
+    let node = Arc::clone(node);
+    tokio::spawn(async move {
+        let _ = crate::sync::sync_all(&node).await;
+    });
 }
 
 /// Главное устройство назначает запасное; `device_id: null` снимает назначение.
@@ -2922,15 +2986,29 @@ struct TaskWriteRequest {
     #[serde(default)]
     due_date: Option<String>,
     #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
     notes: String,
 }
 
-fn task_payload(task_id: &str, body: &TaskWriteRequest, updated_by: &str) -> Value {
+/// Приоритет задачи: `high`, `normal` или `low`; без поля (старый клиент) — обычный.
+fn task_priority(value: Option<&str>) -> AppResult<String> {
+    match value {
+        None => Ok("normal".to_string()),
+        Some(v) if matches!(v, "high" | "normal" | "low") => Ok(v.to_string()),
+        Some(_) => Err(AppError::bad_request(
+            "priority must be high, normal or low",
+        )),
+    }
+}
+
+fn task_payload(task_id: &str, body: &TaskWriteRequest, priority: &str, updated_by: &str) -> Value {
     json!({
         "task_id": task_id,
         "title": body.title,
         "done": body.done,
         "due_date": body.due_date,
+        "priority": priority,
         "notes": body.notes,
         "updated_at": now_str(),
         "updated_by": updated_by,
@@ -2940,7 +3018,7 @@ fn task_payload(task_id: &str, body: &TaskWriteRequest, updated_by: &str) -> Val
 async fn tasks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = conn_lock(&node);
     let mut stmt = conn.prepare(
-        "SELECT task_id, title, done, due_date, notes, updated_at, updated_by
+        "SELECT task_id, title, done, due_date, notes, updated_at, updated_by, priority
          FROM tasks ORDER BY done, updated_at DESC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -2952,6 +3030,7 @@ async fn tasks_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
             "notes": r.get::<_, String>(4)?,
             "updated_at": r.get::<_, String>(5)?,
             "updated_by": r.get::<_, String>(6)?,
+            "priority": r.get::<_, String>(7)?,
         }))
     })?;
     Ok(Json(
@@ -2965,7 +3044,8 @@ async fn task_create(
 ) -> AppResult<Json<Value>> {
     let task_id = uuid::Uuid::new_v4().to_string();
     let identity = node.identity();
-    let payload = task_payload(&task_id, &body, &identity.name);
+    let priority = task_priority(body.priority.as_deref())?;
+    let payload = task_payload(&task_id, &body, &priority, &identity.name);
     let event = create_local_event(&node, "task", "upsert", &task_id, payload)?;
     Ok(Json(
         json!({ "task_id": task_id, "event_id": event.event_id }),
@@ -2978,7 +3058,8 @@ async fn task_update(
     Json(body): Json<TaskWriteRequest>,
 ) -> AppResult<Json<Value>> {
     let identity = node.identity();
-    let payload = task_payload(&task_id, &body, &identity.name);
+    let priority = task_priority(body.priority.as_deref())?;
+    let payload = task_payload(&task_id, &body, &priority, &identity.name);
     let event = create_local_event(&node, "task", "upsert", &task_id, payload)?;
     Ok(Json(
         json!({ "task_id": task_id, "event_id": event.event_id }),
@@ -3362,6 +3443,46 @@ fn content_disposition(name: &str, inline: bool) -> String {
     }
     let kind = if inline { "inline" } else { "attachment" };
     format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
+/// Удаление файла с узла: только своего; ребёнку — ещё и если родитель разрешил удаление
+/// (`allow_file_delete`). Проверка тут, а не только в таблице `child_mode`: маршрут удаления файла туда не входит.
+async fn file_delete(
+    State(node): State<Arc<Node>>,
+    Path(file_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let owner: String = {
+        let conn = conn_lock(&node);
+        conn.query_row(
+            "SELECT owner_device_id FROM files WHERE file_id=?1",
+            params![file_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("file not found"))?
+    };
+    if let Some(policy) = crate::child_mode::child_policy(&node) {
+        if !crate::child_mode::gate_open(&policy, crate::child_mode::Gate::FileDelete) {
+            crate::child_mode::log_block(&node, "DELETE /api/files", &file_id, "file_delete");
+            return Err(crate::child_mode::forbidden(
+                "deleting files is closed in the child profile",
+            ));
+        }
+        // Даже с разрешением родителя ребёнок удаляет только свои файлы, не чужие из семейной папки.
+        if owner != node.identity().device_id {
+            crate::child_mode::log_block(&node, "DELETE /api/files", &file_id, "not_owner");
+            return Err(crate::child_mode::forbidden(
+                "a child can delete only files of this device",
+            ));
+        }
+    }
+    // Чужие файлы семьи доступны только для просмотра и скачивания: удаляет их то устройство, чьи они.
+    if owner != node.identity().device_id {
+        return Err(crate::child_mode::forbidden(
+            "a file can be deleted only on the device that added it",
+        ));
+    }
+    Ok(Json(crate::files::delete_file(&node, &file_id)?))
 }
 
 async fn files_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -4945,6 +5066,7 @@ async fn peer_push(
     let mut accepted = 0u64;
     let mut duplicates = 0u64;
     let mut errors = Vec::new();
+    let mut cleanup_hashes: Vec<String> = Vec::new();
     for event in &request.events {
         if event.device_id != auth.device_id {
             errors.push(format!(
@@ -4977,11 +5099,29 @@ async fn peer_push(
             )
             .optional()
             .unwrap_or(None);
+        // Хэш удаляемого файла — до применения события: после удаления записи его не найти, а куски на диске
+        // надо убрать, если на содержимое больше никто не ссылается.
+        let deleted_file_hash: Option<String> =
+            if event.entity_type == "file" && event.op == "delete" {
+                tx.query_row(
+                    "SELECT hash FROM files WHERE file_id=?1",
+                    params![event.entity_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None)
+            } else {
+                None
+            };
         match crate::events::apply_remote_event_tx(&tx, event, &local_device_id, key.as_deref()) {
             Ok(accepted_event) => {
                 if let Err(commit_err) = tx.commit() {
                     errors.push(commit_err.to_string());
                     break;
+                }
+                // Уборка кусков — после конца итерации, когда блокировка базы уже отпущена.
+                if let Some(hash) = deleted_file_hash {
+                    cleanup_hashes.push(hash);
                 }
                 match accepted_event {
                     crate::events::ApplyOutcome::Applied => accepted += 1,
@@ -4994,6 +5134,10 @@ async fn peer_push(
                 break;
             }
         }
+    }
+    // Куски удалённых файлов убираем без блокировки базы (cleanup сам её берёт).
+    for hash in cleanup_hashes {
+        let _ = crate::files::cleanup_orphan_chunks(&node, &hash);
     }
     crate::chat::flush_redactions(&node);
     Ok(Json(

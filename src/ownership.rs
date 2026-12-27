@@ -5,7 +5,11 @@
 //! - `recovery_key`: главное записывает открытый ключ, выведенный из кода восстановления (`to`);
 //! - `transfer`: главное само передаёт роль;
 //! - `takeover`: запасное берёт роль, предъявляя назначение; прежнее главное отключается;
-//! - `recovery`: то же с любого устройства по коду восстановления (запись подписана ключом из кода).
+//! - `recovery`: то же с любого устройства по коду восстановления (запись подписана ключом из кода);
+//! - `vote` и `election`: взрослое устройство берёт роль голосами большинства взрослых (не меньше двух).
+//!
+//! Единственное взрослое устройство без кода роль не берёт: его не отличить от украденного, пока главное
+//! просто выключено.
 
 use crate::crypto;
 use crate::db::{signing_key, Node};
@@ -19,7 +23,11 @@ use sha2::{Digest, Sha256};
 const CHAIN: &str = "ownership_chain";
 const BACKUP: &str = "ownership_backup";
 const RECOVERY: &str = "ownership_recovery";
+const VOTES: &str = "ownership_votes";
 const MAX_CHAIN: usize = 100;
+/// Сколько действует голос.
+const VOTE_SECS: i64 = 14 * 24 * 3600;
+const CLOCK_SKEW_SECS: i64 = 24 * 3600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -36,6 +44,12 @@ pub struct Record {
     /// Назначение запасного или открытый ключ восстановления, на которые опирается захват роли.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warrant: Option<Box<Record>>,
+    /// Кто голосовал (только `vote`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// Голоса, на которые опирается `election`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub votes: Vec<Record>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -46,13 +60,20 @@ pub struct Bundle {
     pub backup: Option<Record>,
     #[serde(default)]
     pub recovery: Option<Record>,
+    #[serde(default)]
+    pub votes: Vec<Record>,
 }
 
 fn signing_input(network_id: &str, r: &Record) -> String {
-    format!(
+    let mut input = format!(
         "dpp-owner-v1|{network_id}|{}|{}|{}|{}|{}|{}",
         r.kind, r.gen, r.from, r.to, r.at, r.old_seq
-    )
+    );
+    if !r.by.is_empty() {
+        input.push('|');
+        input.push_str(&r.by);
+    }
+    input
 }
 
 fn setting<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Option<T> {
@@ -78,6 +99,7 @@ pub fn bundle(conn: &Connection) -> Bundle {
         chain: setting(conn, CHAIN).unwrap_or_default(),
         backup: setting(conn, BACKUP),
         recovery: setting(conn, RECOVERY),
+        votes: setting(conn, VOTES).unwrap_or_default(),
     }
 }
 
@@ -117,6 +139,48 @@ fn public_key(conn: &Connection, network_id: &str, device_id: &str) -> Option<(S
     .optional()
     .ok()
     .flatten()
+}
+
+/// Взрослые устройства семьи, кроме главного: только они голосуют и только из них выбирают.
+pub fn voters(conn: &Connection, network_id: &str) -> rusqlite::Result<Vec<String>> {
+    let owner = owner_of(conn, network_id)?.unwrap_or_default();
+    let mut stmt = conn.prepare(
+        "SELECT device_id FROM devices WHERE network_id=?1 AND status='active' AND device_id<>?2",
+    )?;
+    let rows = stmt.query_map(params![network_id, owner], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for id in rows {
+        let id = id?;
+        if !crate::child_mode::was_child(conn, &id, i64::MAX as u64)? {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Сколько голосов нужно; `None` — голосовать некому (меньше двух взрослых), остаётся код восстановления.
+pub fn votes_needed(voters: usize) -> Option<usize> {
+    (voters >= 2).then_some(voters / 2 + 1)
+}
+
+/// Голос подписан взрослым устройством за взрослое устройство (пустое `to` — голос отозван).
+fn vote_ok(
+    conn: &Connection,
+    network_id: &str,
+    v: &Record,
+    gen: u64,
+    owner: &str,
+    eligible: &[String],
+    now: i64,
+) -> bool {
+    v.kind == "vote"
+        && v.gen == gen
+        && v.from == owner
+        && eligible.contains(&v.by)
+        && (v.to.is_empty() || eligible.contains(&v.to))
+        && v.at <= now.saturating_add(CLOCK_SKEW_SECS)
+        && v.at >= now.saturating_sub(VOTE_SECS)
+        && signed_by(conn, network_id, v, &v.by)
 }
 
 /// Открытые ключи прежних главных и время, до которого их подписи на ключах семьи действуют.
@@ -183,6 +247,27 @@ fn apply_change(conn: &Connection, network_id: &str, r: &Record) -> AppResult<bo
             .recovery
             .as_ref()
             .is_some_and(|key| signed_with(network_id, r, &key.to)),
+        ("election", _) => {
+            let eligible = voters(conn, network_id)?;
+            let supporters: std::collections::BTreeSet<&str> = r
+                .votes
+                .iter()
+                .take(MAX_CHAIN)
+                .filter(|v| v.to == r.to)
+                .filter(|v| vote_ok(conn, network_id, v, r.gen, &r.from, &eligible, r.at))
+                // Отозванный или переданный другому голос старой копией не вернуть.
+                .filter(|v| {
+                    !current
+                        .votes
+                        .iter()
+                        .any(|k| k.by == v.by && k.at > v.at && k.to != r.to)
+                })
+                .map(|v| v.by.as_str())
+                .collect();
+            eligible.contains(&r.to)
+                && votes_needed(eligible.len()).is_some_and(|need| supporters.len() >= need)
+                && signed_by(conn, network_id, r, &r.to)
+        }
         _ => false,
     };
     if !valid {
@@ -199,7 +284,10 @@ fn apply_change(conn: &Connection, network_id: &str, r: &Record) -> AppResult<bo
             params![r.from, crypto::now_rfc3339()],
         )?;
     }
-    conn.execute("DELETE FROM settings WHERE key=?1", [BACKUP])?;
+    conn.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        [BACKUP, VOTES],
+    )?;
     chain.push(r.clone());
     put(conn, CHAIN, &chain)?;
     Ok(true)
@@ -240,6 +328,12 @@ pub fn merge(node: &Node, incoming: &Bundle) -> AppResult<()> {
                 put(&tx, key, r)?;
             }
         }
+        changed_votes(
+            &tx,
+            &network_id,
+            &incoming.votes,
+            &node.identity().device_id,
+        )?;
         tx.commit()?;
     }
     if changed {
@@ -254,9 +348,63 @@ pub fn merge(node: &Node, incoming: &Bundle) -> AppResult<()> {
     Ok(())
 }
 
+/// Принять чужие голоса: от каждого устройства действует самый новый. О новом голосе узнают взрослые и главное.
+fn changed_votes(
+    conn: &Connection,
+    network_id: &str,
+    incoming: &[Record],
+    me: &str,
+) -> AppResult<()> {
+    let mut current = bundle(conn);
+    let owner = owner_of(conn, network_id)?.unwrap_or_default();
+    let gen = current.chain.len() as u64 + 1;
+    let eligible = voters(conn, network_id)?;
+    let now = crypto::now_unix();
+    let mut changed = false;
+    for v in incoming.iter().take(MAX_CHAIN) {
+        if !vote_ok(conn, network_id, v, gen, &owner, &eligible, now)
+            || current.votes.iter().any(|k| k.by == v.by && k.at >= v.at)
+        {
+            continue;
+        }
+        current.votes.retain(|k| k.by != v.by);
+        current.votes.push(v.clone());
+        changed = true;
+        if !v.to.is_empty()
+            && v.by != me
+            && !crate::child_mode::was_child(conn, me, i64::MAX as u64)?
+        {
+            let name = |id: &str| -> rusqlite::Result<String> {
+                conn.query_row("SELECT name FROM devices WHERE device_id=?1", [id], |r| {
+                    r.get(0)
+                })
+            };
+            conn.execute(
+                "INSERT OR IGNORE INTO notifications(notification_id, kind, title, body, entity_id, created_at, silent)
+                 VALUES(?1, 'devices', 'Голосование за главное устройство', ?2, ?3, ?4, 0)",
+                params![
+                    format!("vote:{}:{}", v.by, v.at),
+                    format!(
+                        "«{}» предлагает сделать главным «{}». Если это не вы и не ваша семья — отключите первое устройство",
+                        name(&v.by)?,
+                        name(&v.to)?
+                    ),
+                    v.by,
+                    crypto::now_rfc3339()
+                ],
+            )?;
+        }
+    }
+    if changed {
+        put(conn, VOTES, &current.votes)?;
+    }
+    Ok(())
+}
+
 /// Вступающее устройство получает историю от главного, чей ключ был в приглашении, и принимает её как есть.
 pub fn adopt(conn: &Connection, incoming: &Bundle) -> AppResult<()> {
     forget(conn)?;
+    // Голоса придут обычным обменом и пройдут проверку подписей.
     let chain: Vec<Record> = incoming.chain.iter().take(MAX_CHAIN).cloned().collect();
     for r in &chain {
         history(conn, r)?;
@@ -273,8 +421,8 @@ pub fn adopt(conn: &Connection, incoming: &Bundle) -> AppResult<()> {
 
 pub fn forget(conn: &Connection) -> AppResult<()> {
     conn.execute(
-        "DELETE FROM settings WHERE key IN (?1, ?2, ?3) OR key LIKE 'owner_cap:%'",
-        [CHAIN, BACKUP, RECOVERY],
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4) OR key LIKE 'owner_cap:%'",
+        [CHAIN, BACKUP, RECOVERY, VOTES],
     )?;
     conn.execute("DELETE FROM owner_history", [])?;
     Ok(())
@@ -329,6 +477,8 @@ impl Me {
             old_seq: 0,
             sig: String::new(),
             warrant: None,
+            by: String::new(),
+            votes: Vec::new(),
         }
     }
 
@@ -386,7 +536,7 @@ pub fn designate(node: &Node, to: Option<&str>) -> AppResult<()> {
     put(&conn, BACKUP, &record)
 }
 
-fn recovery_key(network_id: &str, code: &str) -> SigningKey {
+pub(crate) fn recovery_key(network_id: &str, code: &str) -> SigningKey {
     let code: String = code
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -456,8 +606,48 @@ pub fn transfer(node: &Node, to: &str) -> AppResult<()> {
     commit_change(node, &m.network_id, &record)
 }
 
+/// Голос за новое главное устройство (`None` — отозвать свой голос).
+pub fn vote(node: &Node, to: Option<&str>) -> AppResult<()> {
+    let m = me(node)?;
+    let network_id = m.network_id.clone();
+    let previous = m
+        .current
+        .votes
+        .iter()
+        .find(|v| v.by == m.id)
+        .map_or(0, |v| v.at);
+    let mut record = m.record("vote", to.unwrap_or_default(), 0);
+    record.at = crypto::now_unix().max(previous + 1);
+    record.by = m.id.clone();
+    let record = sign(&network_id, &signing_key(&node.identity())?, record);
+    let conn = node.db.lock().expect("db lock");
+    let eligible = voters(&conn, &network_id)?;
+    if votes_needed(eligible.len()).is_none() {
+        return Err(AppError::forbidden(
+            "voting needs at least two adult devices besides the main one; use the recovery code",
+        ));
+    }
+    if !vote_ok(
+        &conn,
+        &network_id,
+        &record,
+        record.gen,
+        &m.owner,
+        &eligible,
+        crypto::now_unix(),
+    ) {
+        return Err(AppError::forbidden(
+            "only adult devices vote, and only for another adult device",
+        ));
+    }
+    let mut votes = m.current.votes.clone();
+    votes.retain(|v| v.by != m.id);
+    votes.push(record);
+    put(&conn, VOTES, &votes)
+}
+
 /// Захват роли, когда главное потеряно или взломано: прежнее отключается, ключи меняются.
-/// Без кода — только заранее названное запасное; с кодом восстановления — любое устройство семьи.
+/// Без кода — заранее названное запасное или избранное большинством взрослых; с кодом восстановления — любое.
 pub fn takeover(node: &Node, code: Option<&str>) -> AppResult<()> {
     let m = me(node)?;
     if m.owner == m.id {
@@ -480,12 +670,23 @@ pub fn takeover(node: &Node, code: Option<&str>) -> AppResult<()> {
             sign(&m.network_id, &key, record)
         }
         None => {
-            let Some(warrant) = m.current.backup.clone().filter(|b| b.to == m.id) else {
-                return Err(AppError::forbidden(
-                    "this device was not named as the backup main device",
-                ));
-            };
-            record.warrant = Some(Box::new(warrant));
+            if let Some(warrant) = m.current.backup.clone().filter(|b| b.to == m.id) {
+                record.warrant = Some(Box::new(warrant));
+            } else {
+                record.kind = "election".into();
+                record.votes = m
+                    .current
+                    .votes
+                    .iter()
+                    .filter(|v| v.to == m.id)
+                    .cloned()
+                    .collect();
+                if record.votes.is_empty() {
+                    return Err(AppError::forbidden(
+                        "this device is neither the backup main device nor elected by the adults",
+                    ));
+                }
+            }
             sign(&m.network_id, &signing_key(&node.identity())?, record)
         }
     };

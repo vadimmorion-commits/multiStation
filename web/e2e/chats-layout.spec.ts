@@ -34,7 +34,7 @@ function mockChats(page: Page) {
 
 async function openChats(page: Page) {
   await page.goto(process.env.DPP_URL!);
-  await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
+  await page.getByRole('button', { name: 'Чаты' }).first().click();
   await expect(page.getByTestId('chat-list-item')).toHaveCount(3);
 }
 
@@ -159,7 +159,7 @@ test('чаты 390px: новый чат создаётся из списка и 
     }
   });
   await page.reload();
-  await page.getByRole('button', { name: 'Чаты и звонки' }).first().click();
+  await page.getByRole('button', { name: 'Чаты' }).first().click();
   const title = `Новый ${Date.now().toString(36)}`;
   await page.getByTestId('chat-new-mobile').click();
   await page.locator('form input[type="text"]').fill(title);
@@ -173,7 +173,7 @@ test('шапка: название раздела не обрезано на 390
     await page.setViewportSize({ width, height });
     await mockChats(page);
     await openChats(page);
-    const title = page.locator('header span.truncate', { hasText: 'Чаты и звонки' }).first();
+    const title = page.locator('header span.truncate', { hasText: 'Чаты' }).first();
     await expect(title).toBeVisible();
     // ждём, пока появятся кнопки «Свернуть» и «Выключить»: с ними места меньше всего
     await expect(page.getByTestId('header-shutdown')).toBeVisible();

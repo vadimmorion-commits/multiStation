@@ -124,7 +124,7 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
           <p className="text-xs text-[var(--text-secondary)]">
             {ru ? 'Передача положения: ' : 'Location sharing: '}
             <b>{share.enabled ? (ru ? 'включена' : 'on') : ru ? 'выключена' : 'off'}</b>.{' '}
-            {ru ? 'Видят только члены семьи. Нужен включённый TLS между узлами' : 'Only family members can see it. TLS between nodes is required'}
+            {ru ? 'Видят только члены семьи. Нужно включённое шифрование TLS между устройствами' : 'Only family members can see it. TLS between nodes is required'}
             {share.tls_enabled ? (ru ? ' (включён)' : ' (enabled)') : ru ? ' (сейчас выключен)' : ' (currently off)'}.
           </p>
           <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">

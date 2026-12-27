@@ -10,6 +10,7 @@ import {
   SHOW_FAKE_ADD_FILE,
   SHOW_FILE_DELETE,
 } from '../lib/hiddenFeatures';
+import { ChatConfirmDialog } from './ChatConfirmDialog';
 
 const FILES_PREFS_KEY = 'multistation_files_prefs_v1';
 
@@ -65,6 +66,7 @@ interface FilesSectionProps {
   onAddFile: (name: string, sizeLabel: string, folder: string, shared: boolean) => void;
   onUploadFile: (file: File, shared: boolean) => void;
   onDeleteFile: (id: string) => void;
+  myDeviceId: string | null;
   onTogglePolicy: (id: string) => void;
   onCycleScope: (id: string) => void;
   onBoostSwarm: (id: string) => void;
@@ -82,6 +84,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   onAddFile,
   onUploadFile,
   onDeleteFile,
+  myDeviceId,
   onTogglePolicy,
   onCycleScope,
   onBoostSwarm,
@@ -99,7 +102,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
   const [newFileName, setNewFileName] = useState('');
-  const [newFileFolder, setNewFileFolder] = useState('Ремонт дачи');
+  const [newFileFolder, setNewFileFolder] = useState('Общее');
   const [openToFamily, setOpenToFamily] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [pickedFile, setPickedFile] = useState<File | null>(null);
@@ -265,45 +268,18 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       >
         <Icon name="share" size={15} />
       </button>
-      {SHOW_FILE_DELETE && (confirmDelId === f.id ? (
-        <span
-          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]"
-          role="group"
-          aria-label={tr(lang, 'msg_confirm_delete')}
-        >
-          {tr(lang, 'msg_confirm_delete')}
-          <button
-            type="button"
-            onClick={() => {
-              setConfirmDelId(null);
-              onDeleteFile(f.id);
-            }}
-            className="ms-btn-ghost p-1 text-[var(--status-danger)]"
-            aria-label={tr(lang, 'msg_confirm_yes')}
-            title={tr(lang, 'msg_confirm_yes')}
-          >
-            <Icon name="check" size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmDelId(null)}
-            className="ms-btn-ghost p-1"
-            aria-label={tr(lang, 'msg_confirm_no')}
-            title={tr(lang, 'msg_confirm_no')}
-          >
-            <Icon name="x" size={14} />
-          </button>
-        </span>
-      ) : (
+      {/* Удалить можно только файл этого устройства: чужие доступны для просмотра и скачивания. */}
+      {SHOW_FILE_DELETE && (!myDeviceId || f.ownerDevice === myDeviceId) && (
         <button
           type="button"
           onClick={() => setConfirmDelId(f.id)}
           className="ms-btn-ghost p-1.5 hover:text-[var(--status-danger)]"
           title={tr(lang, 'delete')}
+          aria-label={tr(lang, 'delete')}
         >
           <Icon name="trash" size={15} />
         </button>
-      ))}
+      )}
     </div>
   );
 
@@ -430,6 +406,30 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
 
   return (
     <div className="space-y-5">
+      {confirmDelId && (
+        <ChatConfirmDialog
+          title={ru ? 'Удалить файл?' : 'Delete file?'}
+          text={
+            ru
+              ? 'Файл удалится на всех устройствах семьи. Вернуть его будет нельзя.'
+              : 'The file is removed from all family devices and cannot be restored.'
+          }
+          choices={[
+            {
+              id: 'delete-file',
+              label: tr(lang, 'delete'),
+              danger: true,
+              onSelect: () => {
+                setConfirmDelId(null);
+                onDeleteFile(confirmDelId);
+              },
+            },
+          ]}
+          cancelLabel={tr(lang, 'cancel')}
+          onCancel={() => setConfirmDelId(null)}
+          testId="file-delete-dialog"
+        />
+      )}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-[var(--text-primary)]">
@@ -800,7 +800,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                     </div>
                     <div className="text-xs text-[var(--text-muted)] tabular-nums">
                       {hasChunkInfo
-                        ? `${f.chunksSynced} / ${f.chunksTotal} ${ru ? 'чанков по 256 КБ · SHA-256' : 'chunks × 256 KB · SHA-256'}`
+                        ? `${f.chunksSynced} / ${f.chunksTotal} ${ru ? 'частей по 256 КБ · SHA-256' : 'chunks × 256 KB · SHA-256'}`
                         : ru
                           ? 'Данные о частях появятся при передаче'
                           : 'Chunk info appears during transfer'}

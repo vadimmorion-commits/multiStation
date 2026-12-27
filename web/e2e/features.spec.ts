@@ -56,26 +56,26 @@ test('аналитика в настройках: переключатель м�
 test('«Обзор»: блоки можно убрать, добавить, переставить, раскладка сохраняется после перезагрузки', async ({ page }) => {
   await page.goto(process.env.DPP_URL!);
   const order = () => page.locator('[data-widget]').evaluateAll((els) => els.map((e) => e.getAttribute('data-widget')));
-  await expect.poll(order).toEqual(['network', 'media', 'access_requests', 'devices']);
+  await expect.poll(order).toEqual(['network', 'media', 'devices']);
 
   await page.getByRole('button', { name: 'Настроить экран' }).click();
-  // убрать «devices», добавить «messages», поднять «access_requests» выше «media»
+  // убрать «devices», добавить «messages», поднять «messages» выше «media»
   await page.locator('[data-widget="devices"]').getByRole('button', { name: 'remove' }).click();
   await page.getByRole('button', { name: '+ Сообщения' }).click();
-  await page.locator('[data-widget="access_requests"]').getByRole('button', { name: 'up' }).click();
-  await expect.poll(order).toEqual(['network', 'access_requests', 'media', 'messages']);
+  await page.locator('[data-widget="messages"]').getByRole('button', { name: 'up' }).click();
+  await expect.poll(order).toEqual(['network', 'messages', 'media']);
   await page.getByRole('button', { name: 'Готово' }).click();
 
   await page.reload();
-  await expect.poll(order).toEqual(['network', 'access_requests', 'media', 'messages']);
+  await expect.poll(order).toEqual(['network', 'messages', 'media']);
 
   // шаблон и возврат к стандартному
   await page.getByRole('button', { name: 'Настроить экран' }).click();
   await page.getByLabel('Шаблон').selectOption('default');
-  await expect.poll(order).toEqual(['network', 'media', 'access_requests', 'devices']);
+  await expect.poll(order).toEqual(['network', 'media', 'devices']);
   await page.getByRole('button', { name: 'Готово' }).click();
   await page.reload();
-  await expect.poll(order).toEqual(['network', 'media', 'access_requests', 'devices']);
+  await expect.poll(order).toEqual(['network', 'media', 'devices']);
 });
 
 test('безопасность связи: чёрный список добавляется и снимается из настроек', async ({ page }) => {

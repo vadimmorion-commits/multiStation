@@ -62,7 +62,7 @@ for (const size of SIZES) {
       await page.keyboard.press('Tab');
       await expect(tile(page, 'chats')).toBeFocused();
       await page.keyboard.press('Enter');
-      await expect(current(page)).toHaveText('Чаты и звонки');
+      await expect(current(page)).toHaveText('Чаты');
       await page.keyboard.press('Alt+ArrowLeft');
       await expect(home(page)).toBeVisible();
       await tile(page, 'files').focus();

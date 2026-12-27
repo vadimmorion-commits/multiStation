@@ -311,7 +311,7 @@ export const GlobalMiniPlayer: React.FC<GlobalMiniPlayerProps> = ({
                   className="text-[var(--text-muted)] shrink-0"
                   title={
                     track.sourceDevice
-                      ? `${lang === 'ru' ? 'Узел' : 'Peer'}: ${track.sourceDevice}`
+                      ? `${lang === 'ru' ? 'Устройство' : 'Peer'}: ${track.sourceDevice}`
                       : undefined
                   }
                 >

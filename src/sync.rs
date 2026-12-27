@@ -923,20 +923,42 @@ fn split_unsigned_stubs<'a>(
 fn apply_one(node: &Node, event: &Event) -> AppResult<()> {
     // Ключ читается до захвата node.db, иначе deadlock (network_key сам берёт ту же блокировку).
     let key = crate::e2ee::network_key(node)?.map(std::string::String::into_boxed_str);
-    let mut conn = node.db.lock().expect("db lock");
-    let tx = conn.transaction()?;
-    let local_device_id = node.identity().device_id;
-    match apply_remote_event_tx(&tx, event, &local_device_id, key.as_deref()) {
-        Ok(_) => tx.commit().map_err(AppError::from),
-        Err(AppError { status, .. }) if status == StatusCode::CONFLICT => {
-            tx.rollback()?;
-            Err(AppError::conflict("event could not be applied"))
+    // Хэш удаляемого файла — до применения: после удаления записи его уже не найти, а куски с диска убрать надо.
+    let deleted_file_hash: Option<String> = if event.entity_type == "file" && event.op == "delete" {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
+            "SELECT hash FROM files WHERE file_id=?1",
+            params![event.entity_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    // Транзакция и блокировка базы: блок отпускаем до уборки кусков на диске (cleanup сам берёт блокировку).
+    let applied = {
+        let mut conn = node.db.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let local_device_id = node.identity().device_id;
+        match apply_remote_event_tx(&tx, event, &local_device_id, key.as_deref()) {
+            Ok(_) => tx.commit().map_err(AppError::from),
+            Err(AppError { status, .. }) if status == StatusCode::CONFLICT => {
+                tx.rollback()?;
+                Err(AppError::conflict("event could not be applied"))
+            }
+            Err(e) => {
+                tx.rollback()?;
+                Err(e)
+            }
         }
-        Err(e) => {
-            tx.rollback()?;
-            Err(e)
-        }
+    };
+    applied?;
+    if let Some(hash) = deleted_file_hash {
+        let _ = crate::files::cleanup_orphan_chunks(node, &hash);
     }
+    Ok(())
 }
 
 fn restore_one(node: &Node, event: &Event) {

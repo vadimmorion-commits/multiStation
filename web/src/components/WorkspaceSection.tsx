@@ -10,6 +10,7 @@ import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { ScrollTabs } from './ScrollTabs';
 import { DeviceDocsPanel } from './DeviceDocsPanel';
+import { ChatConfirmDialog } from './ChatConfirmDialog';
 
 interface WorkspaceSectionProps {
   settings: AppSettings;
@@ -19,6 +20,7 @@ interface WorkspaceSectionProps {
   library: LibraryEntry[];
   onSaveNote: (id: string, title: string, body: string) => Promise<string | null> | void;
   onCreateNote: () => void;
+  onDeleteNote: (id: string) => void;
   onResolveConflict: (id: string, strategy: 'local' | 'remote' | 'merge') => void;
   onAddTask: (title: string, dueDate: string, priority: TaskItem['priority']) => void;
   onToggleTask: (id: string) => void;
@@ -61,6 +63,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
   library,
   onSaveNote,
   onCreateNote,
+  onDeleteNote,
   onResolveConflict,
   onAddTask,
   onToggleTask,
@@ -71,6 +74,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
   const { lang } = settings;
   const [tab, setTab] = useState<WsTab>('notes');
   const [activeNoteId, setActiveNoteId] = useState(notes[0]?.id ?? '');
+  const [deleteNoteOpen, setDeleteNoteOpen] = useState(false);
 
   // Task form
   const [taskTitle, setTaskTitle] = useState('');
@@ -403,13 +407,25 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                 )}
 
                 <div className="ms-card p-5 space-y-3">
-                  <input
-                    type="text"
-                    value={draft?.title ?? activeNote.title}
-                    onChange={(e) => updateDraft({ title: e.target.value })}
-                    onBlur={() => saveNowRef.current()}
-                    className="ms-input text-base font-semibold"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={draft?.title ?? activeNote.title}
+                      onChange={(e) => updateDraft({ title: e.target.value })}
+                      onBlur={() => saveNowRef.current()}
+                      className="ms-input text-base font-semibold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDeleteNoteOpen(true)}
+                      className="ms-btn-ghost p-2 text-[var(--status-danger)] shrink-0"
+                      aria-label={lang === 'ru' ? 'Удалить заметку' : 'Delete note'}
+                      title={lang === 'ru' ? 'Удалить заметку' : 'Delete note'}
+                      data-testid="note-delete"
+                    >
+                      <Icon name="trash" size={16} />
+                    </button>
+                  </div>
                   <textarea
                     rows={10}
                     value={draft?.body ?? activeNote.body}
@@ -419,10 +435,34 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                   />
                   <div className="text-xs text-[var(--text-muted)]">
                     {lang === 'ru'
-                      ? `Автосохранение в журнал событий SQLite · ${activeNote.updatedAt}`
-                      : `Auto-saved to local SQLite event log · ${activeNote.updatedAt}`}
+                      ? `Автосохранение на этом устройстве · ${activeNote.updatedAt}`
+                      : `Auto-saved on this device · ${activeNote.updatedAt}`}
                   </div>
                 </div>
+                {deleteNoteOpen && (
+                  <ChatConfirmDialog
+                    title={lang === 'ru' ? 'Удалить заметку?' : 'Delete this note?'}
+                    text={
+                      lang === 'ru'
+                        ? `Заметка «${activeNote.title || 'Без названия'}» будет удалена на всех устройствах семьи.`
+                        : `The note "${activeNote.title || 'Untitled'}" will be deleted on all family devices.`
+                    }
+                    choices={[
+                      {
+                        id: 'delete',
+                        label: lang === 'ru' ? 'Удалить' : 'Delete',
+                        danger: true,
+                        onSelect: () => {
+                          setDeleteNoteOpen(false);
+                          onDeleteNote(activeNote.id);
+                        },
+                      },
+                    ]}
+                    cancelLabel={lang === 'ru' ? 'Отмена' : 'Cancel'}
+                    onCancel={() => setDeleteNoteOpen(false)}
+                    testId="note-delete-dialog"
+                  />
+                )}
               </>
             )}
           </section>

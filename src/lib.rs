@@ -38,6 +38,7 @@ pub mod netdiag;
 pub mod notifications;
 pub mod organizer;
 pub mod ownership;
+pub mod passport;
 pub mod peer_link;
 pub mod photos;
 pub mod platform;

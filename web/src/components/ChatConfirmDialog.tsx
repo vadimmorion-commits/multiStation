@@ -47,7 +47,8 @@ export const ChatConfirmDialog: React.FC<ChatConfirmDialogProps> = ({
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
           {text && <p className="text-xs text-[var(--text-secondary)]">{text}</p>}
         </div>
-        <div className="space-y-3">
+        {/* Один выбор: две равные кнопки в ряд. Несколько: столбиком, «Отмена» того же размера. */}
+        <div className={choices.length === 1 ? 'grid grid-cols-2 gap-3 items-start' : 'space-y-3'}>
           {choices.map((c) => (
             <div key={c.id} className="space-y-1">
               <button
@@ -56,8 +57,8 @@ export const ChatConfirmDialog: React.FC<ChatConfirmDialogProps> = ({
                 onClick={c.onSelect}
                 className={
                   c.danger
-                    ? 'w-full px-3.5 py-2 rounded-lg bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/40 text-[var(--status-danger)] text-xs font-semibold cursor-pointer hover:bg-[var(--status-danger)]/20'
-                    : 'ms-btn-secondary w-full text-xs'
+                    ? 'w-full h-10 px-3.5 rounded-[var(--radius-sm)] bg-[var(--status-danger-soft)] border border-[var(--status-danger)]/40 text-[var(--status-danger)] text-xs font-semibold cursor-pointer hover:bg-[var(--status-danger)]/20'
+                    : 'ms-btn-secondary w-full h-10 text-xs'
                 }
               >
                 {c.label}
@@ -65,9 +66,13 @@ export const ChatConfirmDialog: React.FC<ChatConfirmDialogProps> = ({
               {c.hint && <p className="text-[11px] text-[var(--text-muted)] leading-snug">{c.hint}</p>}
             </div>
           ))}
-        </div>
-        <div className="flex justify-end">
-          <button type="button" data-autofocus data-testid="chat-confirm-cancel" onClick={onCancel} className="ms-btn-ghost text-xs">
+          <button
+            type="button"
+            data-autofocus
+            data-testid="chat-confirm-cancel"
+            onClick={onCancel}
+            className="ms-btn-secondary w-full h-10 text-xs"
+          >
             {cancelLabel}
           </button>
         </div>

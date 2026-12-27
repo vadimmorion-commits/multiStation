@@ -277,7 +277,7 @@ export async function hydrate(): Promise<Hydrated> {
     id: t.task_id,
     title: t.title || '',
     dueDate: t.due_date ? String(t.due_date).slice(0, 10) : '',
-    priority: 'normal' as const,
+    priority: t.priority === 'high' || t.priority === 'low' ? t.priority : ('normal' as const),
     done: Boolean(t.done),
     note: t.notes || '',
   }));
@@ -477,9 +477,15 @@ export async function deleteNote(id: string): Promise<void> {
 
 export async function saveTask(
   id: string | null,
-  task: { title: string; done: boolean; dueDate: string; note: string }
+  task: { title: string; done: boolean; dueDate: string; note: string; priority: 'high' | 'normal' | 'low' }
 ): Promise<string | null> {
-  const payload = { title: task.title, done: task.done, due_date: task.dueDate || null, notes: task.note };
+  const payload = {
+    title: task.title,
+    done: task.done,
+    due_date: task.dueDate || null,
+    priority: task.priority,
+    notes: task.note,
+  };
   if (id && !id.startsWith('t-')) {
     const res = await fetchJson(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', payload);
     return res?.task_id || id;
@@ -493,13 +499,14 @@ export async function saveTask(
 
 export async function toggleTask(
   id: string,
-  task: { title: string; done: boolean; dueDate: string; note: string }
+  task: { title: string; done: boolean; dueDate: string; note: string; priority: 'high' | 'normal' | 'low' }
 ): Promise<void> {
   if (id.startsWith('t-')) return;
   await fetchJson(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', {
     title: task.title,
     done: !task.done,
     due_date: task.dueDate || null,
+    priority: task.priority,
     notes: task.note,
   });
 }
@@ -1489,6 +1496,9 @@ export async function restoreChat(chatId: string): Promise<void> {
 
 export interface FamilyOwnership {
   me: string;
+  voters: string[];
+  votes_needed: number | null;
+  votes: { by: string; to: string }[];
   owner_device_id: string;
   backup_device_id: string | null;
   has_recovery_code: boolean;
@@ -1509,6 +1519,37 @@ export async function transferOwnership(deviceId: string, proof: Record<string, 
 
 export async function newRecoveryCode(proof: Record<string, string> = {}): Promise<string> {
   return (await fetchJson('/api/family/recovery-code', 'POST', proof)).code;
+}
+
+export async function voteMainDevice(deviceId: string | null, proof: Record<string, string>): Promise<void> {
+  await fetchJson('/api/family/vote', 'POST', { ...proof, device_id: deviceId });
+}
+
+export interface FamilyPassport {
+  has_recovery_code: boolean;
+  made_at: number | null;
+  exported_at: number | null;
+}
+
+export async function fetchPassport(): Promise<FamilyPassport> {
+  return fetchJson('/api/family/passport');
+}
+
+export async function exportPassport(): Promise<{ file_name: string; data: string }> {
+  return fetchJson('/api/family/passport/export', 'POST', {});
+}
+
+export interface PassportRestored {
+  contacts: number;
+  contacts_skipped: boolean;
+  notes: number;
+  tasks: number;
+  calendar: number;
+  devices: string[];
+}
+
+export async function restorePassport(data: string, code: string, proof: Record<string, string>): Promise<PassportRestored> {
+  return fetchJson('/api/family/passport/restore', 'POST', { ...proof, data, code });
 }
 
 export async function takeoverFamily(code: string, proof: Record<string, string> = {}): Promise<void> {

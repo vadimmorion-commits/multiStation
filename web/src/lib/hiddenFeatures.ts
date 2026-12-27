@@ -4,8 +4,8 @@
  * и доделайте недостающее. Тип boolean, чтобы tsc/lint не считали скрытый код мёртвым.
  */
 
-/** Удаление файла: на узле нет маршрута DELETE /api/files/{id} — нужно добавить маршрут и удаление чанков. */
-export const SHOW_FILE_DELETE: boolean = false;
+/** Удаление файла: маршрут DELETE /api/files/{id} есть — узел удаляет запись, куски и рассылает событие семье. */
+export const SHOW_FILE_DELETE: boolean = true;
 
 /** Вкладка «Запросы доступа»: на узле нет API списка и решения заявок — нужно хранилище заявок и маршруты. */
 export const SHOW_ACCESS_REQUESTS: boolean = false;

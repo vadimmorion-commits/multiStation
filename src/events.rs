@@ -953,6 +953,10 @@ fn apply_projection_tx_conn(
             if !file_meta_ok(&payload) {
                 return Ok(());
             }
+            // Удалённый файл надгробием не возвращается (запись, видевшая удаление, не применяется).
+            if tombstone_blocks(conn, "file", &payload.file_id, event)? {
+                return Ok(());
+            }
             conn.execute(
                 "INSERT OR IGNORE INTO file_objects(hash, size, created_at) VALUES(?1, ?2, ?3)",
                 params![payload.hash, payload.size as i64, payload.created_at],
@@ -982,6 +986,39 @@ fn apply_projection_tx_conn(
                 params![payload.hash, payload.owner_device_id, event.created_at],
             )?;
             index_for_search(conn, "file", &payload.file_id, &payload.name, "")?;
+        }
+        // Удаление файла: та же схема, что у заметок и задач — подписанное событие семьи и надгробие,
+        // чтобы запоздавшая запись файла (более ранняя по deps) не вернула его.
+        ("file", "delete") => {
+            if tombstone_blocks(conn, "file", &event.entity_id, event)? {
+                return Ok(());
+            }
+            let found: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT hash, owner_device_id FROM files WHERE file_id=?1",
+                    params![event.entity_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            // Удалить файл может только добавившее его устройство, чужое событие не применяется.
+            if found
+                .as_ref()
+                .is_some_and(|(_, owner)| *owner != event.device_id)
+            {
+                return Ok(());
+            }
+            let hash = found.map(|(hash, _)| hash);
+            upsert_tombstone(conn, "file", &event.entity_id, event, &event.created_at)?;
+            conn.execute(
+                "DELETE FROM files WHERE file_id=?1",
+                params![event.entity_id],
+            )?;
+            remove_from_search(conn, "file", &event.entity_id)?;
+            // Служебные записи содержимого (части, копии, объект) чистим, только если на этот хэш больше
+            // никто не ссылается: тот же хэш может быть у другого файла или у вложения сообщения.
+            if let Some(hash) = hash {
+                crate::files::release_hash_rows(conn, &hash)?;
+            }
         }
         ("call", kind) => {
             let call_id = event.entity_id.as_str();
@@ -1292,13 +1329,14 @@ fn insert_generic(
     match kind {
         "task" => {
             let payload: TaskPayload = serde_json::from_value(event.payload.clone())?;
+            let priority = sanitize_task_priority(&payload.priority);
             conn.execute(
                 &format!(
-                    "INSERT INTO {table}({id_col}, title, done, due_date, notes, updated_at,
+                    "INSERT INTO {table}({id_col}, title, done, due_date, priority, notes, updated_at,
                                         updated_by, last_device_id, last_seq)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT({id_col}) DO UPDATE SET title=excluded.title, done=excluded.done,
-                       due_date=excluded.due_date, notes=excluded.notes,
+                       due_date=excluded.due_date, priority=excluded.priority, notes=excluded.notes,
                        updated_at=excluded.updated_at, updated_by=excluded.updated_by,
                        last_device_id=excluded.last_device_id, last_seq=excluded.last_seq"
                 ),
@@ -1307,6 +1345,7 @@ fn insert_generic(
                     payload.title,
                     payload.done as i64,
                     payload.due_date,
+                    priority,
                     payload.notes,
                     payload.updated_at,
                     payload.updated_by,
@@ -1363,12 +1402,28 @@ fn insert_generic(
     Ok(())
 }
 
+/// Приоритет задачи из старого события (без поля `priority`) — обычный.
+fn default_task_priority() -> String {
+    "normal".to_string()
+}
+
+/// Неизвестный приоритет из чужого события не ломает запись задачи: считаем его обычным.
+pub fn sanitize_task_priority(value: &str) -> String {
+    match value {
+        "high" | "normal" | "low" => value.to_string(),
+        _ => default_task_priority(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskPayload {
     pub task_id: String,
     pub title: String,
     pub done: bool,
     pub due_date: Option<String>,
+    /// Нет в событиях прежних версий — тогда задача обычная.
+    #[serde(default = "default_task_priority")]
+    pub priority: String,
     pub notes: String,
     pub updated_at: String,
     pub updated_by: String,
@@ -1489,5 +1544,99 @@ mod file_field_tests {
             redacted: false,
         };
         apply_projection_tx_conn(&conn, &event, "d").unwrap();
+    }
+
+    fn event_of(entity_type: &str, op: &str, entity_id: &str, payload: Value, seq: u64) -> Event {
+        Event {
+            event_id: format!("e{seq}"),
+            network_id: "n".into(),
+            device_id: "d".into(),
+            seq,
+            entity_type: entity_type.into(),
+            op: op.into(),
+            entity_id: entity_id.into(),
+            payload,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            deps: Default::default(),
+            signature: String::new(),
+            payload_hash: None,
+            sig2: None,
+            redacted: false,
+        }
+    }
+
+    #[test]
+    fn old_task_events_without_priority_are_normal_and_new_ones_keep_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::SCHEMA).unwrap();
+        // Старое событие: поля priority в теле нет.
+        let old = event_of(
+            "task",
+            "upsert",
+            "t1",
+            json!({"task_id": "t1", "title": "Старая", "done": false, "due_date": null,
+                   "notes": "", "updated_at": "x", "updated_by": "d"}),
+            1,
+        );
+        apply_projection_tx_conn(&conn, &old, "d").unwrap();
+        let priority: String = conn
+            .query_row("SELECT priority FROM tasks WHERE task_id='t1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(priority, "normal");
+        // Новое событие с приоритетом.
+        let new = event_of(
+            "task",
+            "upsert",
+            "t2",
+            json!({"task_id": "t2", "title": "Важная", "done": false, "due_date": null,
+                   "priority": "high", "notes": "", "updated_at": "y", "updated_by": "d"}),
+            2,
+        );
+        apply_projection_tx_conn(&conn, &new, "d").unwrap();
+        let priority: String = conn
+            .query_row("SELECT priority FROM tasks WHERE task_id='t2'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(priority, "high");
+    }
+
+    #[test]
+    fn file_delete_removes_row_and_blocks_stale_upsert() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::SCHEMA).unwrap();
+        let hash = "a".repeat(64);
+        let upsert = event_of(
+            "file",
+            "upsert",
+            "f1",
+            json!({"file_id": "f1", "hash": hash.clone(), "name": "a.txt", "mime": "text/plain",
+                   "size": 1, "owner_device_id": "d", "share_mode": "network_read", "chunks": 1,
+                   "created_at": "x"}),
+            1,
+        );
+        apply_projection_tx_conn(&conn, &upsert, "d").unwrap();
+        let delete = event_of("file", "delete", "f1", json!({"file_id": "f1"}), 2);
+        apply_projection_tx_conn(&conn, &delete, "d").unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files WHERE file_id='f1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
+        // Последующая запись файла, видевшая удаление (оно есть в deps), надгробием не применяется.
+        let mut stale = upsert.clone();
+        stale.event_id = "stale".into();
+        stale.seq = 3;
+        stale.deps.insert("d".into(), 2);
+        apply_projection_tx_conn(&conn, &stale, "d").unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files WHERE file_id='f1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }
