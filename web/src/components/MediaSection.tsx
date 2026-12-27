@@ -16,7 +16,7 @@ import {
   VideoItem,
 } from '../types';
 import { tr } from '../i18n';
-import { nodeApi, revealLocalMedia } from '../api';
+import { excludeMediaFolder, fetchExcludedFolders, nodeApi, restoreMediaFolder, revealLocalMedia } from '../api';
 import { SHOW_PHOTO_FAMILY_ACCESS, SHOW_PHOTO_REVEAL } from '../lib/hiddenFeatures';
 import { notifyError } from '../lib/notify';
 import { Icon } from './Icons';
@@ -161,6 +161,7 @@ interface MediaSectionProps {
   scan: { running: boolean; found: number; indexed: number; total: number; error: string } | null;
   onScan: () => void;
   onShare: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
+  onRefreshLibrary: () => void;
   onMarkDocuments: (ids: string[], on: boolean) => void;
   onOpenPhotoFrame: (ids: string[]) => void;
   onDeleteStream: (id: string) => void;
@@ -212,6 +213,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   scan,
   onScan,
   onShare,
+  onRefreshLibrary,
   onMarkDocuments,
   onOpenPhotoFrame,
   onDeleteStream,
@@ -272,6 +274,17 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     id: string;
   } | null>(null);
 
+  // Папка, исключённая из медиатеки: меню по правой кнопке/долгому нажатию, окно подтверждения и список в настройках.
+  const [folderMenu, setFolderMenu] = useState<{
+    x: number;
+    y: number;
+    path: string;
+    label: string;
+  } | null>(null);
+  const [excludeAsk, setExcludeAsk] = useState<string | null>(null);
+  const [restoreAsk, setRestoreAsk] = useState<string | null>(null);
+  const [excludedFolders, setExcludedFolders] = useState<string[]>([]);
+
   // Persist user layout preferences
   useEffect(() => {
     try {
@@ -322,6 +335,20 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     };
   }, []);
 
+  // Исключённые папки — локальный список узла (только для настроек медиа).
+  useEffect(() => {
+    if (!showLocalSettings || childProfile) return;
+    let cancelled = false;
+    fetchExcludedFolders()
+      .then((list) => {
+        if (!cancelled) setExcludedFolders(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showLocalSettings, childProfile]);
+
   // Reset multi-select and tree folder filter when switching tabs
   useEffect(() => {
     setSelectedIds([]);
@@ -336,6 +363,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       if (e.key === 'Escape') {
         setViewMenuOpen(false);
         setContextMenuItem(null);
+        setFolderMenu(null);
         setConfirmTrashOpen(false);
       }
     };
@@ -452,6 +480,77 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     tracks.find((t) => t.id === currentTrackId) ?? orderedTracks[0] ?? tracks[0];
 
   const q = mediaQuery.trim().toLowerCase();
+
+  // Полный путь папки по элементу: из fullPath (полный путь или «папка/имя» на Android) убирается имя файла.
+  const folderOfItem = (it: { fullPath?: string; folder?: string }): string => {
+    const fp = it.fullPath || '';
+    if (!fp) return '';
+    const norm = fp.replace(/\\/g, '/');
+    const slash = norm.lastIndexOf('/');
+    return slash > 0 ? norm.slice(0, slash) : '';
+  };
+  /** Путь папки для группы — только если все её файлы лежат в одной папке. */
+  const groupFolderPath = (items: { fullPath?: string; folder?: string }[]): string => {
+    if (!items.length) return '';
+    const first = folderOfItem(items[0]);
+    if (!first) return '';
+    return items.every((it) => folderOfItem(it) === first) ? first : '';
+  };
+  const openFolderMenu = (x: number, y: number, path: string, label: string) => {
+    if (childProfile || !path) return;
+    setContextMenuItem(null);
+    setFolderMenu({ x, y, path, label });
+  };
+  // Долгое нажатие на телефоне (как правая кнопка на ПК).
+  const folderTouch = (handler: (x: number, y: number) => void) => {
+    let timer: number | undefined;
+    return {
+      onTouchStart: (e: React.TouchEvent) => {
+        const t = e.touches[0];
+        if (!t) return;
+        const sx = t.clientX;
+        const sy = t.clientY;
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(() => handler(sx, sy), 500);
+      },
+      onTouchEnd: () => {
+        if (timer) window.clearTimeout(timer);
+        timer = undefined;
+      },
+      onTouchMove: () => {
+        if (timer) window.clearTimeout(timer);
+        timer = undefined;
+      },
+      onTouchCancel: () => {
+        if (timer) window.clearTimeout(timer);
+        timer = undefined;
+      },
+    };
+  };
+  const doExcludeFolder = (folder: string) => {
+    setExcludeAsk(null);
+    excludeMediaFolder(folder)
+      .then((res) => {
+        setExcludedFolders(res.folders);
+        setSelectedFolderTree('__all__');
+        setSelectedIds([]);
+        onRefreshLibrary();
+        onNotify(
+          lang === 'ru'
+            ? `Папка убрана из медиатеки. Файлов убрано: ${res.removed}`
+            : `Folder removed from the library. Files removed: ${res.removed}`,
+        );
+      })
+      .catch((err) => notifyError(err, 'delete'));
+  };
+  const doRestoreFolder = (folder: string) => {
+    restoreMediaFolder(folder)
+      .then((list) => {
+        setExcludedFolders(list);
+        setRestoreAsk(folder);
+      })
+      .catch((err) => notifyError(err, 'generic'));
+  };
 
   // Filtered & sorted arrays
   const filteredPhotos = useMemo(() => {
@@ -751,6 +850,17 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleFolderCollapsed(grp.key, isCollapsed)}
+                  data-testid="folder-group"
+                  {...(currentGroup === 'folder'
+                    ? folderTouch((x, y) => openFolderMenu(x, y, groupFolderPath(grp.items), grp.label))
+                    : {})}
+                  onContextMenu={(e) => {
+                    if (currentGroup !== 'folder') return;
+                    const fp = groupFolderPath(grp.items);
+                    if (!fp) return;
+                    e.preventDefault();
+                    openFolderMenu(e.clientX, e.clientY, fp, grp.label);
+                  }}
                   className="w-full flex items-center justify-between gap-2 px-1 py-1 text-left group cursor-pointer"
                   title={
                     showTechDetails
@@ -1151,6 +1261,17 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleFolderCollapsed(grp.key, isCollapsed)}
+                  data-testid="folder-group"
+                  {...(currentGroup === 'folder'
+                    ? folderTouch((x, y) => openFolderMenu(x, y, groupFolderPath(grp.items), grp.label))
+                    : {})}
+                  onContextMenu={(e) => {
+                    if (currentGroup !== 'folder') return;
+                    const fp = groupFolderPath(grp.items);
+                    if (!fp) return;
+                    e.preventDefault();
+                    openFolderMenu(e.clientX, e.clientY, fp, grp.label);
+                  }}
                   className="w-full flex items-center gap-2 px-1 py-1 text-left cursor-pointer"
                 >
                   <Icon
@@ -1514,6 +1635,17 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 <button
                   type="button"
                   onClick={() => toggleFolderCollapsed(grp.key, isCollapsed)}
+                  data-testid="folder-group"
+                  {...(currentGroup === 'folder'
+                    ? folderTouch((x, y) => openFolderMenu(x, y, groupFolderPath(grp.items), grp.label))
+                    : {})}
+                  onContextMenu={(e) => {
+                    if (currentGroup !== 'folder') return;
+                    const fp = groupFolderPath(grp.items);
+                    if (!fp) return;
+                    e.preventDefault();
+                    openFolderMenu(e.clientX, e.clientY, fp, grp.label);
+                  }}
                   className="w-full flex items-center gap-2 px-1 py-1 text-left cursor-pointer"
                   title={showTechDetails ? grp.items[0]?.fullPath : grp.label}
                 >
@@ -2027,6 +2159,11 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               onSelectPath={setSelectedFolderTree}
               totalCount={totalCount}
               title={lang === 'ru' ? 'Дерево папок' : 'Folder tree'}
+              onFolderContext={
+                childProfile
+                  ? undefined
+                  : (info) => openFolderMenu(info.x, info.y, info.path, info.name)
+              }
             />
           </div>
           <div className="lg:col-span-9 min-w-0">{content}</div>
@@ -2046,6 +2183,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       className={`space-y-4 ${hasBottomMiniPlayer ? 'pb-24' : ''}`}
       onClick={() => {
         if (contextMenuItem) setContextMenuItem(null);
+        if (folderMenu) setFolderMenu(null);
       }}
     >
       {askSounds && (
@@ -2208,6 +2346,41 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             </div>
           </div>
           <NativeAudioSettings lang={lang} settings={settings} onUpdate={onUpdateMediaSettings} />
+          {!childProfile && (
+            <div
+              className="md:col-span-2 space-y-2 pt-3 border-t border-[var(--border-hairline)]"
+              data-testid="excluded-folders"
+            >
+              <div className="text-xs font-medium text-[var(--text-secondary)]">
+                {lang === 'ru' ? 'Исключённые папки' : 'Excluded folders'}
+              </div>
+              {excludedFolders.length === 0 ? (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {lang === 'ru'
+                    ? 'Пока нет. Папку можно убрать из медиатеки правой кнопкой (на телефоне — долгим нажатием) на папке.'
+                    : 'None yet. Right-click a folder (long-press on a phone) to remove it from the library.'}
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {excludedFolders.map((dir) => (
+                    <li key={dir} className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono truncate text-[var(--text-secondary)]" title={dir}>
+                        {dir}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="restore-excluded-folder"
+                        onClick={() => doRestoreFolder(dir)}
+                        className="ms-btn-secondary text-[11px] py-1 px-2 shrink-0"
+                      >
+                        {lang === 'ru' ? 'Вернуть' : 'Restore'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3270,6 +3443,87 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Папка в медиатеке: правая кнопка (на телефоне — долгое нажатие) */}
+      {folderMenu && !childProfile && (
+        <div
+          style={{
+            top: Math.max(12, Math.min(folderMenu.y, window.innerHeight - 190)),
+            left: Math.max(12, Math.min(folderMenu.x, window.innerWidth - 260)),
+          }}
+          className="fixed z-50 w-64 ms-card p-1.5 shadow-2xl space-y-0.5"
+          data-testid="folder-context-menu"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] truncate border-b border-[var(--border-hairline)]">
+            {folderMenu.label}
+          </div>
+          <div className="px-2.5 py-1 text-[10px] font-mono text-[var(--text-muted)] truncate">
+            {folderMenu.path}
+          </div>
+          <button
+            type="button"
+            data-testid="folder-exclude"
+            onClick={() => {
+              const folder = folderMenu.path;
+              setFolderMenu(null);
+              setExcludeAsk(folder);
+            }}
+            className="w-full text-left px-2.5 py-2 rounded-md text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
+          >
+            <Icon name="trash" size={14} />
+            <span>{lang === 'ru' ? 'Убрать из медиатеки' : 'Remove from library'}</span>
+          </button>
+        </div>
+      )}
+
+      {excludeAsk && (
+        <ChatConfirmDialog
+          title={lang === 'ru' ? 'Убрать папку из медиатеки?' : 'Remove this folder from the library?'}
+          text={
+            (lang === 'ru' ? 'Папка: ' : 'Folder: ') +
+            excludeAsk +
+            '. ' +
+            (lang === 'ru'
+              ? 'Файлы на диске останутся. Программа перестанет их показывать.'
+              : 'Files stay on disk. The app will stop showing them.')
+          }
+          choices={[
+            {
+              id: 'exclude-folder',
+              label: lang === 'ru' ? 'Убрать из медиатеки' : 'Remove from library',
+              danger: true,
+              onSelect: () => doExcludeFolder(excludeAsk),
+            },
+          ]}
+          cancelLabel={lang === 'ru' ? 'Отмена' : 'Cancel'}
+          onCancel={() => setExcludeAsk(null)}
+          testId="folder-exclude-dialog"
+        />
+      )}
+
+      {restoreAsk && (
+        <ChatConfirmDialog
+          title={lang === 'ru' ? 'Папка возвращена' : 'Folder restored'}
+          text={
+            lang === 'ru'
+              ? 'Найти файлы этой папки сейчас?'
+              : 'Search for the files of this folder now?'
+          }
+          choices={[
+            {
+              id: 'rescan-now',
+              label: lang === 'ru' ? 'Найти' : 'Scan now',
+              onSelect: () => {
+                setRestoreAsk(null);
+                triggerScan();
+              },
+            },
+          ]}
+          cancelLabel={lang === 'ru' ? 'Позже' : 'Later'}
+          onCancel={() => setRestoreAsk(null)}
+          testId="folder-restored-dialog"
+        />
       )}
 
       {/* Custom Right-Click Context Menu */}

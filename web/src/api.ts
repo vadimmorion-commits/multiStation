@@ -866,6 +866,37 @@ export async function trashPhotos(paths: string[]): Promise<TrashResult> {
   return fetchJson('/api/photos/trash', 'POST', { paths });
 }
 
+/** Исключённые из медиатеки папки (локальный список узла, семье не передаётся). */
+export async function fetchExcludedFolders(): Promise<string[]> {
+  const data = await fetchJson('/api/media/excluded');
+  return Array.isArray(data?.folders) ? data.folders.map(String) : [];
+}
+
+/** Убрать папку (с вложенными) из медиатеки: файлы на диске остаются. */
+export async function excludeMediaFolder(folder: string): Promise<{ folders: string[]; removed: number }> {
+  const data = await fetchJson('/api/media/excluded', 'POST', { folder });
+  return {
+    folders: Array.isArray(data?.folders) ? data.folders.map(String) : [],
+    removed: Number(data?.removed) || 0,
+  };
+}
+
+/** Вернуть папку в медиатеку (файлы снова появятся после поиска). */
+export async function restoreMediaFolder(folder: string): Promise<string[]> {
+  const data = await fetchJson('/api/media/excluded/restore', 'POST', { folder });
+  return Array.isArray(data?.folders) ? data.folders.map(String) : [];
+}
+
+/** Раздел, который просит открыть ярлык (забирается один раз) или null. */
+export async function takeOpenSection(): Promise<string | null> {
+  try {
+    const data = await fetchJson('/api/app/open-section');
+    return typeof data?.section === 'string' ? data.section : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function revealLocalMedia(id: string): Promise<void> {
   await fetchJson(`/api/media/local/${id}/reveal`, 'POST', {});
 }

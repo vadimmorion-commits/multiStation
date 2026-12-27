@@ -64,6 +64,9 @@ enum Commands {
         /// Demo mode: show built-in sample data in the interface
         #[arg(long)]
         demo: bool,
+        /// Open a section at start: photos, videos or chats (other values are ignored)
+        #[arg(long)]
+        open: Option<String>,
     },
     /// Maintainer: generate a release signing key (private seed stays outside the repository)
     ReleaseKeygen {
@@ -145,7 +148,7 @@ async fn run_node_command(command: Commands) -> AppResult<()> {
             }
             let data_dir = data_dir_or_default(data_dir);
             dpp::install_mode::migrate_on_start(&data_dir).await;
-            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false).await
+            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false, None).await
         }
         Commands::Ui {
             data_dir,
@@ -155,13 +158,27 @@ async fn run_node_command(command: Commands) -> AppResult<()> {
             advertise_url,
             no_window,
             demo,
+            open,
         } => {
             if demo {
                 std::env::set_var("DPP_DEMO", "1");
             }
             let data_dir = data_dir_or_default(data_dir);
             dpp::install_mode::migrate_on_start(&data_dir).await;
-            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, !no_window).await
+            let open = open
+                .as_deref()
+                .and_then(dpp::desktop::clean_open_section)
+                .map(str::to_string);
+            dpp::server::run_serve(
+                data_dir,
+                port,
+                peer_port,
+                name,
+                advertise_url,
+                !no_window,
+                open,
+            )
+            .await
         }
         _ => Err(dpp::AppError::bad_request("not a node command")),
     }
@@ -237,7 +254,7 @@ async fn async_main() {
         let result = if cfg!(windows) {
             let data_dir = dpp::install_mode::launch_data_dir();
             dpp::install_mode::migrate_on_start(&data_dir).await;
-            dpp::server::run_serve(data_dir, 3900, 4000, None, None, true).await
+            dpp::server::run_serve(data_dir, 3900, 4000, None, None, true, None).await
         } else {
             Err(dpp::AppError::bad_request(
                 "no command given: run `dpp ui` or `dpp serve`",

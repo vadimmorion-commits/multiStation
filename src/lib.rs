@@ -32,6 +32,7 @@ pub mod knocks;
 pub mod location;
 pub mod media_actions;
 pub mod media_bridge;
+pub mod media_exclude;
 pub mod media_tags;
 pub mod mirrors;
 pub mod msx;

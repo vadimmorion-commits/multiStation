@@ -75,6 +75,43 @@ pub async fn running_url(data_dir: &Path) -> Option<String> {
     alive.then(|| format!("http://127.0.0.1:{port}/?t={token}"))
 }
 
+/// Разрешённые разделы для ярлыков и `dpp ui --open`: только этот список, остальное игнорируется.
+pub fn clean_open_section(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "photos" => Some("photos"),
+        "videos" => Some("videos"),
+        "chats" => Some("chats"),
+        _ => None,
+    }
+}
+
+/// Просит уже работающий узел этой папки данных открыть раздел (`dpp ui --open …` при запущенной программе).
+pub async fn notify_running_section(data_dir: &Path, section: &str) -> bool {
+    let Some(section) = clean_open_section(section) else {
+        return false;
+    };
+    let Some(url) = running_url(data_dir).await else {
+        return false;
+    };
+    let Some((base, token)) = url.split_once("/?t=") else {
+        return false;
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    client
+        .post(format!("{base}/api/app/open-section"))
+        .header("x-dpp-token", token)
+        .json(&serde_json::json!({ "section": section }))
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
 /// Если в этой папке данных уже работает узел, открывает его окно и возвращает `true`.
 /// Процесс остаётся, пока окно открыто: после закрытия он сообщает узлу, и тот останавливается
 /// (только если работа в фоне выключена).
@@ -735,6 +772,77 @@ pub async fn quit(
     axum::Json(serde_json::json!({ "ok": true }))
 }
 
+/// POST /api/app/desktop-shortcuts — ярлыки «Фото», «Видео», «Чаты» на рабочем столе (только Windows).
+pub async fn desktop_shortcuts(
+    axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
+) -> AppResult<axum::Json<serde_json::Value>> {
+    require_adult(&node)?;
+    let args = shortcut_args(&node);
+    let created = tokio::task::spawn_blocking(move || create_desktop_shortcuts(&args))
+        .await
+        .map_err(|e| AppError::internal(format!("desktop shortcuts: {e}")))??;
+    Ok(axum::Json(created))
+}
+
+/// Общие параметры ярлыков: та же папка данных и те же порты, что у работающей программы, — иначе ярлык
+/// открыл бы другую, пустую программу.
+fn shortcut_args(node: &crate::db::Node) -> String {
+    let dir = std::path::absolute(&node.data_dir).unwrap_or_else(|_| node.data_dir.clone());
+    let mut args = format!("--data-dir \"{}\"", dir.display());
+    if node.local_port != 0 {
+        args.push_str(&format!(" --port {}", node.local_port));
+    }
+    if node.peer_port != 0 {
+        args.push_str(&format!(" --peer-port {}", node.peer_port));
+    }
+    args
+}
+
+/// Создаёт на рабочем столе три ярлыка: они запускают программу с `ui --open photos|videos|chats`.
+#[cfg(windows)]
+pub fn create_desktop_shortcuts(args: &str) -> AppResult<serde_json::Value> {
+    let exe = std::env::current_exe()
+        .map_err(|e| AppError::internal(format!("cannot find the program file: {e}")))?;
+    let exe_text = exe.to_string_lossy().to_string();
+    let escape = |v: &str| v.replace('\'', "''");
+    let exe_q = escape(&exe_text);
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $ws = New-Object -ComObject WScript.Shell; \
+         $desktop = [Environment]::GetFolderPath('Desktop'); \
+         $items = @(@{{n='MultiStation — Фото.lnk'; a='ui --open photos {args_q}'; d='MultiStation: Фото'}}, \
+                    @{{n='MultiStation — Видео.lnk'; a='ui --open videos {args_q}'; d='MultiStation: Видео'}}, \
+                    @{{n='MultiStation — Чаты.lnk'; a='ui --open chats {args_q}'; d='MultiStation: Чаты'}}); \
+         foreach ($it in $items) {{ $sc = $ws.CreateShortcut((Join-Path $desktop $it.n)); \
+           $sc.TargetPath='{exe_q}'; $sc.Arguments=$it.a; \
+           $sc.WorkingDirectory=(Split-Path -Parent '{exe_q}'); \
+           $sc.IconLocation='{exe_q},0'; $sc.Description=$it.d; $sc.Save() }}; Write-Output $desktop",
+        exe_q = exe_q,
+        args_q = escape(args)
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| AppError::internal(format!("cannot start PowerShell: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::internal(format!(
+            "desktop shortcuts were not created: {err}"
+        )));
+    }
+    let desktop = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(serde_json::json!({
+        "created": ["MultiStation — Фото.lnk", "MultiStation — Видео.lnk", "MultiStation — Чаты.lnk"],
+        "desktop": desktop,
+    }))
+}
+
+#[cfg(not(windows))]
+pub fn create_desktop_shortcuts(_args: &str) -> AppResult<serde_json::Value> {
+    Err(AppError::bad_request(
+        "desktop shortcuts are available on Windows only",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +875,15 @@ mod tests {
         );
         // Нет файла — ничего не происходит.
         remove_session(dir.path());
+    }
+
+    #[test]
+    fn open_section_accepts_only_known_values() {
+        assert_eq!(clean_open_section("photos"), Some("photos"));
+        assert_eq!(clean_open_section(" Videos "), Some("videos"));
+        assert_eq!(clean_open_section("chats"), Some("chats"));
+        for bad in ["", "settings", "photos;calc", "../chats", "unknown"] {
+            assert_eq!(clean_open_section(bad), None, "{bad}");
+        }
     }
 }

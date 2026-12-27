@@ -142,6 +142,8 @@ interface FolderTreePanelProps {
   onSelectPath: (path: string) => void;
   totalCount: number;
   title?: string;
+  /** Правая кнопка или долгое нажатие на папке (убрать папку из медиатеки). */
+  onFolderContext?: (info: { x: number; y: number; path: string; name: string }) => void;
 }
 
 export const FolderTreePanel: React.FC<FolderTreePanelProps> = ({
@@ -151,6 +153,7 @@ export const FolderTreePanel: React.FC<FolderTreePanelProps> = ({
   onSelectPath,
   totalCount,
   title,
+  onFolderContext,
 }) => {
   const unfiledLabel = lang === 'ru' ? 'Без папки' : 'Unfiled';
   const roots = useMemo(() => buildTree(paths, unfiledLabel), [paths, unfiledLabel]);
@@ -167,6 +170,33 @@ export const FolderTreePanel: React.FC<FolderTreePanelProps> = ({
     return new Set(branchPaths.filter((p) => !top.has(p)));
   }, [roots, branchPaths]);
   const collapsedSet = userCollapsed ?? defaultCollapsed;
+
+  // Долгое нажатие на телефоне по строке папки.
+  const treeLongPress = (path: string, name: string) => {
+    let timer: number | undefined;
+    return {
+      onTouchStart: (e: React.TouchEvent) => {
+        const t = e.touches[0];
+        if (!t || !onFolderContext) return;
+        const x = t.clientX;
+        const y = t.clientY;
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(() => onFolderContext({ x, y, path, name }), 500);
+      },
+      onTouchEnd: () => {
+        if (timer) window.clearTimeout(timer);
+        timer = undefined;
+      },
+      onTouchMove: () => {
+        if (timer) window.clearTimeout(timer);
+        timer = undefined;
+      },
+      onTouchCancel: () => {
+        if (timer) window.clearTimeout(timer);
+        timer = undefined;
+      },
+    };
+  };
 
   const toggleExpanded = (path: string) => {
     setCollapsedSet((prev) => {
@@ -229,6 +259,12 @@ export const FolderTreePanel: React.FC<FolderTreePanelProps> = ({
           <button
             type="button"
             onClick={() => onSelectPath(node.path)}
+            {...(onFolderContext ? treeLongPress(node.path, node.name) : {})}
+            onContextMenu={(e) => {
+              if (!onFolderContext) return;
+              e.preventDefault();
+              onFolderContext({ x: e.clientX, y: e.clientY, path: node.path, name: node.name });
+            }}
             title={`${node.path} (${node.totalCount})`}
             className="flex-1 min-w-0 pr-2.5 py-1.5 text-xs flex items-center justify-between gap-2 text-left cursor-pointer"
           >

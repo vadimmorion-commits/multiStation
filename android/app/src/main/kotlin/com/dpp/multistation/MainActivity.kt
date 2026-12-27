@@ -56,6 +56,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
@@ -82,6 +83,8 @@ class MainActivity : Activity() {
     @Volatile
     private var pageUrl: String? = null
     private var pendingScan: Pair<String, String>? = null
+    /** Раздел, который просит открыть ярлык (долгое нажатие на значке): ждёт загрузки страницы. */
+    private var pendingOpen: String? = null
 
     private var containerView: FrameLayout? = null
     private var fullscreenView: View? = null
@@ -216,6 +219,9 @@ class MainActivity : Activity() {
                 val scan = pendingScan
                 pendingScan = null
                 if (scan != null) deliverScan(scan.first, scan.second)
+                val open = pendingOpen
+                pendingOpen = null
+                if (open != null) deliverOpen(open)
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
@@ -337,13 +343,43 @@ class MainActivity : Activity() {
         applyChromeColor(DEFAULT_CHROME_COLOR)
         DppService.start(this)
         // При пересоздании экрана та же ссылка-приглашение повторно не подставляется.
-        if (savedInstanceState == null) handleDeepLink(intent)
+        if (savedInstanceState == null) {
+            handleDeepLink(intent)
+            handleOpenSection(intent)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDeepLink(intent)
+        handleOpenSection(intent)
+    }
+
+    /** Ярлык приложения («Фото», «Видео», «Чаты»): dpp://open/<раздел>, только из списка. */
+    private fun handleOpenSection(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "dpp" || data.host != "open") return
+        val section = data.pathSegments?.firstOrNull()?.lowercase(Locale.US) ?: return
+        if (section != "photos" && section != "videos" && section != "chats") return
+        deliverOpen(section)
+    }
+
+    private fun deliverOpen(section: String) {
+        val allowed = when (section) {
+            "photos", "videos", "chats" -> section
+            else -> return
+        }
+        val web = webView
+        if (web == null || !pageReady) {
+            pendingOpen = allowed
+            return
+        }
+        val sec = JSONObject.quote(allowed)
+        val js = "(function(){var d={section:$sec};window.__dppLastOpen=d;" +
+            "try{window.dispatchEvent(new CustomEvent('dpp:open',{detail:d}))}catch(_){}" +
+            "if(typeof window.__dppOnOpen==='function'){try{window.__dppOnOpen(d)}catch(_){}}})();"
+        web.evaluateJavascript(js, null)
     }
 
     /** Только интерфейс своего узла: на других портах localhost могут слушать чужие приложения. */
@@ -1131,6 +1167,13 @@ class MainActivity : Activity() {
             runOnUiThread { if (fromNodePage() && id != null) openDocument(id) }
         }
 
+        /** Системное окно «Поделиться» для выбранных файлов (только со страницы своего узла). */
+        @JavascriptInterface
+        fun shareFiles(payload: String?) {
+            if (payload == null || payload.length > 200_000) return
+            runOnUiThread { if (fromNodePage()) shareFilesFromNode(payload) }
+        }
+
         @JavascriptInterface
         fun keepScreen(on: Boolean) {
             handler.post {
@@ -1175,6 +1218,76 @@ class MainActivity : Activity() {
             }
             return true
         }
+    }
+
+    /**
+     * «Поделиться» в другое приложение: копирует только выбранные файлы во временную папку, отдаёт их через
+     * FileProvider и открывает системное окно выбора (ACTION_SEND / ACTION_SEND_MULTIPLE) с временным правом чтения.
+     */
+    private fun shareFilesFromNode(payload: String) {
+        Thread {
+            var error: String? = null
+            val uris = ArrayList<Uri>()
+            var singleMime = "*/*"
+            try {
+                val arr = org.json.JSONArray(payload)
+                val dir = File(cacheDir, "share")
+                if (dir.exists()) dir.deleteRecursively()
+                if (!dir.mkdirs()) throw IOException("нет папки для временных файлов")
+                val base = "http://127.0.0.1:${NodeState.LOCAL_PORT}"
+                for (i in 0 until arr.length().coerceAtMost(20)) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val url = item.optString("url")
+                    if (!url.startsWith("/api/")) continue
+                    val name = safeFileName(item.optString("title").ifBlank { "file" })
+                    val conn = URL(base + url).openConnection() as HttpURLConnection
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("x-dpp-token", NodeState.token ?: "")
+                    if (conn.responseCode != 200) {
+                        conn.disconnect()
+                        continue
+                    }
+                    val out = File(dir, "$i-$name")
+                    conn.inputStream.use { input -> out.outputStream().use { o -> input.copyTo(o) } }
+                    conn.disconnect()
+                    uris.add(FileProvider.getUriForFile(this, "$packageName.files", out))
+                    if (singleMime == "*/*") {
+                        singleMime = MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(out.extension.lowercase(Locale.US)) ?: "*/*"
+                    }
+                }
+                if (uris.isEmpty()) error = "файлы не найдены"
+            } catch (e: Throwable) {
+                error = e.message ?: "не удалось подготовить файлы"
+            }
+            runOnUiThread {
+                if (error != null) {
+                    Toast.makeText(this, "Поделиться не получилось: $error", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val send = if (uris.size == 1) {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = singleMime
+                        putExtra(Intent.EXTRA_STREAM, uris[0])
+                    }
+                } else {
+                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = "*/*"
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    }
+                }
+                send.clipData = ClipData.newUri(contentResolver, "dpp", uris[0]).apply {
+                    for (u in uris) addItem(ClipData.Item(u))
+                }
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    startActivity(Intent.createChooser(send, "Поделиться"))
+                } catch (_: Throwable) {
+                    Toast.makeText(this, "На телефоне нет приложений для «Поделиться»", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun confirmExternalMedia(link: ValidatedExternalLink) {

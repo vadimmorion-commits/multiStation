@@ -94,6 +94,7 @@ import {
   hydrate,
   saveNote as apiSaveNote,
   deleteNote as apiDeleteNote,
+  takeOpenSection,
   saveTask as apiSaveTask,
   toggleTask as apiToggleTask,
   saveLibraryEntry as apiSaveLibrary,
@@ -1470,6 +1471,43 @@ export default function App() {
     setHeaderMoreOpen(false);
   };
 
+  // Раздел, который просит открыть ярлык (ПК `dpp ui --open ...` или значок Android): только после входа.
+  const openNamedSection = (name: string | null | undefined) => {
+    const value = typeof name === 'string' ? name.trim() : '';
+    if (value === 'photos') navigate('media', 'photos');
+    else if (value === 'videos') navigate('media', 'video');
+    else if (value === 'chats') navigate('chats');
+  };
+  // Обработчик меняется при каждой отрисовке, а подписка одна: держим свежий в ссылке.
+  const openNamedSectionRef = useRef(openNamedSection);
+  openNamedSectionRef.current = openNamedSection;
+  useEffect(() => {
+    let stopped = false;
+    const ask = () => {
+      if (document.visibilityState === 'hidden') return;
+      takeOpenSection().then((name) => {
+        if (!stopped && name) openNamedSectionRef.current(name);
+      });
+    };
+    ask();
+    const timer = window.setInterval(ask, 1500);
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { section?: string } | undefined;
+      openNamedSectionRef.current(detail?.section);
+    };
+    window.addEventListener('dpp:open', onOpen);
+    const pending = (window as unknown as { __dppLastOpen?: { section?: string } }).__dppLastOpen;
+    if (pending?.section) {
+      (window as unknown as { __dppLastOpen?: unknown }).__dppLastOpen = null;
+      openNamedSectionRef.current(pending.section);
+    }
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener('dpp:open', onOpen);
+    };
+  }, []);
+
   const handleChangeMediaTab = (nextTab: MediaTab) => {
     if (nextTab === 'plugins' && !SHOW_PLUGINS) return;
     if (mediaTab === 'video' && nextTab !== 'video' && (videoModalOpen || videoPlaying)) {
@@ -2563,6 +2601,10 @@ export default function App() {
                 }
                 onScan={startScan}
                 onShare={handleShareMedia}
+                onRefreshLibrary={() => {
+                  void reloadLocalMedia();
+                  reloadPhotos();
+                }}
                 onMarkDocuments={handleMarkDocuments}
                 onOpenPhotoFrame={(ids) => {
                   setPhotoFrameIds(ids);
@@ -3348,6 +3390,7 @@ export default function App() {
       {shareFiles && (
         <MediaShareDialog
           ru={settings.lang === 'ru'}
+          child={deviceRole.child}
           files={shareFiles}
           onClose={() => setShareFiles(null)}
           onDone={(text) => {

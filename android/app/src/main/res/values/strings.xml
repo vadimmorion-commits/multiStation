@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_photos">Фото</string>
+    <string name="shortcut_photos_long">Открыть фото</string>
+    <string name="shortcut_videos">Видео</string>
+    <string name="shortcut_videos_long">Открыть видео</string>
+    <string name="shortcut_chats">Чаты</string>
+    <string name="shortcut_chats_long">Открыть чаты</string>
+</resources>

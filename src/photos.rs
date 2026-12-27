@@ -244,7 +244,7 @@ impl<'a> ScanBudget<'a> {
     }
 }
 
-fn walk_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, budget: &ScanBudget) {
+fn walk_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, budget: &ScanBudget, excluded: &[String]) {
     if depth > budget.max_depth || budget.exhausted(out.len()) {
         return;
     }
@@ -263,8 +263,10 @@ fn walk_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, budget: &ScanBu
         }
         let path = entry.path();
         if ft.is_dir() {
-            if !should_skip(&path) {
-                walk_images(&path, out, depth + 1, budget);
+            if !should_skip(&path)
+                && !crate::media_exclude::is_excluded(excluded, &path.to_string_lossy())
+            {
+                walk_images(&path, out, depth + 1, budget, excluded);
             }
         } else if ft.is_file() && is_image(&path) {
             out.push(path);
@@ -272,13 +274,13 @@ fn walk_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, budget: &ScanBu
     }
 }
 
-fn collect_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+fn collect_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, excluded: &[String]) {
     let remaining = budget_results_left(out.len());
     if remaining == 0 {
         return;
     }
     let budget = ScanBudget::new(8, 16, remaining);
-    walk_images(dir, out, depth, &budget);
+    walk_images(dir, out, depth, &budget, excluded);
 }
 
 fn budget_results_left(found: usize) -> usize {
@@ -347,7 +349,7 @@ pub fn scan_candidates() -> Vec<String> {
     out
 }
 
-fn walk_media(dir: &Path, counts: &mut MediaCounts, depth: usize, budget: &ScanBudget) {
+fn walk_media(dir: &Path, counts: &mut MediaCounts, depth: usize, budget: &ScanBudget, excluded: &[String]) {
     if depth > budget.max_depth || budget.exhausted(counts.total()) {
         return;
     }
@@ -366,8 +368,10 @@ fn walk_media(dir: &Path, counts: &mut MediaCounts, depth: usize, budget: &ScanB
         }
         let path = entry.path();
         if ft.is_dir() {
-            if !should_skip(&path) {
-                walk_media(&path, counts, depth + 1, budget);
+            if !should_skip(&path)
+                && !crate::media_exclude::is_excluded(excluded, &path.to_string_lossy())
+            {
+                walk_media(&path, counts, depth + 1, budget, excluded);
             }
         } else if ft.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -381,10 +385,10 @@ fn walk_media(dir: &Path, counts: &mut MediaCounts, depth: usize, budget: &ScanB
     }
 }
 
-fn count_media(dir: &Path, seconds: u64) -> MediaCounts {
+fn count_media(dir: &Path, seconds: u64, excluded: &[String]) -> MediaCounts {
     let mut counts = MediaCounts::default();
     let budget = ScanBudget::new(seconds, 16, 2000);
-    walk_media(dir, &mut counts, 0, &budget);
+    walk_media(dir, &mut counts, 0, &budget, excluded);
     counts
 }
 
@@ -525,6 +529,7 @@ fn walk_media_files<'a>(
     project: bool,
     budget: &ScanBudget<'a>,
     on_progress: &mut dyn FnMut(usize),
+    excluded: &[String],
 ) {
     if depth > budget.max_depth || budget.exhausted(out.len()) {
         return;
@@ -551,8 +556,10 @@ fn walk_media_files<'a>(
         }
         let path = entry.path();
         if ft.is_dir() {
-            if !should_skip(&path) {
-                walk_media_files(&path, out, depth + 1, project, budget, on_progress);
+            if !should_skip(&path)
+                && !crate::media_exclude::is_excluded(excluded, &path.to_string_lossy())
+            {
+                walk_media_files(&path, out, depth + 1, project, budget, on_progress, excluded);
             }
         } else if ft.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -572,6 +579,7 @@ pub fn collect_media_files_with(
     max_results: usize,
     cancel: &std::sync::atomic::AtomicBool,
     mut on_progress: impl FnMut(usize),
+    excluded: &[String],
 ) -> MediaScan {
     use std::sync::atomic::Ordering;
     // `DPP_SCAN_ROOTS` заменяет диски — для проверок на тестовых папках.
@@ -594,10 +602,14 @@ pub fn collect_media_files_with(
             cancelled = true;
             break;
         }
+        // Корень поиска сам может быть убран из медиатеки: без этого взялись бы файлы прямо в нём.
+        if crate::media_exclude::is_excluded(excluded, &d.to_string_lossy()) {
+            continue;
+        }
         // Большая библиотека на диске обходится долго: скан идёт в фоне, виден прогресс, его можно отменить.
         let seconds = if drives.contains(&d) { 1800 } else { 600 };
         let budget = ScanBudget::new_inner(seconds, 16, max_results - out.len(), Some(cancel));
-        walk_media_files(&d, &mut out, 0, false, &budget, &mut on_progress);
+        walk_media_files(&d, &mut out, 0, false, &budget, &mut on_progress, excluded);
         truncated |= budget.hit_limit.get();
         if budget.was_cancelled.get() {
             cancelled = true;
@@ -622,6 +634,7 @@ pub fn collect_media_files(max_results: usize) -> Vec<(PathBuf, &'static str)> {
         max_results,
         &std::sync::atomic::AtomicBool::new(false),
         |_| {},
+        &[],
     )
     .files
     .into_iter()
@@ -631,10 +644,24 @@ pub fn collect_media_files(max_results: usize) -> Vec<(PathBuf, &'static str)> {
 
 /// GET /api/photos/scan-suggest — кандидаты автосканирования (стандартные папки и все диски)
 /// с количеством фото.
-pub async fn scan_suggest() -> AppResult<Json<Value>> {
+pub async fn scan_suggest(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let excluded = crate::media_exclude::list(&node);
     if crate::media_bridge::enabled() {
+        let snap = crate::media_bridge::snapshot();
         let candidates: Vec<Value> = crate::media_bridge::image_buckets()
             .into_iter()
+            .filter(|(bucket, _)| {
+                let dirs: Vec<&str> = snap
+                    .images
+                    .iter()
+                    .filter(|i| i.bucket == *bucket)
+                    .map(|i| i.dir.as_str())
+                    .collect();
+                dirs.is_empty()
+                    || !dirs
+                        .iter()
+                        .all(|d| crate::media_exclude::is_excluded(&excluded, d))
+            })
             .map(|(bucket, count)| {
                 json!({
                     "path": crate::media_bridge::bucket_key(&bucket),
@@ -647,7 +674,11 @@ pub async fn scan_suggest() -> AppResult<Json<Value>> {
             .collect();
         return Ok(Json(json!({ "candidates": candidates })));
     }
-    let roots = scan_candidates();
+    let roots: Vec<String> = scan_candidates()
+        .into_iter()
+        .filter(|d| !crate::media_exclude::is_excluded(&excluded, d))
+        .collect();
+    let excluded_scan = excluded.clone();
     let candidates: Vec<Value> = tokio::task::spawn_blocking(move || {
         let mut candidates = Vec::new();
         let drives = drive_roots()
@@ -656,7 +687,7 @@ pub async fn scan_suggest() -> AppResult<Json<Value>> {
             .collect::<Vec<_>>();
         for d in roots {
             let seconds = if drives.contains(&d) { 3 } else { 2 };
-            let counts = count_media(Path::new(&d), seconds);
+            let counts = count_media(Path::new(&d), seconds, &excluded_scan);
             candidates.push(json!({
                 "path": d,
                 "count": counts.photos,
@@ -729,7 +760,9 @@ pub async fn frame_list(
 ) -> AppResult<Json<Value>> {
     let docs = crate::media_actions::document_paths(&node);
     if crate::media_bridge::enabled() {
+        let excluded = crate::media_exclude::list(&node);
         let mut items = crate::media_bridge::images();
+        items.retain(|i| !crate::media_exclude::is_excluded(&excluded, &i.dir));
         if let Some(policy) = crate::child_mode::child_policy(&node) {
             let blocked = crate::roles::BlockedPaths::from_policy(&policy);
             items.retain(|i| blocked.allows_store_folder(&i.dir));
@@ -753,10 +786,14 @@ fn frame_from_disk(
     docs: &std::collections::HashSet<String>,
     page: &Page,
 ) -> AppResult<Json<Value>> {
+    let excluded = crate::media_exclude::list(node);
     let dirs = configured_dirs(node);
     let mut found: Vec<PathBuf> = Vec::new();
     for dir in &dirs {
-        collect_images(dir, &mut found, 0);
+        if crate::media_exclude::is_excluded(&excluded, &dir.to_string_lossy()) {
+            continue;
+        }
+        collect_images(dir, &mut found, 0, &excluded);
     }
     // Пути читаем сразу и отпускаем базу: проверка тысяч файлов на диске не должна её держать.
     let scanned: Vec<String> = {
@@ -773,7 +810,10 @@ fn frame_from_disk(
             if found.len() >= MAX_LIBRARY_PHOTOS {
                 break;
             }
-            if seen.insert(key(&path)) && path.is_file() {
+            if seen.insert(key(&path))
+                && path.is_file()
+                && !crate::media_exclude::is_excluded(&excluded, &path.to_string_lossy())
+            {
                 found.push(path);
             }
         }

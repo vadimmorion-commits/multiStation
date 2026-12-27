@@ -47,6 +47,7 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     // Настройки программы.
     ("POST", "/api/sync/settings", Gate::Adult),
     ("PUT", "/api/sync/settings", Gate::Adult),
+    ("POST", "/api/app/desktop-shortcuts", Gate::Adult),
     ("POST", "/api/autostart", Gate::Adult),
     ("PUT", "/api/autostart", Gate::Adult),
     ("PUT", "/api/app/background", Gate::Adult),
@@ -107,6 +108,10 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/photos/folders", Gate::Adult),
     ("POST", "/api/media/local/scan", Gate::Adult),
     ("POST", "/api/media/local/scan/cancel", Gate::Adult),
+    // Исключённые из медиатеки папки: убирать и возвращать папки может только взрослый.
+    ("GET", "/api/media/excluded", Gate::Adult),
+    ("POST", "/api/media/excluded", Gate::Adult),
+    ("POST", "/api/media/excluded/restore", Gate::Adult),
     ("POST", "/api/docs/scan", Gate::Adult),
     // Удаление: записи медиатеки и потоков, очистка, «хранить только по запросу» (удаляет локальную копию).
     ("POST", "/api/media/local/cleanup", Gate::FileDelete),

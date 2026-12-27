@@ -3,6 +3,8 @@
     <files-path name="dpp" path="dpp/" />
     <!-- Снимок камерой для вложения в чат. -->
     <cache-path name="camera" path="camera/" />
+    <!-- Копии выбранных файлов для системного окна «Поделиться» (временные, только на время отправки). -->
+    <cache-path name="share" path="share/" />
     <!-- Найденные документы и книги: провайдер закрыт, доступ выдаётся на один открываемый файл. -->
     <external-path name="shared" path="." />
     <root-path name="storage" path="storage/" />

@@ -10,7 +10,7 @@ import { AccessPanel } from './AccessPanel';
 import { TipsToggle } from './Tips';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
-import { ApiError } from '../api';
+import { ApiError, nodeApi } from '../api';
 import { errorText, techDetailsOn } from '../lib/humanError';
 import { notifyError, ToastKind } from '../lib/notify';
 import { SoftNotice } from './SoftNotice';
@@ -107,6 +107,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string>('');
   const [updateApplying, setUpdateApplying] = useState(false);
+  const [shortcutsBusy, setShortcutsBusy] = useState(false);
   /** Установленная в Program Files программа обновляется установщиком: ждём ответа в окне UAC. */
   const { run: installerRun, watch: watchInstaller } = useInstallerRun();
   const installerText = installerRunText(installerRun, lang === 'ru');
@@ -698,6 +699,45 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       {tab === 'general' && (
         <>
           <AppControls lang={lang} />
+          {!childProfile && (
+            <div className="ms-card p-4 space-y-2" data-testid="desktop-shortcuts">
+              <div className="text-sm font-medium text-[var(--text-primary)]">
+                {lang === 'ru' ? 'Ярлыки на рабочем столе' : 'Desktop shortcuts'}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {lang === 'ru'
+                  ? 'Создаст ярлыки «Фото», «Видео» и «Чаты»: они открывают сразу нужный раздел (только Windows).'
+                  : 'Creates "Photos", "Videos" and "Chats" shortcuts that open the right section at once (Windows only).'}
+              </p>
+              <button
+                type="button"
+                data-testid="desktop-shortcuts-create"
+                disabled={shortcutsBusy}
+                className="ms-btn-secondary text-xs disabled:opacity-50"
+                onClick={() => {
+                  setShortcutsBusy(true);
+                  nodeApi('/api/app/desktop-shortcuts', 'POST', {})
+                    .then(() =>
+                      onNotify(
+                        lang === 'ru'
+                          ? 'Ярлыки «Фото», «Видео» и «Чаты» созданы на рабочем столе'
+                          : 'Photos, Videos and Chats shortcuts created on the desktop',
+                      ),
+                    )
+                    .catch((e) => notifyError(e, 'generic'))
+                    .finally(() => setShortcutsBusy(false));
+                }}
+              >
+                {shortcutsBusy
+                  ? lang === 'ru'
+                    ? 'Создаём…'
+                    : 'Creating…'
+                  : lang === 'ru'
+                    ? 'Создать ярлыки на рабочем столе'
+                    : 'Create desktop shortcuts'}
+              </button>
+            </div>
+          )}
           <div className="ms-card">
             <TrashedChats lang={lang} listKey="settings" onNotify={onNotify} />
           </div>

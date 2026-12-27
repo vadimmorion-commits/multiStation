@@ -336,7 +336,15 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/app/window-closed",
             post(crate::desktop::window_closed),
         )
+        .route(
+            "/api/app/open-section",
+            get(app_open_section_take).post(app_open_section_set),
+        )
         .route("/api/app/tray", get(crate::desktop::tray_info))
+        .route(
+            "/api/app/desktop-shortcuts",
+            post(crate::desktop::desktop_shortcuts),
+        )
         .route(
             "/api/app/minimize-to-tray",
             post(crate::desktop::minimize_to_tray),
@@ -412,6 +420,14 @@ pub fn local_router(node: Arc<Node>) -> Router {
             post(local_media_scan_cancel),
         )
         .route("/api/media/local/cleanup", post(local_media_cleanup))
+        .route(
+            "/api/media/excluded",
+            get(crate::media_exclude::excluded_list).post(crate::media_exclude::excluded_add),
+        )
+        .route(
+            "/api/media/excluded/restore",
+            post(crate::media_exclude::excluded_restore),
+        )
         .route("/api/media/local/{id}", delete(local_media_delete))
         .route("/api/media/local/{id}/stream", get(local_media_stream))
         .route("/api/media/local/{id}/cover", get(local_media_cover))
@@ -2486,11 +2502,13 @@ fn index_media_store(node: &Node) -> AppResult<()> {
         .start_indexing(snap.videos.len() + snap.audios.len());
     let now = now_str();
     let conn = conn_lock(node);
+    let excluded = crate::media_exclude::list(node);
     let items = snap
         .videos
         .iter()
         .map(|i| (i, "video"))
-        .chain(snap.audios.iter().map(|i| (i, "audio")));
+        .chain(snap.audios.iter().map(|i| (i, "audio")))
+        .filter(|(i, _)| !crate::media_exclude::is_excluded(&excluded, &i.dir));
     for (item, kind) in items {
         if node
             .media_scan
@@ -2608,6 +2626,7 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         }
         let scan_node = Arc::clone(&worker);
         let progress_node = Arc::clone(&scan_node);
+        let excluded = crate::media_exclude::list(&worker);
         let scan = tokio::task::spawn_blocking(move || {
             crate::photos::collect_media_files_with(
                 200_000,
@@ -2615,6 +2634,7 @@ async fn local_media_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value
                 |n| {
                     progress_node.media_scan.set_found(n);
                 },
+                &excluded,
             )
         })
         .await;
@@ -3550,6 +3570,38 @@ async fn file_delete(
         ));
     }
     Ok(Json(crate::files::delete_file(&node, &file_id)?))
+}
+
+/// Открыть раздел по ярлыку (`dpp ui --open photos|videos|chats`): страница забирает просьбу один раз.
+async fn app_open_section_take(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = conn_lock(&node);
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='ui_open_section'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(v) = &value {
+        conn.execute("DELETE FROM settings WHERE key='ui_open_section'", [])?;
+        return Ok(Json(json!({
+            "section": crate::desktop::clean_open_section(v),
+        })));
+    }
+    Ok(Json(json!({ "section": null })))
+}
+
+async fn app_open_section_set(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let section = body
+        .get("section")
+        .and_then(Value::as_str)
+        .and_then(crate::desktop::clean_open_section)
+        .ok_or_else(|| AppError::bad_request("unknown section"))?;
+    node.set_setting("ui_open_section", section)?;
+    Ok(Json(json!({ "ok": true, "section": section })))
 }
 
 async fn files_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {

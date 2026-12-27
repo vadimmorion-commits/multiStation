@@ -4,8 +4,23 @@ import { composeText, humanizeError, HumanError } from '../lib/humanError';
 import { SoftNotice } from './SoftNotice';
 
 /** «Поделиться»: файлы копируются в раздел «Файлы» и открываются получателю, получателю уходит сообщение. */
-export function MediaShareDialog({ ru, files, onClose, onDone }: {
+type MediaBridge = { shareFiles?: (payload: string) => boolean | void };
+
+const mediaBridge = () => (window as unknown as { __dppMedia?: MediaBridge }).__dppMedia;
+
+/** Файл для системного окна «Поделиться» на ПК: скачивается с узла как есть (только выбранные файлы). */
+async function fetchMediaFile(f: LocalMediaItem): Promise<File> {
+  const url = f.download_url || f.stream_url;
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`${res.status}`);
+  const blob = await res.blob();
+  const name = (f.title || 'file').replace(/[\\/:*?"<>|]/g, '_');
+  return new File([blob], name, { type: blob.type || 'application/octet-stream' });
+}
+
+export function MediaShareDialog({ ru, child, files, onClose, onDone }: {
   ru: boolean;
+  child: boolean;
   files: LocalMediaItem[];
   onClose: () => void;
   onDone: (text: string) => void;
@@ -17,6 +32,10 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
   const [contactId, setContactId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [otherError, setOtherError] = useState('');
+  // Android-оболочка умеет открыть системное окно «Поделиться»; в браузере — только через navigator.share.
+  const nativeShare = typeof mediaBridge()?.shareFiles === 'function';
+  const webShare = typeof navigator !== 'undefined' && typeof (navigator as Navigator & { share?: unknown }).share === 'function';
 
   useEffect(() => {
     nodeApi('/api/chats')
@@ -78,6 +97,53 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
     }
   };
 
+  // «Другие приложения»: отправка выбранных файлов в другое приложение через системное окно «Поделиться».
+  const otherShare = async () => {
+    setOtherError('');
+    try {
+      if (nativeShare) {
+        const payload = JSON.stringify(
+          files.map((f) => ({ title: f.title, url: f.download_url || f.stream_url })),
+        );
+        const result = mediaBridge()?.shareFiles?.(payload);
+        if (result === false) {
+          throw new Error(ru ? 'оболочка не на странице узла' : 'the shell is not on the node page');
+        }
+        return;
+      }
+      const nav = navigator as Navigator & {
+        canShare?: (data: { files?: File[] }) => boolean;
+        share?: (data: { files?: File[]; title?: string; text?: string }) => Promise<void>;
+      };
+      if (typeof nav.share !== 'function') {
+        setOtherError(
+          ru
+            ? 'Этот браузер не умеет отправлять файлы в другие приложения.'
+            : 'This browser cannot share files with other apps.',
+        );
+        return;
+      }
+      const list: File[] = [];
+      for (const f of files) list.push(await fetchMediaFile(f));
+      if (nav.canShare && !nav.canShare({ files: list })) {
+        setOtherError(
+          ru
+            ? 'Браузер не умеет передавать такие файлы в другие приложения.'
+            : 'This browser cannot share these files with other apps.',
+        );
+        return;
+      }
+      await nav.share!({ files: list });
+    } catch (e: any) {
+      if (e && e.name === 'AbortError') return;
+      setOtherError(
+        ru
+          ? `Не получилось открыть окно «Поделиться»: ${e?.message || e}`
+          : `Could not open the share sheet: ${e?.message || e}`,
+      );
+    }
+  };
+
   return (
     <div className="p-3 rounded-lg border border-[var(--accent)] bg-[var(--bg-elevated)] space-y-2 text-xs" role="dialog" data-testid="share-dialog">
       <div className="font-medium text-[var(--text-primary)]">{ru ? `Поделиться файлами: ${files.length}` : `Share ${files.length} file(s)`}</div>
@@ -125,6 +191,31 @@ export function MediaShareDialog({ ru, files, onClose, onDone }: {
           {ru ? 'Отмена' : 'Cancel'}
         </button>
       </div>
+      {!child && (nativeShare || webShare) && (
+        <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5" data-testid="share-other-apps-block">
+          <div className="font-medium text-[var(--text-primary)]">
+            {ru ? 'Другие приложения' : 'Other apps'}
+          </div>
+          <div className="text-[var(--text-muted)]">
+            {nativeShare
+              ? ru
+                ? 'Откроется системное окно «Поделиться»: выберите приложение. Передаются только выбранные файлы, доступ — на время отправки.'
+                : 'The system share sheet opens: pick an app. Only the selected files are passed, with temporary read access.'
+              : ru
+                ? 'Откроется системное окно «Поделиться», если браузер это умеет.'
+                : 'The system share sheet opens if the browser supports it.'}
+          </div>
+          {otherError && <SoftNotice testId="share-other-error">{otherError}</SoftNotice>}
+          <button
+            type="button"
+            data-testid="share-other-apps"
+            className="ms-btn-secondary text-xs"
+            onClick={() => void otherShare()}
+          >
+            {ru ? 'Другие приложения' : 'Other apps'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

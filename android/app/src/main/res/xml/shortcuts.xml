@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="photos"
+        android:shortcutLongLabel="@string/shortcut_photos_long"
+        android:shortcutShortLabel="@string/shortcut_photos">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dpp://open/photos"
+            android:targetClass="com.dpp.multistation.MainActivity"
+            android:targetPackage="com.dpp.multistation" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="videos"
+        android:shortcutLongLabel="@string/shortcut_videos_long"
+        android:shortcutShortLabel="@string/shortcut_videos">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dpp://open/videos"
+            android:targetClass="com.dpp.multistation.MainActivity"
+            android:targetPackage="com.dpp.multistation" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="chats"
+        android:shortcutLongLabel="@string/shortcut_chats_long"
+        android:shortcutShortLabel="@string/shortcut_chats">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dpp://open/chats"
+            android:targetClass="com.dpp.multistation.MainActivity"
+            android:targetPackage="com.dpp.multistation" />
+    </shortcut>
+</shortcuts>

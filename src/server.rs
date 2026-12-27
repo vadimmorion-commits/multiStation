@@ -501,11 +501,17 @@ pub async fn run_serve(
     name: Option<String>,
     advertise_url: Option<String>,
     open_window: bool,
+    open_section: Option<String>,
 ) -> AppResult<()> {
     // Ярлык при уже работающем узле просто открывает его окно; выключает узел кнопка «Выключить полностью»
     // (или закрытие окна, если не включена работа в фоне и не выбрано «Свернуть в трей»).
-    if open_window && crate::desktop::reuse_running(&data_dir).await {
-        return Ok(());
+    if open_window {
+        if let Some(section) = open_section.as_deref() {
+            crate::desktop::notify_running_section(&data_dir, section).await;
+        }
+        if crate::desktop::reuse_running(&data_dir).await {
+            return Ok(());
+        }
     }
     let running = start(ServeOptions {
         data_dir,
@@ -516,6 +522,10 @@ pub async fn run_serve(
         open_window,
     })
     .await?;
+    // «Открыть раздел» для уже запущенного окна: страница сама спросит его при следующем опросе.
+    if let Some(section) = open_section.as_deref() {
+        let _ = running.node.set_setting("ui_open_section", section);
+    }
     // Гарантированный выход: если после запроса остановки что-то зависнет, сторож завершит процесс сам.
     crate::desktop::spawn_exit_watchdog(&running.node);
     running.wait().await
