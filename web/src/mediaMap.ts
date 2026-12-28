@@ -1,3 +1,4 @@
+import { localDateKey } from './lib/dates';
 import { LocalMediaItem } from './api';
 import { MusicTrack, PhotoItem, VideoItem } from './types';
 
@@ -24,7 +25,7 @@ function extOf(name: string): string {
 }
 
 function isoDate(mtime: number | undefined, createdAt: string): string {
-  if (mtime && mtime > 0) return new Date(mtime * 1000).toISOString().slice(0, 10);
+  if (mtime && mtime > 0) return localDateKey(new Date(mtime * 1000)); // местный день, а не день по Гринвичу
   return (createdAt || '').slice(0, 10);
 }
 

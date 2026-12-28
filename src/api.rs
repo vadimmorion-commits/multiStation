@@ -1338,6 +1338,8 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         .then(|| external_firewall_command(port, exe.as_deref()));
     let firewall_command_remove_external =
         is_windows.then(|| remove_external_firewall_command(port));
+    // Сторонние брандмауэры (ESET и т. п.): только сведения для предупреждения в помощи по локальной сети.
+    let third_party_firewall = crate::netdiag::third_party_firewalls(false).await;
     Ok(Json(json!({
         "lan_ip": lan_ip,
         "advertise_url": advertise_url,
@@ -1350,6 +1352,7 @@ async fn network_lan_info(State(node): State<Arc<Node>>) -> AppResult<Json<Value
         "firewall_command": firewall_command,
         "firewall_command_external": firewall_command_external,
         "firewall_command_remove_external": firewall_command_remove_external,
+        "third_party_firewall": third_party_firewall,
     })))
 }
 
@@ -1389,26 +1392,38 @@ async fn network_firewall_helper(
         ),
         _ => return Err(AppError::bad_request("rule must be lan or external")),
     };
-    let result = blocking(move || -> AppResult<Value> {
+    // `started == false` — помощник не запустился (например, программа лежит в папке, куда можно писать без прав
+    // администратора, или окно UAC отклонили). Отвечаем 200 с настоящей причиной и обоими языками: окна UAC в этот
+    // момент не было, и говорить «подтвердите запрос Windows» нельзя.
+    let (started, result) = blocking(move || -> AppResult<(bool, Value)> {
         let client = match node.syshelp_helper.current() {
             Some(c) => c,
             None => {
                 let started = crate::syshelp::helper::start(&node, crate::syshelp::real_ops())?;
-                node.syshelp_helper.current().ok_or_else(|| {
-                    let message = started
-                        .get("message")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("the administrator helper was not started");
-                    AppError::bad_request(message)
-                })?
+                match node.syshelp_helper.current() {
+                    Some(c) => c,
+                    None => return Ok((false, started)),
+                }
             }
         };
-        client
+        let done = client
             .call(op, args)
-            .map_err(|e| AppError::bad_request(crate::syshelp::helper::call_error_text(&e)))
+            .map_err(|e| AppError::bad_request(crate::syshelp::helper::call_error_text(&e)))?;
+        Ok((true, done))
     })
     .await?;
-    Ok(Json(result))
+    if started {
+        return Ok(Json(result));
+    }
+    Ok(Json(json!({
+        "ok": false,
+        "changed": false,
+        "helper_started": false,
+        "status": result.get("status").cloned().unwrap_or(Value::Null),
+        "reason": result.get("reason").cloned().unwrap_or(Value::Null),
+        "message": result.get("message").cloned().unwrap_or(Value::Null),
+        "message_en": result.get("message_en").cloned().unwrap_or(Value::Null),
+    })))
 }
 
 /// Что знать до нажатия: сработает ли помощник и не общедоступная ли сеть (тогда правило своей сети не действует).

@@ -129,7 +129,7 @@ async function contrastOf(page: Page, selector: string): Promise<number> {
 
 test('проверка сети: идёт спокойно, итог и проверки ok/warn/fail/unknown со значком и словами, проблемы выше', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.route('**/api/network/diagnose', async (route) => {
+  await page.route('**/api/network/diagnose*', async (route) => {
     await new Promise((r) => setTimeout(r, 700));
     return route.fulfill({ json: DIAG });
   });
@@ -203,7 +203,7 @@ test('проверка сети: старый узел без маршрута (
   await page.setViewportSize({ width: 1280, height: 900 });
   const problems: string[] = [];
   page.on('pageerror', (e) => problems.push(e.message));
-  await page.route('**/api/network/diagnose', (route) => route.fulfill({ status: 404, json: { error: 'not found' } }));
+  await page.route('**/api/network/diagnose*', (route) => route.fulfill({ status: 404, json: { error: 'not found' } }));
   await openNetwork(page);
   await openLanHelp(page);
   await page.getByTestId('netdiag-run').click();
@@ -220,7 +220,7 @@ test('проверка сети: старый узел без маршрута (
 test('проверка сети: сбой узла (500 и обрыв) — одна спокойная фраза без кодов, повтор работает', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   let calls = 0;
-  await page.route('**/api/network/diagnose', (route) => {
+  await page.route('**/api/network/diagnose*', (route) => {
     calls += 1;
     if (calls === 1) return route.fulfill({ status: 500, json: { error: 'internal failure' } });
     if (calls === 2) return route.abort('failed');
@@ -242,7 +242,7 @@ test('проверка сети: сбой узла (500 и обрыв) — од�
 test('проверка сети (английский): известные состояния переведены, неизвестное показано текстом узла', async ({ page }) => {
   await useSettings(page, { lang: 'en' });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.route('**/api/network/diagnose', (route) =>
+  await page.route('**/api/network/diagnose*', (route) =>
     route.fulfill({
       json: {
         ...DIAG,
@@ -427,7 +427,7 @@ test('карта связи (390 px): без горизонтальной про
 
 test('проверка сети (390 px): без горизонтальной прокрутки, кнопка крупная', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: DIAG }));
+  await page.route('**/api/network/diagnose*', (route) => route.fulfill({ json: DIAG }));
   await openNetwork(page);
   await openLanHelp(page);
   const run = page.getByTestId('netdiag-run');
@@ -450,7 +450,7 @@ const diagPayload = (condition: string, network_condition: string | null, checks
 test('проверка сети: «normal» не обещает интернет без данных, при непроверенных пунктах не говорит «Сеть в порядке», warn — спокойно', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   let payload: unknown = null;
-  await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: payload }));
+  await page.route('**/api/network/diagnose*', (route) => route.fulfill({ json: payload }));
   await openNetwork(page);
   await openLanHelp(page);
   const run = page.getByTestId('netdiag-run');
@@ -498,7 +498,7 @@ test('проверка сети: «normal» не обещает интернет
 test('проверка сети: повторный запуск оставляет прежний результат приглушённым, страница не прыгает, повторный клик не шлёт второй запрос', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   let calls = 0;
-  await page.route('**/api/network/diagnose', async (route) => {
+  await page.route('**/api/network/diagnose*', async (route) => {
     calls += 1;
     if (calls === 2) await new Promise((r) => setTimeout(r, 1200));
     return route.fulfill({ json: DIAG });
@@ -531,7 +531,7 @@ test('проверка сети: повторный запуск оставля�
 
 test('проверка сети: неизвестный статус не ломает экран и не показывается сырым кодом', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.route('**/api/network/diagnose', (route) =>
+  await page.route('**/api/network/diagnose*', (route) =>
     route.fulfill({
       json: diagPayload('mystery', null, [
         { code: 'peer_listener', status: 'weird_status', reason: 'dual_stack', title: 'Приём подключений', detail: 'Порт 4000 принимает подключения по IPv4 и IPv6.', fix_hint: null },
@@ -557,7 +557,7 @@ test('состояние сети: определённое узлом подп�
   await page.setViewportSize({ width: 1280, height: 900 });
   await mockFamily(page);
   let nc: string | null = 'lan_only';
-  await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: diagPayload('warn', nc, DIAG.checks) }));
+  await page.route('**/api/network/diagnose*', (route) => route.fulfill({ json: diagPayload('warn', nc, DIAG.checks) }));
   await page.goto(process.env.DPP_URL!);
 
   // 1. ручной выбор в «Обзоре»: подпись «выбрано вручную»
@@ -615,7 +615,7 @@ test('состояние сети: определённое узлом уста�
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.clock.install();
   await mockFamily(page);
-  await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: diagPayload('fail', 'offline', DIAG.checks) }));
+  await page.route('**/api/network/diagnose*', (route) => route.fulfill({ json: diagPayload('fail', 'offline', DIAG.checks) }));
   await page.goto(process.env.DPP_URL!);
   await goSection(page, 'Сеть и каналы');
   await openLanHelp(page);
@@ -646,7 +646,7 @@ test('экран звонка: для состояния от узла нет л
   test.skip(!SHOW_CALLS, 'звонки спрятаны');
   await page.setViewportSize({ width: 1280, height: 900 });
   await mockFamily(page);
-  await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: diagPayload('warn', 'restricted', DIAG.checks) }));
+  await page.route('**/api/network/diagnose*', (route) => route.fulfill({ json: diagPayload('warn', 'restricted', DIAG.checks) }));
   await page.goto(process.env.DPP_URL!);
   await goSection(page, 'Сеть и каналы');
   await openLanHelp(page);
@@ -665,7 +665,7 @@ test('экран звонка: для состояния от узла нет л
 test('проверка сети (английский): порт берётся из шаблона, а не любое число из текста; частые причины переведены', async ({ page }) => {
   await useSettings(page, { lang: 'en' });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.route('**/api/network/diagnose', (route) =>
+  await page.route('**/api/network/diagnose*', (route) =>
     route.fulfill({
       json: diagPayload('warn', 'restricted', [
         // в тексте есть «IPv4», «IPv6» и порт: раньше такой текст оставался русским
@@ -928,7 +928,7 @@ for (const theme of ['dark-obsidian', 'light-meadow'] as const) {
     await useSettings(page, { theme });
     await page.setViewportSize({ width: 1280, height: 900 });
     await mockFamily(page);
-    await page.route('**/api/network/diagnose', (route) => route.fulfill({ json: DIAG }));
+    await page.route('**/api/network/diagnose*', (route) => route.fulfill({ json: DIAG }));
     await openMap(page);
 
     // карта

@@ -158,10 +158,12 @@ object PhoneTrash {
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun stillOurs(resolver: ContentResolver, uri: Uri, expires: Long, now: Long): Boolean {
+        // Срок неизвестен: не знаем, та ли это запись, поэтому насовсем не удаляем и забываем.
+        if (expires == 0L) return false
         val row = runCatching { state(resolver, uri) }.getOrNull()
         // Не видно: либо уже удалено системой по её сроку, либо скрыто как корзинное.
-        if (row == null) return expires == 0L || now < expires * 1000
-        return row.first && (expires == 0L || row.second == expires)
+        if (row == null) return now < expires * 1000
+        return row.first && row.second == expires
     }
 
     private fun launch(activity: Activity, code: Int, uris: List<Uri>, ids: List<String>, make: () -> PendingIntent) {

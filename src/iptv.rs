@@ -294,6 +294,14 @@ pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
 /// пропавший или переименованный канал отметку теряет.
 fn store(conn: &Connection, playlist: i64, entries: &[Entry]) -> AppResult<usize> {
     let tx = conn.unchecked_transaction()?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM iptv_playlists WHERE id=?1)",
+        params![playlist],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Err(AppError::not_found("playlist not found"));
+    }
     let marks: HashMap<String, (i64, i64)> = {
         let mut stmt = tx.prepare(
             "SELECT name_key, favorite, child_allowed FROM iptv_channels
@@ -625,8 +633,11 @@ pub async fn channel_address(
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     crate::child_mode::require_adult(&node, "GET /api/iptv/channels/address")?;
-    let conn = node.db.lock().expect("db lock");
-    let url: String = conn
+    // Замок базы отпускается до проверки адреса: она ждёт ответа DNS.
+    let url: String = node
+        .db
+        .lock()
+        .expect("db lock")
         .query_row(
             "SELECT url FROM iptv_urls WHERE channel_id=?1 ORDER BY dead, id LIMIT 1",
             params![id],
@@ -634,6 +645,9 @@ pub async fn channel_address(
         )
         .optional()?
         .ok_or_else(|| AppError::not_found("channel not found"))?;
+    // Внешний проигрыватель тоже не отправляем на этот компьютер и в домашнюю сеть из чужого списка.
+    let parsed = check_url(&url).ok_or_else(bad_address)?;
+    resolve(&parsed, allow_local()).await?;
     Ok(Json(json!({ "url": url })))
 }
 
@@ -1004,16 +1018,93 @@ mod tests {
         for bad in [
             "http://127.0.0.1/x",
             "http://localhost:3900/api/status",
+            "http://localhost./",
             "http://192.168.0.1/",
             "http://10.0.0.1/",
             "http://169.254.169.254/latest",
+            "http://100.64.0.1/",
+            "http://0/",
+            "http://2130706433/",
+            "http://0x7f000001/",
+            "http://0177.0.0.1/",
+            "http://127.1/",
             "http://[::1]/",
             "http://[fd00::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:7f00:1]/",
         ] {
             let url = check_url(bad).unwrap();
             assert!(resolve(&url, false).await.is_err(), "{bad}");
         }
         assert!(check_url("file:///etc/passwd").is_none());
+        assert!(check_url("ftp://example.com/").is_none());
+    }
+
+    #[tokio::test]
+    async fn redirects_are_checked_and_limited() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let req = String::from_utf8_lossy(&buf);
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let response = if path == "/to-file" {
+                    "HTTP/1.1 302 Found\r\nLocation: file:///c:/windows/win.ini\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else if path == "/loop" {
+                    "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\x47"
+                        .to_string()
+                };
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+        let base = Url::parse(&format!("http://{addr}/")).unwrap();
+        let ask = Ask::default();
+        let to_file = base.join("to-file").unwrap();
+        assert!(
+            open(to_file, &ask, None, true).await.is_err(),
+            "a redirect to a non-http scheme must be refused"
+        );
+        let looped = base.join("loop").unwrap();
+        assert!(
+            open(looped, &ask, None, true).await.is_err(),
+            "endless redirects must stop"
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn playlist_over_limit_is_refused() {
+        let mut text = String::from("#EXTM3U\n");
+        for i in 0..=MAX_ENTRIES {
+            text.push_str(&format!("#EXTINF:-1,Канал {i}\nhttp://a.example/{i}\n"));
+        }
+        let err = parse_m3u(&text).unwrap_err();
+        assert_eq!(err.code, Some("iptv_too_large"));
+    }
+
+    #[test]
+    fn store_does_not_create_channels_for_a_missing_playlist() {
+        let conn = db();
+        let entries = [entry("Канал", "http://a.example/1")];
+        let result = store(&conn, 999, &entries);
+        let orphans: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM iptv_channels WHERE playlist_id=999",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            result.is_err() || orphans == 0,
+            "channels were created for a playlist that does not exist: {orphans}"
+        );
     }
 
     #[test]

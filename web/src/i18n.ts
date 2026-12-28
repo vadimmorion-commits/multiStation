@@ -1457,6 +1457,12 @@ const DIAG_REASONS_EN: Record<string, DiagReasonEn> = {
     ),
     fix: 'Close the second copy of the app or the program using this port, then restart the app.',
   },
+  // Сторонний брандмауэр: имена программ в текст не попадают, чтобы перевод не зависел от них.
+  'peer_listener.third_party_firewall': {
+    detail:
+      'Connections are accepted, but a third-party firewall is installed on this computer. Windows does not see its rules, so connections from other devices cannot be checked: allow MultiStation in that firewall.',
+    fix: 'Windows Firewall rules do not apply to a third-party firewall: open its settings and allow the app and the inbound port.',
+  },
   'port_local.not_checked': { detail: 'Not checked: the app is not accepting connections.' },
   'port_local.answers': { detail: T('Порт {n} отвечает с этого компьютера.', 'Port {n} answers from this computer.') },
   'port_local.accepts': { detail: T('Порт {n} принимает подключения с этого компьютера.', 'Port {n} accepts connections from this computer.') },

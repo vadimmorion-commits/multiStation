@@ -133,6 +133,10 @@ fn walk(root: &Path) -> Report {
         };
         let mut own = Dir::default();
         for entry in entries.flatten() {
+            // «Остановить» действует и внутри огромной папки.
+            if CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -359,13 +363,20 @@ pub fn changes(data_dir: &Path, root: &str, days: u64) -> Value {
 
 /// Если диск уже разбирали, а снимку больше суток, при открытии экрана разбор повторяется в фоне.
 pub fn refresh_stale(data_dir: &Path) {
-    if RUNNING.load(Ordering::SeqCst) || lock(&REPORT).is_some() {
+    if RUNNING.load(Ordering::SeqCst) {
         return;
     }
-    if let Some(s) = load_snapshots(data_dir).into_iter().max_by_key(|s| s.at) {
-        if now().saturating_sub(s.at) > DAY {
-            let _ = start(data_dir.to_path_buf(), &s.root);
-        }
+    let root = match lock(&REPORT).as_ref() {
+        Some(r) if now().saturating_sub(r.finished_at) <= DAY => return,
+        Some(r) => Some(r.root.to_string_lossy().to_string()),
+        None => load_snapshots(data_dir)
+            .into_iter()
+            .max_by_key(|s| s.at)
+            .filter(|s| now().saturating_sub(s.at) > DAY)
+            .map(|s| s.root),
+    };
+    if let Some(root) = root {
+        let _ = start(data_dir.to_path_buf(), &root);
     }
 }
 
@@ -508,6 +519,26 @@ pub fn open_windows_update() -> AppResult<Value> {
 mod tests {
     use super::*;
 
+    /// Тесты ниже трогают общие для процесса флаги разбора (`REPORT`, `RUNNING`): идут по одному.
+    static SCAN_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn old_report(root: &Path, finished_at: u64) -> Report {
+        Report {
+            root: root.to_path_buf(),
+            finished_at,
+            files: 0,
+            bytes: 0,
+            unreadable: 0,
+            cancelled: false,
+            dirs: HashMap::new(),
+            children: HashMap::new(),
+            largest: Vec::new(),
+            types: Vec::new(),
+            categories: HashMap::new(),
+            duplicates: Vec::new(),
+        }
+    }
+
     #[test]
     fn scan_sums_folders_finds_duplicates_and_snapshots() {
         let dir = tempfile::tempdir().unwrap();
@@ -543,5 +574,72 @@ mod tests {
             category(Path::new(r"C:\Users\u\Pictures\a.jpg")),
             "personal"
         );
+    }
+
+    #[test]
+    fn report_older_than_a_day_is_scanned_again_when_the_screen_opens() {
+        let _serial = lock(&SCAN_TEST_LOCK);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("disk");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"hello").unwrap();
+        let old = now().saturating_sub(2 * DAY);
+        *lock(&REPORT) = Some(Arc::new(old_report(&root, old)));
+        CANCEL.store(false, Ordering::SeqCst);
+        refresh_stale(dir.path());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let fresh = lock(&REPORT)
+                .as_ref()
+                .is_some_and(|r| r.finished_at > old && r.files == 1);
+            if fresh && !RUNNING.load(Ordering::SeqCst) {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                *lock(&REPORT) = None;
+                panic!("the stale report was not refreshed in the background");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        *lock(&REPORT) = None;
+    }
+
+    #[test]
+    fn second_scan_is_refused_while_the_first_is_running() {
+        let _serial = lock(&SCAN_TEST_LOCK);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("disk");
+        std::fs::create_dir_all(&root).unwrap();
+        *lock(&REPORT) = None;
+        RUNNING.store(true, Ordering::SeqCst);
+        let second = start(dir.path().to_path_buf(), &root.to_string_lossy());
+        RUNNING.store(false, Ordering::SeqCst);
+        assert!(second.is_err(), "a second scan started at the same time");
+        assert!(lock(&REPORT).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn walk_skips_junctions_and_does_not_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("disk");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.txt"), b"hi").unwrap();
+        let link = root.join("sub").join("loop");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "could not create a directory junction: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        CANCEL.store(false, Ordering::SeqCst);
+        let r = walk(&root);
+        assert_eq!(r.files, 1, "files behind the junction must not be counted");
     }
 }

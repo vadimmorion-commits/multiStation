@@ -365,7 +365,7 @@ test('медиа: музыка с тегами, группы по исполни
     await page.getByRole('button', { name: 'Медиа' }).first().click();
     await page.getByRole('button', { name: 'Музыка', exact: true }).first().click();
     await page.getByRole('checkbox').first().check();
-    await page.getByRole('button', { name: 'В корзину' }).click();
+    await page.getByRole('button', { name: 'Удалить', exact: true }).click();
     await expect(page.getByRole('button', { name: /Отмена|Cancel/ }).first()).toBeVisible();
     await page.getByRole('button', { name: /Отмена|Cancel/ }).first().click();
   } finally {

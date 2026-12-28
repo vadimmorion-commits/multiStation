@@ -2923,7 +2923,9 @@ impl WindowsOps {
             return Err("drivers are available only on Windows".to_string());
         }
         let out = Self::output(&powershell_argv(PROBLEM_DEVICES_PS))?;
-        if !out.status.success() {
+        // Get-PnpDevice с -ErrorAction SilentlyContinue завершается кодом 1, когда устройств одного из
+        // состояний нет: список при этом верный. Отказ — только если PowerShell сам сообщил об ошибке.
+        if !out.status.success() && !out.stderr.is_empty() {
             return Err("powershell failed".to_string());
         }
         let text = String::from_utf8_lossy(&out.stdout);

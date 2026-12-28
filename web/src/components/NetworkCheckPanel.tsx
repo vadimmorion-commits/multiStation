@@ -73,7 +73,8 @@ export const NetworkCheckPanel: React.FC<NetworkCheckPanelProps> = ({ lang }) =>
     const id = ++runId.current;
     setPhase('running');
     try {
-      const res = await fetchNetworkDiagnose();
+      // Кнопка нажата человеком: явная проверка, узел читает профиль сети заново (без минуты кэша).
+      const res = await fetchNetworkDiagnose(true);
       if (!alive.current || id !== runId.current) return;
       if (res.state === 'unavailable') {
         setPhase('unavailable');

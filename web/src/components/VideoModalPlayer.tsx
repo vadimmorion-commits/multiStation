@@ -19,6 +19,10 @@ interface VideoModalPlayerProps {
   onDuration?: (sec: number) => void;
   onMinimizeToPip: () => void;
   onClose: () => void;
+  /** «Удалить»: тот же путь, что в сетке (корзина телефона или подтверждение и корзина узла). */
+  onTrash?: () => void;
+  onShare?: () => void;
+  onDownload?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (msg: string) => void;
 }
@@ -46,6 +50,9 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
   onDuration,
   onMinimizeToPip,
   onClose,
+  onTrash,
+  onShare,
+  onDownload,
   onUpdateSettings,
   onNotify,
 }) => {
@@ -163,9 +170,9 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
           data-testid="player-title-bar"
           onPointerDown={win.startDrag}
           onDoubleClick={win.reset}
-          className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 cursor-move touch-none select-none"
+          className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 cursor-move touch-none select-none"
         >
-          <div className="min-w-0">
+          <div className="min-w-0 grow basis-40">
             <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
               {video.title}
             </h2>
@@ -176,7 +183,7 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-end ml-auto gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onMinimizeToPip}
@@ -203,6 +210,45 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
                 {lang === 'ru' ? 'Дорожки' : 'Tracks'}
               </span>
             </button>
+            {onShare && (
+              <button
+                type="button"
+                data-testid="video-share"
+                onClick={onShare}
+                className="ms-btn-secondary text-xs py-1.5 px-2.5"
+                title={lang === 'ru' ? 'Поделиться' : 'Share'}
+                aria-label={lang === 'ru' ? 'Поделиться' : 'Share'}
+              >
+                <Icon name="share" size={14} />
+                <span className="hidden sm:inline">{lang === 'ru' ? 'Поделиться' : 'Share'}</span>
+              </button>
+            )}
+            {onDownload && (
+              <button
+                type="button"
+                data-testid="video-download"
+                onClick={onDownload}
+                className="ms-btn-secondary text-xs py-1.5 px-2.5"
+                title={lang === 'ru' ? 'Скачать' : 'Download'}
+                aria-label={lang === 'ru' ? 'Скачать' : 'Download'}
+              >
+                <Icon name="download" size={14} />
+                <span className="hidden sm:inline">{lang === 'ru' ? 'Скачать' : 'Download'}</span>
+              </button>
+            )}
+            {onTrash && (
+              <button
+                type="button"
+                data-testid="video-trash"
+                onClick={onTrash}
+                className="ms-btn-secondary text-xs py-1.5 px-2.5 text-[var(--status-danger)]"
+                title={lang === 'ru' ? 'Удалить' : 'Delete'}
+                aria-label={lang === 'ru' ? 'Удалить' : 'Delete'}
+              >
+                <Icon name="trash" size={14} />
+                <span className="hidden sm:inline">{lang === 'ru' ? 'Удалить' : 'Delete'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}

@@ -73,6 +73,8 @@ import { IncomingEventOverlay } from './components/IncomingEventOverlay';
 import { GlobalMiniPlayer } from './components/GlobalMiniPlayer';
 import { VideoPipWindow } from './components/VideoPipWindow';
 import { VideoModalPlayer } from './components/VideoModalPlayer';
+import { TrashConfirmDialog } from './components/TrashConfirmDialog';
+import { downloadFiles } from './lib/download';
 import { MediaShareDialog } from './components/MediaShareDialog';
 import { AMBIENT_THEMES, ambientConfig } from './components/ambient/meta';
 import { HolidayHint } from './components/ambient/HolidayHint';
@@ -139,7 +141,7 @@ import {
   cleanupLocalMedia,
 } from './api';
 import { loadShortcutFolders } from './lib/shortcutFolders';
-import { phoneTrashable, trashOnPhone } from './lib/phoneTrash';
+import { phoneTrashable, trashInfo, trashOnPhone } from './lib/phoneTrash';
 
 // Декор и его панель загружаются, только когда включены. Не загрузились — приложение работает без них.
 const AmbientDecorLayer = lazy(() =>
@@ -408,6 +410,9 @@ export default function App() {
   const [videoPlaying, setVideoPlaying] = useState<boolean>(false);
   const [videoMuted, setVideoMuted] = useState<boolean>(false);
   const [videoPositions, setVideoPositions] = useState<Record<string, number>>({});
+  const [videoTrashAsk, setVideoTrashAsk] = useState<boolean>(false);
+  // Мост корзины телефона не меняется во время работы программы: спрашиваем один раз.
+  const videoPhoneBin = useMemo(() => trashInfo(), []);
 
   // Прерывание звонком или сообщением и предложение продолжить после него.
   const [interruptedReason, setInterruptedReason] = useState<'call' | 'message' | null>(null);
@@ -850,6 +855,7 @@ export default function App() {
     setVideoPlaying(false);
     setVideoModalOpen(false);
     setVideoPipOpen(false);
+    setVideoTrashAsk(false);
   };
 
   const setVideoDuration = (id: string, sec: number) => {
@@ -924,6 +930,12 @@ export default function App() {
     const gone = new Set(ids);
     setPhotos((prev) => prev.filter((p) => !gone.has(p.id)));
     setLocalMedia((prev) => prev.filter((m) => !gone.has(m.id)));
+    if (activeVideo && gone.has(activeVideo.id)) {
+      setVideoPlaying(false);
+      setVideoModalOpen(false);
+      setVideoPipOpen(false);
+      setVideoTrashAsk(false);
+    }
     if (lightboxIdx !== null) {
       const left = lightboxPhotos.filter((p) => !gone.has(p.id)).length;
       setLightboxIdx(left ? Math.min(lightboxIdx, left - 1) : null);
@@ -1040,6 +1052,22 @@ export default function App() {
     } catch (e: any) {
       notifyError(e, 'delete');
     }
+  };
+
+  // «Удалить» в проигрывателе видео: тот же путь, что в сетке — корзина телефона (подтверждает система)
+  // или окно подтверждения и корзина узла. Насовсем ничего не удаляется.
+  const mayTrashVideo = videoPhoneBin
+    ? videoPhoneBin.supported && deviceRole.restrictions.allowFileDelete
+    : !deviceRole.child;
+  const askVideoTrash = () => {
+    if (!activeVideo) return;
+    const ids = [activeVideo.id];
+    const onPhone = videoPhoneBin ? phoneTrashable(ids) : [];
+    if (onPhone.length) {
+      trashOnPhone(onPhone);
+      return;
+    }
+    if (!deviceRole.child) setVideoTrashAsk(true);
   };
 
   const handleMarkDocuments = async (ids: string[], on: boolean) => {
@@ -2670,7 +2698,8 @@ export default function App() {
                 onShare={handleShareMedia}
                 openFolder={openFolder}
                 gallery={galleryActive}
-                onExitGallery={() => navigate(homeSection)}
+                onExitGallery={() => setGallery(null)}
+                onEnterGallery={(tab) => setGallery(tab)}
                 onRefreshLibrary={() => {
                   void reloadLocalMedia();
                   reloadPhotos();
@@ -3461,8 +3490,26 @@ export default function App() {
             setVideoPipOpen(true);
           }}
           onClose={closeVideo}
+          onTrash={mayTrashVideo ? askVideoTrash : undefined}
+          onShare={() => handleShareMedia('video', [activeVideo.id])}
+          onDownload={() => downloadFiles([{ url: activeVideo.videoUrl, name: activeVideo.title }])}
           onUpdateSettings={updateSettings}
           onNotify={showToast}
+        />
+      )}
+
+      {videoTrashAsk && activeVideo && (
+        <TrashConfirmDialog
+          lang={settings.lang}
+          count={1}
+          days={settings.quarantineDays}
+          testId="video-trash-dialog"
+          onCancel={() => setVideoTrashAsk(false)}
+          onConfirm={() => {
+            const id = activeVideo.id;
+            setVideoTrashAsk(false);
+            void handleDeleteMediaItems('video', [id]);
+          }}
         />
       )}
 

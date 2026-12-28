@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde::Serialize;
 use serde_json::Value;
@@ -267,6 +267,9 @@ pub struct Facts {
     pub advertise_auto: bool,
     pub profile: ProfileFacts,
     pub firewall: FirewallFacts,
+    /// Сторонние брандмауэры (например, ESET): их правила Windows не показывают и не применяют.
+    /// Пустой список — или их нет, или прочитать не удалось (тогда проверки про брандмауэр сами честно говорят `unknown`).
+    pub third_party_firewall: Vec<String>,
     pub discovery_state: u8,
     pub neighbors: usize,
     pub neighbors_family: usize,
@@ -295,13 +298,34 @@ pub struct Facts {
 
 // ---------- Маршрут ----------
 
+/// Параметры `GET /api/network/diagnose`: `fresh=1` — явная повторная проверка, читать заново (без кэша).
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct DiagnoseQuery {
+    #[serde(default)]
+    fresh: Option<String>,
+}
+
+/// Явная ли это проверка: `?fresh=1` (или `true`). Старый интерфейс параметра не шлёт — работает по-прежнему.
+fn query_fresh(q: &DiagnoseQuery) -> bool {
+    matches!(q.fresh.as_deref().map(str::trim), Some("1") | Some("true"))
+}
+
 /// GET /api/network/diagnose (только локальный API с токеном).
-pub async fn diagnose_route(State(node): State<Arc<Node>>) -> Json<Report> {
-    Json(diagnose(&node).await)
+pub async fn diagnose_route(
+    State(node): State<Arc<Node>>,
+    Query(q): Query<DiagnoseQuery>,
+) -> Json<Report> {
+    Json(diagnose_with(&node, query_fresh(&q)).await)
 }
 
 pub async fn diagnose(node: &Arc<Node>) -> Report {
-    let facts = collect(node).await;
+    diagnose_with(node, false).await
+}
+
+/// Проверка сети. `fresh` — человек сам нажал «Проверить ещё раз»: профиль сети и сторонние брандмауэры
+/// читаются заново, не из кэша (иначе минуту после смены «Общедоступная» → «Частная» показывался бы старый ответ).
+pub async fn diagnose_with(node: &Arc<Node>, fresh: bool) -> Report {
+    let facts = collect_with(node, fresh).await;
     let mut report = evaluate(&facts);
     report.checked_at = crate::crypto::now_unix();
     report
@@ -317,6 +341,10 @@ struct FamilyRow {
 }
 
 pub async fn collect(node: &Arc<Node>) -> Facts {
+    collect_with(node, false).await
+}
+
+pub async fn collect_with(node: &Arc<Node>, fresh: bool) -> Facts {
     let now = crate::crypto::now_unix();
     // Всё синхронное — до первого await: замки базы и состояния отпускаются здесь.
     let listening = node.peer_listening.load(Ordering::Relaxed);
@@ -360,15 +388,21 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
         }
     };
     let family_probe = probe_family(&family_rows);
-    let profile = read_profile();
+    let profile = read_profile(fresh);
+    let third_party_firewall = read_third_party_firewall(fresh);
     let own: Vec<IpAddr> = [lan_ip, local_ip]
         .into_iter()
         .flatten()
         .filter(usable)
         .collect();
     let firewall = read_firewall(exe, own);
-    let (port_probe, reachable, profile, firewall) =
-        tokio::join!(port_probe, family_probe, profile, firewall);
+    let (port_probe, reachable, profile, firewall, third_party_firewall) = tokio::join!(
+        port_probe,
+        family_probe,
+        profile,
+        firewall,
+        third_party_firewall
+    );
     let (contacts, contacts_last_exchange_ago, contacts_queued) = contact.unwrap_or_default();
 
     Facts {
@@ -385,6 +419,7 @@ pub async fn collect(node: &Arc<Node>) -> Facts {
         advertise_auto: node.advertise_auto.load(Ordering::Relaxed),
         profile,
         firewall,
+        third_party_firewall,
         discovery_state: node.discovery_state.load(Ordering::Relaxed),
         neighbors: peers.len(),
         neighbors_family,
@@ -691,6 +726,27 @@ mod win_profile {
         }
     }
 
+    /// Отдавать ли сохранённый ответ: пока он моложе `TTL` и это не явная повторная проверка (`force`).
+    fn cache_usable(at: Option<Instant>, force: bool, now: Instant) -> bool {
+        !force && at.is_some_and(|t| now.duration_since(t) < TTL)
+    }
+
+    #[test]
+    fn explicit_check_ignores_profile_cache() {
+        let now = Instant::now();
+        assert!(cache_usable(Some(now), false, now + Duration::from_secs(5)));
+        assert!(
+            !cache_usable(Some(now), true, now + Duration::from_secs(5)),
+            "явная проверка читает профиль сети заново"
+        );
+        assert!(!cache_usable(
+            Some(now),
+            false,
+            now + TTL + Duration::from_secs(1)
+        ));
+        assert!(!cache_usable(None, false, now));
+    }
+
     async fn run() -> Option<NetInfo> {
         let mut cmd = tokio::process::Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
@@ -705,11 +761,13 @@ mod win_profile {
         parse_net_info(&String::from_utf8_lossy(&out.stdout))
     }
 
-    pub async fn read() -> ProfileFacts {
+    /// `force` — явная повторная проверка: кэш не используется и устаревший ответ не отдаётся; ответ ждём не дольше
+    /// [`PROBE_TIMEOUT`], а если не успел — вернём что есть (прошлый ответ или «ещё определяется»), чтение идёт в фоне.
+    pub async fn read(force: bool) -> ProfileFacts {
         let mut rx = {
             let mut s = SLOT.lock().expect("profile lock");
-            if let (Some(at), Some(v)) = (s.at, &s.value) {
-                if at.elapsed() < TTL {
+            if cache_usable(s.at, force, Instant::now()) {
+                if let Some(v) = &s.value {
                     return facts(v);
                 }
             }
@@ -734,9 +792,11 @@ mod win_profile {
                     let _ = tx.send(true);
                 });
             }
-            // Есть прошлый ответ — отдаём его сразу, свежий придёт к следующему вызову.
-            if let Some(v) = &s.value {
-                return facts(v);
+            // Есть прошлый ответ и проверка не явная — отдаём его сразу, свежий придёт к следующему вызову.
+            if !force {
+                if let Some(v) = &s.value {
+                    return facts(v);
+                }
             }
             s.pending.clone().expect("pending profile read")
         };
@@ -746,6 +806,111 @@ mod win_profile {
             Some(v) => facts(v),
             None => ProfileFacts::Pending,
         }
+    }
+}
+
+#[cfg(windows)]
+mod win_firewall_products {
+    //! Сторонние брандмауэры (например, ESET): сведения `SecurityCenter2`, класс `FirewallProduct`. Только чтение,
+    //! кэш на пять минут, окно консоли не открывается. Ничего не отключается и не обходится: Windows о правилах
+    //! такого брандмауэра ничего не знает, поэтому проверка честно говорит об этом вслух.
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use tokio::sync::watch;
+
+    use super::PROBE_TIMEOUT;
+
+    const TTL: Duration = Duration::from_secs(300);
+    const HARD_LIMIT: Duration = Duration::from_secs(30);
+    const SCRIPT: &str =
+        "Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct \
+                          -ErrorAction SilentlyContinue | ForEach-Object { $_.displayName }";
+
+    struct Slot {
+        at: Option<Instant>,
+        value: Vec<String>,
+        pending: Option<watch::Receiver<bool>>,
+    }
+
+    static SLOT: Mutex<Slot> = Mutex::new(Slot {
+        at: None,
+        value: Vec::new(),
+        pending: None,
+    });
+
+    async fn run() -> Vec<String> {
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .creation_flags(0x0800_0000);
+        let Ok(Ok(out)) = tokio::time::timeout(HARD_LIMIT, cmd.output()).await else {
+            return Vec::new();
+        };
+        parse_products(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// Имена из вывода PowerShell: по одному в строке; пустые и встроенный брандмауэр Windows отбрасываются.
+    fn parse_products(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if is_builtin(line) {
+                continue;
+            }
+            let name: String = line.chars().take(60).collect();
+            if !out.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    fn is_builtin(name: &str) -> bool {
+        let n = name.to_lowercase();
+        n.contains("windows firewall")
+            || n.contains("брандмауэр windows")
+            || n.contains("microsoft defender")
+            || n.contains("защитник microsoft")
+    }
+
+    /// `force` — явная повторная проверка: прочитать заново, а не брать сохранённый ответ.
+    pub async fn read(force: bool) -> Vec<String> {
+        let mut rx = {
+            let mut s = SLOT.lock().expect("firewall products lock");
+            if !force && s.at.is_some_and(|t| t.elapsed() < TTL) {
+                return s.value.clone();
+            }
+            // Чтение из уже закрытого рантайма (тесты) брошено: начинаем заново.
+            if s.pending
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().is_err())
+            {
+                s.pending = None;
+            }
+            if s.pending.is_none() {
+                let (tx, rx) = watch::channel(false);
+                s.pending = Some(rx);
+                tokio::spawn(async move {
+                    let v = run().await;
+                    {
+                        let mut s = SLOT.lock().expect("firewall products lock");
+                        s.at = Some(Instant::now());
+                        s.value = v;
+                        s.pending = None;
+                    }
+                    let _ = tx.send(true);
+                });
+            }
+            // Неявная проверка не ждёт: отдаём, что есть (возможно, пусто — чтение идёт в фоне).
+            if !force {
+                return s.value.clone();
+            }
+            s.pending.clone().expect("pending firewall products read")
+        };
+        let _ = tokio::time::timeout(PROBE_TIMEOUT, rx.wait_for(|done| *done)).await;
+        let s = SLOT.lock().expect("firewall products lock");
+        s.value.clone()
     }
 }
 
@@ -759,7 +924,7 @@ pub(crate) async fn network_is_public() -> Option<bool> {
     .flatten()
     .filter(usable)
     .collect();
-    match read_profile().await {
+    match read_profile(false).await {
         ProfileFacts::Read(info) => current_category(&info, &candidates)
             .ok()
             .map(|c| c == Category::Public),
@@ -767,15 +932,35 @@ pub(crate) async fn network_is_public() -> Option<bool> {
     }
 }
 
-async fn read_profile() -> ProfileFacts {
+async fn read_profile(force: bool) -> ProfileFacts {
     #[cfg(windows)]
     {
-        win_profile::read().await
+        win_profile::read(force).await
     }
     #[cfg(not(windows))]
     {
+        let _ = force;
         ProfileFacts::NotWindows
     }
+}
+
+/// Сторонние брандмауэры, установленные на этом компьютере (например, ESET): только чтение сведений
+/// `SecurityCenter2`. Пока идёт первое чтение — пустой список (проверки не обещают «в порядке» и без него).
+async fn read_third_party_firewall(force: bool) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win_firewall_products::read(force).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = force;
+        Vec::new()
+    }
+}
+
+/// Имена сторонних брандмауэров для `GET /api/network/lan-info` (пусто — нет или не прочитаны).
+pub async fn third_party_firewalls(force: bool) -> Vec<String> {
+    read_third_party_firewall(force).await
 }
 
 // ---------- Windows: брандмауэр (реестр, только чтение) ----------
@@ -1462,6 +1647,20 @@ fn peer_listener(f: &Facts) -> Check {
     if !f.listening {
         return check(CHECK_PEER_LISTENER, Status::Warn, "not_listening", T, "Приём подключений от других устройств сейчас не запущен.".into())
             .fix(format!("Перезапустите приложение. Если не поможет, проверьте, не занят ли порт {port} другой программой."));
+    }
+    // Сторонний брандмауэр (ESET и подобные): порт слушается, но пропустит ли его брандмауэр — проверить нельзя.
+    if !f.third_party_firewall.is_empty() {
+        return check(
+            CHECK_PEER_LISTENER,
+            Status::Warn,
+            "third_party_firewall",
+            T,
+            format!(
+                "Приём подключений запущен, но на компьютере есть сторонний брандмауэр: {}. Его правила Windows не видит, поэтому проверить подключение с других устройств нельзя: разрешите MultiStation в этом брандмауэре.",
+                f.third_party_firewall.join(", ")
+            ),
+        )
+        .fix("Правила брандмауэра Windows на сторонний брандмауэр не действуют: откройте его настройки и разрешите программу и порт приёма подключений.");
     }
     if f.dual_stack {
         return check(
@@ -3518,7 +3717,10 @@ mod tests {
             started.elapsed()
         );
         let listener = get(&r, CHECK_PEER_LISTENER);
-        if bound.dual_stack {
+        // На машине со сторонним брандмауэром (ESET и подобные) честный ответ — «внимание: проверить нельзя».
+        if listener.reason == "third_party_firewall" {
+            assert_eq!(listener.status, Status::Warn, "{listener:?}");
+        } else if bound.dual_stack {
             assert_eq!(
                 (listener.status, listener.reason),
                 (Status::Ok, "dual_stack")
@@ -3622,5 +3824,36 @@ mod tests {
         assert_eq!(ago(600), "10 мин назад");
         assert_eq!(ago(3 * 3600), "3 ч назад");
         assert_eq!(ago(5 * 86400), "5 дн. назад");
+    }
+
+    #[test]
+    fn third_party_firewall_is_named_and_peer_listener_is_not_ok() {
+        let mut f = base();
+        f.third_party_firewall = vec!["ESET Security".to_string()];
+        let r = evaluate(&f);
+        let c = get(&r, CHECK_PEER_LISTENER);
+        assert_eq!((c.status, c.reason), (Status::Warn, "third_party_firewall"));
+        assert!(c.detail.contains("ESET Security"), "{}", c.detail);
+        assert!(c.fix_hint.is_some(), "подсказка, что делать");
+        // Слушателя нет — причина по-прежнему «не запущен», а не про сторонний брандмауэр.
+        f.listening = false;
+        let r = evaluate(&f);
+        assert_eq!(get(&r, CHECK_PEER_LISTENER).reason, "not_listening");
+    }
+
+    #[test]
+    fn explicit_check_is_asked_for_with_fresh_flag() {
+        let q = |v: Option<&str>| DiagnoseQuery {
+            fresh: v.map(str::to_string),
+        };
+        assert!(query_fresh(&q(Some("1"))));
+        assert!(query_fresh(&q(Some(" true "))));
+        assert!(!query_fresh(&q(Some("0"))));
+        assert!(!query_fresh(&q(Some(""))));
+        assert!(!query_fresh(&q(None)));
+        assert!(
+            !query_fresh(&DiagnoseQuery::default()),
+            "старый интерфейс без параметра"
+        );
     }
 }

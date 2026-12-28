@@ -2,18 +2,16 @@ import { test, expect, Page } from '@playwright/test';
 
 // Значок «Фото»: сразу сетка выбранной папки без шапки и домашнего экрана; «Вся программа» возвращает всё.
 
-async function photos(page: Page) {
-  await page.route('**/api/photos/frame**', (route) =>
-    route.fulfill({
-      json: {
-        photos: [
-          { path: '/test/Camera/new.jpg', name: 'new.jpg', folder: 'Camera', size: 2048, mtime: 1700000000 },
-          { path: '/test/Viber/other.jpg', name: 'other.jpg', folder: 'Viber', size: 2048, mtime: 1600000000 },
-        ],
-        total: 2,
-      },
-    }),
-  );
+// gone: что уже в корзине, узел в списке не отдаёт (иначе повторное чтение возвращает удалённый снимок).
+async function photos(page: Page, gone = new Set<string>()) {
+  const all = [
+    { path: '/test/Camera/new.jpg', name: 'new.jpg', folder: 'Camera', size: 2048, mtime: 1700000000 },
+    { path: '/test/Viber/other.jpg', name: 'other.jpg', folder: 'Viber', size: 2048, mtime: 1600000000 },
+  ];
+  await page.route('**/api/photos/frame**', (route) => {
+    const left = all.filter((p) => !gone.has(p.path));
+    return route.fulfill({ json: { photos: left, total: left.length } });
+  });
 }
 
 const start = (folder: string) => {
@@ -46,7 +44,8 @@ for (const [name, folder, count] of [
 }
 
 test('корзина телефона: кнопка в просмотре и в выборе, без своего окна поверх системного', async ({ page }) => {
-  await photos(page);
+  const gone = new Set<string>();
+  await photos(page, gone);
   // Подмена моста Android: запоминаем, что страница попросила убрать.
   await page.addInitScript(() => {
     const w = window as unknown as { __dppMedia: unknown; trashed: string[] };
@@ -63,6 +62,7 @@ test('корзина телефона: кнопка в просмотре и в 
   expect(await page.evaluate(() => (window as unknown as { trashed: string[] }).trashed)).toEqual(['/test/Camera/new.jpg']);
   await expect(page.getByTestId('chat-confirm-dialog')).toHaveCount(0);
   // Система подтвердила: фото уходит из списка, просмотр показывает следующее.
+  gone.add('/test/Camera/new.jpg');
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('dpp:trash', { detail: { ids: ['/test/Camera/new.jpg'] } })));
   await expect(page.getByRole('dialog', { name: 'other.jpg' })).toBeVisible();
 });

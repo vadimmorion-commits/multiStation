@@ -4,6 +4,7 @@ import {
   AudioDeviceOption,
   CodecPlugin,
   ExternalStream,
+  Lang,
   MediaGroupMode,
   MediaSectionPrefs,
   MediaSortBy,
@@ -27,10 +28,13 @@ import { VideoThumb } from './VideoThumb';
 import { NativeAudioSettings } from './NativeAudioSettings';
 import { Chunked } from './Chunked';
 import { ChatConfirmDialog } from './ChatConfirmDialog';
+import { TrashConfirmDialog } from './TrashConfirmDialog';
 import { ShortcutPrefs } from './ShortcutPrefs';
 import { phoneTrashable, trashInfo, trashOnPhone } from '../lib/phoneTrash';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
+import { dayHeading } from '../lib/dates';
+import { downloadFiles } from '../lib/download';
 import {
   FolderTreePanel,
   buildFolderTreeKey,
@@ -130,6 +134,42 @@ function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+/** Папка без пути: отдельный ключ, потому что пустая строка значит «все папки». */
+const NO_FOLDER_KEY = '__nofolder__';
+
+type GalleryEntry<T> = { kind: 'day'; key: string; label: string } | { kind: 'item'; item: T };
+type GalleryFolderTile = {
+  key: string;
+  label: string;
+  count: number;
+  cover: string;
+  videoId?: string;
+  videoUrl?: string;
+};
+
+/** Сетка галереи: один проход по уже отсортированному списку, дни — в том же порядке, что и снимки. */
+function buildGalleryEntries<T extends { dateIso: string }>(items: T[], lang: Lang): GalleryEntry<T>[] {
+  const byDay = new Map<string, { label: string; items: T[] }>();
+  for (const it of items) {
+    const key = (it.dateIso || '').slice(0, 10);
+    let day = byDay.get(key);
+    if (!day) {
+      day = {
+        label: key ? dayHeading(key, lang) : lang === 'ru' ? 'Без даты' : 'No date',
+        items: [],
+      };
+      byDay.set(key, day);
+    }
+    day.items.push(it);
+  }
+  const out: GalleryEntry<T>[] = [];
+  byDay.forEach((day, key) => {
+    out.push({ kind: 'day', key, label: day.label });
+    for (const it of day.items) out.push({ kind: 'item', item: it });
+  });
+  return out;
+}
+
 interface MediaSectionProps {
   settings: AppSettings;
   audioDevices: AudioDeviceOption[];
@@ -169,6 +209,8 @@ interface MediaSectionProps {
   /** Открыто как галерея (значок «Фото»/«Видео»): одна сетка, новые сверху. */
   gallery?: boolean;
   onExitGallery?: () => void;
+  /** Открыть вид «как галерея» из обычного раздела (и вернуться в него). */
+  onEnterGallery?: (tab: 'photos' | 'video') => void;
   onMarkDocuments: (ids: string[], on: boolean) => void;
   onOpenPhotoFrame: (ids: string[]) => void;
   onDeleteStream: (id: string) => void;
@@ -224,6 +266,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   openFolder,
   gallery = false,
   onExitGallery,
+  onEnterGallery,
   onMarkDocuments,
   onOpenPhotoFrame,
   onDeleteStream,
@@ -252,6 +295,20 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const [showLocalSettings, setShowLocalSettings] = useState(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [selectedFolderTree, setSelectedFolderTree] = useState<string>('__all__');
+  // Галерея (значок «Фото»/«Видео»): «Все фото» или плитки папок.
+  const [galleryView, setGalleryView] = useState<'all' | 'folders'>('all');
+  // Подписи с названиями файлов в галерее: по умолчанию показаны (настройка этого устройства).
+  const [fileNames, setFileNames] = useState(() => localStorage.getItem('ms_gallery_names') !== '0');
+  const toggleFileNames = (on: boolean) => {
+    setFileNames(on);
+    localStorage.setItem('ms_gallery_names', on ? '1' : '0');
+  };
+  // Вложенные папки отдельными плитками (настройка этого устройства).
+  const [nestedTiles, setNestedTiles] = useState(() => localStorage.getItem('ms_gallery_nested') !== '0');
+  const toggleNestedTiles = (on: boolean) => {
+    setNestedTiles(on);
+    localStorage.setItem('ms_gallery_nested', on ? '1' : '0');
+  };
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   // Избранное хранится на узле (/api/media/favorites). Старый список из браузера переносится один раз при первой загрузке.
   const [favoriteIds, setFavoriteIds] = useState<string[]>(readLegacyFavorites);
@@ -379,9 +436,14 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       !!openFolder.folder &&
       items.some((i) => matchesFolderPrefix(buildFolderTreeKey(i.folder, i.fullPath), openFolder.folder));
     setSelectedFolderTree(found ? openFolder.folder : '__all__');
+    setGalleryView(found ? 'folders' : 'all');
     setCollapsedFolders({});
     setMediaQuery('');
   }, [openFolder, activeTab, photos, videos]);
+
+  useEffect(() => {
+    if (!gallery) setGalleryView('all');
+  }, [gallery]);
 
   // Close popovers on Escape
   useEffect(() => {
@@ -584,10 +646,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const filteredPhotos = useMemo(() => {
     const list = photos.filter((p) => {
       if (!prefs.showDocScans && p.isDocument) return false;
-      if (
-        selectedFolderTree !== '__all__' &&
-        !matchesFolderPrefix(buildFolderTreeKey(p.folder, p.fullPath), selectedFolderTree)
-      ) {
+      const folderKey = buildFolderTreeKey(p.folder, p.fullPath);
+      if (selectedFolderTree === NO_FOLDER_KEY) {
+        if (folderKey !== '') return false;
+      } else if (selectedFolderTree !== '__all__' && !matchesFolderPrefix(folderKey, selectedFolderTree)) {
         return false;
       }
       if (!q) return true;
@@ -607,10 +669,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
   const filteredVideos = useMemo(() => {
     const list = videos.filter((v) => {
-      if (
-        selectedFolderTree !== '__all__' &&
-        !matchesFolderPrefix(buildFolderTreeKey(v.folder, v.fullPath), selectedFolderTree)
-      ) {
+      const folderKey = buildFolderTreeKey(v.folder, v.fullPath);
+      if (selectedFolderTree === NO_FOLDER_KEY) {
+        if (folderKey !== '') return false;
+      } else if (selectedFolderTree !== '__all__' && !matchesFolderPrefix(folderKey, selectedFolderTree)) {
         return false;
       }
       if (!q) return true;
@@ -696,6 +758,60 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       items: list,
     }));
   }
+
+  // Галерея: заголовки по дням строятся один раз на список, плитки папок — один проход.
+  const galleryPhotoEntries = useMemo(
+    () => (gallery && libTab === 'photos' ? buildGalleryEntries(filteredPhotos, lang) : null),
+    [gallery, libTab, filteredPhotos, lang],
+  );
+  const galleryVideoEntries = useMemo(
+    () => (gallery && libTab === 'video' ? buildGalleryEntries(filteredVideos, lang) : null),
+    [gallery, libTab, filteredVideos, lang],
+  );
+  const galleryFolders = useMemo(() => {
+    if (!gallery || libTab === 'music') return [] as GalleryFolderTile[];
+    const items: (PhotoItem | VideoItem)[] = libTab === 'photos' ? filteredPhotos : filteredVideos;
+    const map = new Map<string, GalleryFolderTile>();
+    for (const it of items) {
+      const key = buildFolderTreeKey(it.folder, it.fullPath);
+      let tile = map.get(key);
+      if (!tile) {
+        const seg = key.split('/').filter(Boolean).pop() || '';
+        tile = {
+          key,
+          label: seg || (lang === 'ru' ? 'Без папки' : 'Unfiled'),
+          count: 0,
+          cover: '',
+        };
+        if (libTab === 'photos') {
+          const p = it as PhotoItem;
+          tile.cover = p.thumb || p.src;
+        } else {
+          const v = it as VideoItem;
+          tile.cover = v.poster;
+          tile.videoId = v.id;
+          tile.videoUrl = v.videoUrl;
+        }
+        map.set(key, tile);
+      }
+      tile.count += 1;
+    }
+    // Открытая плитка показывает и вложенные папки, поэтому и число на ней считается вместе с ними.
+    const own = Array.from(map.values(), (tile) => [tile, tile.count] as const);
+    const inner = new Set<string>();
+    for (const [tile, count] of own) {
+      const segs = tile.key.split('/');
+      for (let n = segs.length - 1; n > 0; n -= 1) {
+        const parent = map.get(segs.slice(0, n).join('/'));
+        if (!parent) continue;
+        parent.count += count;
+        inner.add(tile.key);
+      }
+    }
+    return Array.from(map.values())
+      .filter((tile) => nestedTiles || !inner.has(tile.key))
+      .sort((a, b) => a.label.localeCompare(b.label, lang === 'ru' ? 'ru' : 'en'));
+  }, [gallery, libTab, filteredPhotos, filteredVideos, lang, nestedTiles]);
 
   const tabs: {
     id: MediaTab;
@@ -883,8 +999,166 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             { id: 'tree', icon: 'folder-tree', label: lang === 'ru' ? 'Дерево' : 'Tree' },
           ];
 
+  // Сетка галереи с заголовками дней: куски режутся перед заголовком, поэтому ленивая подгрузка работает как раньше.
+  const renderGalleryGrid = <T,>(
+    entries: GalleryEntry<T>[],
+    gridClass: string,
+    renderTile: (item: T) => React.ReactNode,
+  ) => (
+    <div className="space-y-2.5">
+      <Chunked
+        items={entries}
+        className={`grid ${gridClass}`}
+        breakBefore={(entry, i) => i > 0 && entry.kind === 'day'}
+      >
+        {(entry) =>
+          entry.kind === 'day' ? (
+            <div
+              key={`day-${entry.key}`}
+              data-testid="gallery-date-header"
+              className="col-span-full pt-2 pb-0.5 first:pt-0"
+            >
+              <span className="text-xs font-semibold text-[var(--text-secondary)]">{entry.label}</span>
+            </div>
+          ) : (
+            renderTile(entry.item)
+          )
+        }
+      </Chunked>
+    </div>
+  );
+
   // Video card/row renderer
+  const renderVideoGridTile = (v: VideoItem) => {
+    const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
+    const pct = Math.min(100, (pos / Math.max(1, v.durationSec)) * 100);
+    const isSelected = selectedIds.includes(v.id);
+    const isActive = v.id === activeVideoId;
+    return (
+      <article
+        key={v.id}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextMenuItem({
+            x: e.clientX,
+            y: e.clientY,
+            title: v.title,
+            fullPath: v.fullPath,
+            kind: 'video',
+            id: v.id,
+          });
+        }}
+        className={`ms-card overflow-hidden flex flex-col group transition-colors ${
+          isSelected ? 'border-[var(--accent)]' : ''
+        }`}
+      >
+        <div className="relative aspect-[16/9] bg-black overflow-hidden">
+          <button
+            type="button"
+            onClick={() => onOpenVideo(v.id)}
+            className="w-full h-full cursor-pointer block"
+            aria-label={v.title}
+          >
+            {(v.poster && !badPosters[v.id]) || !v.videoUrl ? (
+              <img
+                src={v.poster}
+                alt={v.title}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => markBadPoster(v.id)}
+                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+            ) : (
+              <VideoThumb id={v.id} src={v.videoUrl} />
+            )}
+            <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+              <span className="w-11 h-11 rounded-full bg-black/65 text-white border border-white/25 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                <Icon name={isActive && videoPlaying ? 'pause' : 'play'} size={18} />
+              </span>
+            </div>
+          </button>
+
+          {/* Checkbox */}
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => toggleSelected(v.id)}
+            aria-label={`${lang === 'ru' ? 'Выбрать' : 'Select'} ${v.title}`}
+            className={`accent-[var(--accent)] w-4 h-4 absolute top-2 left-2 cursor-pointer transition-opacity ${
+              isSelected ? 'opacity-100' : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+            }`}
+          />
+
+          {/* Duration badge */}
+          <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-mono tabular-nums">
+            {formatDuration(v.durationSec)}
+          </span>
+
+          {/* Watch progress bar */}
+          {pct > 1 && (
+            <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/25">
+              <div
+                className="h-full bg-[var(--accent)]"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="p-3 flex items-start justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenVideo(v.id)}
+            className="min-w-0 flex-1 text-left cursor-pointer"
+          >
+            {(!gallery || fileNames) && (
+              <div className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
+              {v.title}
+            </div>
+            )}
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span>{v.size}</span>
+              {pos > 15 && (
+                <span className="text-[var(--accent)]">
+                  {lang === 'ru' ? 'с ' : 'at '}
+                  {formatDuration(pos)}
+                </span>
+              )}
+              {renderRemoteBadge(v.sourceKind, v.sourceDevice, true)}
+            </div>
+            {showTechDetails && v.fullPath && (
+              <div className="mt-1 text-[10px] font-mono text-[var(--text-muted)] truncate">
+                {v.fullPath}
+              </div>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleFavorite(v.id)}
+            className={`p-1 rounded-md cursor-pointer shrink-0 ${
+              favoriteIds.includes(v.id)
+                ? 'text-[var(--accent)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+            aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
+          >
+            <Icon name="star" size={14} />
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   const renderVideoCollection = (items: VideoItem[]) => {
+    if (gallery) {
+      return renderGalleryGrid(
+        galleryVideoEntries ?? buildGalleryEntries(items, lang),
+        videoGridClass,
+        renderVideoGridTile,
+      );
+    }
     const groups = groupItems(items, currentGroup);
     return (
       <div className="space-y-4">
@@ -934,125 +1208,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 (currentView === 'grid' ? (
                   <div className="flex flex-col gap-2.5">
                     <Chunked items={grp.items} className={`grid ${videoGridClass}`}>
-                      {(v) => {
-                      const pos = v.id === activeVideoId ? videoPosSec : videoPositions[v.id] ?? v.progressSec;
-                      const pct = Math.min(100, (pos / Math.max(1, v.durationSec)) * 100);
-                      const isSelected = selectedIds.includes(v.id);
-                      const isActive = v.id === activeVideoId;
-                      return (
-                        <article
-                          key={v.id}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            setContextMenuItem({
-                              x: e.clientX,
-                              y: e.clientY,
-                              title: v.title,
-                              fullPath: v.fullPath,
-                              kind: 'video',
-                              id: v.id,
-                            });
-                          }}
-                          className={`ms-card overflow-hidden flex flex-col group transition-colors ${
-                            isSelected ? 'border-[var(--accent)]' : ''
-                          }`}
-                        >
-                          <div className="relative aspect-[16/9] bg-black overflow-hidden">
-                            <button
-                              type="button"
-                              onClick={() => onOpenVideo(v.id)}
-                              className="w-full h-full cursor-pointer block"
-                              aria-label={v.title}
-                            >
-                              {(v.poster && !badPosters[v.id]) || !v.videoUrl ? (
-                                <img
-                                  src={v.poster}
-                                  alt={v.title}
-                                  loading="lazy"
-                                  decoding="async"
-                                  referrerPolicy="no-referrer"
-                                  onError={() => markBadPoster(v.id)}
-                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                                />
-                              ) : (
-                                <VideoThumb id={v.id} src={v.videoUrl} />
-                              )}
-                              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
-                                <span className="w-11 h-11 rounded-full bg-black/65 text-white border border-white/25 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                                  <Icon name={isActive && videoPlaying ? 'pause' : 'play'} size={18} />
-                                </span>
-                              </div>
-                            </button>
-
-                            {/* Checkbox */}
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => toggleSelected(v.id)}
-                              aria-label={`${lang === 'ru' ? 'Выбрать' : 'Select'} ${v.title}`}
-                              className={`accent-[var(--accent)] w-4 h-4 absolute top-2 left-2 cursor-pointer transition-opacity ${
-                                isSelected ? 'opacity-100' : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
-                              }`}
-                            />
-
-                            {/* Duration badge */}
-                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-mono tabular-nums">
-                              {formatDuration(v.durationSec)}
-                            </span>
-
-                            {/* Watch progress bar */}
-                            {pct > 1 && (
-                              <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/25">
-                                <div
-                                  className="h-full bg-[var(--accent)]"
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="p-3 flex items-start justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onOpenVideo(v.id)}
-                              className="min-w-0 flex-1 text-left cursor-pointer"
-                            >
-                              <div className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
-                                {v.title}
-                              </div>
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">
-                                <span>{v.size}</span>
-                                {pos > 15 && (
-                                  <span className="text-[var(--accent)]">
-                                    {lang === 'ru' ? 'с ' : 'at '}
-                                    {formatDuration(pos)}
-                                  </span>
-                                )}
-                                {renderRemoteBadge(v.sourceKind, v.sourceDevice, true)}
-                              </div>
-                              {showTechDetails && v.fullPath && (
-                                <div className="mt-1 text-[10px] font-mono text-[var(--text-muted)] truncate">
-                                  {v.fullPath}
-                                </div>
-                              )}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => toggleFavorite(v.id)}
-                              className={`p-1 rounded-md cursor-pointer shrink-0 ${
-                                favoriteIds.includes(v.id)
-                                  ? 'text-[var(--accent)]'
-                                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                              }`}
-                              aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
-                            >
-                              <Icon name="star" size={14} />
-                            </button>
-                          </div>
-                        </article>
-                      );
-                    }}
+                      {(v) => renderVideoGridTile(v)}
                     </Chunked>
                   </div>
                 ) : currentView === 'table' ? (
@@ -1295,7 +1451,120 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   };
 
   // Photos grid/list renderer
+  const renderPhotoGridTile = (photo: PhotoItem) => {
+    const isSelected = selectedIds.includes(photo.id);
+    return (
+      <article
+        key={photo.id}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextMenuItem({
+            x: e.clientX,
+            y: e.clientY,
+            title: photo.title,
+            fullPath: photo.fullPath,
+            kind: 'photos',
+            id: photo.id,
+          });
+        }}
+        className={`group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border transition-colors ${
+          isSelected
+            ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
+            : 'border-[var(--border-hairline)]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => openPhoto(photo.id)}
+          className="w-full h-full block cursor-pointer"
+          aria-label={photo.title}
+        >
+          <img
+            src={photo.thumb || photo.src}
+            alt={photo.title}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+          />
+        </button>
+
+        {/* Top selection checkbox + subtle remote badge only when NOT local */}
+        <div className="absolute top-2 inset-x-2 flex items-center justify-between pointer-events-none">
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => toggleSelected(photo.id)}
+            aria-label={photo.title}
+            className={`pointer-events-auto accent-[var(--accent)] w-4 h-4 cursor-pointer transition-opacity ${
+              isSelected
+                ? 'opacity-100'
+                : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+            }`}
+          />
+          {photo.sourceKind === 'remote' && (
+            <span
+              className="p-1 rounded-md bg-black/55 text-white backdrop-blur-sm"
+              title={`${lang === 'ru' ? 'На устройстве семьи' : 'On peer'}: ${photo.sourceDevice ?? ''}`}
+            >
+              <Icon name="cloud" size={11} />
+            </span>
+          )}
+          {photo.isDocument && (
+            <span
+              className="px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-medium backdrop-blur-sm inline-flex items-center gap-1"
+              title={lang === 'ru' ? 'Отправлено в «Документы»' : 'Sent to Documents'}
+            >
+              <Icon name="files" size={10} />
+              {lang === 'ru' ? 'Документ' : 'Document'}
+            </span>
+          )}
+        </div>
+
+        {gallery && fileNames && (
+          <div
+            data-testid="gallery-name"
+            className="absolute inset-x-0 bottom-0 px-1.5 pt-4 pb-1 bg-gradient-to-t from-black/80 to-transparent text-white text-[10px] truncate pointer-events-none"
+          >
+            {photo.title}
+          </div>
+        )}
+
+        {/* Minimal hover caption — zero ".." or "Только локально" noise */}
+        {currentSize !== 'sm' && (
+          <div className="absolute inset-x-0 bottom-0 p-2 pt-6 bg-gradient-to-t from-black/80 via-black/35 to-transparent text-white opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none flex items-end justify-between gap-1.5">
+            <span className="text-[11px] font-medium truncate">
+              {photo.title}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFavorite(photo.id);
+              }}
+              className={`pointer-events-auto shrink-0 cursor-pointer ${
+                favoriteIds.includes(photo.id)
+                  ? 'text-[var(--accent)]'
+                  : 'text-white/80 hover:text-white'
+              }`}
+              aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
+            >
+              <Icon name="star" size={13} />
+            </button>
+          </div>
+        )}
+      </article>
+    );
+  };
+
   const renderPhotoCollection = (items: PhotoItem[]) => {
+    if (gallery) {
+      return renderGalleryGrid(
+        galleryPhotoEntries ?? buildGalleryEntries(items, lang),
+        photoGridClass,
+        renderPhotoGridTile,
+      );
+    }
     const groups = groupItems(items, currentGroup);
     return (
       <div className="space-y-4">
@@ -1344,103 +1613,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                 (currentView === 'grid' ? (
                   <div className="flex flex-col gap-2.5">
                     <Chunked items={grp.items} className={`grid ${photoGridClass}`}>
-                      {(photo) => {
-                      const globalIdx = photoIndex.get(photo.id) ?? -1;
-                      const isSelected = selectedIds.includes(photo.id);
-                      return (
-                        <article
-                          key={photo.id}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            setContextMenuItem({
-                              x: e.clientX,
-                              y: e.clientY,
-                              title: photo.title,
-                              fullPath: photo.fullPath,
-                              kind: 'photos',
-                              id: photo.id,
-                            });
-                          }}
-                          className={`group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border transition-colors ${
-                            isSelected
-                              ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
-                              : 'border-[var(--border-hairline)]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => openPhoto(photo.id)}
-                            className="w-full h-full block cursor-pointer"
-                            aria-label={photo.title}
-                          >
-                            <img
-                              src={photo.thumb || photo.src}
-                              alt={photo.title}
-                              loading="lazy"
-                              decoding="async"
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                            />
-                          </button>
-
-                          {/* Top selection checkbox + subtle remote badge only when NOT local */}
-                          <div className="absolute top-2 inset-x-2 flex items-center justify-between pointer-events-none">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => toggleSelected(photo.id)}
-                              aria-label={photo.title}
-                              className={`pointer-events-auto accent-[var(--accent)] w-4 h-4 cursor-pointer transition-opacity ${
-                                isSelected
-                                  ? 'opacity-100'
-                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
-                              }`}
-                            />
-                            {photo.sourceKind === 'remote' && (
-                              <span
-                                className="p-1 rounded-md bg-black/55 text-white backdrop-blur-sm"
-                                title={`${lang === 'ru' ? 'На устройстве семьи' : 'On peer'}: ${photo.sourceDevice ?? ''}`}
-                              >
-                                <Icon name="cloud" size={11} />
-                              </span>
-                            )}
-                            {photo.isDocument && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-medium backdrop-blur-sm inline-flex items-center gap-1"
-                                title={lang === 'ru' ? 'Отправлено в «Документы»' : 'Sent to Documents'}
-                              >
-                                <Icon name="files" size={10} />
-                                {lang === 'ru' ? 'Документ' : 'Document'}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Minimal hover caption — zero ".." or "Только локально" noise */}
-                          {currentSize !== 'sm' && (
-                            <div className="absolute inset-x-0 bottom-0 p-2 pt-6 bg-gradient-to-t from-black/80 via-black/35 to-transparent text-white opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none flex items-end justify-between gap-1.5">
-                              <span className="text-[11px] font-medium truncate">
-                                {photo.title}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleFavorite(photo.id);
-                                }}
-                                className={`pointer-events-auto shrink-0 cursor-pointer ${
-                                  favoriteIds.includes(photo.id)
-                                    ? 'text-[var(--accent)]'
-                                    : 'text-white/80 hover:text-white'
-                                }`}
-                                aria-label={lang === 'ru' ? 'В избранное' : 'Favorite'}
-                              >
-                                <Icon name="star" size={13} />
-                              </button>
-                            </div>
-                          )}
-                        </article>
-                      );
-                    }}
+                      {(photo) => renderPhotoGridTile(photo)}
                     </Chunked>
                   </div>
                 ) : currentView === 'table' ? (
@@ -2057,6 +2230,56 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     return pos > 15 && pos < v.durationSec - 10;
   });
 
+  // Галерея: папки плитками с обложкой и числом снимков.
+  const renderGalleryFolders = () => {
+    const countLabel = (n: number) =>
+      libTab === 'photos'
+        ? lang === 'ru'
+          ? `${n} фото`
+          : `${n} ${n === 1 ? 'photo' : 'photos'}`
+        : lang === 'ru'
+          ? `${n} видео`
+          : `${n} ${n === 1 ? 'video' : 'videos'}`;
+    return (
+      <div data-testid="gallery-folders" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+        {galleryFolders.map((tile) => (
+          <button
+            key={tile.key || NO_FOLDER_KEY}
+            type="button"
+            data-testid="gallery-folder-tile"
+            onClick={() => {
+              setGalleryView('folders');
+              setSelectedFolderTree(tile.key || NO_FOLDER_KEY);
+            }}
+            title={tile.key || tile.label}
+            className="group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-left cursor-pointer"
+          >
+            {tile.cover ? (
+              <img
+                src={tile.cover}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+            ) : tile.videoUrl ? (
+              <VideoThumb id={tile.videoId || ''} src={tile.videoUrl} />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center text-[var(--text-muted)]">
+                <Icon name="folder" size={28} />
+              </div>
+            )}
+            <div className="absolute inset-x-0 bottom-0 p-2.5 pt-8 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white pointer-events-none">
+              <div className="text-xs font-semibold truncate">{tile.label}</div>
+              <div className="text-[11px] text-white/80 tabular-nums">{countLabel(tile.count)}</div>
+            </div>
+          </button>
+        ))}
+      </div>
+    );
+  };
+
   const renderBlock = (blockId: 'continue' | 'favorites' | 'library') => {
     if (prefs.hiddenBlocks.includes(blockId)) return null;
 
@@ -2136,6 +2359,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     }
 
     // Main library block (with optional folder tree sidebar on desktop)
+    const galleryFoldersOpen =
+      gallery && libTab !== 'music' && galleryView === 'folders' && selectedFolderTree === '__all__';
     const content = demoError ? (
       <div className="ms-card p-8 text-center space-y-3">
         <div className="w-11 h-11 mx-auto rounded-xl bg-[var(--status-warn-soft)] text-[var(--status-warn)] flex items-center justify-center">
@@ -2168,7 +2393,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               ? 'Добавьте снимки с этого компьютера или сбросьте фильтр поиска.'
               : 'Add photos from your PC or clear the search filter.'
           )
-        : renderPhotoCollection(filteredPhotos)
+        : galleryFoldersOpen
+          ? renderGalleryFolders()
+          : renderPhotoCollection(filteredPhotos)
     ) : libTab === 'video' ? (
       filteredVideos.length === 0
         ? renderEmptyState(
@@ -2177,7 +2404,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               ? 'Добавьте видеофайлы с компьютера — они откроются в едином плеере с поддержкой PiP.'
               : 'Add local video files — they play in the unified root player with PiP support.'
           )
-        : renderVideoCollection(filteredVideos)
+        : galleryFoldersOpen
+          ? renderGalleryFolders()
+          : renderVideoCollection(filteredVideos)
     ) : filteredTracks.length === 0 ? (
       renderEmptyState(
         lang === 'ru' ? 'Треки не найдены' : 'No tracks found',
@@ -2259,21 +2488,111 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       {!childProfile && <PhoneAccessNotice lang={lang} onScan={triggerScan} />}
 
       {gallery && (
-        <div className="flex items-center gap-2" data-testid="gallery-bar">
-          <h1 className="text-sm font-semibold text-[var(--text-primary)] truncate grow">
-            {selectedFolderTree !== '__all__'
-              ? selectedFolderTree.split('/').pop()
-              : libTab === 'photos'
+        <div className="flex flex-wrap items-center gap-2" data-testid="gallery-bar">
+          <div
+            role="group"
+            aria-label={lang === 'ru' ? 'Вид галереи' : 'Gallery view'}
+            className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="gallery-mode-all"
+              aria-pressed={galleryView === 'all'}
+              onClick={() => {
+                setGalleryView('all');
+                setSelectedFolderTree('__all__');
+              }}
+              className={`px-2.5 py-1.5 rounded-md text-xs cursor-pointer transition-colors ${
+                galleryView === 'all'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {libTab === 'photos'
                 ? lang === 'ru' ? 'Все фото' : 'All photos'
                 : lang === 'ru' ? 'Все видео' : 'All videos'}
-            <span className="ml-2 font-normal text-[var(--text-muted)] tabular-nums">
+            </button>
+            <button
+              type="button"
+              data-testid="gallery-mode-folders"
+              aria-pressed={galleryView === 'folders'}
+              onClick={() => {
+                setGalleryView('folders');
+                setSelectedFolderTree('__all__');
+              }}
+              className={`px-2.5 py-1.5 rounded-md text-xs cursor-pointer transition-colors ${
+                galleryView === 'folders'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {lang === 'ru' ? 'Папки' : 'Folders'}
+            </button>
+          </div>
+          {galleryView === 'folders' && selectedFolderTree === '__all__' && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                data-testid="gallery-nested"
+                className="accent-[var(--accent)]"
+                checked={nestedTiles}
+                onChange={(e) => toggleNestedTiles(e.target.checked)}
+              />
+              {lang === 'ru' ? 'Вложенные папки отдельно' : 'Subfolders as own tiles'}
+            </label>
+          )}
+          {selectedFolderTree !== '__all__' ? (
+            <>
+              <button
+                type="button"
+                data-testid="gallery-back"
+                onClick={() => setSelectedFolderTree('__all__')}
+                className="ms-btn-secondary text-xs shrink-0 inline-flex items-center gap-1"
+              >
+                <Icon name="chevron-left" size={14} />
+                <span>{lang === 'ru' ? 'Назад' : 'Back'}</span>
+              </button>
+              <h1 className="text-sm font-semibold text-[var(--text-primary)] truncate grow min-w-0">
+                {selectedFolderTree === NO_FOLDER_KEY
+                  ? lang === 'ru' ? 'Без папки' : 'Unfiled'
+                  : selectedFolderTree.split('/').filter(Boolean).pop()}
+                <span className="ml-2 font-normal text-[var(--text-muted)] tabular-nums">
+                  {libTab === 'photos' ? filteredPhotos.length : filteredVideos.length}
+                </span>
+              </h1>
+            </>
+          ) : (
+            <span
+              data-testid="gallery-count"
+              className="text-sm font-semibold text-[var(--text-muted)] tabular-nums grow"
+            >
               {libTab === 'photos' ? filteredPhotos.length : filteredVideos.length}
             </span>
-          </h1>
-          {selectedFolderTree !== '__all__' && (
-            <button type="button" data-testid="folder-chip" onClick={() => setSelectedFolderTree('__all__')} className="ms-btn-secondary text-xs shrink-0">
-              {lang === 'ru' ? 'Все папки' : 'All folders'}
+          )}
+          {!(galleryView === 'folders' && selectedFolderTree === '__all__') && currentTotalVisibleIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="gallery-select-all"
+              onClick={() => setSelectedIds(allSelected ? [] : currentTotalVisibleIds)}
+              className="ms-btn-secondary text-xs shrink-0"
+            >
+              <Icon name="check-square" size={14} />
+              <span>
+                {allSelected ? (lang === 'ru' ? 'Снять' : 'Clear') : lang === 'ru' ? 'Выбрать все' : 'Select all'}
+              </span>
             </button>
+          )}
+          {!(galleryView === 'folders' && selectedFolderTree === '__all__') && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                data-testid="gallery-names"
+                className="accent-[var(--accent)]"
+                checked={fileNames}
+                onChange={(e) => toggleFileNames(e.target.checked)}
+              />
+              {lang === 'ru' ? 'Названия' : 'Names'}
+            </label>
           )}
           <button type="button" data-testid="gallery-exit" onClick={onExitGallery} className="ms-btn-ghost text-xs shrink-0">
             {lang === 'ru' ? 'Вся программа' : 'Whole app'}
@@ -2293,6 +2612,17 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
+          {(activeTab === 'photos' || activeTab === 'video') && onEnterGallery && (
+            <button
+              type="button"
+              data-testid="gallery-enter"
+              onClick={() => onEnterGallery(activeTab)}
+              className="ms-btn-secondary text-xs"
+            >
+              <Icon name={activeTab === 'photos' ? 'photo' : 'film'} size={14} />
+              <span>{lang === 'ru' ? 'Галерея' : 'Gallery'}</span>
+            </button>
+          )}
           {activeTab === 'photos' && (
             <button
               type="button"
@@ -3470,6 +3800,24 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               <Icon name="share" size={13} />
               <span>{lang === 'ru' ? 'Поделиться' : 'Share'}</span>
             </button>
+            <button
+              type="button"
+              data-testid="bulk-download"
+              onClick={() => {
+                const chosen = new Set(selectedIds);
+                downloadFiles(
+                  libTab === 'photos'
+                    ? photos.filter((p) => chosen.has(p.id)).map((p) => ({ url: p.src, name: p.title }))
+                    : libTab === 'video'
+                      ? videos.filter((v) => chosen.has(v.id)).map((v) => ({ url: v.videoUrl, name: v.title }))
+                      : tracks.filter((t) => chosen.has(t.id)).map((t) => ({ url: t.audioUrl || '', name: t.title })),
+                );
+              }}
+              className="ms-btn-secondary text-xs py-1.5 px-2.5"
+            >
+              <Icon name="download" size={13} />
+              <span>{lang === 'ru' ? 'Скачать' : 'Download'}</span>
+            </button>
             {/* В корзину узел перемещает файлы только для взрослого. */}
             {mayTrash && <button
               type="button"
@@ -3478,7 +3826,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               className="px-2.5 py-1.5 rounded-lg bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Icon name="trash" size={13} />
-              <span>{lang === 'ru' ? 'В корзину' : 'Trash'}</span>
+              <span>{lang === 'ru' ? 'Удалить' : 'Delete'}</span>
             </button>}
             <button
               type="button"
@@ -3494,46 +3842,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
       {/* Trash Confirmation Dialog (preserves safety-first rule!) */}
       {confirmTrashOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setConfirmTrashOpen(false)}
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="ms-card w-full max-w-sm p-5 space-y-4 shadow-2xl"
-          >
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                {lang === 'ru'
-                  ? `Переместить в корзину (${selectedIds.length})?`
-                  : `Move ${selectedIds.length} item(s) to trash?`}
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)]">
-                {lang === 'ru'
-                  ? `Файлы будут убраны из списка и сохранены в 30-дневном карантине (${settings.quarantineDays} дн.).`
-                  : `Items will be removed from the view and kept in ${settings.quarantineDays}-day safety quarantine.`}
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmTrashOpen(false)}
-                className="ms-btn-secondary text-xs"
-              >
-                {lang === 'ru' ? 'Отмена' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmTrash}
-                className="px-3.5 py-2 rounded-lg bg-[var(--status-danger)] text-white text-xs font-semibold cursor-pointer"
-              >
-                {lang === 'ru' ? 'В корзину' : 'Move to trash'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <TrashConfirmDialog
+          lang={lang}
+          count={selectedIds.length}
+          days={settings.quarantineDays}
+          onCancel={() => setConfirmTrashOpen(false)}
+          onConfirm={handleConfirmTrash}
+        />
       )}
 
       {/* Папка в медиатеке: правая кнопка (на телефоне — долгое нажатие) */}

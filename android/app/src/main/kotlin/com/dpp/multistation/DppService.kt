@@ -26,6 +26,7 @@ import org.json.JSONObject
 
 /** Держит узел DPP запущенным в фоне, пока приложение живёт в шторке. */
 class DppService : Service() {
+    @Volatile
     private var worker: Thread? = null
     private val stopFlag = java.util.concurrent.atomic.AtomicBoolean(false)
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null

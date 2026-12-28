@@ -984,6 +984,8 @@ export interface LanInfo {
   firewall_command_remove_external?: string | null;
   /** Узел работает на Windows (если узел присылает признак). */
   is_windows?: boolean;
+  /** Сторонние брандмауэры (например, ESET): правила Windows на них не действуют. Пустой список — нет или не прочитаны. */
+  third_party_firewall?: string[];
 }
 
 export async function fetchLanInfo(): Promise<LanInfo> {
@@ -994,10 +996,24 @@ export async function fetchLanInfo(): Promise<LanInfo> {
  * Правило брандмауэра Windows через UAC-помощника: узел сам создаёт правило (или убирает внешнее).
  * Если помощник ещё не запущен, узел запускает его — одно окно UAC.
  */
+export interface FirewallHelperResult {
+  changed?: boolean;
+  rules?: string[];
+  /** Помощник не запустился (окна UAC не было): `ok: false` и настоящая причина в `message` / `message_en`. */
+  ok?: boolean;
+  helper_started?: boolean;
+  /** `unavailable` — не удалось запустить (например, `install_not_protected`), `cancelled` — отклонили в окне UAC. */
+  status?: string;
+  /** `install_not_protected` — программа лежит в папке, доступной на запись без прав администратора. */
+  reason?: string;
+  message?: string;
+  message_en?: string;
+}
+
 export async function applyFirewallRuleViaHelper(
   rule: 'lan' | 'external',
   enabled = true
-): Promise<{ changed?: boolean; rules?: string[] }> {
+): Promise<FirewallHelperResult> {
   return nodeApi('/api/network/firewall/helper', 'POST', { rule, enabled });
 }
 
@@ -1089,9 +1105,16 @@ export function parseNetTopology(d: any): NetTopology {
 }
 
 /** Проверка сети (до ~3,5 с). Старый узел без маршрута даёт `unavailable`; прочие сбои — ApiError. */
-export async function fetchNetworkDiagnose(): Promise<NodeFeature<NetDiagnosis>> {
+/**
+ * Проверка сети. `fresh` — человек сам нажал «Проверить ещё раз»: узел читает профиль сети и сторонние
+ * брандмауэры заново, а не отдаёт сохранённый за последнюю минуту ответ.
+ */
+export async function fetchNetworkDiagnose(fresh = false): Promise<NodeFeature<NetDiagnosis>> {
   try {
-    return { state: 'ok', data: parseNetDiagnosis(await fetchJson('/api/network/diagnose')) };
+    return {
+      state: 'ok',
+      data: parseNetDiagnosis(await fetchJson(fresh ? '/api/network/diagnose?fresh=1' : '/api/network/diagnose')),
+    };
   } catch (e) {
     if (isMissingRoute(e)) return { state: 'unavailable' };
     throw e;

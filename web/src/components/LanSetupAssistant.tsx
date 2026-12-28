@@ -48,6 +48,7 @@ function buildChecks(info: LanInfo, scanning: boolean, showCommand: boolean): Ch
   const ip = info.lan_ip;
   const subnet = ip ? `${ip.split('.').slice(0, 3).join('.')}.0/24` : '—';
   const peers = info.peers || [];
+  const thirdParty = info.third_party_firewall || [];
   const result: CheckStep[] = [
     {
       id: 'subnet',
@@ -79,13 +80,18 @@ function buildChecks(info: LanInfo, scanning: boolean, showCommand: boolean): Ch
       id: 'firewall',
       titleRu: `3. Брандмауэр ОС (входящие TCP ${info.peer_port} и UDP ${info.discovery_port})`,
       titleEn: `3. OS Firewall Rules (Inbound TCP ${info.peer_port} & UDP ${info.discovery_port})`,
-      detailRu: showCommand
-        ? 'Если соседние устройства не видят этот ПК, выполните команду ниже. Правило действует только для сетей с профилем «Частная» и «Домен». Если Windows считает вашу сеть «Общедоступной», сначала переключите её на «Частная» (Параметры Windows → Сеть и Интернет → свойства подключения), затем запустите команду в PowerShell от имени администратора. Если раньше вы закрыли окно запроса брандмауэра Windows, система могла создать блокирующее правило, а запрет сильнее разрешения: удалите его в «Брандмауэр Защитника Windows → Правила для входящих подключений».'
-        : 'На этом устройстве команда для брандмауэра Windows не нужна. Если соседние устройства не видят этот узел, проверьте в настройках брандмауэра вашей системы, что входящие подключения на эти порты разрешены.',
-      detailEn: showCommand
-        ? 'If nearby devices cannot see this PC, run the command below. The rule only applies to the Private and Domain network profiles. If Windows treats your network as Public, first switch it to Private (Windows Settings → Network & Internet → connection properties), then run the command in an elevated PowerShell. If you closed the Windows Firewall prompt earlier, Windows may have created a blocking rule, and a block beats an allow: remove it in Windows Defender Firewall → Inbound Rules.'
-        : 'This device does not need the Windows firewall command. If nearby devices cannot see this node, check that your system firewall allows inbound connections on these ports.',
-      status: showCommand ? 'unknown' : 'idle',
+      // Сторонний брандмауэр (ESET и подобные): правила Windows на него не действуют, и проверить его мы не можем.
+      detailRu: thirdParty.length
+        ? `На компьютере есть сторонний брандмауэр: ${thirdParty.join(', ')}. Правила брандмауэра Windows на него не действуют: разрешите MultiStation (и входящие порты TCP ${info.peer_port} и UDP ${info.discovery_port}) в самом этом брандмауэре. Мы его только видим и ничего в нём не меняем.`
+        : showCommand
+          ? 'Если соседние устройства не видят этот ПК, выполните команду ниже. Правило действует только для сетей с профилем «Частная» и «Домен». Если Windows считает вашу сеть «Общедоступной», сначала переключите её на «Частная» (Параметры Windows → Сеть и Интернет → свойства подключения), затем запустите команду в PowerShell от имени администратора. Если раньше вы закрыли окно запроса брандмауэра Windows, система могла создать блокирующее правило, а запрет сильнее разрешения: удалите его в «Брандмауэр Защитника Windows → Правила для входящих подключений».'
+          : 'На этом устройстве команда для брандмауэра Windows не нужна. Если соседние устройства не видят этот узел, проверьте в настройках брандмауэра вашей системы, что входящие подключения на эти порты разрешены.',
+      detailEn: thirdParty.length
+        ? `A third-party firewall is installed: ${thirdParty.join(', ')}. Windows Firewall rules do not apply to it: allow MultiStation (and inbound TCP ${info.peer_port} and UDP ${info.discovery_port}) in that firewall itself. We only see it and change nothing in it.`
+        : showCommand
+          ? 'If nearby devices cannot see this PC, run the command below. The rule only applies to the Private and Domain network profiles. If Windows treats your network as Public, first switch it to Private (Windows Settings → Network & Internet → connection properties), then run the command in an elevated PowerShell. If you closed the Windows Firewall prompt earlier, Windows may have created a blocking rule, and a block beats an allow: remove it in Windows Defender Firewall → Inbound Rules.'
+          : 'This device does not need the Windows firewall command. If nearby devices cannot see this node, check that your system firewall allows inbound connections on these ports.',
+      status: thirdParty.length ? 'warn' : showCommand ? 'unknown' : 'idle',
       autoFixLabelRu: showCommand ? 'Скопировать команду брандмауэра' : undefined,
       autoFixLabelEn: showCommand ? 'Copy Firewall Command' : undefined,
       commandHint: showCommand ? info.firewall_command || undefined : undefined,
@@ -165,6 +171,8 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
   const isWindows = info ? (typeof info.is_windows === 'boolean' ? info.is_windows : sysWindows) : null;
   const showCommand = !!info?.firewall_command && isWindows !== false;
   const checks: CheckStep[] = info ? buildChecks(info, scanning, showCommand) : [];
+  /** Сторонние брандмауэры (ESET и подобные): нужны в проверке и отдельным предупреждением. */
+  const thirdPartyFw: string[] = info?.third_party_firewall || [];
 
   const reload = async (label: 'auto' | 'scan') => {
     setScanning(true);
@@ -216,7 +224,21 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
   const handleFirewallHelper = async (rule: 'lan' | 'external', enabled = true) => {
     setHelperBusy(true);
     try {
-      await applyFirewallRuleViaHelper(rule, enabled);
+      const res = await applyFirewallRuleViaHelper(rule, enabled);
+      // Помощник не запустился (например, программа лежит в папке, куда можно писать без прав администратора):
+      // окна UAC не было — говорим настоящую причину и оставляем ручной путь (команда / запуск от администратора).
+      if (res && res.ok === false) {
+        const reason =
+          (lang === 'ru' ? res.message : res.message_en) ||
+          res.message ||
+          (lang === 'ru'
+            ? 'Помощник администратора не запустился.'
+            : 'The administrator helper did not start.');
+        setHelperFailed(true);
+        setElevatedResult({ ok: false, text: reason });
+        onNotify(reason);
+        return;
+      }
       onNotify(
         rule === 'lan'
           ? lang === 'ru'
@@ -670,6 +692,13 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
                       {lang === 'ru' ? 'Копировать' : 'Copy'}
                     </button>
                   </div>
+                )}
+                {step.id === 'firewall' && thirdPartyFw.length > 0 && (
+                  <p data-testid="lan-third-party-firewall" className="text-xs leading-relaxed" style={{ color: 'var(--status-warn)' }}>
+                    {lang === 'ru'
+                      ? `На компьютере установлен сторонний брандмауэр: ${thirdPartyFw.join(', ')}. Проверить его правила программа не может и ничего в нём не меняет: если другие устройства не подключаются, разрешите MultiStation в этом брандмауэре.`
+                      : `A third-party firewall is installed: ${thirdPartyFw.join(', ')}. The app cannot check its rules and changes nothing there: if other devices cannot connect, allow MultiStation in that firewall.`}
+                  </p>
                 )}
                 {step.id === 'firewall' && showCommand && elevation?.network_public === true && (
                   <p data-testid="lan-network-public" className="text-xs text-[var(--status-warn)] leading-relaxed">

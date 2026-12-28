@@ -2,7 +2,7 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_photos"
         android:shortcutId="photos"
         android:shortcutLongLabel="@string/shortcut_photos_long"
         android:shortcutShortLabel="@string/shortcut_photos">
@@ -14,7 +14,7 @@
     </shortcut>
     <shortcut
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_videos"
         android:shortcutId="videos"
         android:shortcutLongLabel="@string/shortcut_videos_long"
         android:shortcutShortLabel="@string/shortcut_videos">
@@ -26,7 +26,7 @@
     </shortcut>
     <shortcut
         android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_chats"
         android:shortcutId="chats"
         android:shortcutLongLabel="@string/shortcut_chats_long"
         android:shortcutShortLabel="@string/shortcut_chats">

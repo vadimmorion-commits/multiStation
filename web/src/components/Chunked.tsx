@@ -59,26 +59,43 @@ export function Chunked<T>({
   tag = 'div',
   className,
   children,
+  breakBefore,
 }: {
   items: T[];
   tag?: 'div' | 'tbody';
   className?: string;
   children: (item: T, index: number) => React.ReactNode;
+  /** Начало новой группы: кусок режется перед таким элементом, чтобы заголовок не остался в конце куска. */
+  breakBefore?: (item: T, index: number) => boolean;
 }) {
   const height = useRef(600);
   const chunks: React.ReactNode[] = [];
-  for (let from = 0; from < items.length || from === 0; from += CHUNK) {
+  for (let from = 0; from < items.length || from === 0; ) {
+    let to = Math.min(items.length, from + CHUNK);
+    if (breakBefore) {
+      for (let i = from + 1; i < to; i += 1) {
+        if (breakBefore(items[i], i)) {
+          to = i;
+          break;
+        }
+      }
+    }
+    const start = from;
+    const end = to;
+    const size = Math.max(1, end - start);
     chunks.push(
       <Chunk
-        key={from}
+        key={start}
         tag={tag}
         className={className}
-        startsVisible={from < CHUNK}
-        size={Math.min(CHUNK, items.length - from)}
+        startsVisible={start < CHUNK}
+        size={size}
         height={height}
-        render={() => items.slice(from, from + CHUNK).map((item, i) => children(item, from + i))}
+        render={() => items.slice(start, end).map((item, i) => children(item, start + i))}
       />,
     );
+    // пустой список: end равен from, без этого цикл не закончится
+    from = end > from ? end : from + CHUNK;
   }
   return <>{chunks}</>;
 }

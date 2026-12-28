@@ -13,6 +13,55 @@ export function dateKeyOfIso(iso: string | undefined | null): string {
   return Number.isNaN(t) ? s.slice(0, 10) : localDateKey(new Date(t));
 }
 
+const MONTHS_RU_GEN = [
+  'января',
+  'февраля',
+  'марта',
+  'апреля',
+  'мая',
+  'июня',
+  'июля',
+  'августа',
+  'сентября',
+  'октября',
+  'ноября',
+  'декабря',
+];
+const MONTHS_EN = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/** Заголовок дня для сетки фото: «Сегодня», «Вчера», «15 марта», «15 марта 2024». */
+export function dayHeading(dateIso: string, lang: 'ru' | 'en', now: Date = new Date()): string {
+  const key = (dateIso || '').slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!m) return dateIso || '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1) return dateIso || '';
+  if (key === localDateKey(now)) return lang === 'ru' ? 'Сегодня' : 'Today';
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (key === localDateKey(yesterday)) return lang === 'ru' ? 'Вчера' : 'Yesterday';
+  if (lang === 'ru') {
+    const month = MONTHS_RU_GEN[mo - 1];
+    return y === now.getFullYear() ? `${d} ${month}` : `${d} ${month} ${y}`;
+  }
+  const month = MONTHS_EN[mo - 1];
+  return y === now.getFullYear() ? `${month} ${d}` : `${month} ${d}, ${y}`;
+}
+
 /** «только что», «5 мин назад», «3 ч назад», «2 дн. назад» по числу секунд (как присылает карта сети). */
 export function agoFromSeconds(sec: number | null | undefined, lang: 'ru' | 'en'): string {
   const ru = lang === 'ru';

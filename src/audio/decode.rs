@@ -299,8 +299,10 @@ impl Source for Ffmpeg {
         let whole = self.tail.len() / frame * frame;
         out.extend(
             self.tail[..whole]
-                .chunks_exact(4)
-                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes(*c)),
         );
         self.tail.drain(..whole);
         Ok(true)

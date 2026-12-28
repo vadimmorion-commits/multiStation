@@ -24,9 +24,12 @@ const answer = (status: string, message: string) => ({
 });
 
 /** Подменяет оба вызова узла; все POST перехватываются, до настоящего запуска они не доходят. */
-async function openLanHelp(page: Page, opts: { helper: boolean; isPublic?: boolean; post?: { status?: number; json: unknown } }) {
+async function openLanHelp(
+  page: Page,
+  opts: { helper: boolean; isPublic?: boolean; post?: { status?: number; json: unknown }; info?: Record<string, unknown> },
+) {
   const calls: unknown[] = [];
-  await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: lanInfo }));
+  await page.route('**/api/network/lan-info', (route) => route.fulfill({ json: { ...lanInfo, ...(opts.info || {}) } }));
   await page.route('**/api/network/firewall/elevated', (route) => {
     if (route.request().method() === 'GET') {
       return route.fulfill({ json: { is_windows: true, helper_available: opts.helper, network_public: opts.isPublic ?? false } });
@@ -75,6 +78,35 @@ test('помощник отказал: появляется прямой зап�
   await page.getByTestId('lan-firewall-helper').click();
   await expect(page.locator('#toast')).not.toContainText('Подтвердите запрос');
   await expect(page.getByTestId('lan-firewall-elevated')).toBeVisible();
+});
+
+test('помощник не запустился (папка без защиты): настоящая причина, без слов об успехе и без UAC', async ({ page }) => {
+  // Узел отвечает 200 с ok:false и причиной: окна UAC в этот момент не было (src/api.rs, network_firewall_helper).
+  await page.route('**/api/network/firewall/helper', (route) =>
+    route.fulfill({
+      json: {
+        ok: false,
+        changed: false,
+        helper_started: false,
+        status: 'unavailable',
+        reason: 'install_not_protected',
+        message: 'Права администратора доступны, когда программа установлена для всех пользователей.',
+        message_en: 'Administrator rights are available when the program is installed for all users.',
+      },
+    }),
+  );
+  await openLanHelp(page, { helper: true });
+  await page.getByTestId('lan-firewall-helper').click();
+  await expect(page.locator('#toast')).toContainText('Права администратора доступны');
+  await expect(page.locator('#toast')).not.toContainText('создано через помощника');
+  // И остаётся ручной путь: команда и запуск от имени администратора.
+  await expect(page.getByTestId('lan-firewall-elevated')).toBeVisible();
+});
+
+test('сторонний брандмауэр: предупреждение в проверке и отдельной строкой', async ({ page }) => {
+  await openLanHelp(page, { helper: false, info: { third_party_firewall: ['ESET Security'] } });
+  await expect(page.getByTestId('lan-third-party-firewall')).toContainText('ESET Security');
+  await expect(page.getByText('На компьютере есть сторонний брандмауэр: ESET Security')).toBeVisible();
 });
 
 test('общедоступная сеть: сказано, что правило пока не подействует', async ({ page }) => {

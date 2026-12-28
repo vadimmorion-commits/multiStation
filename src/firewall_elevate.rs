@@ -7,6 +7,8 @@ use base64::Engine;
 
 /// Чем кончился запуск.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Исходы запуска есть только на Windows; в других системах их никто не создаёт.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Outcome {
     /// Команда выполнена, PowerShell вернул код 0.
     Done,

@@ -798,6 +798,40 @@ fn shortcut_args(node: &crate::db::Node) -> String {
     args
 }
 
+/// Кладёт значки ярлыков в постоянную папку профиля; не вышло — у ярлыка будет значок программы.
+#[cfg(windows)]
+fn shortcut_icons(exe: &str) -> [String; 3] {
+    let icons: [(&str, &[u8]); 3] = [
+        (
+            "shortcut-photos.ico",
+            include_bytes!("../icons/shortcut-photos.ico"),
+        ),
+        (
+            "shortcut-videos.ico",
+            include_bytes!("../icons/shortcut-videos.ico"),
+        ),
+        (
+            "shortcut-chats.ico",
+            include_bytes!("../icons/shortcut-chats.ico"),
+        ),
+    ];
+    let dir = std::env::var_os("LOCALAPPDATA").map(|v| {
+        std::path::PathBuf::from(v)
+            .join("MultiStation")
+            .join("icons")
+    });
+    icons.map(|(name, bytes)| {
+        dir.as_ref()
+            .and_then(|d| {
+                std::fs::create_dir_all(d).ok()?;
+                let path = d.join(name);
+                std::fs::write(&path, bytes).ok()?;
+                Some(format!("{},0", path.to_string_lossy()))
+            })
+            .unwrap_or_else(|| format!("{exe},0"))
+    })
+}
+
 /// Создаёт на рабочем столе три ярлыка: они запускают программу с `ui --open photos|videos|chats`.
 #[cfg(windows)]
 pub fn create_desktop_shortcuts(args: &str) -> AppResult<serde_json::Value> {
@@ -806,16 +840,17 @@ pub fn create_desktop_shortcuts(args: &str) -> AppResult<serde_json::Value> {
     let exe_text = exe.to_string_lossy().to_string();
     let escape = |v: &str| v.replace('\'', "''");
     let exe_q = escape(&exe_text);
+    let [photos_icon, videos_icon, chats_icon] = shortcut_icons(&exe_text).map(|v| escape(&v));
     let script = format!(
         "$ErrorActionPreference='Stop'; $ws = New-Object -ComObject WScript.Shell; \
          $desktop = [Environment]::GetFolderPath('Desktop'); \
-         $items = @(@{{n='MultiStation — Фото.lnk'; a='ui --open photos {args_q}'; d='MultiStation: Фото'}}, \
-                    @{{n='MultiStation — Видео.lnk'; a='ui --open videos {args_q}'; d='MultiStation: Видео'}}, \
-                    @{{n='MultiStation — Чаты.lnk'; a='ui --open chats {args_q}'; d='MultiStation: Чаты'}}); \
+         $items = @(@{{n='MultiStation — Фото.lnk'; a='ui --open photos {args_q}'; d='MultiStation: Фото'; i='{photos_icon}'}}, \
+                    @{{n='MultiStation — Видео.lnk'; a='ui --open videos {args_q}'; d='MultiStation: Видео'; i='{videos_icon}'}}, \
+                    @{{n='MultiStation — Чаты.lnk'; a='ui --open chats {args_q}'; d='MultiStation: Чаты'; i='{chats_icon}'}}); \
          foreach ($it in $items) {{ $sc = $ws.CreateShortcut((Join-Path $desktop $it.n)); \
            $sc.TargetPath='{exe_q}'; $sc.Arguments=$it.a; \
            $sc.WorkingDirectory=(Split-Path -Parent '{exe_q}'); \
-           $sc.IconLocation='{exe_q},0'; $sc.Description=$it.d; $sc.Save() }}; Write-Output $desktop",
+           $sc.IconLocation=$it.i; $sc.Description=$it.d; $sc.Save() }}; Write-Output $desktop",
         exe_q = exe_q,
         args_q = escape(args)
     );
