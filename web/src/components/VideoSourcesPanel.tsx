@@ -38,8 +38,8 @@ const ERRORS: Record<string, { ru: string; en: string }> = {
   video_file_too_many: { ru: 'В файле больше 1000 записей.', en: 'The file has more than 1000 entries.' },
   video_file_bad_json: { ru: 'Не получилось прочитать файл: это не JSON-массив.', en: 'Could not read the file: it is not a JSON array.' },
   video_file_playlist: {
-    ru: 'Это плейлист M3U (список каналов), а не список источников. Добавьте адрес самого плейлиста.',
-    en: 'This is an M3U playlist (a channel list), not a list of sources. Add the address of the playlist itself.',
+    ru: 'Это плейлист M3U (список каналов). Добавьте его в «Кинотеатре» кнопкой «Добавить плейлист».',
+    en: 'This is an M3U playlist (a channel list), not a list of sources. Add it in Cinema with “Add playlist”.',
   },
 };
 

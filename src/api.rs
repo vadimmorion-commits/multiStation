@@ -624,6 +624,11 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/syshelp/disk/snapshot", post(syshelp_disk_snapshot))
         .route("/api/syshelp/disk/changes", get(syshelp_disk_changes))
         .route("/api/syshelp/drivers", get(syshelp_drivers))
+        .route("/api/pc/drives", get(pc_drives))
+        .route("/api/pc/scan", get(pc_scan_status).post(pc_scan_start))
+        .route("/api/pc/scan/cancel", post(pc_scan_cancel))
+        .route("/api/pc/drivers", get(pc_drivers).post(pc_drivers_check))
+        .route("/api/pc/windows-update", post(pc_windows_update))
         .route("/api/syshelp/helper/start", post(syshelp_helper_start))
         .route("/api/syshelp/helper/status", get(syshelp_helper_status))
         .route("/api/syshelp/helper/stop", post(syshelp_helper_stop))
@@ -678,6 +683,36 @@ pub fn local_router(node: Arc<Node>) -> Router {
             axum::routing::put(crate::video_sources::set_active),
         )
         .route("/api/video-sources/{id}/launch", post(crate::msx::launch))
+        .route(
+            "/api/iptv/playlists",
+            get(crate::iptv::playlist_list)
+                .post(crate::iptv::playlist_add)
+                .layer(DefaultBodyLimit::max(crate::iptv::IMPORT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/iptv/playlists/{id}",
+            delete(crate::iptv::playlist_remove),
+        )
+        .route(
+            "/api/iptv/playlists/{id}/refresh",
+            post(crate::iptv::playlist_refresh),
+        )
+        .route("/api/iptv/channels", get(crate::iptv::channels))
+        .route(
+            "/api/iptv/channels/{id}",
+            axum::routing::put(crate::iptv::channel_mark),
+        )
+        .route(
+            "/api/iptv/channels/{id}/address",
+            get(crate::iptv::channel_address),
+        )
+        .route(
+            "/api/iptv/channels/{id}/sources",
+            get(crate::iptv::channel_sources),
+        )
+        .route("/api/iptv/play/{id}", post(crate::iptv::play))
+        .route("/api/iptv/stream/{id}", get(crate::iptv::stream))
+        .route("/api/iptv/hop/{id}", get(crate::iptv::hop))
         .route(
             "/api/video-sources/{id}",
             axum::routing::put(crate::video_sources::update).delete(crate::video_sources::remove),
@@ -843,7 +878,7 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
         "content-security-policy",
         "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: https:; \
          style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https: http://*:*; \
-         frame-ancestors 'none'; base-uri 'none'"
+         frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
             .parse()
             .expect("header"),
     );
@@ -1060,7 +1095,17 @@ async fn index(
                 axum::http::StatusCode::SEE_OTHER,
                 [
                     (axum::http::header::SET_COOKIE, cookie),
-                    (axum::http::header::LOCATION, "/".to_string()),
+                    // Раздел значка «Фото»/«Видео» переживает переход: страница сразу покажет его.
+                    (
+                        axum::http::header::LOCATION,
+                        match params
+                            .get("open")
+                            .and_then(|v| crate::desktop::clean_open_section(v))
+                        {
+                            Some(section) => format!("/?open={section}"),
+                            None => "/".to_string(),
+                        },
+                    ),
                 ],
             )
                 .into_response();
@@ -2501,8 +2546,10 @@ fn index_media_store(node: &Node) -> AppResult<()> {
     node.media_scan
         .start_indexing(snap.videos.len() + snap.audios.len());
     let now = now_str();
-    let conn = conn_lock(node);
+    // Список читает настройки и сам берёт базу: спросить его надо до того, как она занята здесь,
+    // иначе узел замирает навсегда.
     let excluded = crate::media_exclude::list(node);
+    let conn = conn_lock(node);
     let items = snap
         .videos
         .iter()
@@ -3975,6 +4022,62 @@ fn syshelp_require_adult(node: &Arc<Node>) -> AppResult<()> {
     Ok(())
 }
 
+// «Мой ПК»: разбор дисков и драйверы. Всё только для взрослого: в отчётах имена файлов всего компьютера.
+async fn pc_drives(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(blocking(|| Ok(crate::pcscan::drives())).await?))
+}
+
+async fn pc_scan_status(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(
+        blocking(move || {
+            crate::pcscan::refresh_stale(&node.data_dir);
+            Ok(crate::pcscan::status(
+                &node.data_dir,
+                params.get("dir").map(String::as_str),
+            ))
+        })
+        .await?,
+    ))
+}
+
+async fn pc_scan_start(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let root = body
+        .get("root")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("root is required"))?;
+    Ok(Json(crate::pcscan::start(node.data_dir.clone(), root)?))
+}
+
+async fn pc_scan_cancel(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    crate::pcscan::cancel();
+    Ok(Json(json!({ "cancelled": true })))
+}
+
+async fn pc_drivers(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(crate::pcscan::drivers()))
+}
+
+async fn pc_drivers_check(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(crate::pcscan::check_drivers()))
+}
+
+async fn pc_windows_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(crate::pcscan::open_windows_update()?))
+}
+
 /// reg.exe, sc.exe, powershell и обход диска блокируют поток на секунды: такие вызовы идут в пуле
 /// блокирующих задач, а не в рабочих потоках tokio.
 async fn blocking<T: Send + 'static>(
@@ -4146,9 +4249,25 @@ async fn syshelp_package_apply(
         .get("confirm_battery")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    // Без `ids` применяется весь пакет (прежние клиенты); с `ids` — только отмеченное.
+    let ids: Option<Vec<String>> = match body.get("ids") {
+        None => None,
+        Some(v) => Some(
+            serde_json::from_value(v.clone())
+                .map_err(|_| AppError::bad_request("ids must be a list of strings"))?,
+        ),
+    };
     Ok(Json(
-        blocking(move || crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm))
-            .await?,
+        blocking(move || match ids {
+            Some(ids) => crate::syshelp::apply_package_selected(
+                &node,
+                crate::syshelp::real_ops(),
+                &ids,
+                confirm,
+            ),
+            None => crate::syshelp::apply_package(&node, crate::syshelp::real_ops(), confirm),
+        })
+        .await?,
     ))
 }
 
@@ -6048,5 +6167,30 @@ mod external_access_tests {
         let st = crate::reach::status(&node);
         assert_eq!(st["dual_stack"], json!(false));
         assert_eq!(st["ipv6"], json!([]));
+    }
+}
+
+#[cfg(test)]
+mod media_store_tests {
+    use super::*;
+
+    /// Разбор медиатеки телефона однажды замирал навсегда: список исключённых папок спрашивался при занятой базе.
+    #[test]
+    fn android_media_indexing_does_not_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(crate::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "phone".into(),
+            local_port: 0,
+            peer_port: 0,
+            advertise_url: None,
+        })
+        .unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(index_media_store(&node).is_ok()));
+        assert_eq!(
+            wait.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
     }
 }

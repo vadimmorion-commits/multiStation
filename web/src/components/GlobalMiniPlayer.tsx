@@ -261,8 +261,8 @@ export const GlobalMiniPlayer: React.FC<GlobalMiniPlayerProps> = ({
         </div>
       )}
 
-      {/* Interactive top hairline progress bar (mobile-friendly + click to seek) */}
-      <div className="relative h-1 w-full bg-[var(--bg-subtle)] lg:rounded-t-2xl overflow-hidden group">
+      {/* Тонкая полоса сверху — только на узком экране, где ползунок времени спрятан. */}
+      <div className="md:hidden relative h-1 w-full bg-[var(--bg-subtle)] lg:rounded-t-2xl overflow-hidden group">
         <div
           className="h-full bg-[var(--accent)] transition-[width] duration-300"
           style={{ width: `${progressPct}%` }}

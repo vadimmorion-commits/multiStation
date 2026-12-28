@@ -244,7 +244,13 @@ impl<'a> ScanBudget<'a> {
     }
 }
 
-fn walk_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, budget: &ScanBudget, excluded: &[String]) {
+fn walk_images(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+    budget: &ScanBudget,
+    excluded: &[String],
+) {
     if depth > budget.max_depth || budget.exhausted(out.len()) {
         return;
     }
@@ -349,7 +355,13 @@ pub fn scan_candidates() -> Vec<String> {
     out
 }
 
-fn walk_media(dir: &Path, counts: &mut MediaCounts, depth: usize, budget: &ScanBudget, excluded: &[String]) {
+fn walk_media(
+    dir: &Path,
+    counts: &mut MediaCounts,
+    depth: usize,
+    budget: &ScanBudget,
+    excluded: &[String],
+) {
     if depth > budget.max_depth || budget.exhausted(counts.total()) {
         return;
     }
@@ -559,7 +571,15 @@ fn walk_media_files<'a>(
             if !should_skip(&path)
                 && !crate::media_exclude::is_excluded(excluded, &path.to_string_lossy())
             {
-                walk_media_files(&path, out, depth + 1, project, budget, on_progress, excluded);
+                walk_media_files(
+                    &path,
+                    out,
+                    depth + 1,
+                    project,
+                    budget,
+                    on_progress,
+                    excluded,
+                );
             }
         } else if ft.is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);

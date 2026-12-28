@@ -1,3 +1,4 @@
+import { PcDisk, PcDrivers } from './PcScan';
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppSettings } from '../types';
 import { nodeApi, ApiError } from '../api';
@@ -5,7 +6,7 @@ import type { Lang } from '../types';
 import { errorText, ErrorContext } from '../lib/humanError';
 import { SoftNotice } from './SoftNotice';
 import { notifyError } from '../lib/notify';
-import { BatteryConfirm, ElevatedStrip, PcCareTweaks, isBatteryConflict } from './PcCareTweaks';
+import { ElevatedStrip, PcCareTweaks } from './PcCareTweaks';
 
 interface Props {
   settings: AppSettings;
@@ -237,17 +238,15 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
 
 const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNotify, lang }) => {
   const ru = lang !== 'en';
+  // На телефоне вместо разбора дисков Windows — экран Android «Рекомендации по месту».
+  const advisorBridge = (window as unknown as { __dppMedia?: { openStorageAdvisor?: () => void } }).__dppMedia;
+  const advisor = advisorBridge?.openStorageAdvisor ? () => advisorBridge.openStorageAdvisor!() : null;
   const [status, setStatus] = useState<any>(null);
   const [catalog, setCatalog] = useState<any>(null);
   const [journal, setJournal] = useState<any[]>([]);
-  const [drivers, setDrivers] = useState<any[] | null>(null);
-  const [disk, setDisk] = useState<any>(null);
-  const [changes, setChanges] = useState<any>(null);
-  const [period, setPeriod] = useState('week');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [adultOnly, setAdultOnly] = useState(false);
-  const [snapAsk, setSnapAsk] = useState<'snap' | 'scan' | null>(null);
 
   const load = useCallback(() => {
     nodeApi('/api/syshelp/status')
@@ -265,52 +264,7 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
   }, []);
   useEffect(load, [load]);
 
-  const scan = async (confirmBattery = false) => {
-    setBusy(true);
-    try {
-      setDisk(await nodeApi('/api/syshelp/disk/scan', 'POST', confirmBattery ? { force: true } : {}));
-      setSnapAsk(null);
-    } catch (e) {
-      if (!confirmBattery && isBatteryConflict(e)) setSnapAsk('scan');
-      else {
-        setSnapAsk(null);
-        notifyError(e, 'scan');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
   /** Снимок размеров; если компьютер на батарее, спрашиваем подтверждение внутри приложения. */
-  const snapshot = async (confirmBattery = false) => {
-    setBusy(true);
-    try {
-      await nodeApi('/api/syshelp/disk/snapshot', 'POST', confirmBattery ? { force: true } : {});
-      setSnapAsk(null);
-      onNotify(ru ? 'Снимок размеров сохранён' : 'Size snapshot saved');
-      load();
-    } catch (e) {
-      if (!confirmBattery && isBatteryConflict(e)) setSnapAsk('snap');
-      else {
-        setSnapAsk(null);
-        notifyError(e, 'generic');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-  const loadChanges = (p: string) => {
-    setPeriod(p);
-    nodeApi(`/api/syshelp/disk/changes?period=${p}&root=`)
-      .then(setChanges)
-      .catch((e) => {
-        setChanges(null);
-        notifyError(e, 'load');
-      });
-  };
-  const loadDrivers = () =>
-    nodeApi('/api/syshelp/drivers')
-      .then((r) => setDrivers(r.items || []))
-      .catch((e) => notifyError(e, 'load'));
 
   if (adultOnly)
     return (
@@ -376,96 +330,24 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
         <PcCareTweaks lang={lang} catalog={catalog} status={status} journal={journal} reload={load} onNotify={onNotify} />
       )}
 
-      <section className="ms-card p-5 space-y-3">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-          {ru ? 'Диск: большие файлы и рост по времени' : 'Disk: large files and growth over time'}
-        </h2>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="ms-btn-primary" disabled={busy} onClick={() => scan()}>
-            {ru ? 'Найти большие файлы' : 'Find large files'}
+      {advisor ? (
+        <section className="ms-card p-5 space-y-2 text-xs" data-testid="phone-storage">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Память телефона' : 'Phone storage'}</h2>
+          <p className="text-[var(--text-secondary)]">
+            {ru
+              ? 'Что занимает место, давно не открывавшиеся приложения и дубли — с советами, что сделать, и переходом к приложению в настройках. Сама программа ничего не удаляет.'
+              : 'What takes up space, unused apps and duplicates, with advice and a jump to the app in system settings. Nothing is deleted by itself.'}
+          </p>
+          <button type="button" className="ms-btn-primary" onClick={() => advisor()}>
+            {ru ? 'Открыть рекомендации по месту' : 'Open storage advice'}
           </button>
-          <button type="button" className="ms-btn-secondary" disabled={busy} onClick={() => snapshot()}>
-            {ru ? 'Сохранить снимок размеров' : 'Save a size snapshot'}
-          </button>
-          <button type="button" className="ms-btn-ghost" onClick={() => loadChanges('week')}>
-            {ru ? 'Что изменилось за неделю' : 'What changed this week'}
-          </button>
-          <button type="button" className="ms-btn-ghost" onClick={() => loadChanges('month')}>
-            {ru ? 'за месяц' : 'this month'}
-          </button>
-        </div>
-        {snapAsk && (
-          <BatteryConfirm
-            lang={lang}
-            busy={busy}
-            onContinue={() => (snapAsk === 'scan' ? scan(true) : snapshot(true))}
-            onCancel={() => setSnapAsk(null)}
-          />
-        )}
-        <p className="text-xs text-[var(--text-secondary)]">
-          {ru ? 'Только анализ: ничего не удаляется и не переносится.' : 'Analysis only: nothing is deleted or moved.'}
-        </p>
-        {disk && (
-          <div className="text-xs space-y-1">
-            <div className="text-[var(--text-primary)]">
-              {ru ? 'Просмотрено файлов' : 'Files scanned'}: {disk.files} ({disk.root})
-            </div>
-            {(disk.largest || []).slice(0, 15).map((f: any) => (
-              <div key={f.path} className="flex justify-between gap-3 text-[var(--text-secondary)]">
-                <span className="truncate">{f.path}</span>
-                <span className="shrink-0">{fmtSize(f.size, ru)}</span>
-              </div>
-            ))}
-            {(disk.duplicates || []).length > 0 && (
-              <div className="pt-2 text-[var(--text-primary)]">
-                {ru ? 'Дубли' : 'Duplicates'}: {disk.duplicates.length} {ru ? 'групп, можно освободить' : 'groups, can free'}{' '}
-                {fmtSize(disk.duplicates.reduce((a: number, g: any) => a + g.wasted, 0), ru)}
-              </div>
-            )}
-          </div>
-        )}
-        {changes && (
-          <div className="text-xs space-y-1">
-            <div className="text-[var(--text-primary)]">
-              {ru
-                ? `За ${period === 'week' ? 'неделю' : 'месяц'}: новых ${changes.new.length}, выросло ${changes.grown.length}, удалено ${changes.removed_count}`
-                : `Over the last ${period === 'week' ? 'week' : 'month'}: ${changes.new.length} new, ${changes.grown.length} grew, ${changes.removed_count} removed`}
-            </div>
-            {changes.grown.slice(0, 10).map((f: any) => (
-              <div key={f.path} className="flex justify-between gap-3 text-[var(--text-secondary)]">
-                <span className="truncate">{f.path}</span>
-                <span className="shrink-0">+{fmtSize(f.delta, ru)}</span>
-              </div>
-            ))}
-            {changes.new.slice(0, 10).map((f: any) => (
-              <div key={f.path} className="flex justify-between gap-3 text-[var(--text-secondary)]">
-                <span className="truncate">{ru ? 'новый' : 'new'}: {f.path}</span>
-                <span className="shrink-0">{fmtSize(f.size, ru)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="ms-card p-5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Драйверы' : 'Drivers'}</h2>
-          <button type="button" className="ms-btn-secondary" onClick={loadDrivers}>
-            {ru ? 'Проверить устройства' : 'Check devices'}
-          </button>
-        </div>
-        {drivers && drivers.length === 0 && (
-          <p className="text-xs text-[var(--text-secondary)]">{ru ? 'Проблемных устройств нет.' : 'No problem devices.'}</p>
-        )}
-        {drivers?.map((d) => (
-          <div key={d.instance_id} className="text-xs text-[var(--text-secondary)]">
-            <b className="text-[var(--text-primary)]">{d.device}</b> — {d.recommendation}
-          </div>
-        ))}
-        <p className="text-xs text-[var(--text-secondary)]">
-          {ru ? 'Только рекомендации: драйверы не ставятся автоматически.' : 'Recommendations only: drivers are never installed automatically.'}
-        </p>
-      </section>
+        </section>
+      ) : (
+        <>
+          <PcDisk ru={ru} onError={(e) => notifyError(e as any, 'scan')} />
+          <PcDrivers ru={ru} onError={(e) => notifyError(e as any, 'load')} />
+        </>
+      )}
 
     </div>
   );

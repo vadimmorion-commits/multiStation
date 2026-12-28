@@ -1,0 +1,1032 @@
+//! IPTV по своим плейлистам: пользователь сам добавляет M3U/M3U8 (файлом или по адресу), своих списков и адресов в
+//! программе нет. Плейлисты и отметки хранятся только в базе этого узла и на другие устройства не уходят.
+//!
+//! Страница не ходит к чужим серверам сама: поток идёт через узел. Узел соединяется только с публичными адресами
+//! (проверка повторяется после каждой переадресации и для каждой вложенной ссылки плейлиста), а ссылки, которые он
+//! отдаёт странице, подписаны и привязаны к каналу, поэтому открытым прокси узел не становится.
+//!
+//! Детский профиль видит и смотрит только каналы, отмеченные взрослым; адреса каналов ему не отдаются. Управление
+//! плейлистами закрыто таблицей [`crate::child_mode::RULES`], а список и поток проверяются здесь.
+//!
+//! Адреса не попадают в тексты ошибок и журналы: в них бывают ключи доступа.
+
+use crate::db::Node;
+use crate::error::{AppError, AppResult};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::Json;
+use reqwest::Url;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+pub const MAX_PLAYLISTS: i64 = 50;
+pub const MAX_ENTRIES: usize = 100_000;
+pub const MAX_PLAYLIST_BYTES: usize = 24 * 1024 * 1024;
+/// Тело запроса добавления из файла: текст внутри JSON-строки растёт из-за экранирования.
+pub const IMPORT_BODY_LIMIT: usize = 64 * 1024 * 1024;
+const MAX_URL_CHARS: usize = 4096;
+const MAX_NAME_CHARS: usize = 200;
+const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Дольше этого без данных — поток считается оборванным, плеер переподключится.
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
+const PAGE: i64 = 200;
+const USER_AGENT: &str = "Mozilla/5.0 (compatible; MultiStation)";
+
+/// Локальные адреса разрешены только проверочным сборкам по переменной окружения (тестовый сервер потоков).
+/// В выпускной программе этой возможности нет.
+fn allow_local() -> bool {
+    cfg!(feature = "dev-unofficial") && std::env::var_os("DPP_IPTV_ALLOW_LOCAL").is_some()
+}
+
+fn bad_address() -> AppError {
+    AppError::bad_request("the address must be a public http:// or https:// address")
+        .with_code("iptv_bad_address")
+}
+
+fn unreachable_source() -> AppError {
+    AppError::new(StatusCode::BAD_GATEWAY, "the source did not answer")
+        .with_code("iptv_unreachable")
+}
+
+fn check_url(text: &str) -> Option<Url> {
+    if text.chars().count() > MAX_URL_CHARS || text.chars().any(|c| c.is_control() || c == ' ') {
+        return None;
+    }
+    Url::parse(text)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
+/// Адреса сервера; отказ, если хотя бы один из них не публичный.
+async fn resolve(url: &Url, local_ok: bool) -> AppResult<Vec<SocketAddr>> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(bad_address());
+    }
+    let host = url.host_str().ok_or_else(bad_address)?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| unreachable_source())?
+            .map_err(|_| unreachable_source())?
+            .collect();
+    if addrs.is_empty() || (!local_ok && !addrs.iter().all(|a| crate::msx::public_ip(a.ip()))) {
+        return Err(bad_address());
+    }
+    Ok(addrs)
+}
+
+/// Заголовки, которые плейлист просит для канала.
+#[derive(Default, Clone)]
+struct Ask {
+    user_agent: String,
+    referer: String,
+}
+
+/// Запрос с переадресациями. Соединение идёт ровно по проверенным адресам: прокси и повторный DNS не участвуют.
+async fn open(
+    mut url: Url,
+    ask: &Ask,
+    range: Option<&str>,
+    local_ok: bool,
+) -> AppResult<(reqwest::Response, Url)> {
+    for _ in 0..=MAX_REDIRECTS {
+        let addrs = resolve(&url, local_ok).await?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(url.host_str().unwrap_or_default(), &addrs)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .map_err(|_| AppError::internal("iptv client"))?;
+        let agent = if ask.user_agent.is_empty() {
+            USER_AGENT
+        } else {
+            ask.user_agent.as_str()
+        };
+        let mut req = client.get(url.clone()).header(header::USER_AGENT, agent);
+        if !ask.referer.is_empty() {
+            req = req.header(header::REFERER, ask.referer.as_str());
+        }
+        if let Some(range) = range {
+            req = req.header(header::RANGE, range);
+        }
+        let resp = tokio::time::timeout(READ_TIMEOUT, req.send())
+            .await
+            .map_err(|_| unreachable_source())?
+            .map_err(|_| unreachable_source())?;
+        if resp.status().is_redirection() {
+            url = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| url.join(v).ok())
+                .ok_or_else(unreachable_source)?;
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err(unreachable_source());
+        }
+        return Ok((resp, url));
+    }
+    Err(unreachable_source())
+}
+
+async fn next_chunk(resp: &mut reqwest::Response) -> AppResult<Option<Bytes>> {
+    tokio::time::timeout(READ_TIMEOUT, resp.chunk())
+        .await
+        .map_err(|_| unreachable_source())?
+        .map_err(|_| unreachable_source())
+}
+
+async fn read_all(
+    resp: &mut reqwest::Response,
+    mut body: Vec<u8>,
+    max: usize,
+) -> AppResult<Vec<u8>> {
+    while let Some(chunk) = next_chunk(resp).await? {
+        body.extend_from_slice(&chunk);
+        if body.len() > max {
+            return Err(
+                AppError::bad_request("the answer is too large").with_code("iptv_too_large")
+            );
+        }
+    }
+    Ok(body)
+}
+
+// ---------------------------------------------------------------- Разбор плейлиста
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub group: String,
+    pub url: String,
+    pub user_agent: String,
+    pub referer: String,
+}
+
+fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Ключ названия: одинаковые названия — один канал с несколькими адресами.
+fn name_key(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Значение атрибута `key="…"` в строке `#EXTINF`.
+fn attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let start = line.find(&format!("{key}=\""))? + key.len() + 2;
+    let len = line[start..].find('"')?;
+    Some(&line[start..start + len])
+}
+
+/// Название — всё после первой запятой вне кавычек.
+fn title(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => return &line[i + 1..],
+            _ => {}
+        }
+    }
+    ""
+}
+
+fn header_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .take(500)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Разбор M3U. Записи с адресами не `http(s)` (udp, rtmp и т. п.) пропускаются и считаются.
+pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.contains("#EXT-X-TARGETDURATION") || text.contains("#EXT-X-STREAM-INF") {
+        return Err(
+            AppError::bad_request("this is a stream, not a channel list")
+                .with_code("iptv_is_stream"),
+        );
+    }
+    let mut out = Vec::new();
+    let mut skipped = 0;
+    let mut next = Entry::default();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(info) = line.strip_prefix("#EXTINF:") {
+            next.name = clean(title(info));
+            if next.name.is_empty() {
+                next.name = clean(attr(info, "tvg-name").unwrap_or_default());
+            }
+            if let Some(group) = attr(info, "group-title") {
+                next.group = clean(group);
+            }
+            next.user_agent = header_value(attr(info, "user-agent").unwrap_or_default());
+        } else if let Some(group) = line.strip_prefix("#EXTGRP:") {
+            next.group = clean(group);
+        } else if let Some(v) = line.strip_prefix("#EXTVLCOPT:http-user-agent=") {
+            next.user_agent = header_value(v);
+        } else if let Some(v) = line.strip_prefix("#EXTVLCOPT:http-referrer=") {
+            next.referer = header_value(v);
+        } else if line.starts_with('#') {
+            continue;
+        } else {
+            let mut entry = std::mem::take(&mut next);
+            // Приписка Kodi: `адрес|User-Agent=…&Referer=…`.
+            let (address, extra) = line.split_once('|').unwrap_or((line, ""));
+            for pair in extra.split('&') {
+                match pair.split_once('=') {
+                    Some((k, v)) if k.eq_ignore_ascii_case("user-agent") => {
+                        entry.user_agent = header_value(v)
+                    }
+                    Some((k, v)) if k.eq_ignore_ascii_case("referer") => {
+                        entry.referer = header_value(v)
+                    }
+                    _ => {}
+                }
+            }
+            let Some(url) = check_url(address.trim()) else {
+                skipped += 1;
+                continue;
+            };
+            if entry.name.is_empty() {
+                entry.name = clean(url.host_str().unwrap_or_default());
+            }
+            entry.url = address.trim().to_string();
+            out.push(entry);
+            if out.len() > MAX_ENTRIES {
+                return Err(
+                    AppError::bad_request("the playlist is too large").with_code("iptv_too_large")
+                );
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(AppError::bad_request("no channels in the file").with_code("iptv_no_channels"));
+    }
+    Ok((out, skipped))
+}
+
+/// Заменяет каналы плейлиста. Отметки «избранное» и «для детей» переходят только на канал с тем же названием;
+/// пропавший или переименованный канал отметку теряет.
+fn store(conn: &Connection, playlist: i64, entries: &[Entry]) -> AppResult<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let marks: HashMap<String, (i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT name_key, favorite, child_allowed FROM iptv_channels
+             WHERE playlist_id=?1 AND (favorite=1 OR child_allowed=1)",
+        )?;
+        let rows = stmt.query_map(params![playlist], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    tx.execute(
+        "DELETE FROM iptv_urls WHERE channel_id IN (SELECT id FROM iptv_channels WHERE playlist_id=?1)",
+        params![playlist],
+    )?;
+    tx.execute(
+        "DELETE FROM iptv_channels WHERE playlist_id=?1",
+        params![playlist],
+    )?;
+    let mut channels: HashMap<String, (i64, std::collections::HashSet<&str>)> = HashMap::new();
+    {
+        let mut add_channel = tx.prepare(
+            "INSERT INTO iptv_channels(playlist_id, name, name_key, grp, favorite, child_allowed)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        let mut add_url = tx.prepare(
+            "INSERT INTO iptv_urls(channel_id, url, user_agent, referer) VALUES(?1, ?2, ?3, ?4)",
+        )?;
+        for e in entries {
+            let key = name_key(&e.name);
+            if !channels.contains_key(&key) {
+                let (favorite, child) = marks.get(&key).copied().unwrap_or((0, 0));
+                add_channel.execute(params![playlist, e.name, key, e.group, favorite, child])?;
+                channels.insert(key.clone(), (tx.last_insert_rowid(), Default::default()));
+            }
+            let (id, urls) = channels.get_mut(&key).expect("just added");
+            if urls.insert(e.url.as_str()) {
+                add_url.execute(params![*id, e.url, e.user_agent, e.referer])?;
+            }
+        }
+    }
+    tx.execute(
+        "UPDATE iptv_playlists SET updated_at=?1 WHERE id=?2",
+        params![crate::crypto::now_unix(), playlist],
+    )?;
+    let count = channels.len();
+    tx.commit()?;
+    Ok(count)
+}
+
+async fn download_playlist(address: &str) -> AppResult<String> {
+    let url = check_url(address).ok_or_else(bad_address)?;
+    let (mut resp, _) = open(url, &Ask::default(), None, allow_local()).await?;
+    let body = read_all(&mut resp, Vec::new(), MAX_PLAYLIST_BYTES).await?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+// ---------------------------------------------------------------- Плейлисты
+
+fn child(node: &Node) -> bool {
+    crate::child_mode::is_child(node)
+}
+
+fn playlists(conn: &Connection) -> AppResult<Value> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name, p.url IS NOT NULL, p.updated_at,
+                (SELECT COUNT(*) FROM iptv_channels c WHERE c.playlist_id=p.id)
+         FROM iptv_playlists p ORDER BY p.id",
+    )?;
+    let list = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "from_url": r.get::<_, bool>(2)?,
+                "updated_at": r.get::<_, i64>(3)?,
+                "channels": r.get::<_, i64>(4)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({ "playlists": list }))
+}
+
+/// GET /api/iptv/playlists (только взрослый). Адреса плейлистов не отдаются.
+pub async fn playlist_list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    let conn = node.db.lock().expect("db lock");
+    Ok(Json(playlists(&conn)?))
+}
+
+// Без `Debug`: адрес не должен случайно попасть в журнал.
+#[derive(Deserialize)]
+pub struct AddBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    content: String,
+}
+
+/// POST /api/iptv/playlists — из файла (`content`) или по адресу (`url`).
+pub async fn playlist_add(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<AddBody>,
+) -> AppResult<Json<Value>> {
+    let address = body.url.trim().to_string();
+    let content = if address.is_empty() {
+        body.content
+    } else {
+        download_playlist(&address).await?
+    };
+    if content.len() > MAX_PLAYLIST_BYTES {
+        return Err(AppError::bad_request("the playlist is too large").with_code("iptv_too_large"));
+    }
+    let mut name = clean(&body.name);
+    if name.is_empty() {
+        name = check_url(&address)
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "IPTV".to_string());
+    }
+    // Разбор и запись десятков тысяч строк — вне потоков сервера.
+    tokio::task::spawn_blocking(move || {
+        let (entries, skipped) = parse_m3u(&content)?;
+        let conn = node.db.lock().expect("db lock");
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM iptv_playlists", [], |r| r.get(0))?;
+        if count >= MAX_PLAYLISTS {
+            return Err(AppError::conflict("too many playlists").with_code("iptv_limit"));
+        }
+        let url = (!address.is_empty()).then_some(address);
+        conn.execute(
+            "INSERT INTO iptv_playlists(name, url, updated_at) VALUES(?1, ?2, 0)",
+            params![name, url],
+        )?;
+        let id = conn.last_insert_rowid();
+        let channels = store(&conn, id, &entries)?;
+        let mut out = playlists(&conn)?;
+        out["id"] = json!(id);
+        out["added"] = json!(channels);
+        out["skipped"] = json!(skipped);
+        Ok(Json(out))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("iptv playlist: {e}")))?
+}
+
+/// POST /api/iptv/playlists/{id}/refresh — заново загрузить плейлист по его адресу.
+pub async fn playlist_refresh(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let address: Option<String> = {
+        let conn = node.db.lock().expect("db lock");
+        conn.query_row(
+            "SELECT url FROM iptv_playlists WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("playlist not found"))?
+    };
+    let address = address.ok_or_else(|| {
+        AppError::bad_request("the playlist was added from a file").with_code("iptv_from_file")
+    })?;
+    let content = download_playlist(&address).await?;
+    tokio::task::spawn_blocking(move || {
+        let (entries, _) = parse_m3u(&content)?;
+        let conn = node.db.lock().expect("db lock");
+        store(&conn, id, &entries)?;
+        Ok(Json(playlists(&conn)?))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("iptv refresh: {e}")))?
+}
+
+/// DELETE /api/iptv/playlists/{id}
+pub async fn playlist_remove(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let conn = node.db.lock().expect("db lock");
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM iptv_urls WHERE channel_id IN (SELECT id FROM iptv_channels WHERE playlist_id=?1)",
+        params![id],
+    )?;
+    tx.execute(
+        "DELETE FROM iptv_channels WHERE playlist_id=?1",
+        params![id],
+    )?;
+    if tx.execute("DELETE FROM iptv_playlists WHERE id=?1", params![id])? == 0 {
+        return Err(AppError::not_found("playlist not found"));
+    }
+    tx.commit()?;
+    Ok(Json(playlists(&conn)?))
+}
+
+// ---------------------------------------------------------------- Каналы
+
+#[derive(Deserialize)]
+pub struct ChannelQuery {
+    playlist: Option<i64>,
+    group: Option<String>,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    offset: i64,
+}
+
+fn channel_page(conn: &Connection, query: &ChannelQuery, child: bool) -> AppResult<Value> {
+    use rusqlite::types::Value as Sql;
+    let mut wheres = vec!["1=1".to_string()];
+    let mut args: Vec<Sql> = Vec::new();
+    if child {
+        wheres.push("child_allowed=1".into());
+    }
+    if let Some(p) = query.playlist {
+        args.push(Sql::Integer(p));
+        wheres.push(format!("playlist_id=?{}", args.len()));
+    }
+    let base_where = wheres.join(" AND ");
+    let base_args = args.clone();
+    if let Some(g) = &query.group {
+        args.push(Sql::Text(g.clone()));
+        wheres.push(format!("grp=?{}", args.len()));
+    }
+    let needle = name_key(&query.q);
+    if !needle.is_empty() {
+        args.push(Sql::Text(needle));
+        wheres.push(format!("instr(name_key, ?{})>0", args.len()));
+    }
+    if query.favorite {
+        wheres.push("favorite=1".into());
+    }
+    let filter = wheres.join(" AND ");
+    let total: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM iptv_channels WHERE {filter}"),
+        params_from_iter(args.iter()),
+        |r| r.get(0),
+    )?;
+    let offset = query.offset.max(0);
+    let channels = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, name, grp, favorite, child_allowed,
+                    NOT EXISTS(SELECT 1 FROM iptv_urls u WHERE u.channel_id=c.id AND u.dead=0),
+                    (SELECT COUNT(*) FROM iptv_urls u WHERE u.channel_id=c.id)
+             FROM iptv_channels c WHERE {filter} ORDER BY id LIMIT {PAGE} OFFSET {offset}"
+        ))?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "group": r.get::<_, String>(2)?,
+                "favorite": r.get::<_, bool>(3)?,
+                "child_allowed": r.get::<_, bool>(4)?,
+                "dead": r.get::<_, bool>(5)?,
+                "addresses": r.get::<_, i64>(6)?,
+            }))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut out = json!({ "channels": channels, "total": total });
+    // Группы нужны только для первой страницы.
+    if offset == 0 {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT grp, COUNT(*) FROM iptv_channels WHERE {base_where} GROUP BY grp ORDER BY MIN(id)"
+        ))?;
+        let rows = stmt.query_map(params_from_iter(base_args.iter()), |r| {
+            Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? }))
+        })?;
+        out["groups"] = json!(rows.collect::<Result<Vec<_>, _>>()?);
+    }
+    Ok(out)
+}
+
+/// GET /api/iptv/channels — страница списка. Ребёнку — только разрешённые каналы. Адресов в ответе нет.
+pub async fn channels(
+    State(node): State<Arc<Node>>,
+    Query(query): Query<ChannelQuery>,
+) -> AppResult<Json<Value>> {
+    let child = child(&node);
+    let conn = node.db.lock().expect("db lock");
+    Ok(Json(channel_page(&conn, &query, child)?))
+}
+
+#[derive(Deserialize)]
+pub struct MarkBody {
+    favorite: Option<bool>,
+    child_allowed: Option<bool>,
+}
+
+/// PUT /api/iptv/channels/{id} — отметки «избранное» и «для детей» (только взрослый).
+pub async fn channel_mark(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+    Json(body): Json<MarkBody>,
+) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "PUT /api/iptv/channels")?;
+    let conn = node.db.lock().expect("db lock");
+    let changed = conn.execute(
+        "UPDATE iptv_channels SET favorite=COALESCE(?1, favorite), child_allowed=COALESCE(?2, child_allowed)
+         WHERE id=?3",
+        params![body.favorite, body.child_allowed, id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::not_found("channel not found"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Канал, доступный этому профилю; ребёнку неразрешённый канал не отличается от несуществующего.
+fn visible(conn: &Connection, channel: i64, child: bool) -> AppResult<()> {
+    let allowed: Option<bool> = conn
+        .query_row(
+            "SELECT child_allowed FROM iptv_channels WHERE id=?1",
+            params![channel],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match allowed {
+        Some(allowed) if allowed || !child => Ok(()),
+        _ => Err(AppError::not_found("channel not found")),
+    }
+}
+
+/// GET /api/iptv/channels/{id}/address — адрес для внешнего проигрывателя (только взрослый).
+pub async fn channel_address(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "GET /api/iptv/channels/address")?;
+    let conn = node.db.lock().expect("db lock");
+    let url: String = conn
+        .query_row(
+            "SELECT url FROM iptv_urls WHERE channel_id=?1 ORDER BY dead, id LIMIT 1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("channel not found"))?;
+    Ok(Json(json!({ "url": url })))
+}
+
+/// GET /api/iptv/channels/{id}/sources — номера адресов канала в порядке попыток (сами адреса не отдаются).
+pub async fn channel_sources(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let child = child(&node);
+    let conn = node.db.lock().expect("db lock");
+    visible(&conn, id, child)?;
+    let mut stmt =
+        conn.prepare("SELECT id FROM iptv_urls WHERE channel_id=?1 ORDER BY dead, id")?;
+    let ids = stmt
+        .query_map(params![id], |r| r.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({ "sources": ids })))
+}
+
+// ---------------------------------------------------------------- Поток
+
+fn source(node: &Node, id: i64) -> AppResult<(Url, Ask)> {
+    let child = child(node);
+    let conn = node.db.lock().expect("db lock");
+    let (channel, url, ask) = conn
+        .query_row(
+            "SELECT channel_id, url, user_agent, referer FROM iptv_urls WHERE id=?1",
+            params![id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    Ask {
+                        user_agent: r.get(2)?,
+                        referer: r.get(3)?,
+                    },
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("channel not found"))?;
+    visible(&conn, channel, child)?;
+    Ok((check_url(&url).ok_or_else(bad_address)?, ask))
+}
+
+fn mark_dead(node: &Node, id: i64, dead: bool) {
+    if let Ok(conn) = node.db.lock() {
+        let _ = conn.execute(
+            "UPDATE iptv_urls SET dead=?1 WHERE id=?2 AND dead<>?1",
+            params![dead, id],
+        );
+    }
+}
+
+fn signing_key() -> &'static ring::hmac::Key {
+    static KEY: OnceLock<ring::hmac::Key> = OnceLock::new();
+    KEY.get_or_init(|| {
+        ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &crate::crypto::random_bytes(32))
+    })
+}
+
+fn sign(source: i64, url: &str) -> String {
+    let tag = ring::hmac::sign(signing_key(), format!("{source}\n{url}").as_bytes());
+    crate::crypto::b64url_encode(tag.as_ref())
+}
+
+fn verified(source: i64, url: &str, signature: &str) -> bool {
+    crate::crypto::b64url_decode(signature).is_ok_and(|tag| {
+        ring::hmac::verify(signing_key(), format!("{source}\n{url}").as_bytes(), &tag).is_ok()
+    })
+}
+
+fn hop_link(source: i64, base: &Url, reference: &str) -> Option<String> {
+    let url = base.join(reference).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let url = url.to_string();
+    Some(format!(
+        "/api/iptv/hop/{source}?u={}&s={}",
+        crate::crypto::b64url_encode(url.as_bytes()),
+        sign(source, &url)
+    ))
+}
+
+/// Переписывает ссылки HLS-плейлиста на подписанные ссылки узла. `data:` и `skd:` остаются как есть.
+fn rewrite_manifest(source: i64, base: &Url, text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.starts_with('#') {
+            // Ссылку с чужой схемой не передаём странице вовсе.
+            out.push_str(&hop_link(source, base, trimmed).unwrap_or_default());
+        } else if let Some(start) = trimmed.find("URI=\"").map(|i| i + 5) {
+            match trimmed[start..].find('"') {
+                Some(len) => {
+                    let reference = &trimmed[start..start + len];
+                    let link = if reference.starts_with("data:") || reference.starts_with("skd:") {
+                        reference.to_string()
+                    } else {
+                        hop_link(source, base, reference).unwrap_or_default()
+                    };
+                    out.push_str(&trimmed[..start]);
+                    out.push_str(&link);
+                    out.push_str(&trimmed[start + len..]);
+                }
+                None => out.push_str(trimmed),
+            }
+        } else {
+            out.push_str(trimmed);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn content_type(resp: &reqwest::Response) -> String {
+    resp.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// Что это: `hls`, `ts` (непрерывный MPEG-TS) или `file` (обычное видео).
+fn kind_of(url: &Url, content_type: &str, head: &[u8]) -> Option<&'static str> {
+    let path = url.path().to_ascii_lowercase();
+    if head.starts_with(b"#EXTM3U") || head.starts_with(b"\xef\xbb\xbf#EXTM3U") {
+        return Some("hls");
+    }
+    if content_type.starts_with("text/") || content_type.contains("json") {
+        // Страница с ошибкой вместо потока.
+        return None;
+    }
+    if content_type.contains("mp2t") || path.ends_with(".ts") || head.first() == Some(&0x47) {
+        return Some("ts");
+    }
+    if content_type.starts_with("video/")
+        || content_type.starts_with("audio/")
+        || [".mp4", ".m4v", ".webm", ".mp3", ".m4a", ".aac"]
+            .iter()
+            .any(|e| path.ends_with(e))
+    {
+        return Some("file");
+    }
+    Some("ts")
+}
+
+async fn probe(url: Url, ask: &Ask) -> AppResult<&'static str> {
+    let (mut resp, url) = open(url, ask, None, allow_local()).await?;
+    let kind = content_type(&resp);
+    let head = next_chunk(&mut resp)
+        .await?
+        .ok_or_else(unreachable_source)?;
+    kind_of(&url, &kind, &head).ok_or_else(unreachable_source)
+}
+
+/// POST /api/iptv/play/{source} — проверяет адрес и говорит, чем его играть. Неотвечающий адрес помечается.
+pub async fn play(State(node): State<Arc<Node>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let (url, ask) = source(&node, id)?;
+    match probe(url, &ask).await {
+        Ok(kind) => {
+            mark_dead(&node, id, false);
+            Ok(Json(
+                json!({ "kind": kind, "url": format!("/api/iptv/stream/{id}") }),
+            ))
+        }
+        Err(e) => {
+            mark_dead(&node, id, true);
+            Err(e)
+        }
+    }
+}
+
+async fn relay(source_id: i64, url: Url, ask: Ask, headers: &HeaderMap) -> AppResult<Response> {
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (mut resp, url) = open(url, &ask, range, allow_local()).await?;
+    let kind = content_type(&resp);
+    let first = next_chunk(&mut resp).await?.unwrap_or_default();
+    let builder = Response::builder().header(header::CACHE_CONTROL, "no-store");
+    if first.starts_with(b"#EXTM3U") || first.starts_with(b"\xef\xbb\xbf#EXTM3U") {
+        let body = read_all(&mut resp, first.to_vec(), MAX_MANIFEST_BYTES).await?;
+        let text = String::from_utf8_lossy(&body);
+        let text = rewrite_manifest(source_id, &url, text.trim_start_matches('\u{feff}'));
+        return builder
+            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+            .body(Body::from(text))
+            .map_err(|_| AppError::internal("iptv response"));
+    }
+    // Тип берём только «медийный»: чужая страница не должна открыться от имени узла.
+    let kind = if kind.starts_with("video/") || kind.starts_with("audio/") {
+        kind
+    } else {
+        "application/octet-stream".to_string()
+    };
+    let mut builder = builder
+        .status(resp.status().as_u16())
+        .header(header::CONTENT_TYPE, kind);
+    for name in [
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
+        if let Some(value) = resp.headers().get(&name) {
+            builder = builder.header(name, value.clone());
+        }
+    }
+    let stream =
+        futures_util::stream::unfold((Some(first), resp), |(first, mut resp)| async move {
+            if let Some(first) = first.filter(|b| !b.is_empty()) {
+                return Some((Ok(first), (None, resp)));
+            }
+            match next_chunk(&mut resp).await {
+                Ok(Some(chunk)) => Some((Ok(chunk), (None, resp))),
+                Ok(None) => None,
+                Err(_) => Some((
+                    Err(std::io::Error::other("iptv source stalled")),
+                    (None, resp),
+                )),
+            }
+        });
+    builder
+        .body(Body::from_stream(stream))
+        .map_err(|_| AppError::internal("iptv response"))
+}
+
+/// GET /api/iptv/stream/{source}
+pub async fn stream(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let (url, ask) = source(&node, id)?;
+    relay(id, url, ask, &headers).await
+}
+
+#[derive(Deserialize)]
+pub struct Hop {
+    u: String,
+    s: String,
+}
+
+/// GET /api/iptv/hop/{source} — вложенная ссылка HLS, подписанная узлом.
+pub async fn hop(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+    Query(hop): Query<Hop>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let address = String::from_utf8(crate::crypto::b64url_decode(&hop.u)?)
+        .map_err(|_| AppError::bad_request("bad link"))?;
+    if !verified(id, &address, &hop.s) {
+        return Err(AppError::forbidden(
+            "the link was not issued by this device",
+        ));
+    }
+    // Права и заголовки берём у канала: отозванное разрешение действует сразу.
+    let (_, ask) = source(&node, id)?;
+    let url = check_url(&address).ok_or_else(bad_address)?;
+    relay(id, url, ask, &headers).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = "\u{feff}#EXTM3U\n\
+        #EXTINF:-1 tvg-id=\"a\" group-title=\"Спорт, футбол\",Матч  HD\n\
+        http://example.com/a.m3u8\n\
+        #EXTINF:-1,матч hd\n\
+        #EXTGRP:Спорт\n\
+        http://example.com/b.m3u8|User-Agent=Box&Referer=http://example.com/\n\
+        #EXTINF:-1,Радио\n\
+        udp://@239.0.0.1:1234\n";
+
+    #[test]
+    fn parses_names_groups_and_headers() {
+        let (entries, skipped) = parse_m3u(LIST).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "Матч  HD");
+        assert_eq!(entries[0].group, "Спорт, футбол");
+        assert_eq!(entries[1].group, "Спорт");
+        assert_eq!(entries[1].user_agent, "Box");
+        assert_eq!(entries[1].url, "http://example.com/b.m3u8");
+        assert_eq!(name_key(&entries[0].name), name_key(&entries[1].name));
+        assert!(parse_m3u("#EXTM3U\n#EXT-X-TARGETDURATION:4\n").is_err());
+        assert!(parse_m3u("just text").is_err());
+    }
+
+    fn db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::IPTV_SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO iptv_playlists(id, name, updated_at) VALUES(1, 'x', 0)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn entry(name: &str, url: &str) -> Entry {
+        Entry {
+            name: name.into(),
+            url: url.into(),
+            ..Default::default()
+        }
+    }
+
+    fn query() -> ChannelQuery {
+        ChannelQuery {
+            playlist: None,
+            group: None,
+            q: String::new(),
+            favorite: false,
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn marks_follow_the_name_and_child_sees_only_allowed() {
+        let conn = db();
+        let first = [entry("Мульт", "http://a/1"), entry("Новости", "http://a/2")];
+        assert_eq!(store(&conn, 1, &first).unwrap(), 2);
+        conn.execute("UPDATE iptv_channels SET child_allowed=1", [])
+            .unwrap();
+        // Один переименован, другой получил новый адрес.
+        let second = [entry("Мульт", "http://a/9"), entry("Боевики", "http://a/2")];
+        store(&conn, 1, &second).unwrap();
+        let adult = channel_page(&conn, &query(), false).unwrap();
+        assert_eq!(adult["total"], 2);
+        let kid = channel_page(&conn, &query(), true).unwrap();
+        assert_eq!(kid["total"], 1);
+        assert_eq!(kid["channels"][0]["name"], "Мульт");
+        assert_eq!(kid["groups"][0]["count"], 1);
+        let hidden: i64 = conn
+            .query_row(
+                "SELECT id FROM iptv_channels WHERE name='Боевики'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(visible(&conn, hidden, true).is_err());
+        assert!(visible(&conn, hidden, false).is_ok());
+    }
+
+    #[test]
+    fn big_playlist_is_stored_and_paged() {
+        let conn = db();
+        let many: Vec<Entry> = (0..30_000)
+            .map(|i| entry(&format!("Канал {i}"), &format!("http://a/{i}")))
+            .collect();
+        assert_eq!(store(&conn, 1, &many).unwrap(), 30_000);
+        let mut q = query();
+        q.q = "КАНАЛ 2999".into();
+        let page = channel_page(&conn, &q, false).unwrap();
+        assert_eq!(page["total"], 11);
+        q.q.clear();
+        let page = channel_page(&conn, &q, false).unwrap();
+        assert_eq!(page["channels"].as_array().unwrap().len() as i64, PAGE);
+    }
+
+    #[tokio::test]
+    async fn local_and_home_addresses_are_refused() {
+        for bad in [
+            "http://127.0.0.1/x",
+            "http://localhost:3900/api/status",
+            "http://192.168.0.1/",
+            "http://10.0.0.1/",
+            "http://169.254.169.254/latest",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+        ] {
+            let url = check_url(bad).unwrap();
+            assert!(resolve(&url, false).await.is_err(), "{bad}");
+        }
+        assert!(check_url("file:///etc/passwd").is_none());
+    }
+
+    #[test]
+    fn manifest_links_are_signed_and_bound_to_the_channel() {
+        let base = Url::parse("http://cdn.example.com/live/index.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\nseg1.ts\nfile:///c:/x\n";
+        let out = rewrite_manifest(7, &base, text);
+        assert!(!out.contains("cdn.example.com"));
+        assert!(!out.contains("file:"));
+        assert_eq!(out.matches("/api/iptv/hop/7?u=").count(), 2);
+        let address = "http://cdn.example.com/live/seg1.ts";
+        assert!(verified(7, address, &sign(7, address)));
+        assert!(!verified(8, address, &sign(7, address)));
+        assert!(!verified(7, "http://192.168.0.1/", &sign(7, address)));
+    }
+}

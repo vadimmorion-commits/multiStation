@@ -235,7 +235,7 @@ test('обычные права: полоска, подсказка про ад�
 
   // твик с правами администратора: предпросмотр объясняет, кнопка «Применить» недоступна
   await page.getByTestId('pc-preview-btn-disable_telemetry_policy').click();
-  await expect(page.getByTestId('pc-needs-admin-disable_telemetry_policy')).toContainText('Запустите DPP от имени администратора');
+  await expect(page.getByTestId('pc-needs-admin-disable_telemetry_policy')).toContainText('Запустите MultiStation от имени администратора');
   await expect(page.getByTestId('pc-apply-disable_telemetry_policy')).toBeDisabled();
 
   // пакет: сначала предпросмотр, потом применение того, что доступно
@@ -364,4 +364,62 @@ test('ребёнок: только «доступно взрослому», бе
   await expect(box).toContainText('Доступно взрослому');
   expect((await box.innerText()).trim()).not.toMatch(FORBIDDEN);
   await expect(page.getByTestId('pc-package-preview')).toHaveCount(0);
+});
+
+test('пакет: применяется только отмеченное, «Ничего» отключает кнопку', async ({ page }) => {
+  const m = await mockSyshelp(page, { elevated: true });
+  await openMyPc(page);
+  await page.getByTestId('pc-package-preview').click();
+  const card = page.getByTestId('pc-package-preview-card');
+  const apply = page.getByTestId('pc-package-apply');
+  await card.getByRole('button', { name: 'Ничего' }).click();
+  await expect(apply).toBeDisabled();
+  await expect(apply).toContainText('(0)');
+  const first = card.locator('input[type="checkbox"]:enabled').first();
+  await first.check();
+  await expect(apply).toContainText('Применить выбранное (1)');
+  await apply.click();
+  await expect(page.getByTestId('pc-package-result')).toBeVisible();
+  const sent = m.calls.filter((c) => c.path.endsWith('/tweaks/package/apply') && !c.body?.dry_run);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body.ids).toHaveLength(1);
+});
+
+test('диск и драйверы: папки, типы мест, история и проверка обновлений', async ({ page }) => {
+  await mockSyshelp(page, { elevated: false });
+  await page.route('**/api/pc/drives', (r) => r.fulfill({ json: [{ root: 'C:\\', name: '', total: 1e11, free: 4e10 }] }));
+  await page.route('**/api/pc/scan**', (r) =>
+    r.fulfill({
+      json: {
+        running: false,
+        files: 3,
+        bytes: 30,
+        week: { snapshots: 1, since: 1700000000, full_from: 1700600000, items: [] },
+        month: { snapshots: 1, since: 1700000000, full_from: 1702600000, items: [] },
+        report: {
+          root: 'C:\\', finished_at: 1700000000, cancelled: false, files: 3, bytes: 3000000, unreadable: 2,
+          dir: 'C:\\', parent: null,
+          folders: [{ path: 'C:\\Users', size: 2000000, mtime: 1700000000, category: 'personal' }],
+          largest: [], types: [], duplicates: [],
+          categories: [{ id: 'cache', size: 1000000, count: 1 }],
+        },
+      },
+    }),
+  );
+  await page.route('**/api/pc/drivers', (r) =>
+    r.fulfill({
+      json: {
+        checking: false,
+        result: { checked_at: 1700000000, updates: [], drivers: [], errors: ['update'], problems: [{ id: 'x', name: 'Камера', code: 28 }] },
+      },
+    }),
+  );
+  await openMyPc(page);
+  const disk = page.getByTestId('pc-disk');
+  await expect(disk).toContainText('Кэш и временные файлы');
+  await expect(disk).toContainText('Users');
+  await expect(disk).toContainText('Истории пока мало');
+  const drivers = page.getByTestId('pc-drivers');
+  await expect(drivers).toContainText('неизвестно');
+  await expect(drivers).toContainText('нет драйвера');
 });

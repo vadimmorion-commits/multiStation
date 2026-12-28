@@ -80,8 +80,8 @@ export const ElevatedStrip: React.FC<{ elevated: boolean | undefined; lang: Lang
       </b>{' '}
       {pick(
         lang,
-        'Настройки системного уровня можно будет применить, если запустить DPP от имени администратора. Остальное работает как обычно.',
-        'System-level settings can be applied after running DPP as administrator. Everything else works as usual.',
+        'Настройки системного уровня можно будет применить, если запустить MultiStation от имени администратора. Остальное работает как обычно.',
+        'System-level settings can be applied after running MultiStation as administrator. Everything else works as usual.',
       )}
     </SoftNotice>
   );
@@ -147,8 +147,8 @@ const NeedsAdminNote: React.FC<{ lang: Lang; testId?: string }> = ({ lang, testI
     </b>{' '}
     {pick(
       lang,
-      'Сейчас DPP запущен с обычными правами, поэтому это изменение пока недоступно, и в системе ничего не поменялось. Запустите DPP от имени администратора и откройте раздел снова.',
-      'DPP is running with standard rights, so this change is not available yet and nothing was changed. Run DPP as administrator and open this section again.',
+      'Сейчас MultiStation запущен с обычными правами, поэтому это изменение пока недоступно, и в системе ничего не поменялось. Запустите MultiStation от имени администратора и откройте раздел снова.',
+      'MultiStation is running with standard rights, so this change is not available yet and nothing was changed. Run MultiStation as administrator and open this section again.',
     )}
   </SoftNotice>
 );
@@ -238,6 +238,7 @@ interface Notice {
 export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, reload, onNotify }) => {
   const [previews, setPreviews] = useState<Record<string, Any>>({});
   const [pkgPreview, setPkgPreview] = useState<Any>(null);
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [pkgResult, setPkgResult] = useState<Any>(null);
   const [rbResult, setRbResult] = useState<Any>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -361,6 +362,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
     try {
       setPkgResult(null);
       setRbResult(null);
+      setPicked({});
       setPkgPreview(await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', { dry_run: true }));
     } catch (e) {
       if (isProtectedTarget(e)) setProtectedAt({ package: true });
@@ -371,7 +373,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
   };
   const applyPackage = () =>
     guard(async (c) => {
-      const r = await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', withConfirm({}, c));
+      const r = await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', withConfirm({ ids: chosen }, c));
       setPkgResult(r);
       setRbResult(null);
       setPkgPreview(null);
@@ -410,6 +412,11 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
 
   const pkgItems: Any[] = pkgPreview?.items || [];
   const pkgApplicable = pkgItems.filter(canApplyPreview).length;
+  // Отмеченное: что пользователь выбрал сам, иначе только изменения с низким риском.
+  const chosen: string[] = pkgItems
+    .filter((it) => canApplyPreview(it) && (picked[it.tweak_id] ?? it.risk === 'low'))
+    .map((it) => it.tweak_id);
+  const setAll = (on: boolean) => setPicked(Object.fromEntries(pkgItems.map((it) => [it.tweak_id, on])));
 
   const renderFailed = (f: Any, action: 'apply' | 'rollback') => (
     <li key={f.tweak_id} className="text-xs text-[var(--text-secondary)]" data-reason={f.reason}>
@@ -500,13 +507,32 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                 {pick(lang, 'Скрыть', 'Hide')}
               </button>
             </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <button type="button" className="ms-btn-ghost text-xs" onClick={() => setAll(true)}>
+                {pick(lang, 'Выбрать всё', 'Select all')}
+              </button>
+              <button type="button" className="ms-btn-ghost text-xs" onClick={() => setAll(false)}>
+                {pick(lang, 'Ничего', 'None')}
+              </button>
+              <span>
+                {pick(lang, 'Сразу отмечены только изменения с низким риском.', 'Only low-risk changes are ticked to begin with.')}
+              </span>
+            </div>
             <ul className="space-y-2">
               {pkgItems.map((it) => {
                 const cav = loc(it, 'caveat', lang);
                 const tone = canApplyPreview(it) ? 'ok' : 'muted';
                 return (
                   <li key={it.tweak_id} className="text-xs space-y-0.5" data-status={it.status}>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex flex-wrap items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid={`pc-package-pick-${it.tweak_id}`}
+                        className="accent-[var(--accent)]"
+                        disabled={!canApplyPreview(it)}
+                        checked={chosen.includes(it.tweak_id)}
+                        onChange={(e) => setPicked({ ...picked, [it.tweak_id]: e.target.checked })}
+                      />
                       <span className="text-[var(--text-primary)] font-medium min-w-0 break-words">{loc(it, 'title', lang)}</span>
                       <Pill tone={tone}>
                         {it.already_applied
@@ -519,7 +545,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                                 ? pick(lang, 'будет применено', 'will be applied')
                                 : pick(lang, 'менять нечего', 'nothing to change')}
                       </Pill>
-                    </div>
+                    </label>
                     {!it.already_applied && it.status !== 'unreadable' && (
                       <div className="text-[var(--text-secondary)] break-words">
                         {it.before ?? (it.before_missing ? pick(lang, 'значения нет', 'no value') : '—')} → {it.after ?? '—'} ·{' '}
@@ -557,10 +583,10 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                 type="button"
                 data-testid="pc-package-apply"
                 className="ms-btn-primary"
-                disabled={busy || pkgApplicable === 0}
+                disabled={busy || chosen.length === 0}
                 onClick={applyPackage}
               >
-                {pick(lang, 'Применить пакет', 'Apply package')}
+                {pick(lang, `Применить выбранное (${chosen.length})`, `Apply selected (${chosen.length})`)}
               </button>
               {pkgApplicable === 0 && (
                 <span className="text-xs text-[var(--text-secondary)] self-center">

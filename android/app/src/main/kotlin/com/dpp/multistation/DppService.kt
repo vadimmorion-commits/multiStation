@@ -16,6 +16,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import android.os.SystemClock
 import java.io.File
 import java.net.HttpURLConnection
@@ -132,6 +133,7 @@ class DppService : Service() {
         if (intent?.action == ACTION_REFRESH) pushNetworkState()
         if (worker == null) {
             stopFlag.set(false)
+            NodeState.error = null
             worker = Thread({
                 try {
                     val dataDir = File(filesDir, "dpp").apply { mkdirs() }
@@ -143,9 +145,13 @@ class DppService : Service() {
                         backgroundLoop()
                     } else {
                         NodeState.error = "Не удалось запустить узел (порты ${NodeState.LOCAL_PORT}/${NodeState.PEER_PORT} заняты?)"
+                        Log.e("DppService", "node start returned no address")
+                        worker = null // следующая попытка запустит узел заново
                     }
                 } catch (t: Throwable) {
                     NodeState.error = "Ошибка запуска узла: ${t.message}"
+                    Log.e("DppService", "node failed", t)
+                    worker = null
                 }
             }, "dpp-node").also { it.start() }
         }

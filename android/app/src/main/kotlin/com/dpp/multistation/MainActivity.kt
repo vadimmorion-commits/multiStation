@@ -122,7 +122,14 @@ class MainActivity : Activity() {
                         retryButton?.visibility = android.view.View.GONE
                         if (!loaded) {
                             loaded = true
-                            webView?.loadUrl(url)
+                            // Открыли значком «Фото»/«Видео» или ярлыком: раздел в адресе, чтобы страница
+                            // сразу показала его, без мелькания домашнего экрана.
+                            val section = pendingOpen?.takeIf { it == "photos" || it == "videos" }
+                            if (section != null) pendingOpen = null
+                            webView?.loadUrl(
+                                if (section == null) url
+                                else Uri.parse(url).buildUpon().appendQueryParameter("open", section).build().toString()
+                            )
                         }
                     } else {
                         showOldWebView()
@@ -130,6 +137,8 @@ class MainActivity : Activity() {
                 }
                 error != null -> {
                     status.text = error
+                    status.visibility = android.view.View.VISIBLE
+                    retryButton?.visibility = android.view.View.VISIBLE
                     handler.postDelayed(this, 1000)
                 }
                 else -> handler.postDelayed(this, 100)
@@ -302,7 +311,7 @@ class MainActivity : Activity() {
         container.addView(web)
         status = TextView(this).apply {
             text = "Запуск узла…"
-            setTextColor(Color.DKGRAY)
+            setTextColor(Color.LTGRAY) // фон тёмный: тёмно-серый текст выглядел как пустой чёрный экран
             textSize = 16f
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
@@ -375,6 +384,8 @@ class MainActivity : Activity() {
             pendingOpen = allowed
             return
         }
+        // Галерея: «Назад» из сетки закрывает программу, а не ведёт по прежним экранам.
+        if (allowed != "chats") web.clearHistory()
         val sec = JSONObject.quote(allowed)
         val js = "(function(){var d={section:$sec};window.__dppLastOpen=d;" +
             "try{window.dispatchEvent(new CustomEvent('dpp:open',{detail:d}))}catch(_){}" +
@@ -477,6 +488,20 @@ class MainActivity : Activity() {
                 }
             } else null
             cb.onReceiveValue(uris)
+            return
+        }
+        if (requestCode == PhoneTrash.REQ_TRASH || requestCode == PhoneTrash.REQ_PURGE) {
+            val ok = resultCode == RESULT_OK
+            Thread {
+                val ids = PhoneTrash.result(this, requestCode, ok)
+                if (ok) MediaStoreBridge.push(this)
+                val detail = JSONObject().put("ids", org.json.JSONArray(ids)).toString()
+                runOnUiThread {
+                    webView?.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('dpp:trash',{detail:$detail}))", null
+                    )
+                }
+            }.start()
             return
         }
         if (requestCode == REQ_SCAN) {
@@ -1167,6 +1192,52 @@ class MainActivity : Activity() {
             runOnUiThread { if (fromNodePage() && id != null) openDocument(id) }
         }
 
+        /** Экран «Рекомендации по месту» (поиск крупного, дубли, переход к приложениям). Сам ничего не удаляет. */
+        @JavascriptInterface
+        fun openStorageAdvisor() {
+            runOnUiThread {
+                if (fromNodePage()) startActivity(Intent(this@MainActivity, StorageAdvisorActivity::class.java))
+            }
+        }
+
+        /** Корзина телефона: срок хранения и сколько убранного этой программой ещё лежит. */
+        @JavascriptInterface
+        fun trashInfo(): String = if (onNodePage()) PhoneTrash.info(this@MainActivity) else "{}"
+
+        @JavascriptInterface
+        fun trashResolvable(json: String?): String =
+            if (json == null || !onNodePage()) "[]" else PhoneTrash.resolvable(this@MainActivity, json)
+
+        @JavascriptInterface
+        fun trashMedia(json: String?) {
+            if (json == null || json.length > 200_000) return
+            runOnUiThread { if (fromNodePage()) Thread { PhoneTrash.trash(this@MainActivity, json) }.start() }
+        }
+
+        @JavascriptInterface
+        fun setTrashDays(days: Int) {
+            runOnUiThread { if (fromNodePage()) PhoneTrash.setDays(this@MainActivity, days) }
+        }
+
+        @JavascriptInterface
+        fun emptyTrash() {
+            runOnUiThread { if (fromNodePage()) Thread { PhoneTrash.purge(this@MainActivity, true) }.start() }
+        }
+
+        private fun onNodePage(): Boolean = pageUrl?.let { isNodeUrl(Uri.parse(it)) } == true
+
+        /** Включены ли отдельные значки «Фото» и «Видео» на домашнем экране. */
+        @JavascriptInterface
+        fun shortcutIcons(): String = JSONObject()
+            .put("photos", SectionLauncherActivity.isOn(this@MainActivity, "photos"))
+            .put("videos", SectionLauncherActivity.isOn(this@MainActivity, "videos"))
+            .toString()
+
+        @JavascriptInterface
+        fun setShortcutIcon(section: String?, on: Boolean) {
+            runOnUiThread { if (fromNodePage()) SectionLauncherActivity.set(this@MainActivity, section, on) }
+        }
+
         /** Системное окно «Поделиться» для выбранных файлов (только со страницы своего узла). */
         @JavascriptInterface
         fun shareFiles(payload: String?) {
@@ -1352,6 +1423,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(waitForNode)
+        // Истёк срок хранения в корзине: спросить при открытии программы (не в фоне). Узел мог ещё не подняться.
+        handler.postDelayed({
+            if (!isFinishing && !isDestroyed && hasWindowFocus()) Thread { PhoneTrash.purge(this, false) }.start()
+        }, 4000)
         if (awaitingFilesAccess) {
             awaitingFilesAccess = false
             publishAccess()

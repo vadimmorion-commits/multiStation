@@ -80,6 +80,42 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Отдельные значки «Фото» и «Видео»: выключены, пока их не включат в настройках. -->
+        <activity
+            android:name=".SectionLauncherActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <activity-alias
+            android:name=".PhotosIcon"
+            android:targetActivity=".SectionLauncherActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_photos"
+            android:roundIcon="@mipmap/ic_photos"
+            android:label="@string/shortcut_photos">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".VideosIcon"
+            android:targetActivity=".SectionLauncherActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_videos"
+            android:roundIcon="@mipmap/ic_videos"
+            android:label="@string/shortcut_videos">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false"

@@ -177,9 +177,10 @@ object MediaStoreBridge {
     private fun thumbnail(ctx: Context, uri: Uri): ParcelFileDescriptor? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val dir = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
-        val file = File(dir, "${uri.path.orEmpty().replace('/', '_')}_768.jpg")
+        // 512: такие уменьшенные копии Android обычно уже имеет; крупнее — разбирает оригинал заново.
+        val file = File(dir, "${uri.path.orEmpty().replace('/', '_')}_512.jpg")
         if (!file.isFile || file.length() == 0L) {
-            val bitmap = ctx.contentResolver.loadThumbnail(uri, Size(768, 768), null)
+            val bitmap = ctx.contentResolver.loadThumbnail(uri, Size(512, 512), null)
             val part = File(dir, "${file.name}.${Thread.currentThread().id}.part")
             part.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
             bitmap.recycle()

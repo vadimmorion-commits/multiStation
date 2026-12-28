@@ -331,9 +331,9 @@ export const INITIAL_STREAMS: ExternalStream[] = [
 export const INITIAL_PLUGINS: CodecPlugin[] = [
   {
     id: 'codec-ffmpeg',
-    title: 'Кодек-пак FFmpeg (MKV, MOV, HEVC, AC3/DTS)',
-    descriptionRu: 'Локальный ffmpeg/ffprobe: транскодирование в H.264/Opus на лету, извлечение дорожек и субтитров из MKV.',
-    descriptionEn: 'Local ffmpeg/ffprobe: on-the-fly H.264/Opus transcoding, audio track and subtitle extraction from MKV.',
+    title: 'Форматы MKV, AVI, AC3/DTS',
+    descriptionRu: 'Программа не перекодирует видео. То, что не играет в окне, открывайте в другом проигрывателе.',
+    descriptionEn: 'The app does not transcode video. Open what does not play here in another player.',
     version: '0.1.0',
     formats: 'mkv, mov, avi, hevc, ac3, dts, flac',
     size: '28.4 МБ',

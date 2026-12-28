@@ -687,11 +687,41 @@ pub struct NodeConfig {
     pub advertise_url: Option<String>,
 }
 
+/// Плейлисты IPTV этого устройства (`iptv.rs`): не события журнала, не синхронизируются.
+pub(crate) const IPTV_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS iptv_playlists (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    url        TEXT,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS iptv_channels (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    playlist_id   INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    name_key      TEXT NOT NULL,
+    grp           TEXT NOT NULL DEFAULT '',
+    favorite      INTEGER NOT NULL DEFAULT 0,
+    child_allowed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS iptv_channels_playlist ON iptv_channels(playlist_id, grp);
+CREATE TABLE IF NOT EXISTS iptv_urls (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL,
+    url        TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    referer    TEXT NOT NULL DEFAULT '',
+    dead       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS iptv_urls_channel ON iptv_urls(channel_id);
+";
+
 /// Схема и миграции базы узла: та же последовательность при открытии узла и после восстановления из резервной
 /// копии (старая копия могла быть сделана до появления новых таблиц и столбцов). Повторный вызов безопасен.
 pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(crate::doc_scan::SCHEMA)?;
+    conn.execute_batch(IPTV_SCHEMA)?;
     // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
     crate::events::migrate(conn)?;
     // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).

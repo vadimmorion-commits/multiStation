@@ -136,7 +136,10 @@ import {
   installPlugin,
   removePlugin,
   PluginCatalogItem,
+  cleanupLocalMedia,
 } from './api';
+import { loadShortcutFolders } from './lib/shortcutFolders';
+import { phoneTrashable, trashOnPhone } from './lib/phoneTrash';
 
 // Декор и его панель загружаются, только когда включены. Не загрузились — приложение работает без них.
 const AmbientDecorLayer = lazy(() =>
@@ -219,10 +222,16 @@ interface NavEntry {
   depth: number;
 }
 
+/** Раздел, с которым запущена страница (значок или ярлык на телефоне): сразу нужный экран, без домашнего. */
+function launchSection(): 'photos' | 'videos' | null {
+  const open = new URLSearchParams(window.location.search).get('open');
+  return open === 'photos' || open === 'videos' ? open : null;
+}
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
   // Выбранный раздел. 'home' (плитки) есть только у оболочки launcher, в классической это «Обзор».
-  const [chosenSection, setSection] = useState<SectionId>('home');
+  const [chosenSection, setSection] = useState<SectionId>(() => launchSection() ? 'media' : 'home');
   const phone = useMediaQuery(PHONE_QUERY);
   const shell: UiShell = phone && settings.mobileUiShell !== 'same' ? settings.mobileUiShell : settings.uiShell;
   const launcher = shell === 'launcher';
@@ -251,7 +260,18 @@ export default function App() {
   const [firstRunScaleOpen, setFirstRunScaleOpen] = useState(() => !hasChosenScaleOnFirstRun());
   const [depth, setDepth] = useState(0);
   const [hydrated, setHydrated] = useState(false);
-  const [mediaTab, setMediaTab] = useState<MediaTab>('video');
+  const [mediaTab, setMediaTab] = useState<MediaTab>(() => (launchSection() === 'photos' ? 'photos' : 'video'));
+  // «Как галерея»: открыто ярлыком или значком «Фото»/«Видео» — только сетка, «Назад» закрывает программу.
+  const [gallery, setGallery] = useState<'photos' | 'video' | null>(() => {
+    const s = launchSection();
+    return s === 'photos' ? 'photos' : s === 'videos' ? 'video' : null;
+  });
+  const [openFolder, setOpenFolder] = useState<{ tab: MediaTab; folder: string; nonce: number } | null>(() => {
+    const s = launchSection();
+    return s ? { tab: s === 'photos' ? 'photos' : 'video', folder: loadShortcutFolders()[s] || '', nonce: 1 } : null;
+  });
+  const openNonceRef = useRef(1);
+  const galleryActive = !!gallery && chosenSection === 'media' && mediaTab === gallery;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -370,6 +390,8 @@ export default function App() {
 
   // Lightbox
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  // Порядок, в котором фото показаны в сетке (папка, поиск, сортировка): просмотр листает так же.
+  const [lightboxIds, setLightboxIds] = useState<string[] | null>(null);
 
   // Persistent Music Player & Equalizer State
   const [currentTrackId, setCurrentTrackId] = useState<string>('');
@@ -888,6 +910,35 @@ export default function App() {
       .then((items) => setPhotos(items && items.length ? items.map(mapFramePhoto) : []))
       .catch(() => {});
   };
+
+  const lightboxPhotos = useMemo(() => {
+    if (!lightboxIds) return photos;
+    const byId = new Map(photos.map((p) => [p.id, p]));
+    return lightboxIds.flatMap((id) => byId.get(id) ?? []);
+  }, [photos, lightboxIds]);
+
+  // Система убрала файлы в корзину: убрать их из списков и из указателя узла.
+  const afterTrashRef = useRef<(ids: string[]) => void>(() => {});
+  afterTrashRef.current = (ids: string[]) => {
+    if (!ids.length) return;
+    const gone = new Set(ids);
+    setPhotos((prev) => prev.filter((p) => !gone.has(p.id)));
+    setLocalMedia((prev) => prev.filter((m) => !gone.has(m.id)));
+    if (lightboxIdx !== null) {
+      const left = lightboxPhotos.filter((p) => !gone.has(p.id)).length;
+      setLightboxIdx(left ? Math.min(lightboxIdx, left - 1) : null);
+    }
+    reloadPhotos();
+    cleanupLocalMedia()
+      .then(() => reloadLocalMedia())
+      .catch(() => {});
+    showToast(settings.lang === 'ru' ? `Перемещено в корзину: ${ids.length}` : `Moved ${ids.length} item(s) to trash`);
+  };
+  useEffect(() => {
+    const onTrash = (e: Event) => afterTrashRef.current((e as CustomEvent<{ ids?: string[] }>).detail?.ids ?? []);
+    window.addEventListener('dpp:trash', onTrash);
+    return () => window.removeEventListener('dpp:trash', onTrash);
+  }, []);
 
   // Первая загрузка и догрузка тегов: пока узел разбирает файлы, список обновляется.
   useEffect(() => {
@@ -1450,6 +1501,7 @@ export default function App() {
   };
 
   const navigate = (sec: SectionId, nextMediaTab?: MediaTab) => {
+    setGallery(null);
     const leavingVideoView =
       (sec !== 'media' || (nextMediaTab && nextMediaTab !== 'video')) &&
       (videoModalOpen || (videoPlaying && !videoPipOpen));
@@ -1474,9 +1526,21 @@ export default function App() {
   // Раздел, который просит открыть ярлык (ПК `dpp ui --open ...` или значок Android): только после входа.
   const openNamedSection = (name: string | null | undefined) => {
     const value = typeof name === 'string' ? name.trim() : '';
-    if (value === 'photos') navigate('media', 'photos');
-    else if (value === 'videos') navigate('media', 'video');
-    else if (value === 'chats') navigate('chats');
+    if (value === 'photos' || value === 'videos') {
+      const tab = value === 'photos' ? 'photos' : 'video';
+      // Без шага в истории: «Назад» из галереи должен закрывать программу, а не вести на домашний экран.
+      writeHistory('replace', { section: 'media', mediaTab: tab, depth: 0 });
+      setSection('media');
+      setMediaTab(tab);
+      setGallery(tab);
+      setLightboxIdx(null);
+      setMobileMenuOpen(false);
+      setNotifOpen(false);
+      setShellPickerOpen(false);
+      setDockMoreOpen(false);
+      setHeaderMoreOpen(false);
+      setOpenFolder({ tab, folder: loadShortcutFolders()[value] || '', nonce: ++openNonceRef.current });
+    } else if (value === 'chats') navigate('chats');
   };
   // Обработчик меняется при каждой отрисовке, а подписка одна: держим свежий в ссылке.
   const openNamedSectionRef = useRef(openNamedSection);
@@ -1493,6 +1557,7 @@ export default function App() {
     const timer = window.setInterval(ask, 1500);
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent).detail as { section?: string } | undefined;
+      (window as unknown as { __dppLastOpen?: unknown }).__dppLastOpen = null;
       openNamedSectionRef.current(detail?.section);
     };
     window.addEventListener('dpp:open', onOpen);
@@ -2030,7 +2095,7 @@ export default function App() {
 
   return (
     <div data-shell={shell} data-rail={sidebar && settings.sidebarCollapsed ? 'true' : undefined} className="ms-app-root min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {ambient.style !== 'off' && (
+      {ambient.style !== 'off' && !galleryActive && (
         <Suspense fallback={null}>
           <AmbientDecorLayer
             theme={ambient.theme}
@@ -2095,7 +2160,7 @@ export default function App() {
         aria-hidden={mobileMenuOpen || undefined}
       >
         {/* Clean Top Header Bar */}
-        <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-4">
+        <header hidden={galleryActive} style={galleryActive ? { display: 'none' } : undefined} className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Mobile menu button + Section breadcrumb */}
           <div className="flex items-center gap-1 sm:gap-3 min-w-0 lg:shrink-0">
             <button
@@ -2393,6 +2458,7 @@ export default function App() {
         >
           <div
             data-testid="main-notices"
+            style={galleryActive ? { display: 'none' } : undefined}
             className={
               section === 'chats'
                 ? 'shrink-0 empty:hidden max-h-[35dvh] overflow-y-auto px-3 pt-3 lg:px-0 lg:pt-0 lg:max-h-[35dvh]'
@@ -2543,6 +2609,7 @@ export default function App() {
                 }}
                 onStartCall={handleStartCall}
                 onOpenPhotoLightbox={(src) => {
+                  setLightboxIds(null);
                   const idx = photos.findIndex((p) => p.src === src);
                   setLightboxIdx(idx >= 0 ? idx : 0);
                 }}
@@ -2601,6 +2668,9 @@ export default function App() {
                 }
                 onScan={startScan}
                 onShare={handleShareMedia}
+                openFolder={openFolder}
+                gallery={galleryActive}
+                onExitGallery={() => navigate(homeSection)}
                 onRefreshLibrary={() => {
                   void reloadLocalMedia();
                   reloadPhotos();
@@ -2611,7 +2681,10 @@ export default function App() {
                   setPhotoFrameOpen(true);
                 }}
                 onOpenVideo={handleOpenVideoModal}
-                onOpenPhoto={(idx) => setLightboxIdx(idx)}
+                onOpenPhoto={(id, order) => {
+                  setLightboxIds(order);
+                  setLightboxIdx(Math.max(0, order.indexOf(id)));
+                }}
                 onTogglePhotoShare={(id) => {
                   if (!SHOW_PHOTO_FAMILY_ACCESS) return;
                   setPhotos((prev) =>
@@ -3219,6 +3292,9 @@ export default function App() {
             isPlaying={videoPlaying}
             positionSec={activeVideoPosSec}
             muted={videoMuted}
+            volume={settings.outputVolume}
+            outputDeviceId={settings.outputDeviceId}
+            onVolume={(v) => updateSettings({ outputVolume: v })}
             hasBottomMiniPlayer={musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music')}
             isDuringCall={callState.active || Boolean(incomingCall)}
             interruptedByCall={Boolean(interruptedReason === 'call' && !videoPlaying)}
@@ -3245,6 +3321,7 @@ export default function App() {
         {/* Compact Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile Navigation"
+          style={galleryActive ? { display: 'none' } : undefined}
           className={`lg:hidden fixed bottom-0 inset-x-0 z-30 h-[calc(3.5rem+var(--safe-bottom))] pb-[var(--safe-bottom)] bg-[var(--bg-sidebar)]/95 backdrop-blur-md border-t border-[var(--border-hairline)] grid ${
             launcher ? 'grid-cols-3' : 'grid-cols-5'
           }`}
@@ -3319,11 +3396,13 @@ export default function App() {
       )}
 
       <PhotoLightbox
-        photos={photos}
+        photos={lightboxPhotos}
         index={lightboxIdx}
         lang={settings.lang}
         onClose={() => setLightboxIdx(null)}
         onChangeIndex={setLightboxIdx}
+        onShare={(id) => handleShareMedia('photos', [id])}
+        onTrash={(id) => (deviceRole.restrictions.allowFileDelete && phoneTrashable([id]).length ? () => trashOnPhone([id]) : undefined)}
         onToggleShare={(id) => {
           if (!SHOW_PHOTO_FAMILY_ACCESS) return;
           setPhotos((prev) =>

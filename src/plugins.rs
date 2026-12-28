@@ -12,9 +12,9 @@ use std::sync::Arc;
 const BUILTIN_CATALOG: &str = r#"[
   {
     "id": "codec-ffmpeg",
-    "title": "Кодек-пак FFmpeg (MKV, MOV, HEVC, AC3/DTS)",
+    "title": "Форматы MKV, AVI, AC3/DTS",
     "kind": "codec-pack",
-    "description": "Локальный ffmpeg/ffprobe: транскод в H.264/Opus на лету, извлечение дорожек и субтитров из MKV.",
+    "description": "Программа не перекодирует видео. То, что не играет в окне, открывайте в другом проигрывателе.",
     "mime": ["video/x-matroska", "video/quicktime", "video/x-msvideo", "video/x-ms-wmv", "video/mp2t"],
     "codecs": ["h264", "hevc", "vp9", "av1", "aac", "ac3", "eac3", "dts", "mp3", "opus", "flac"],
     "exts": ["mkv", "mov", "avi", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg", "3gp", "alac", "wma", "ape", "dsf"],

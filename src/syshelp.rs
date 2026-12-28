@@ -31,8 +31,9 @@ pub const WORN_HEALTHY_BELOW_PERCENT: f64 = 60.0;
 pub const MIN_DUP_SIZE: u64 = 1024;
 pub const MAX_SCAN_ENTRIES: usize = 20_000;
 
-pub const NEEDS_ADMIN_RU: &str = "Для этого изменения нужно запустить DPP от имени администратора.";
-pub const NEEDS_ADMIN_EN: &str = "This change requires running DPP as administrator.";
+pub const NEEDS_ADMIN_RU: &str =
+    "Для этого изменения нужно запустить MultiStation от имени администратора.";
+pub const NEEDS_ADMIN_EN: &str = "This change requires running MultiStation as administrator.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
@@ -3691,6 +3692,28 @@ pub fn apply_package(
     confirm_battery: bool,
 ) -> AppResult<Value> {
     apply_package_ids(node, ops, weak_pc_package(), confirm_battery)
+}
+
+/// Только отмеченные пользователем пункты пакета. Чужие идентификаторы и пустой выбор отвергаются целиком.
+pub fn apply_package_selected(
+    node: &Arc<Node>,
+    ops: &dyn SystemOps,
+    wanted: &[String],
+    confirm_battery: bool,
+) -> AppResult<Value> {
+    require_adult(node)?;
+    let package = weak_pc_package();
+    if wanted.is_empty() || wanted.iter().any(|w| !package.contains(&w.as_str())) {
+        return Err(AppError::bad_request(
+            "ids must be a non-empty subset of the package",
+        ));
+    }
+    let ids: Vec<&str> = package
+        .iter()
+        .copied()
+        .filter(|id| wanted.iter().any(|w| w == id))
+        .collect();
+    apply_package_ids(node, ops, &ids, confirm_battery)
 }
 
 /// Пакет с защищённой целью отвергается целиком, до питания, прав и первого шага.

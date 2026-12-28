@@ -5,6 +5,7 @@ import { errorText } from '../lib/humanError';
 import { Lang } from '../types';
 import { ChildModeNotice } from './ChildModeNotice';
 import { Icon } from './Icons';
+import { IptvPanel } from './IptvPanel';
 import { SoftNotice } from './SoftNotice';
 
 interface VideoSource {
@@ -103,10 +104,11 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
   );
 
   if (child) {
+    // Ребёнок видит только каналы, отмеченные взрослым; нет ни одного — раздел закрыт.
     return (
       <div className="space-y-5" data-testid="cinema">
         {header}
-        <ChildModeNotice lang={lang} place="cinema" />
+        <IptvPanel key="child" lang={lang} child onNotify={onNotify} emptyForChild={<ChildModeNotice lang={lang} place="cinema" />} />
       </div>
     );
   }
@@ -175,6 +177,8 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
           <span>{t('Источники', 'Sources')}</span>
         </button>
       </div>
+
+      <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} />
 
       {playing && (
         <div ref={playerRef} className="ms-card overflow-hidden" data-testid="cinema-player">

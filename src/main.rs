@@ -148,7 +148,8 @@ async fn run_node_command(command: Commands) -> AppResult<()> {
             }
             let data_dir = data_dir_or_default(data_dir);
             dpp::install_mode::migrate_on_start(&data_dir).await;
-            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false, None).await
+            dpp::server::run_serve(data_dir, port, peer_port, name, advertise_url, false, None)
+                .await
         }
         Commands::Ui {
             data_dir,

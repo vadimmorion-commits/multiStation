@@ -36,7 +36,7 @@ fn unreachable_portal() -> AppError {
     AppError::bad_request("the portal did not answer").with_code("video_msx_unreachable")
 }
 
-fn public_ip(ip: IpAddr) -> bool {
+pub(crate) fn public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => crate::reach::is_public_v4(&v4),
         // Только глобальные адреса 2000::/3: всё остальное — своя сеть или служебное.

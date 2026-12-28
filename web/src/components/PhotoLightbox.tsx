@@ -11,7 +11,11 @@ interface PhotoLightboxProps {
   onClose: () => void;
   onChangeIndex: (idx: number) => void;
   onToggleShare: (id: string) => void;
+  /** «Поделиться» тем же окном, что и из сетки. */
+  onShare: (id: string) => void;
   onNotify: (msg: string) => void;
+  /** Действие «в корзину телефона» для этого фото, если оно доступно. */
+  onTrash?: (id: string) => (() => void) | undefined;
 }
 
 export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
@@ -21,8 +25,12 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
   onClose,
   onChangeIndex,
   onToggleShare,
+  onShare,
   onNotify,
+  onTrash,
 }) => {
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const lastTap = useRef(0);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const stripRef = useRef<HTMLDivElement | null>(null);
@@ -52,6 +60,7 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
 
   if (index === null || !photos[index]) return null;
   const photo = photos[index];
+  const trash = onTrash?.(photo.id);
 
   return (
     <div
@@ -115,6 +124,28 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
             </span>
           </button>
           )}
+          {trash && (
+            <button
+              type="button"
+              data-testid="lightbox-trash"
+              onClick={trash}
+              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+              title={lang === 'ru' ? 'В корзину' : 'Move to trash'}
+              aria-label={lang === 'ru' ? 'В корзину' : 'Move to trash'}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="lightbox-share"
+            onClick={() => onShare(photo.id)}
+            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+            title={lang === 'ru' ? 'Поделиться' : 'Share'}
+            aria-label={lang === 'ru' ? 'Поделиться' : 'Share'}
+          >
+            <Icon name="share" size={16} />
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -145,7 +176,27 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       </div>
 
       {/* Center Image Stage */}
-      <div className="flex-1 relative flex items-center justify-center overflow-hidden p-3 sm:p-8">
+      <div
+        className="flex-1 relative flex items-center justify-center overflow-hidden p-3 sm:p-8"
+        onTouchStart={(e) => {
+          // Листание пальцем и двойное касание для увеличения — как в галерее.
+          touch.current = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+        }}
+        onTouchEnd={(e) => {
+          const from = touch.current;
+          touch.current = null;
+          if (!from || (e.target as HTMLElement).closest('button')) return;
+          const dx = e.changedTouches[0].clientX - from.x;
+          const dy = e.changedTouches[0].clientY - from.y;
+          if (zoom === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+            onChangeIndex((index + (dx < 0 ? 1 : -1) + photos.length) % photos.length);
+          } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+            const now = Date.now();
+            if (now - lastTap.current < 300) setZoom((z) => (z === 1 ? 2.5 : 1));
+            lastTap.current = now;
+          }
+        }}
+      >
         <button
           type="button"
           onClick={() => onChangeIndex((index - 1 + photos.length) % photos.length)}
@@ -177,7 +228,10 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       <div className="px-3.5 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] border-t border-white/10 flex items-center justify-between gap-3 text-xs text-slate-300">
         <span className="hidden sm:inline truncate">{photo.camera}</span>
         <div ref={stripRef} data-testid="photo-strip" className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar ml-auto">
-          {photos.map((p, i) => (
+          {/* Только соседние кадры и миниатюры: тысячи оригиналов разом телефон не выдержит. */}
+          {photos.slice(Math.max(0, index - 12), index + 13).map((p, n) => {
+            const i = Math.max(0, index - 12) + n;
+            return (
             <button
               key={p.id}
               type="button"
@@ -191,13 +245,14 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
               }`}
             >
               <img
-                src={p.src}
+                src={p.thumb || p.src}
                 alt={p.title}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
             </button>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

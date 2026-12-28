@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppSettings, AudioDeviceOption, VideoItem } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
+import { useFloatingBox } from '../lib/floatingBox';
+import { canPickOutput, ResizeHandles, useVideoSound, VolumeControl } from './PlayerBits';
 
 interface VideoModalPlayerProps {
   open: boolean;
@@ -63,6 +65,8 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
     else stageRef.current?.requestFullscreen().catch(() => {});
   };
   const [showControlsPanel, setShowControlsPanel] = useState(false);
+  const win = useFloatingBox('multistation_player_window_v1', () => ({ top: 0, bottom: 0 }));
+  useVideoSound(videoRef, settings.outputVolume, settings.outputDeviceId, `${open}:${video.videoUrl}`);
   const [videoSpeed, setVideoSpeed] = useState('1×');
   const [videoQuality, setVideoQuality] = useState(video.resolution || 'Auto');
   const [videoAudioTrack, setVideoAudioTrack] = useState(0);
@@ -135,6 +139,7 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
 
   const safeDur = Math.max(1, video.durationSec || 1);
   const currentSub = video.subtitleTracks.find((s) => s.id === videoSubId);
+  const outputs = audioDevices.filter((d) => d.kind === 'audiooutput' && d.id !== 'os-audiooutput-default' && d.id.startsWith('os-'));
 
   return (
     <div
@@ -145,11 +150,21 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
       className="fixed inset-0 z-50 bg-black/82 backdrop-blur-sm flex items-center justify-center p-2 sm:p-5"
     >
       <div
+        ref={win.ref}
+        style={win.style}
+        {...win.pinchHandlers}
+        data-testid="player-window"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl max-h-[94dvh] rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl flex flex-col"
+        className="relative w-full max-w-5xl max-h-[94dvh] rounded-2xl overflow-hidden bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl flex flex-col"
       >
         {/* Top bar */}
-        <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+        <ResizeHandles start={win.startResize} ru={lang === 'ru'} />
+        <div
+          data-testid="player-title-bar"
+          onPointerDown={win.startDrag}
+          onDoubleClick={win.reset}
+          className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 cursor-move touch-none select-none"
+        >
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
               {video.title}
@@ -202,7 +217,7 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
 
         {/* Body: Video Stage + Optional Track Drawer */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto">
-          <div ref={stageRef} className="relative flex-1 min-h-[240px] sm:min-h-[380px] aspect-[16/9] bg-black overflow-hidden select-none flex items-center justify-center">
+          <div ref={stageRef} className={`relative flex-1 touch-none ${win.sized ? 'min-h-0' : 'min-h-[240px] sm:min-h-[380px] aspect-[16/9]'} bg-black overflow-hidden select-none flex items-center justify-center`}>
             {video.videoUrl ? (
               <video
                 ref={videoRef}
@@ -301,14 +316,13 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
                   >
                     +15s
                   </button>
-                  <button
-                    type="button"
-                    onClick={onToggleMute}
-                    className="p-2 rounded-lg bg-white/12 hover:bg-white/22 cursor-pointer"
-                    aria-label={muted ? 'Unmute' : 'Mute'}
-                  >
-                    <Icon name={muted ? 'volume-mute' : 'volume'} size={14} />
-                  </button>
+                  <VolumeControl
+                    lang={lang}
+                    volume={settings.outputVolume}
+                    muted={muted}
+                    onToggleMute={onToggleMute}
+                    onVolume={(v) => onUpdateSettings({ outputVolume: v })}
+                  />
                 </div>
 
                 <div className="flex items-center gap-2 text-xs">
@@ -441,34 +455,42 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs text-[var(--text-secondary)] block">
-                  {tr(lang, 'outputDeviceShort')}
-                </label>
-                <select
-                  value={settings.outputDeviceId}
-                  onChange={(e) => {
-                    const chosen = audioDevices.find((d) => d.id === e.target.value);
-                    onUpdateSettings({ outputDeviceId: e.target.value });
-                    if (chosen) {
+              {/* Выбор вывода есть, только где платформа умеет его менять (в оболочке Android — нет). */}
+              {canPickOutput() && (
+                <div className="space-y-1">
+                  <label className="text-xs text-[var(--text-secondary)] block">
+                    {tr(lang, 'outputDeviceShort')}
+                  </label>
+                  <select
+                    data-testid="video-output"
+                    value={outputs.some((d) => d.id === settings.outputDeviceId) ? settings.outputDeviceId : ''}
+                    onChange={(e) => {
+                      const chosen = outputs.find((d) => d.id === e.target.value);
+                      onUpdateSettings({ outputDeviceId: e.target.value });
                       onNotify(
                         lang === 'ru'
-                          ? `Вывод звука: ${chosen.label}`
-                          : `Audio output: ${chosen.label}`
+                          ? `Вывод звука: ${chosen?.label ?? 'как в системе'}`
+                          : `Audio output: ${chosen?.label ?? 'system default'}`
                       );
-                    }
-                  }}
-                  className="ms-select text-xs"
-                >
-                  {audioDevices
-                    .filter((d) => d.kind === 'audiooutput')
-                    .map((dev) => (
+                    }}
+                    className="ms-select text-xs"
+                  >
+                    <option value="">{lang === 'ru' ? 'Как в системе' : 'System default'}</option>
+                    {outputs.map((dev) => (
                       <option key={dev.id} value={dev.id}>
                         {dev.label}
                       </option>
                     ))}
-                </select>
-              </div>
+                  </select>
+                  {!outputs.length && (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {lang === 'ru'
+                        ? 'Браузер не называет другие устройства без доступа к микрофону. Переключить звук можно в системе.'
+                        : 'The browser does not list other devices without microphone access. Switch output in the system.'}
+                    </p>
+                  )}
+                </div>
+              )}
             </aside>
           )}
         </div>

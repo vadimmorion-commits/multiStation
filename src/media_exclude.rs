@@ -107,7 +107,11 @@ pub fn purge(conn: &Connection, list: &[String]) -> AppResult<u64> {
     let media: Vec<(String, String, String)> = {
         let mut stmt = conn.prepare("SELECT id, path, folder FROM local_media")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2).unwrap_or_default()))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, String>(2).unwrap_or_default(),
+            ))
         })?;
         rows.collect::<Result<_, _>>()?
     };
@@ -129,7 +133,8 @@ pub fn purge(conn: &Connection, list: &[String]) -> AppResult<u64> {
     };
     for path in photos {
         if is_excluded(list, &path) {
-            removed += conn.execute("DELETE FROM local_photos WHERE path=?1", params![path])? as u64;
+            removed +=
+                conn.execute("DELETE FROM local_photos WHERE path=?1", params![path])? as u64;
         }
     }
     Ok(removed)
@@ -252,7 +257,11 @@ mod tests {
         let removed = purge(&conn, &list).unwrap();
         assert_eq!(removed, 3);
         let left: i64 = conn
-            .query_row("SELECT (SELECT COUNT(*) FROM local_media) + (SELECT COUNT(*) FROM local_photos)", [], |r| r.get(0))
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM local_media) + (SELECT COUNT(*) FROM local_photos)",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(left, 2);
     }

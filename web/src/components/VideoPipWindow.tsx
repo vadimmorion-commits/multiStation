@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lang, VideoItem } from '../types';
 import { Icon } from './Icons';
+import { useFloatingBox } from '../lib/floatingBox';
+import { ResizeHandles, useVideoSound, VolumeControl } from './PlayerBits';
 
 interface VideoPipWindowProps {
   lang: Lang;
@@ -8,6 +10,9 @@ interface VideoPipWindowProps {
   isPlaying: boolean;
   positionSec: number;
   muted: boolean;
+  volume: number;
+  outputDeviceId: string;
+  onVolume: (v: number) => void;
   hasBottomMiniPlayer: boolean;
   isDuringCall: boolean;
   interruptedByCall: boolean;
@@ -34,6 +39,9 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
   isPlaying,
   positionSec,
   muted,
+  volume,
+  outputDeviceId,
+  onVolume,
   hasBottomMiniPlayer,
   isDuringCall,
   interruptedByCall,
@@ -47,6 +55,13 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Свободное окно не должно закрывать шапку, нижнее меню и полосу музыки.
+  const win = useFloatingBox('multistation_player_corner_v1', () => ({
+    top: 56,
+    bottom: (window.innerWidth < 1024 ? 56 : 0) + (hasBottomMiniPlayer ? 80 : 0),
+  }));
+  useVideoSound(videoRef, volume, outputDeviceId, video.videoUrl);
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(document.fullscreenElement === stageRef.current);
@@ -95,15 +110,21 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
 
   return (
     <div
+      ref={win.ref}
+      style={win.style}
+      {...win.pinchHandlers}
+      onPointerDown={win.startDrag}
+      data-testid="player-corner"
       role="region"
       aria-label={ru ? 'Видео в мини-окне (картинка в картинке)' : 'Video Picture-in-Picture'}
-      className={`fixed right-3 sm:right-4 z-40 w-[290px] sm:w-[380px] rounded-2xl overflow-hidden bg-[var(--bg-surface)] border shadow-2xl transition-all ${
+      className={`fixed right-3 sm:right-4 z-40 w-[290px] sm:w-[380px] flex flex-col rounded-2xl overflow-hidden bg-[var(--bg-surface)] border shadow-2xl cursor-move ${
         isDuringCall || interruptedByCall ? 'border-[var(--accent)]/70' : 'border-[var(--border-strong)]'
       } ${hasBottomMiniPlayer
         ? 'bottom-[calc(9.25rem+var(--safe-bottom))] lg:bottom-[calc(5.75rem+var(--safe-bottom)+var(--dock-space))]'
         : 'bottom-[calc(4.25rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom)+var(--dock-space))]'}`}
     >
-      <div ref={stageRef} className="relative aspect-[16/9] bg-black overflow-hidden group select-none">
+      <ResizeHandles start={win.startResize} ru={ru} />
+      <div ref={stageRef} className={`relative touch-none ${win.sized ? 'flex-1 min-h-0' : 'aspect-[16/9]'} bg-black overflow-hidden group select-none`}>
         {video.videoUrl ? (
           <video
             ref={videoRef}
@@ -115,7 +136,7 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
             onTimeUpdate={(e) => onSeek(e.currentTarget.currentTime)}
             onClick={onTogglePlay}
             onDoubleClick={toggleFullscreen}
-            className={`w-full h-full cursor-pointer ${isFullscreen ? 'object-contain' : 'object-cover'}`}
+            className={`w-full h-full cursor-pointer ${isFullscreen || win.sized ? 'object-contain' : 'object-cover'}`}
           />
         ) : (
           <img
@@ -214,14 +235,7 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
             <span className="text-[11px] font-mono tabular-nums">
               {formatDuration(positionSec)} / {formatDuration(safeDur)}
             </span>
-            <button
-              type="button"
-              onClick={onToggleMute}
-              className={`${btn} p-1.5`}
-              aria-label={muted ? 'Unmute' : 'Mute'}
-            >
-              <Icon name={muted ? 'volume-mute' : 'volume'} size={14} />
-            </button>
+            <VolumeControl lang={lang} volume={volume} muted={muted} onToggleMute={onToggleMute} onVolume={onVolume} />
           </div>
         </div>
 
@@ -231,17 +245,17 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onExpand}
-        className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+      <div
+        data-testid="player-title-bar"
+        onDoubleClick={win.reset}
+        className="shrink-0 w-full px-3 py-2 flex items-center justify-between gap-2 touch-none select-none"
       >
         <span className="text-xs font-medium text-[var(--text-primary)] truncate">{video.title}</span>
-        <span className="text-[11px] text-[var(--accent)] shrink-0 inline-flex items-center gap-1">
+        <button type="button" onClick={onExpand} className="text-[11px] text-[var(--accent)] shrink-0 inline-flex items-center gap-1 cursor-pointer">
           <Icon name="expand-window" size={13} />
           {ru ? 'Вернуть в окно' : 'Back to window'}
-        </span>
-      </button>
+        </button>
+      </div>
     </div>
   );
 };

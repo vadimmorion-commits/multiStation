@@ -37,6 +37,15 @@ export function MediaShareDialog({ ru, child, files, onClose, onDone }: {
   const nativeShare = typeof mediaBridge()?.shareFiles === 'function';
   const webShare = typeof navigator !== 'undefined' && typeof (navigator as Navigator & { share?: unknown }).share === 'function';
 
+  // Esc и кнопка «Назад» телефона (она шлёт Escape в окно) закрывают.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
+
   useEffect(() => {
     nodeApi('/api/chats')
       .then((r) => {
@@ -145,7 +154,18 @@ export function MediaShareDialog({ ru, child, files, onClose, onDone }: {
   };
 
   return (
-    <div className="p-3 rounded-lg border border-[var(--accent)] bg-[var(--bg-elevated)] space-y-2 text-xs" role="dialog" data-testid="share-dialog">
+    // Настоящее окно поверх всего: раньше блок стоял внутри страницы, и кнопки шапки лежали на нём.
+    <div
+      className="fixed inset-0 z-50 bg-black/65 flex items-end sm:items-center justify-center p-3 sm:p-4"
+      onClick={() => !busy && onClose()}
+    >
+    <div
+      className="ms-card w-full max-w-md max-h-[85dvh] overflow-y-auto p-4 space-y-3 text-xs shadow-2xl"
+      role="dialog"
+      aria-modal="true"
+      data-testid="share-dialog"
+      onClick={(e) => e.stopPropagation()}
+    >
       <div className="font-medium text-[var(--text-primary)]">{ru ? `Поделиться файлами: ${files.length}` : `Share ${files.length} file(s)`}</div>
       <div className="flex flex-wrap gap-4">
         <label className="flex items-center gap-1">
@@ -216,6 +236,7 @@ export function MediaShareDialog({ ru, child, files, onClose, onDone }: {
           </button>
         </div>
       )}
+    </div>
     </div>
   );
 }

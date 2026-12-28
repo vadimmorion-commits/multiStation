@@ -1,0 +1,178 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, expect, Page } from '@playwright/test';
+
+// IPTV по своему плейлисту: поток настоящий (ffmpeg готовит образец), сервер — локальный. Локальные адреса узел
+// пускает только в проверочной сборке с DPP_IPTV_ALLOW_LOCAL (см. global-setup). Нужны Edge (H.264) и ffmpeg.
+
+test.use({ channel: 'msedge' });
+test.describe.configure({ mode: 'serial' });
+test.setTimeout(90_000);
+
+let dir = '';
+let server: http.Server;
+let base = '';
+
+test.beforeAll(async () => {
+  dir = mkdtempSync(path.join(tmpdir(), 'dpp-iptv-'));
+  const source = ['-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '40',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '50', '-c:a', 'aac'];
+  execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'mpegts', path.join(dir, 'raw.ts')]);
+  execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod',
+    '-hls_segment_filename', path.join(dir, 'seg%d.ts'), path.join(dir, 'live.m3u8')]);
+  server = http.createServer((req, res) => {
+    const name = (req.url ?? '').split('?')[0].slice(1);
+    if (name === 'list.m3u') {
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      res.end([
+        '#EXTM3U',
+        '#EXTINF:-1 group-title="Спорт",Футбол', `${base}/gone.m3u8`,
+        '#EXTINF:-1 group-title="Спорт",Футбол', `${base}/live.m3u8`,
+        '#EXTINF:-1 group-title="Кино",Старое кино', `${base}/raw.ts`,
+        '#EXTINF:-1 group-title="Кино",Выключенный', `${base}/gone.ts`,
+        '',
+      ].join('\n'));
+      return;
+    }
+    const file = path.join(dir, name);
+    if (!/^[\w.]+$/.test(name) || !existsSync(file)) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' });
+    res.end(readFileSync(file));
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => {
+  server?.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function cinema(page: Page) {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto(process.env.DPP_URL!);
+  await page.waitForLoadState('networkidle');
+  await page.locator('nav[aria-label="Primary"]:visible').getByRole('button', { name: 'Кинотеатр' }).first().click();
+}
+
+const panel = (page: Page) => page.getByTestId('iptv');
+const channel = (page: Page, name: string) => panel(page).getByTestId('iptv-channel').filter({ hasText: name });
+const player = (page: Page) => page.getByTestId('iptv-player');
+const played = (page: Page) => player(page).locator('video').evaluate((v: HTMLVideoElement) => v.currentTime);
+
+const api = (page: Page, url: string, method = 'GET', body?: unknown) =>
+  page.evaluate(
+    async ({ url, method, body }) => {
+      const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      return { status: r.status, text: await r.text() };
+    },
+    { url, method, body },
+  );
+
+async function clear(page: Page) {
+  const { playlists } = JSON.parse((await api(page, '/api/iptv/playlists')).text);
+  for (const p of playlists) await api(page, `/api/iptv/playlists/${p.id}`, 'DELETE');
+}
+
+test('плейлист по адресу: группы, поиск, избранное, переход на другой адрес, MPEG-TS, неотвечающий канал', async ({ page }) => {
+  const problems: string[] = [];
+  page.on('pageerror', (e) => problems.push(e.message));
+  page.on('console', (m) => m.text().includes('Content Security Policy') && problems.push(m.text()));
+  await cinema(page);
+  await clear(page);
+  await page.getByTestId('iptv-add-open').click();
+  await page.getByTestId('iptv-add').getByLabel('Адрес плейлиста').fill(`${base}/list.m3u`);
+  await page.getByTestId('iptv-add').getByRole('button', { name: 'Добавить' }).click();
+  await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(3);
+  await expect(channel(page, 'Футбол')).toContainText('адресов: 2');
+
+  await panel(page).getByLabel('Группа').selectOption('g:Кино');
+  await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(2);
+  await panel(page).getByLabel('Группа').selectOption('all');
+  await panel(page).getByLabel('Найти канал').fill('ФУТ');
+  await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(1);
+  await panel(page).getByLabel('Найти канал').fill('');
+  await panel(page).getByRole('button', { name: 'Избранный: Футбол' }).click();
+  await panel(page).getByLabel('Только избранные').check();
+  await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(1);
+  await panel(page).getByLabel('Только избранные').uncheck();
+
+  // Первый адрес не отвечает — играет второй.
+  await channel(page, 'Футбол').getByRole('button', { name: 'Смотреть: Футбол' }).click();
+  await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
+  await expect.poll(() => played(page)).toBeGreaterThan(1);
+  await expect(player(page)).toContainText('адрес 2 из 2');
+
+  await channel(page, 'Старое кино').getByRole('button', { name: 'Смотреть: Старое кино' }).click();
+  await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
+  await expect.poll(() => played(page)).toBeGreaterThan(1);
+
+  await channel(page, 'Выключенный').getByRole('button', { name: 'Смотреть: Выключенный' }).click();
+  await expect(page.getByTestId('iptv-failed')).toBeVisible();
+  await expect(channel(page, 'Выключенный')).toContainText('не отвечает');
+
+  // Подделанная ссылка не открывается: узел не становится открытым прокси.
+  const u = Buffer.from('http://example.com/').toString('base64url');
+  expect((await api(page, `/api/iptv/hop/1?u=${u}&s=AAAA`)).status).toBe(403);
+  expect(problems).toEqual([]);
+});
+
+test('детский профиль: только отмеченные каналы, чужих нет и по прямому запросу; большой плейлист', async ({ page }) => {
+  await cinema(page);
+  const ids: Record<string, number> = {};
+  for (const c of JSON.parse((await api(page, '/api/iptv/channels')).text).channels) ids[c.name] = c.id;
+  const set = (role: string) =>
+    page.evaluate(async (role) => {
+      const post = (path: string, method: string, body: unknown) =>
+        fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      await post('/api/parent/password', 'POST', { password: 'parent-pass' });
+      await post('/api/parent/unlock', 'POST', { password: 'parent-pass' });
+      return (await post('/api/roles/policy', 'PUT', { role })).status;
+    }, role);
+  try {
+    expect(await set('child')).toBe(200);
+    await page.reload();
+    await cinema(page);
+    await expect(page.getByTestId('child-notice-cinema')).toBeVisible();
+    expect(await set('adult')).toBe(200);
+    await page.reload();
+    await cinema(page);
+    await channel(page, 'Футбол').getByLabel('детям').click();
+    await expect(channel(page, 'Футбол').getByLabel('детям')).toBeChecked();
+    expect(await set('child')).toBe(200);
+    await page.reload();
+    await cinema(page);
+    await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(1);
+    await expect(page.getByTestId('iptv-add-open')).toHaveCount(0);
+    expect((await api(page, `/api/iptv/channels/${ids['Старое кино']}/sources`)).status).toBe(404);
+    expect((await api(page, '/api/iptv/playlists')).status).toBe(403);
+    expect((await api(page, '/api/iptv/playlists', 'POST', { url: `${base}/list.m3u` })).status).toBe(403);
+    expect((await api(page, `/api/iptv/channels/${ids['Старое кино']}`, 'PUT', { child_allowed: true })).status).toBe(403);
+    expect((await api(page, `/api/iptv/channels/${ids['Футбол']}/address`)).status).toBe(403);
+    await channel(page, 'Футбол').getByRole('button', { name: 'Смотреть: Футбол' }).click();
+    await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
+  } finally {
+    await set('adult');
+  }
+  await page.reload();
+  await cinema(page);
+  await clear(page);
+  const big = ['#EXTM3U', ...Array.from({ length: 40_000 }, (_, i) => `#EXTINF:-1 group-title="Г${i % 50}",Канал ${i}\nhttp://example.com/${i}`)].join('\n');
+  expect((await api(page, '/api/iptv/playlists', 'POST', { name: 'Большой', content: big })).status).toBe(200);
+  const started = Date.now();
+  await page.reload();
+  await cinema(page);
+  await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(200);
+  await panel(page).getByLabel('Найти канал').fill('Канал 39999');
+  await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(1);
+  expect(Date.now() - started).toBeLessThan(15_000);
+  await clear(page);
+});

@@ -27,6 +27,8 @@ import { VideoThumb } from './VideoThumb';
 import { NativeAudioSettings } from './NativeAudioSettings';
 import { Chunked } from './Chunked';
 import { ChatConfirmDialog } from './ChatConfirmDialog';
+import { ShortcutPrefs } from './ShortcutPrefs';
+import { phoneTrashable, trashInfo, trashOnPhone } from '../lib/phoneTrash';
 import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
 import {
@@ -155,13 +157,18 @@ interface MediaSectionProps {
   bassBoost: boolean;
   hasBottomMiniPlayer: boolean;
   onOpenVideo: (id: string) => void;
-  onOpenPhoto: (index: number) => void;
+  onOpenPhoto: (id: string, order: string[]) => void;
   onTogglePhotoShare: (id: string) => void;
   onDeleteItems: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
   scan: { running: boolean; found: number; indexed: number; total: number; error: string } | null;
   onScan: () => void;
   onShare: (kind: 'photos' | 'video' | 'music', ids: string[]) => void;
   onRefreshLibrary: () => void;
+  /** Ярлык «Фото»/«Видео» просит открыть выбранную папку; `nonce` меняется при каждом нажатии. */
+  openFolder?: { tab: MediaTab; folder: string; nonce: number } | null;
+  /** Открыто как галерея (значок «Фото»/«Видео»): одна сетка, новые сверху. */
+  gallery?: boolean;
+  onExitGallery?: () => void;
   onMarkDocuments: (ids: string[], on: boolean) => void;
   onOpenPhotoFrame: (ids: string[]) => void;
   onDeleteStream: (id: string) => void;
@@ -214,6 +221,9 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   onScan,
   onShare,
   onRefreshLibrary,
+  openFolder,
+  gallery = false,
+  onExitGallery,
   onMarkDocuments,
   onOpenPhotoFrame,
   onDeleteStream,
@@ -357,6 +367,22 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     setConfirmTrashOpen(false);
   }, [activeTab]);
 
+  // Ярлык с выбранной папкой. Стоит после сброса фильтра при смене вкладки: тот не должен стереть выбор.
+  // Списки могут ещё грузиться — ждём; папки больше нет — показываем всё.
+  const appliedOpenRef = useRef(0);
+  useEffect(() => {
+    if (!openFolder || openFolder.nonce === appliedOpenRef.current || openFolder.tab !== activeTab) return;
+    const items = activeTab === 'photos' ? photos : videos;
+    if (openFolder.folder && !items.length) return;
+    appliedOpenRef.current = openFolder.nonce;
+    const found =
+      !!openFolder.folder &&
+      items.some((i) => matchesFolderPrefix(buildFolderTreeKey(i.folder, i.fullPath), openFolder.folder));
+    setSelectedFolderTree(found ? openFolder.folder : '__all__');
+    setCollapsedFolders({});
+    setMediaQuery('');
+  }, [openFolder, activeTab, photos, videos]);
+
   // Close popovers on Escape
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -373,10 +399,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
   const isLibraryTab = activeTab === 'photos' || activeTab === 'video' || activeTab === 'music';
   const libTab: 'photos' | 'video' | 'music' = isLibraryTab ? activeTab : 'video';
-  const currentView: MediaViewMode = prefs.viewMode[libTab];
-  const currentSize: MediaTileSize = prefs.tileSize[libTab];
-  const currentGroup: MediaGroupMode = prefs.groupMode[libTab];
-  const currentSort: MediaSortBy = prefs.sortBy[libTab];
+  const currentView: MediaViewMode = gallery ? 'grid' : prefs.viewMode[libTab];
+  const currentSize: MediaTileSize = gallery ? 'sm' : prefs.tileSize[libTab];
+  // В галерее свои порядок и вид: сплошная сетка по дате, новые сверху; настройки списка не меняются.
+  const currentGroup: MediaGroupMode = gallery ? 'flat' : prefs.groupMode[libTab];
+  const currentSort: MediaSortBy = gallery ? 'date' : prefs.sortBy[libTab];
+  const sortDir = gallery ? 'desc' : prefs.sortDir;
 
   const updateLibPref = <K extends 'viewMode' | 'tileSize' | 'groupMode' | 'sortBy'>(
     key: K,
@@ -570,12 +598,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       );
     });
     return [...list].sort((a, b) => {
-      const dir = prefs.sortDir === 'asc' ? 1 : -1;
+      const dir = sortDir === 'asc' ? 1 : -1;
       if (currentSort === 'name') return a.title.localeCompare(b.title) * dir;
       if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
       return a.dateIso.localeCompare(b.dateIso) * dir;
     });
-  }, [photos, q, selectedFolderTree, currentSort, prefs.sortDir, prefs.showDocScans]);
+  }, [photos, q, selectedFolderTree, currentSort, sortDir, prefs.showDocScans]);
 
   const filteredVideos = useMemo(() => {
     const list = videos.filter((v) => {
@@ -593,13 +621,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       );
     });
     return [...list].sort((a, b) => {
-      const dir = prefs.sortDir === 'asc' ? 1 : -1;
+      const dir = sortDir === 'asc' ? 1 : -1;
       if (currentSort === 'name') return a.title.localeCompare(b.title) * dir;
       if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
       if (currentSort === 'duration') return (a.durationSec - b.durationSec) * dir;
       return a.dateIso.localeCompare(b.dateIso) * dir;
     });
-  }, [videos, q, selectedFolderTree, currentSort, prefs.sortDir]);
+  }, [videos, q, selectedFolderTree, currentSort, sortDir]);
 
   const filteredTracks = useMemo(() => {
     const list = tracks.filter((t) => {
@@ -618,13 +646,13 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       );
     });
     return [...list].sort((a, b) => {
-      const dir = prefs.sortDir === 'asc' ? 1 : -1;
+      const dir = sortDir === 'asc' ? 1 : -1;
       if (currentSort === 'name') return a.title.localeCompare(b.title) * dir;
       if (currentSort === 'size') return (a.sizeBytes - b.sizeBytes) * dir;
       if (currentSort === 'duration') return (a.durationSec - b.durationSec) * dir;
       return a.dateIso.localeCompare(b.dateIso) * dir;
     });
-  }, [tracks, q, selectedFolderTree, currentSort, prefs.sortDir]);
+  }, [tracks, q, selectedFolderTree, currentSort, sortDir]);
 
   // Hierarchical paths for FolderTreePanel (preserves nested structure + recursive counts)
   const treePaths = useMemo(() => {
@@ -680,6 +708,25 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
     { id: 'streams', icon: 'radio', label: tr(lang, 'tabStreams') },
     { id: 'plugins', icon: 'plug', label: tr(lang, 'tabPlugins') },
   ];
+
+  // Просмотр листает то же и в том же порядке, что видно в сетке.
+  const openPhoto = (id: string) => onOpenPhoto(id, groupItems(filteredPhotos, currentGroup).flatMap((g) => g.items.map((p) => p.id)));
+
+  // Фото и видео телефона уходят в системную корзину (подтверждает система); на Android ниже 11 кнопки нет.
+  const phoneBin = libTab === 'music' ? null : trashInfo();
+  const mayTrash = phoneBin
+    ? phoneBin.supported && role.restrictions.allowFileDelete
+    : !childProfile;
+  const askTrash = (ids: string[]) => {
+    const onPhone = phoneBin ? phoneTrashable(ids) : [];
+    if (onPhone.length) {
+      trashOnPhone(onPhone);
+      setSelectedIds([]);
+    } else if (!childProfile) {
+      setSelectedIds(ids);
+      setConfirmTrashOpen(true);
+    }
+  };
 
   // Grid column sizing driven strictly by tileSize S/M/L
   const photoGridClass =
@@ -1322,7 +1369,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                         >
                           <button
                             type="button"
-                            onClick={() => onOpenPhoto(globalIdx)}
+                            onClick={() => openPhoto(photo.id)}
                             className="w-full h-full block cursor-pointer"
                             aria-label={photo.title}
                           >
@@ -1474,7 +1521,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                               <td className={`px-3 ${rowPadClass} max-w-[300px]`}>
                                 <button
                                   type="button"
-                                  onClick={() => onOpenPhoto(globalIdx)}
+                                  onClick={() => openPhoto(photo.id)}
                                   className="text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent)] cursor-pointer truncate block max-w-full"
                                   title={showTechDetails && photo.fullPath ? photo.fullPath : photo.title}
                                 >
@@ -1571,7 +1618,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                           />
                           <button
                             type="button"
-                            onClick={() => onOpenPhoto(globalIdx)}
+                            onClick={() => openPhoto(photo.id)}
                             className="min-w-0 flex-1 text-left cursor-pointer flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4"
                           >
                             <span className="text-xs sm:text-sm font-medium text-[var(--text-primary)] truncate">
@@ -2211,8 +2258,31 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       )}
       {!childProfile && <PhoneAccessNotice lang={lang} onScan={triggerScan} />}
 
+      {gallery && (
+        <div className="flex items-center gap-2" data-testid="gallery-bar">
+          <h1 className="text-sm font-semibold text-[var(--text-primary)] truncate grow">
+            {selectedFolderTree !== '__all__'
+              ? selectedFolderTree.split('/').pop()
+              : libTab === 'photos'
+                ? lang === 'ru' ? 'Все фото' : 'All photos'
+                : lang === 'ru' ? 'Все видео' : 'All videos'}
+            <span className="ml-2 font-normal text-[var(--text-muted)] tabular-nums">
+              {libTab === 'photos' ? filteredPhotos.length : filteredVideos.length}
+            </span>
+          </h1>
+          {selectedFolderTree !== '__all__' && (
+            <button type="button" data-testid="folder-chip" onClick={() => setSelectedFolderTree('__all__')} className="ms-btn-secondary text-xs shrink-0">
+              {lang === 'ru' ? 'Все папки' : 'All folders'}
+            </button>
+          )}
+          <button type="button" data-testid="gallery-exit" onClick={onExitGallery} className="ms-btn-ghost text-xs shrink-0">
+            {lang === 'ru' ? 'Вся программа' : 'Whole app'}
+          </button>
+        </div>
+      )}
+
       {/* 1. Compact Unified Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div style={gallery ? { display: 'none' } : undefined} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold text-[var(--text-primary)]">
             {tr(lang, 'mediaTitle')}
@@ -2346,6 +2416,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             </div>
           </div>
           <NativeAudioSettings lang={lang} settings={settings} onUpdate={onUpdateMediaSettings} />
+          {!childProfile && <ShortcutPrefs ru={lang === 'ru'} photos={photos} videos={videos} />}
           {!childProfile && (
             <div
               className="md:col-span-2 space-y-2 pt-3 border-t border-[var(--border-hairline)]"
@@ -2385,6 +2456,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
       )}
 
       {/* 2. Always-Pinned Top Tabs (never jump to bottom!) */}
+      {!gallery && (
       <ScrollTabs lang={lang}>
         {tabs.map((tab) => (
           <button
@@ -2403,10 +2475,28 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           </button>
         ))}
       </ScrollTabs>
+      )}
+
+      {!gallery && isLibraryTab && selectedFolderTree !== '__all__' && (
+        <div className="flex">
+          <button
+            type="button"
+            data-testid="folder-chip"
+            onClick={() => setSelectedFolderTree('__all__')}
+            title={selectedFolderTree}
+            className="ms-btn-secondary text-xs max-w-full flex items-center gap-2"
+          >
+            <Icon name="folder" size={14} />
+            <span className="truncate">{selectedFolderTree.split('/').pop()}</span>
+            <span aria-hidden="true">✕</span>
+            <span className="text-[var(--text-muted)]">{lang === 'ru' ? 'показать все' : 'show all'}</span>
+          </button>
+        </div>
+      )}
 
       {/* 3. Single Unified Toolbar for Photos / Video / Music */}
       {isLibraryTab && (
-        <div className="flex flex-wrap items-center gap-2 relative">
+        <div style={gallery ? { display: 'none' } : undefined} className="flex flex-wrap items-center gap-2 relative">
           {/* Single local search */}
           <div className="relative flex-1 min-w-[160px] max-w-xs">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]">
@@ -3381,9 +3471,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               <span>{lang === 'ru' ? 'Поделиться' : 'Share'}</span>
             </button>
             {/* В корзину узел перемещает файлы только для взрослого. */}
-            {!childProfile && <button
+            {mayTrash && <button
               type="button"
-              onClick={() => setConfirmTrashOpen(true)}
+              data-testid="bulk-trash"
+              onClick={() => askTrash(selectedIds)}
               className="px-2.5 py-1.5 rounded-lg bg-[var(--status-danger-soft)] text-[var(--status-danger)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Icon name="trash" size={13} />
@@ -3553,7 +3644,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   onToggleMusicPlay(contextMenuItem.id);
                 else {
                   const idx = photos.findIndex((p) => p.id === contextMenuItem.id);
-                  if (idx >= 0) onOpenPhoto(idx);
+                  if (idx >= 0) openPhoto(contextMenuItem.id);
                 }
               },
             },
@@ -3574,8 +3665,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               icon: 'trash' as const,
               label: lang === 'ru' ? 'Убрать в корзину' : 'Move to trash',
               action: () => {
-                setSelectedIds([contextMenuItem.id]);
-                setConfirmTrashOpen(true);
+                askTrash([contextMenuItem.id]);
               },
             },
           ]

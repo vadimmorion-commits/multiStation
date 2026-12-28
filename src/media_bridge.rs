@@ -145,7 +145,14 @@ pub fn images() -> Vec<StoreItem> {
 }
 
 pub fn image_by_uri(uri: &str) -> Option<StoreItem> {
-    snapshot().images.into_iter().find(|i| i.uri == uri)
+    // Без копии всего снимка: это вызывается на каждую миниатюру, а фото тысячи.
+    let guard = SNAPSHOT.lock().ok()?;
+    guard
+        .as_ref()?
+        .images
+        .iter()
+        .find(|i| i.uri == uri)
+        .cloned()
 }
 
 /// Папка элемента MediaStore по его `content://`-адресу; `None` — такого в снимке нет.
