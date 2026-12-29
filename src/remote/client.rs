@@ -66,6 +66,7 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
         "remote_busy",
         "remote_ended",
         "remote_declined",
+        "remote_idle",
         "remote_handshake",
         "remote_replay",
     ];
@@ -88,7 +89,10 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
 
 /// Сеанса на той стороне больше нет.
 fn is_over(code: Option<&str>) -> bool {
-    matches!(code, Some("remote_ended" | "remote_declined"))
+    matches!(
+        code,
+        Some("remote_ended" | "remote_declined" | "remote_idle")
+    )
 }
 
 async fn post(node: &Node, url: &str, body: Value) -> AppResult<Vec<u8>> {

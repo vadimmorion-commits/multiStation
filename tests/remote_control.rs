@@ -1009,3 +1009,43 @@ async fn silence_and_abandoned_requests_count_as_refusals_and_the_input_service_
     assert_eq!(reply["error"], "remote_declined_wait", "{reply}");
     assert!(reply["retry_after"].as_i64().unwrap() > 55);
 }
+
+/// Забытое окно не держит телефон включённым: без действий сеанс заканчивается, хотя кадры идут. Компьютера это
+/// не касается.
+#[tokio::test]
+async fn a_phone_left_without_input_is_let_go_and_the_controller_is_told_why() {
+    let (a, b, device) = phone_pair().await;
+    b.node.remote.set_idle_input_for_tests(1_500);
+    let view = connect(&a, &b).await;
+    device.allow();
+    next_frame(&a, &view).await.unwrap();
+    // Действия продлевают сеанс дольше самого срока.
+    for _ in 0..5 {
+        client::input(&a.node, &view, click(0.5, 0.5))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(host::current(&b.node).is_some());
+    // Дальше только смотрят (и окно само шлёт «отпустить всё»).
+    let code = loop {
+        let _ = client::input(&a.node, &view, vec![InputEvent::Release]).await;
+        match next_frame(&a, &view).await {
+            Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(e) => break e.code,
+        }
+    };
+    assert_eq!(code, Some("remote_idle"));
+    ended(&b).await;
+    assert_eq!(journal(&b)[0]["reason"], "idle");
+    assert!(device.controller().is_none(), "захват прекращён");
+
+    // Тот же срок на компьютере ничего не заканчивает.
+    let (a, b) = pair().await;
+    b.node.remote.set_idle_input_for_tests(100);
+    let view = connect(&a, &b).await;
+    next_frame(&a, &view).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    next_frame(&a, &view).await.unwrap();
+    assert!(host::current(&b.node).is_some());
+}

@@ -56,8 +56,9 @@ pub struct HostState {
     settings: Mutex<()>,
     /// Отказы на телефоне подряд и до какого времени новые запросы не принимаются.
     declines: Mutex<(u32, Option<Instant>)>,
-    /// Последний неподтверждённый запрос (номер и устройство): управляющему отвечают «отклонено», а не «завершён».
-    declined: Mutex<Option<(String, String)>>,
+    /// Последний сеанс, о конце которого управляющему отвечают не просто «завершён» (номер, устройство, код):
+    /// запрос не подтвердили на телефоне или сеанс закрыт без действий.
+    closed: Mutex<Option<(String, String, &'static str)>>,
 }
 
 struct Pending {
@@ -77,6 +78,8 @@ struct Session {
     started: Instant,
     started_at: i64,
     last_seen: Instant,
+    /// Последнее действие управляющего (телефон без них отпускается).
+    last_input: Instant,
     frame_seq: u64,
     input_seq: u64,
     bye_seq: u64,
@@ -146,14 +149,18 @@ pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
             return false;
         };
         // Неподтверждённому запросу отвечают «отклонено»: запоминаем до того, как сеанс исчезнет из виду.
-        if never_confirmed(&session)
-            && matches!(
-                reason,
-                "declined" | "unanswered" | "local" | "controller" | "lost" | "replaced"
-            )
-        {
-            *node.remote.host.declined.lock().expect("declined lock") =
-                Some((session.sid.clone(), session.device_id.clone()));
+        let code = match reason {
+            "declined" | "unanswered" | "local" | "controller" | "lost" | "replaced"
+                if never_confirmed(&session) =>
+            {
+                Some("remote_declined")
+            }
+            "idle" => Some("remote_idle"),
+            _ => None,
+        };
+        if let Some(code) = code {
+            *node.remote.host.closed.lock().expect("closed lock") =
+                Some((session.sid.clone(), session.device_id.clone(), code));
         }
         // Под замком: после этого ввод этого сеанса уже не подаётся, а следующий сеанс ещё не начался.
         let up = session.held.release();
@@ -193,7 +200,11 @@ pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
         node,
         "security",
         "Управление экраном закончено",
-        &format!("{device_name}: {seconds} с"),
+        &if reason == "idle" {
+            format!("{device_name}: {seconds} с. Долго не было действий, сеанс закрыт сам")
+        } else {
+            format!("{device_name}: {seconds} с")
+        },
         None,
     );
     true
@@ -317,21 +328,18 @@ fn ended() -> AppError {
     error(StatusCode::GONE, "remote_ended")
 }
 
-/// Почему сеанса нет: запрос не подтвердили на телефоне или он просто закончился.
+/// Почему сеанса нет: запрос не подтвердили на телефоне, долго не было действий или он просто закончился.
 fn gone(node: &Node, sid: &str, device_id: &str) -> AppError {
-    let declined = node
+    let code = node
         .remote
         .host
-        .declined
+        .closed
         .lock()
-        .expect("declined lock")
+        .expect("closed lock")
         .as_ref()
-        .is_some_and(|(s, d)| s == sid && d == device_id);
-    if declined {
-        error(StatusCode::GONE, "remote_declined")
-    } else {
-        ended()
-    }
+        .filter(|(s, d, _)| s == sid && d == device_id)
+        .map(|(_, _, code)| *code);
+    code.map_or_else(ended, |code| error(StatusCode::GONE, code))
 }
 
 /// Общие проверки каждого запроса: домашняя сеть, подпись устройства семьи, не своё, не заблокированное, не детское.
@@ -770,6 +778,7 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
             started: now,
             started_at,
             last_seen: now,
+            last_input: now,
             frame_seq: 0,
             input_seq: 0,
             bye_seq: 0,
@@ -819,7 +828,7 @@ fn spawn_watchdog(node: Arc<Node>, sid: String) {
 
 /// `false` — этого сеанса больше нет.
 fn watch(node: &Arc<Node>, sid: &str) -> bool {
-    let (device_id, ip, idle, banner, consent, waiting_for) = {
+    let (device_id, ip, idle, untouched, banner, consent, waiting_for) = {
         let slot = node
             .remote
             .host
@@ -833,6 +842,7 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
             s.device_id.clone(),
             s.ip,
             s.last_seen.elapsed(),
+            s.last_input.elapsed(),
             s.banner.alive(),
             s.banner.consent(),
             s.waiting.then(|| s.started.elapsed()),
@@ -855,6 +865,11 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
         })
     } else if idle > node.remote.end_after() {
         Some("lost")
+    } else if waiting_for.is_none()
+        && node.remote.backend().phone()
+        && untouched > node.remote.idle_input_after()
+    {
+        Some("idle")
     } else if !store::enabled(node) {
         Some("disabled")
     } else if refusal(node, &device_id, ip).is_some() {
@@ -879,6 +894,7 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
                 s.waiting = false;
                 // Длительность — с согласия, а не с вопроса.
                 s.started = Instant::now();
+                s.last_input = s.started;
                 (s.device_name.clone(), s.device_id.clone())
             });
         if let Some((name, id)) = confirmed {
@@ -1120,7 +1136,7 @@ pub async fn frame(
             tokio::time::sleep_until((taken + interval).into()).await;
         }
         if !alive(&node, &sid) {
-            return Err(ended());
+            return Err(gone(&node, &sid, &device.device_id));
         }
         capture.taken = Some(Instant::now());
         let previous = capture.previous.take();
@@ -1149,7 +1165,10 @@ pub async fn frame(
             .session
             .lock()
             .expect("remote session lock");
-        let session = slot.as_mut().filter(|s| s.sid == sid).ok_or_else(ended)?;
+        let session = slot
+            .as_mut()
+            .filter(|s| s.sid == sid)
+            .ok_or_else(|| gone(&node, &sid, &device.device_id))?;
         session.last_seen = Instant::now();
     }
     let sealed = keys.seal_to_controller(wire::FRAME, seq, packet)?;
@@ -1195,6 +1214,14 @@ pub async fn input(
                     message.seq,
                     b"{\"ok\":true}".to_vec(),
                 );
+            }
+            // «Отпустить всё» окно шлёт само, это не действие человека.
+            if request
+                .events
+                .iter()
+                .any(|e| !matches!(e, InputEvent::Release))
+            {
+                session.last_input = Instant::now();
             }
             let monitor = session.monitor;
             // Пропавшая посылка могла нести отпускание клавиши: сначала отпускаем всё.

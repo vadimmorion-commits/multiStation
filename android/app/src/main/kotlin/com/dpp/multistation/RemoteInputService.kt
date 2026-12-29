@@ -170,7 +170,7 @@ class RemoteInputService : AccessibilityService() {
                     if (i == 0) path.moveTo(x(point.getInt(0)), y(point.getInt(1)))
                     else path.lineTo(x(point.getInt(0)), y(point.getInt(1)))
                 }
-                gesture(path, command.optLong("ms", 60).coerceIn(1, 3000))
+                gesture(path, command.optLong("ms", 60).coerceIn(1, MAX_STROKE_MS))
             }
             "scroll" -> {
                 var dx = command.optInt("dx") * sx
@@ -296,6 +296,8 @@ class RemoteInputService : AccessibilityService() {
 
         private const val MAX_QUEUE = 64
         private const val SCROLL_MS = 220L
+        /** Начатый жест система доводит до конца, даже если сеанс уже закончен. */
+        private const val MAX_STROKE_MS = 1500L
         private const val TEXT_PAUSE = 40L
     }
 }

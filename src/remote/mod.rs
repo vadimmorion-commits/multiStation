@@ -36,6 +36,9 @@ const RELEASE_AFTER_MS: u64 = 3_000;
 const END_AFTER_MS: u64 = 15_000;
 /// Сколько ждём ответа человека на телефоне: молчание — отказ.
 const CONFIRM_WITHIN_MS: u64 = 60_000;
+/// Телефон: столько без единого действия управляющего — и сеанс заканчивается (забытое окно держало бы его
+/// экран включённым без конца). Компьютера это не касается.
+const IDLE_INPUT_AFTER_MS: u64 = 10 * 60_000;
 /// Пауза перед новым запросом после двух отказов подряд.
 const DECLINE_PAUSE_MS: u64 = 60_000;
 
@@ -47,6 +50,7 @@ pub struct RemoteState {
     loopback_allowed: AtomicBool,
     release_after_ms: AtomicU64,
     end_after_ms: AtomicU64,
+    idle_input_after_ms: AtomicU64,
     confirm_within_ms: AtomicU64,
     decline_pause_ms: AtomicU64,
     pub(crate) store: Mutex<Option<rusqlite::Connection>>,
@@ -106,6 +110,7 @@ impl Default for RemoteState {
             loopback_allowed: AtomicBool::new(loopback),
             release_after_ms: AtomicU64::new(RELEASE_AFTER_MS),
             end_after_ms: AtomicU64::new(END_AFTER_MS),
+            idle_input_after_ms: AtomicU64::new(IDLE_INPUT_AFTER_MS),
             confirm_within_ms: AtomicU64::new(CONFIRM_WITHIN_MS),
             decline_pause_ms: AtomicU64::new(DECLINE_PAUSE_MS),
             store: Mutex::new(None),
@@ -156,6 +161,11 @@ impl RemoteState {
         self.end_after_ms.store(end_after_ms, Ordering::SeqCst);
     }
 
+    /// Только для тестов: короче срок «телефон без действий».
+    pub fn set_idle_input_for_tests(&self, after_ms: u64) {
+        self.idle_input_after_ms.store(after_ms, Ordering::SeqCst);
+    }
+
     /// Только для тестов: короче срок ответа на телефоне и пауза после отказов.
     pub fn set_confirm_for_tests(&self, within_ms: u64, pause_ms: u64) {
         self.confirm_within_ms.store(within_ms, Ordering::SeqCst);
@@ -172,6 +182,10 @@ impl RemoteState {
 
     fn release_after(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.release_after_ms.load(Ordering::SeqCst))
+    }
+
+    fn idle_input_after(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.idle_input_after_ms.load(Ordering::SeqCst))
     }
 
     fn end_after(&self) -> std::time::Duration {

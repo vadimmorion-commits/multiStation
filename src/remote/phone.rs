@@ -17,7 +17,10 @@ const SLOP: i32 = 12;
 const LONG_PRESS: Duration = Duration::from_millis(500);
 const TAP_MS: u64 = 60;
 const LONG_PRESS_MS: u64 = 700;
-const MAX_STROKE_MS: u64 = 3000;
+/// Жест, начатый перед концом сеанса, Android доводит до конца: поэтому он не длиннее этого.
+const MAX_STROKE_MS: u64 = 1500;
+/// Знаков имени управляющего в вопросе на телефоне не больше.
+const MAX_NAME: usize = 40;
 /// Точек в пути перетаскивания не больше.
 const MAX_POINTS: usize = 48;
 /// Меньший сдвиг прокрутки копится: короткий «свайп» телефон принял бы за касание и что-нибудь нажал.
@@ -141,6 +144,29 @@ struct Stroke {
     points: Vec<[i32; 2]>,
     started: Instant,
     moved: bool,
+}
+
+/// Имя устройства для вопроса и знака на телефоне: коротко, в одну строку и без знаков, меняющих порядок букв, —
+/// иначе именем можно было бы переписать сам вопрос.
+fn shown_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+                )
+        })
+        .collect();
+    let mut short: String = clean.trim().chars().take(MAX_NAME).collect();
+    if short.len() < clean.trim().len() {
+        short.push('…');
+    }
+    if short.is_empty() {
+        short.push_str("Без имени");
+    }
+    short
 }
 
 /// Мышь и клавиши управляющего → жесты. Жест выполняется целиком, когда кнопку отпустили.
@@ -491,7 +517,10 @@ impl<B: PhoneBridge> Backend for Phone<B> {
         on_disconnect: Box<dyn Fn() + Send + Sync>,
     ) -> Option<Box<dyn Banner>> {
         let link = Arc::new(Link::new(on_disconnect));
-        let id = self.0.bridge.ask(controller, Arc::clone(&link))?;
+        let id = self
+            .0
+            .bridge
+            .ask(&shown_name(controller), Arc::clone(&link))?;
         *self.0.active() = Some(Active {
             id,
             link: Arc::clone(&link),
@@ -866,6 +895,39 @@ mod tests {
             SCREEN,
         );
         assert_eq!(out, one(PhoneKey::Recents));
+    }
+
+    #[test]
+    fn the_name_in_the_question_is_short_and_cannot_reorder_it() {
+        assert_eq!(shown_name("Ноутбук"), "Ноутбук");
+        assert_eq!(
+            shown_name(" Мама\n\nРазрешить\u{202E}не\u{200F} "),
+            "МамаРазрешитьне"
+        );
+        assert_eq!(shown_name(&"я".repeat(200)), format!("{}…", "я".repeat(40)));
+        assert_eq!(shown_name("\u{2066}\t"), "Без имени");
+    }
+
+    /// Начатый жест переживает конец сеанса, поэтому он короткий, сколько бы кнопку ни держали.
+    #[test]
+    fn a_gesture_is_never_long() {
+        let mut touch = Touch::default();
+        let t = Instant::now();
+        for moved in [false, true] {
+            touch.apply(&[at(10, 20), button(Button::Left, true)], t, SCREEN);
+            if moved {
+                touch.apply(&[at(300, 20)], t, SCREEN);
+            }
+            let out = touch.apply(
+                &[button(Button::Left, false)],
+                t + Duration::from_secs(20),
+                SCREEN,
+            );
+            assert!(
+                matches!(out[..], [Command::Stroke { ms: 1500, .. }]),
+                "{out:?}"
+            );
+        }
     }
 
     #[test]

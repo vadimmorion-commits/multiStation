@@ -70,6 +70,10 @@ export interface RemoteFrame {
   tiles: { x: number; y: number; w: number; h: number; data: Uint8Array<ArrayBuffer> }[];
 }
 
+/** По такому коду сеанса на той стороне больше нет. */
+export const sessionOver = (error: unknown): boolean =>
+  error instanceof ApiError && ['remote_ended', 'remote_declined', 'remote_idle'].includes(error.code);
+
 export const fetchRemoteStatus = (): Promise<RemoteStatus> => nodeApi('/api/remote/status');
 
 /** Пакет кадра: 4 байта длины заголовка (LE), заголовок JSON, затем плитки JPEG подряд. */
@@ -145,6 +149,10 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
       'На телефоне не разрешили: отклонили или не ответили.',
       'It was not allowed on the phone: declined or not answered.',
     ],
+    remote_idle: [
+      'Сеанс завершён: 10 минут не было ни одного действия, и телефон закрыл его сам. Подключитесь снова.',
+      'The session has ended: there were no actions for 10 minutes, so the phone closed it. Connect again.',
+    ],
     remote_declined_wait: [
       `На телефоне дважды не разрешили. Новый запрос — через ${wait}.`,
       `The phone refused twice. A new request is possible in ${wait}.`,
@@ -188,6 +196,7 @@ export function endReasonText(reason: string | null, lang: Lang): string {
     capture: ['телефон прекратил передачу экрана', 'the phone stopped sharing the screen'],
     declined: ['отклонили на телефоне', 'declined on the phone'],
     unanswered: ['не подтвердили на телефоне', 'not confirmed on the phone'],
+    idle: ['10 минут не было действий', 'no actions for 10 minutes'],
   };
   if (!reason) return lang === 'ru' ? 'идёт' : 'in progress';
   const text = texts[reason];

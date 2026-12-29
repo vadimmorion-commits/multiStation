@@ -8,6 +8,7 @@ import {
   fetchRemoteStatus,
   remoteErrorText,
   remoteFailure,
+  sessionOver,
   type RemoteConnectReply,
   type RemoteInput,
   type RemoteMonitor,
@@ -362,10 +363,9 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       queue.current = [];
       clearTouches();
       resetModifiers();
-      const code = error instanceof ApiError ? error.code : '';
       setEnded(
-        code === 'remote_ended' || code === 'remote_declined'
-          ? remoteErrorText(code, 0, lang)
+        sessionOver(error)
+          ? remoteErrorText((error as ApiError).code, 0, lang)
           : ru
             ? `Связь потеряна. ${remoteFailure(error, lang)}`
             : `Connection lost. ${remoteFailure(error, lang)}`,
@@ -387,7 +387,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       try {
         await nodeApi(`${base}/input`, 'POST', { events });
       } catch (e) {
-        if (e instanceof ApiError && (e.code === 'remote_ended' || e.code === 'remote_declined')) {
+        if (sessionOver(e)) {
           finish(e);
           break;
         }
@@ -471,7 +471,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
           next = null;
           full = true;
           failures += 1;
-          if ((e instanceof ApiError && (e.code === 'remote_ended' || e.code === 'remote_declined')) || failures > 5) {
+          if (sessionOver(e) || failures > 5) {
             finish(e);
             return;
           }
@@ -1081,8 +1081,8 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       {phone && !ended && !waiting && (
         <p className="shrink-0 px-2 sm:px-3 py-1 text-[11px] text-[var(--text-muted)]" data-testid="remote-phone-note">
           {ru
-            ? 'Защищённые окна телефона видны чёрными; в поля паролей и часть других полей текст не набирается. Перетаскивание выполняется, когда вы отпускаете.'
-            : 'Secure phone windows show black; text cannot be typed into password and some other fields. A drag is performed when you let go.'}
+            ? 'Защищённые окна телефона видны чёрными; в поля паролей и часть других полей текст не набирается. Перетаскивание выполняется, когда вы отпускаете. Без действий 10 минут сеанс закончится сам.'
+            : 'Secure phone windows show black; text cannot be typed into password and some other fields. A drag is performed when you let go. With no actions for 10 minutes the session ends by itself.'}
         </p>
       )}
 

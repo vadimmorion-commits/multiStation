@@ -29,6 +29,8 @@ object RemoteControl {
     const val CHANNEL_ASK = "dpp_remote_ask"
     const val CHANNEL_SESSION = "dpp_remote_session"
     private const val ASK_NOTIFICATION = 1201
+    /** Уведомление с вопросом живёт не дольше, чем узел ждёт ответа. */
+    private const val ASK_TIMEOUT_MS = 60_000L
 
     /** Длинная сторона передаваемого изображения не больше. */
     private const val MAX_SIDE = 1600f
@@ -123,10 +125,19 @@ object RemoteControl {
             .setCategory(Notification.CATEGORY_CALL)
             .setAutoCancel(false)
             .setOngoing(true)
+            .setTimeoutAfter(ASK_TIMEOUT_MS)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(ASK_NOTIFICATION, note)
-        // Окно вопроса сразу: службе специальных возможностей это разрешено и из фона.
-        runCatching { (RemoteInputService.instance ?: context).startActivity(intent) }
+        // Окно вопроса сразу: службе специальных возможностей это разрешено и из фона. Оставшееся от прошлого
+        // запроса (вместе с системным вопросом поверх него) убирается. В уведомлении этого флага нет: нажатие на
+        // него возвращает уже открытый вопрос, а не отклоняет его.
+        val fresh = Intent(intent).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        runCatching { (RemoteInputService.instance ?: context).startActivity(fresh) }
+    }
+
+    /** Уведомление с вопросом, на который отвечать уже нечего (например, после перезапуска программы). */
+    fun clearStale(context: Context) {
+        if (current == 0) context.getSystemService(NotificationManager::class.java).cancel(ASK_NOTIFICATION)
     }
 
     fun answered() {
@@ -149,7 +160,7 @@ object RemoteControl {
         answered()
         RemoteCaptureService.release()
         main.post {
-            consentScreen?.takeIf { it.requestId == id }?.finish()
+            consentScreen?.takeIf { it.requestId == id }?.dismiss()
             // Новый запрос мог уже начаться: его не трогаем.
             if (current == 0) RemoteInputService.instance?.endSession()
         }
@@ -174,6 +185,10 @@ object RemoteControl {
 
 /** То, что вызывает ядро (`src/android_remote.rs`). Имена и подписи методов менять только вместе с ним. */
 class RemoteBridge(private val context: Context) {
+    init {
+        RemoteControl.clearStale(context)
+    }
+
     /** 0 — можно, 1 — не включена служба ввода, 2 — выключены уведомления. */
     fun ready(): Int = when {
         RemoteInputService.instance == null -> 1

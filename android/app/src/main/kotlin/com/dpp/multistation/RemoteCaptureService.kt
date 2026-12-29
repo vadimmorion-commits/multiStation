@@ -67,6 +67,8 @@ class RemoteCaptureService : Service() {
             fail(id)
             return START_NOT_STICKY
         }
+        // Повторный запуск для уже идущего захвата: второе разрешение не берётся.
+        if (id != 0 && id == requestId) return START_NOT_STICKY
         // Пока служба запускалась, запрос могли отменить.
         if (id == 0 || id != RemoteControl.current || intent == null) {
             stopSelf(startId)

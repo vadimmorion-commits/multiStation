@@ -15,7 +15,6 @@ type JObject = *mut c_void;
 /// Индексы функций в таблице `JNINativeInterface_` (jni.h).
 const EXCEPTION_CLEAR: usize = 17;
 const NEW_GLOBAL_REF: usize = 21;
-const DELETE_GLOBAL_REF: usize = 22;
 const GET_OBJECT_CLASS: usize = 31;
 const GET_METHOD_ID: usize = 33;
 const CALL_INT_METHOD_A: usize = 51;
@@ -55,7 +54,13 @@ struct Bridge {
 static BRIDGE: Mutex<Option<Bridge>> = Mutex::new(None);
 static LINKS: LazyLock<Mutex<HashMap<u32, Arc<Link>>>> = LazyLock::new(Default::default);
 static FRAME: Mutex<Option<Image>> = Mutex::new(None);
-static NEXT: AtomicU32 = AtomicU32::new(0);
+/// Номера запросов начинаются со случайного: уведомление, оставшееся от прошлого запуска, не совпадёт с новым
+/// запросом. До `i32::MAX` остаётся запас, нуль («запроса нет») не получается.
+static NEXT: LazyLock<AtomicU32> = LazyLock::new(|| {
+    let mut start = [0u8; 4];
+    start.copy_from_slice(&crate::crypto::random_bytes(4));
+    AtomicU32::new(u32::from_le_bytes(start) & 0x3fff_ffff)
+});
 
 /// Аргумент вызова (`jvalue` — 8 байт на 64-разрядных архитектурах, для которых собирается приложение).
 type Value = u64;
@@ -189,7 +194,9 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setRemoteBridge(
     _this: JObject,
     bridge: JObject,
 ) {
-    if bridge.is_null() || global_vm(env).is_none() {
+    // Служба программы могла перезапуститься: мост уже есть. Прежнюю ссылку заменять и удалять нельзя — другой
+    // поток мог взять её из-под замка и сейчас вызывает метод.
+    if bridge.is_null() || global_vm(env).is_none() || Android.available() {
         return;
     }
     let get_class: extern "system" fn(Env, JObject) -> JObject =
@@ -221,16 +228,11 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setRemoteBridge(
     if object.is_null() {
         return;
     }
-    let old = BRIDGE.lock().ok().and_then(|mut slot| {
-        slot.replace(Bridge {
+    if let Ok(mut slot) = BRIDGE.lock() {
+        slot.get_or_insert(Bridge {
             object: object as usize,
             methods,
-        })
-    });
-    if let Some(old) = old {
-        let delete_global: extern "system" fn(Env, JObject) =
-            std::mem::transmute(jni_fn(env, DELETE_GLOBAL_REF));
-        delete_global(env, old.object as JObject);
+        });
     }
 }
 
