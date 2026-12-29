@@ -95,6 +95,16 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("DELETE", "/api/iptv/playlists/*", Gate::Adult),
     ("PUT", "/api/iptv/channels/*", Gate::Adult),
     ("GET", "/api/iptv/channels/*/address", Gate::Adult),
+    ("DELETE", "/api/iptv/history", Gate::Adult),
+    // Внешний торрент-движок: детскому профилю закрыт целиком.
+    ("GET", "/api/engine", Gate::Adult),
+    ("PUT", "/api/engine", Gate::Adult),
+    ("POST", "/api/engine/check", Gate::Adult),
+    ("POST", "/api/engine/open", Gate::Adult),
+    ("GET", "/api/engine/session/*", Gate::Adult),
+    ("DELETE", "/api/engine/session/*", Gate::Adult),
+    ("GET", "/api/engine/session/*/address", Gate::Adult),
+    ("GET", "/api/engine/stream/*", Gate::Adult),
     // Безопасность: пароль входа, второй фактор, чёрный список, TLS.
     ("GET", "/api/security/attempts", Gate::Adult),
     ("POST", "/api/security/password", Gate::Adult),

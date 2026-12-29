@@ -3,6 +3,7 @@ import { nodeApi } from '../api';
 import { Lang } from '../types';
 import { Icon } from './Icons';
 import { SoftNotice } from './SoftNotice';
+import type { TvItem } from './cinema/tvPlayer';
 
 /** Запас перед началом показа и предел ожидания этого запаса. */
 const START_BUFFER_SEC = 7;
@@ -12,14 +13,32 @@ const STALL_MS = 15_000;
 /** Столько раз пробуем тот же адрес, прежде чем перейти к следующему. */
 const RETRIES = 2;
 
+/** Столько пауз на накопление — и подсказываем проверить сеть. */
+const STUTTERS_HINT = 3;
+
 type Status = 'connecting' | 'buffering' | 'playing' | 'reconnecting' | 'failed';
+
+/** Один адрес канала: проверяет его и говорит, чем играть. */
+type Source = () => Promise<{ kind: string; url: string }>;
 
 interface Props {
   lang: Lang;
-  channel: { id: number; name: string; addresses: number };
+  item: TvItem;
+  /** Маленькое окно в углу поверх другого раздела. */
+  mini: boolean;
   onClose: () => void;
+  onExpand: () => void;
   onDead: (channel: number, dead: boolean) => void;
   onOpenElsewhere?: () => void;
+}
+
+async function sourcesOf(item: TvItem): Promise<Source[]> {
+  if (item.kind === 'engine') {
+    const url = `/api/engine/stream/${item.session}?file=${item.file}`;
+    return [async () => ({ kind: item.play, url })];
+  }
+  const d: { sources: number[] } = await nodeApi(`/api/iptv/channels/${item.channel}/sources`);
+  return d.sources.map((id) => () => nodeApi(`/api/iptv/play/${id}`, 'POST'));
 }
 
 /**
@@ -88,21 +107,28 @@ async function attach(
   };
 }
 
-export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, onOpenElsewhere }) => {
+export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpand, onDead, onOpenElsewhere }) => {
   const t = (r: string, e: string) => (lang === 'ru' ? r : e);
   const videoRef = useRef<HTMLVideoElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>('connecting');
   const [address, setAddress] = useState(1);
   const [run, setRun] = useState(0);
+  const [stutters, setStutters] = useState(0);
+  /** Файл с перемоткой: переподключение начинало бы его сначала, поэтому играем как обычное видео. */
+  const file = item.kind === 'engine' && !item.live;
+  const channel = item.kind === 'iptv' ? item.channel : null;
 
   useEffect(() => {
     boxRef.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
+
+  useEffect(() => {
     const video = videoRef.current!;
     let stopped = false;
     let detach: (() => void) | null = null;
     let timer: number | undefined;
-    let sources: number[] = [];
+    let sources: Source[] = [];
     let index = 0;
     let attempts = 0;
 
@@ -134,7 +160,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
       setAddress(index + 1);
       let info: { kind: string; url: string };
       try {
-        info = await nodeApi(`/api/iptv/play/${sources[index]}`, 'POST');
+        info = await sources[index]();
       } catch {
         // Адрес не отвечает вовсе: повторять его незачем.
         attempts = RETRIES;
@@ -142,14 +168,15 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
         return;
       }
       if (stopped) return;
-      onDead(channel.id, false);
+      if (channel !== null) onDead(channel, false);
       setStatus('buffering');
       let failed = false;
       let over = false;
       const fail = () => {
         if (failed) return;
         failed = true;
-        next();
+        if (file) setStatus('failed');
+        else next();
       };
       const done = await attach(video, info.kind, info.url, fail, () => {
         over = true;
@@ -159,11 +186,25 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
         return;
       }
       detach = done;
+      if (file) {
+        const playing = () => setStatus('playing');
+        const waiting = () => setStatus('buffering');
+        video.addEventListener('playing', playing);
+        video.addEventListener('waiting', waiting);
+        detach = () => {
+          video.removeEventListener('playing', playing);
+          video.removeEventListener('waiting', waiting);
+          done();
+        };
+        video.play().catch(() => setStatus('playing'));
+        return;
+      }
       const since = Date.now();
       let started = false;
       let position = video.currentTime;
       let moved = Date.now();
       let smooth = 0;
+      let stalled = false;
       timer = window.setInterval(() => {
         const ranges = video.buffered;
         const end = ranges.length ? ranges.end(ranges.length - 1) : 0;
@@ -192,21 +233,26 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
         if (video.currentTime !== position) {
           position = video.currentTime;
           moved = Date.now();
+          stalled = false;
           setStatus('playing');
           // Полминуты без сбоев — счёт повторов начинается заново.
           if (++smooth > 30) attempts = 0;
         } else {
           smooth = 0;
-          if (Date.now() - moved > 2000) setStatus('buffering');
+          if (Date.now() - moved > 2000) {
+            if (!stalled) setStutters((n) => n + 1);
+            stalled = true;
+            setStatus('buffering');
+          }
           if (Date.now() - moved > STALL_MS) fail();
         }
       }, 1000);
     };
 
     setStatus('connecting');
-    nodeApi(`/api/iptv/channels/${channel.id}/sources`)
-      .then((d: { sources: number[] }) => {
-        sources = d.sources;
+    sourcesOf(item)
+      .then((list) => {
+        sources = list;
         if (!sources.length) setStatus('failed');
         else void connect();
       })
@@ -217,10 +263,10 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
       window.clearTimeout(timer);
       release();
     };
-  }, [channel.id, run]);
+  }, [item.key, run]);
 
   useEffect(() => {
-    if (status === 'failed') onDead(channel.id, true);
+    if (status === 'failed' && channel !== null) onDead(channel, true);
   }, [status]);
 
   const label: Record<Status, string> = {
@@ -230,26 +276,43 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
     reconnecting: t('Переподключаюсь…', 'Reconnecting…'),
     failed: '',
   };
+  const addresses = item.kind === 'iptv' ? item.addresses : 1;
 
   return (
-    <div ref={boxRef} className="ms-card overflow-hidden" data-testid="iptv-player" data-status={status}>
-      <div className="p-3 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
+    <div ref={boxRef} className={`ms-card overflow-hidden ${mini ? 'shadow-2xl' : 'ms-tv-glow'}`} data-testid="iptv-player" data-status={status} data-mini={mini}>
+      <div
+        data-tv-drag={mini ? '' : undefined}
+        className={`flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] ${mini ? 'px-2 py-1 cursor-move touch-none select-none' : 'p-3'}`}
+      >
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-[var(--text-primary)] break-words">{channel.name}</div>
-          <div className="text-[11px] text-[var(--text-muted)]" role="status">
+          <div className={`font-semibold text-[var(--text-primary)] ${mini ? 'text-xs truncate' : 'text-sm break-words'}`}>{item.title}</div>
+          <div className="text-[11px] text-[var(--text-muted)] empty:hidden" role="status">
             {label[status]}
-            {channel.addresses > 1 ? t(` адрес ${address} из ${channel.addresses}`, ` address ${address} of ${channel.addresses}`) : ''}
+            {addresses > 1 && !mini ? t(` адрес ${address} из ${addresses}`, ` address ${address} of ${addresses}`) : ''}
+            {mini && status === 'failed' ? t('Не играет', 'Does not play') : ''}
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {onOpenElsewhere && (
+          {onOpenElsewhere && !mini && (
             <button type="button" onClick={onOpenElsewhere} className="ms-btn-ghost text-xs" data-testid="iptv-elsewhere">
               <Icon name="external-link" size={14} />
               <span>{t('В другой программе', 'Another app')}</span>
             </button>
           )}
-          <button type="button" onClick={onClose} className="ms-btn-ghost p-2" aria-label={t('Закрыть плеер', 'Close player')}>
-            <Icon name="x" size={16} />
+          {mini && (
+            <button
+              type="button"
+              onClick={onExpand}
+              className="ms-btn-ghost p-1.5"
+              data-testid="tv-expand"
+              title={t('Открыть в «Кинотеатре»', 'Open in Cinema')}
+              aria-label={t('Открыть в «Кинотеатре»', 'Open in Cinema')}
+            >
+              <Icon name="expand-window" size={14} />
+            </button>
+          )}
+          <button type="button" onClick={onClose} className={`ms-btn-ghost ${mini ? 'p-1.5' : 'p-2'}`} aria-label={t('Закрыть плеер', 'Close player')}>
+            <Icon name="x" size={mini ? 14 : 16} />
           </button>
         </div>
       </div>
@@ -258,14 +321,22 @@ export const IptvPlayer: React.FC<Props> = ({ lang, channel, onClose, onDead, on
         controls
         playsInline
         onPlay={(e) => document.querySelectorAll('audio,video').forEach((m) => m !== e.currentTarget && (m as HTMLMediaElement).pause())}
-        className="w-full max-h-[70vh] aspect-video bg-black"
+        className="block w-full max-h-[70vh] aspect-video bg-black"
       />
-      {status === 'failed' && (
+      {stutters >= STUTTERS_HINT && status !== 'failed' && !mini && (
+        <p className="px-3 py-2 text-[11px] text-[var(--text-secondary)]" data-testid="tv-stutter-hint">
+          {t(
+            'Картинка часто останавливается. Проверьте Wi‑Fi и интернет или выберите другой адрес канала.',
+            'The picture stops often. Check Wi‑Fi and the internet, or pick another address for the channel.',
+          )}
+        </p>
+      )}
+      {status === 'failed' && !mini && (
         <div className="p-3 space-y-2">
           <SoftNotice testId="iptv-failed">
             {t(
-              'Канал не играет: сервер не отвечает или формат здесь не поддерживается (например, HEVC или звук AC3).',
-              'The channel does not play: the server does not answer or the format is not supported here (for example HEVC or AC3 audio).',
+              'Не играет: сервер не отвечает или формат здесь не поддерживается (например, HEVC или звук AC3).',
+              'It does not play: the server does not answer or the format is not supported here (for example HEVC or AC3 audio).',
             )}
           </SoftNotice>
           <button type="button" onClick={() => setRun((v) => v + 1)} className="ms-btn-secondary text-xs">

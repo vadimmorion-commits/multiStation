@@ -43,6 +43,7 @@ import { SETTINGS_SEARCH_ENTRIES, type SettingsBlock, type SettingsSearchEntry, 
 import { getFontOption, resolveUiScalePercent } from '../data/fontCatalog';
 import { FontAndScaleControls } from './FontAndScaleControls';
 import { VideoSourcesPanel } from './VideoSourcesPanel';
+import { EngineSettings } from './cinema/EngineSettings';
 import { applyUpdate, checkUpdate, UpdateInfo } from '../api';
 
 interface SettingsSectionProps {
@@ -898,7 +899,12 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         </div>
       )}
 
-      {tab === 'video' && <VideoSourcesPanel lang={lang} />}
+      {tab === 'video' && (
+        <div className="space-y-4">
+          <VideoSourcesPanel lang={lang} />
+          <EngineSettings lang={lang} />
+        </div>
+      )}
 
       {/* TAB 4: ADVANCED MODE (HIDE SECTIONS + TECH DETAILS) */}
       {tab === 'advanced' && (
