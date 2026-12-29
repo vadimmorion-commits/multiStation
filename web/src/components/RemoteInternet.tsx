@@ -79,8 +79,8 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
             <div className="mt-1.5 space-y-1.5">
               <p>
                 {ru
-                  ? 'Чтобы устройства нашли друг друга, нужен сервер-посредник. Если свой не указан, это бесплатные общие серверы проекта iroh (компания number 0, США). Мы ими не управляем: они ограничивают скорость и работу не гарантируют.'
-                  : 'The devices need a relay server to find each other. Unless you set your own, these are the free public servers of the iroh project (number 0, a US company). We do not run them: they limit speed and give no guarantees.'}
+                  ? 'Чтобы устройства нашли друг друга, нужен сервер-посредник. Если свой не указан, это бесплатные общие серверы проекта iroh (компания number 0; стоят в Северной Америке, Европе и Азии). Мы ими не управляем: они ограничивают скорость и работу не гарантируют.'
+                  : 'The devices need a relay server to find each other. Unless you set your own, these are the free public servers of the iroh project (run by number 0; located in North America, Europe and Asia). They are not ours: they limit speed and give no guarantees.'}
               </p>
               <p className="break-words">{net.default_relays.join(', ')}</p>
               <p>
