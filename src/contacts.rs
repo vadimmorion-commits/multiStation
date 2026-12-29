@@ -17,7 +17,7 @@ use crate::error::{AppError, AppResult};
 use crate::events::Event;
 use crate::sync::{HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -30,6 +30,8 @@ const MAX_PENDING_GUESTS: i64 = 20;
 const MAX_INTRO: usize = 500;
 const MAX_MESSAGE: usize = 4000;
 const MAX_SHARED_DOWNLOAD: u64 = 256 * 1024 * 1024;
+/// Через Tor — только небольшие файлы.
+const MAX_TOR_DOWNLOAD: u64 = 10 * 1024 * 1024;
 const REQUEST_TIMEOUT_SECS: u64 = 8;
 
 fn now() -> i64 {
@@ -71,6 +73,9 @@ fn contact_stub(message_id: &str, contact_id: &str) -> Value {
 
 /// Применяет событие контактов к локальным таблицам. Вызывается из `events.rs`.
 pub fn project(conn: &Connection, event: &Event) -> AppResult<()> {
+    if event.entity_type == "contact_route" {
+        return crate::contact_route::project(conn, event);
+    }
     let p = &event.payload;
     let s = |k: &str| p[k].as_str().unwrap_or_default().to_string();
     let i = |k: &str| p[k].as_i64().unwrap_or(0);
@@ -343,12 +348,14 @@ fn signing_key_of(key: &FamKey) -> AppResult<ed25519_dalek::SigningKey> {
     Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
-/// Адреса всех активных устройств семьи: любое из них может ответить контакту.
+/// Адреса всех активных устройств семьи: любое из них может ответить контакту. Сюда же — Yggdrasil и onion, если
+/// пользователь включил их для всех контактов.
 fn family_addresses(node: &Node) -> Vec<String> {
     let mut out = vec![node.advertise_url().trim_end_matches('/').to_string()];
     for a in crate::reach::extra_addresses(node)
         .into_iter()
         .chain(crate::tunnel::addresses(node))
+        .chain(crate::ygg::address(node))
     {
         if !out.contains(&a) {
             out.push(a);
@@ -365,6 +372,15 @@ fn family_addresses(node: &Node) -> Vec<String> {
                     out.push(a);
                 }
             }
+        }
+    }
+    drop(conn);
+    if crate::tor::config(node).share_onion {
+        if let Some(onion) = crate::tor::onion_address(node) {
+            // Получатель берёт не больше 16 адресов: onion не должен потеряться в конце списка.
+            out.retain(|a| a != &onion);
+            out.truncate(15);
+            out.push(onion);
         }
     }
     out
@@ -479,6 +495,30 @@ fn contact_json(c: &Contact) -> Value {
     })
 }
 
+/// Пойдёт ли обращение к контакту через Tor.
+fn uses_tor(node: &Node, c: &Contact) -> bool {
+    crate::contact_route::hops_for(node, &c.id, &c.addresses, false)
+        .is_ok_and(|hops| hops.iter().any(crate::contact_route::Hop::is_tor))
+}
+
+/// Контакт для интерфейса вместе с маршрутом и тем, какие особые адреса у него известны.
+fn contact_view(node: &Node, c: &Contact) -> AppResult<Value> {
+    let route = crate::contact_route::of(node, &c.id)?;
+    let has = |is: fn(&str) -> bool| {
+        std::iter::once(route.address.as_str())
+            .chain(c.addresses.iter().map(String::as_str))
+            .any(is)
+    };
+    let mut out = contact_json(c);
+    out["route"] = json!({
+        "mode": route.mode.map(|m| m.name()).unwrap_or("unknown"),
+        "address": route.address,
+        "has_onion": has(crate::contact_route::is_onion),
+        "has_ygg": has(crate::contact_route::is_ygg),
+    });
+    Ok(out)
+}
+
 fn incoming(node: &Node, id: &str) -> AppResult<Contact> {
     let c = load(node, id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     if c.direction != "incoming" {
@@ -500,31 +540,6 @@ fn outgoing(node: &Node, id: &str) -> AppResult<Contact> {
 }
 
 // ---------- Подписанные запросы между семьями ----------
-
-/// Адрес из локальной сети для внешнего контакта недостижим: проверяем только соединение (3 с), чтобы быстрее дойти до
-/// публичного адреса. Сам запрос после этого идёт с обычным сроком, медленный ответ не считается недоступностью.
-async fn reachable_quickly(base: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(base) else {
-        return true;
-    };
-    let Some(host) = url.host_str() else {
-        return true;
-    };
-    if crate::transport::transport_for_host(host.trim_matches(|c| c == '[' || c == ']'))
-        != crate::transport::Transport::Lan
-    {
-        return true;
-    }
-    let port = url.port_or_known_default().unwrap_or(80);
-    matches!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            tokio::net::TcpStream::connect((host.trim_matches(|c| c == '[' || c == ']'), port))
-        )
-        .await,
-        Ok(Ok(_))
-    )
-}
 
 /// Ответ контакта: уже расшифрованный, если он был зашифрован.
 pub(crate) struct FamResponse {
@@ -548,28 +563,36 @@ impl FamResponse {
     }
 }
 
-/// Подписывает запрос ключом контактов, шифрует его ключом двух семей и пробует адреса по очереди до первого успеха.
+/// Подписывает запрос ключом контактов, шифрует его ключом двух семей и пробует по очереди адреса, разрешённые
+/// маршрутом контакта ([`crate::contact_route`]), до первого успеха. Других исходящих запросов к контактам нет.
 async fn fam_post(
     node: &Arc<Node>,
     key: &FamKey,
-    their_key: &str,
-    addresses: &[String],
+    to: &Contact,
     path: &str,
     body: Value,
 ) -> AppResult<FamResponse> {
-    fam_post_timeout(node, key, their_key, addresses, path, body, None).await
+    fam_post_timeout(node, key, to, path, body, None, false).await
 }
 
+/// `pinned` — адрес в `to.addresses` выбран вызывающим (опрос посредника): вписанный вручную не добавляется.
 async fn fam_post_timeout(
     node: &Arc<Node>,
     key: &FamKey,
-    their_key: &str,
-    addresses: &[String],
+    to: &Contact,
     path: &str,
     mut body: Value,
     timeout_secs: Option<u64>,
+    pinned: bool,
 ) -> AppResult<FamResponse> {
-    if body.get("addresses").is_none() {
+    let their_key = to.their_key.as_str();
+    let hops = crate::contact_route::hops_for(node, &to.id, &to.addresses, pinned)?;
+    if hops.iter().any(crate::contact_route::Hop::is_tor) {
+        // Через Tor свои прямые адреса не сообщаются: только свой onion, если он есть.
+        body["addresses"] = json!(crate::tor::onion_address(node)
+            .into_iter()
+            .collect::<Vec<_>>());
+    } else if body.get("addresses").is_none() {
         body["addresses"] = json!(family_addresses(node));
     }
     let bytes = serde_json::to_vec(&body)?;
@@ -577,11 +600,11 @@ async fn fam_post_timeout(
     let shared = crate::contact_enc::shared_key(&key.private_key, &key.public_key, their_key).ok();
     let mut last: Option<FamResponse> = None;
     let mut last_err: Option<AppError> = None;
-    for base in addresses {
-        if timeout_secs.is_none() && addresses.len() > 1 && !reachable_quickly(base).await {
+    for hop in &hops {
+        if timeout_secs.is_none() && hops.len() > 1 && !hop.reachable_quickly().await {
             last_err = Some(AppError::new(
                 axum::http::StatusCode::BAD_GATEWAY,
-                format!("contact is unreachable: {base}"),
+                format!("contact is unreachable: {}", hop.url()),
             ));
             continue;
         }
@@ -610,40 +633,31 @@ async fn fam_post_timeout(
                 }
                 _ => bytes.clone(),
             };
-            let mut req = node
-                .http
-                .post(format!("{}{}", base.trim_end_matches('/'), path))
-                .header(HEADER_DEVICE, &key.public_key)
-                .header(HEADER_TIMESTAMP, timestamp)
-                .header(HEADER_NONCE, nonce)
-                .header(HEADER_SIGNATURE, signature)
-                .timeout(std::time::Duration::from_secs(
-                    timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS),
-                ));
-            req = if encrypt {
-                req.header(crate::contact_enc::HEADER_ENC, "1")
-                    .header(crate::contact_enc::HEADER_RECIPIENT, their_key)
-                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            let mut headers = vec![
+                (HEADER_DEVICE, key.public_key.clone()),
+                (HEADER_TIMESTAMP, timestamp.to_string()),
+                (HEADER_NONCE, nonce),
+                (HEADER_SIGNATURE, signature),
+            ];
+            if encrypt {
+                headers.push((crate::contact_enc::HEADER_ENC, "1".into()));
+                headers.push((crate::contact_enc::HEADER_RECIPIENT, their_key.to_string()));
+                headers.push(("content-type", "application/octet-stream".into()));
             } else {
-                req.header(reqwest::header::CONTENT_TYPE, "application/json")
-            };
-            let resp = match req.body(payload).send().await {
+                headers.push(("content-type", "application/json".into()));
+            }
+            let timeout =
+                std::time::Duration::from_secs(timeout_secs.unwrap_or(REQUEST_TIMEOUT_SECS));
+            let reply = match hop.post(node, path, &headers, payload, timeout).await {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = Some(AppError::new(
-                        axum::http::StatusCode::BAD_GATEWAY,
-                        format!("contact is unreachable: {e}"),
-                    ));
+                    last_err = Some(e);
                     break;
                 }
             };
-            let status = resp.status();
-            let answered_encrypted = resp
-                .headers()
-                .get(crate::contact_enc::HEADER_ENC)
-                .and_then(|v| v.to_str().ok())
-                == Some("1");
-            let raw = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+            let status = reply.status;
+            let answered_encrypted = reply.encrypted;
+            let raw = reply.body;
             if encrypt
                 && !answered_encrypted
                 && status == reqwest::StatusCode::BAD_REQUEST
@@ -684,10 +698,7 @@ async fn fam_post_timeout(
     match (last, last_err) {
         (Some(resp), _) => Ok(resp),
         (None, Some(e)) => Err(e),
-        (None, None) => Err(AppError::new(
-            axum::http::StatusCode::BAD_GATEWAY,
-            "contact has no known addresses",
-        )),
+        (None, None) => Err(crate::contact_route::RouteError::NoAddress.into()),
     }
 }
 
@@ -720,7 +731,7 @@ async fn json_reply(resp: FamResponse) -> AppResult<Value> {
 
 async fn remote_json(node: &Arc<Node>, c: &Contact, path: &str, body: Value) -> AppResult<Value> {
     let key = key_for(node, c)?;
-    json_reply(fam_post(node, &key, &c.their_key, &c.addresses, path, body).await?).await
+    json_reply(fam_post(node, &key, c, path, body).await?).await
 }
 
 /// Проверяет подпись входящего запроса ключом `public_key`.
@@ -794,19 +805,48 @@ pub(crate) fn own_key_pair(node: &Node, public_key: &str) -> Option<(String, Str
     key_by_public(node, public_key).map(|k| (k.private_key, k.public_key))
 }
 
+/// Свежие адреса из запроса контакта. Пустой список ничего не меняет. Одни onion (другая семья выбрала «только Tor»
+/// или запрос пришёл через Tor) заменяют только onion: прежние прямые адреса остаются — чужой выбор пути не лишает
+/// нашу семью своих путей. Если onion в новом списке нет, прежний сохраняется.
+fn merged_addresses(old: &[String], mut fresh: Vec<String>) -> Vec<String> {
+    let is_onion = |a: &String| crate::contact_route::is_onion(a);
+    if fresh.is_empty() {
+        return old.to_vec();
+    }
+    if fresh.iter().all(is_onion) {
+        fresh.extend(old.iter().filter(|a| !is_onion(a)).cloned());
+        fresh.truncate(16);
+    } else if !fresh.iter().any(is_onion) {
+        fresh.truncate(15);
+        fresh.extend(old.iter().filter(|a| is_onion(a)).take(1).cloned());
+    }
+    fresh
+}
+
+/// Адреса из запроса известного контакта. Пришедшему через Tor прямые адреса не верим: иначе ответ ушёл бы
+/// напрямую и показал бы отправителю наш настоящий адрес.
+fn request_addresses(v: &Value, via_onion: bool) -> Vec<String> {
+    let mut addresses = addresses_of(v);
+    if via_onion {
+        addresses.retain(|a| crate::contact_route::is_onion(a));
+    }
+    addresses
+}
+
 /// Известный контакт отправил подписанный запрос.
 fn known_contact(
     node: &Arc<Node>,
     headers: &HeaderMap,
     path: &str,
     body: &Bytes,
+    via_onion: bool,
 ) -> AppResult<(Contact, Value)> {
     let v: Value = serde_json::from_slice(body)?;
     let key = sender_key(headers)?;
     let mut c = load_by_key(node, &key)?.ok_or_else(|| AppError::forbidden("unknown contact"))?;
     verify_request(node, headers, path, body, &key)?;
-    let fresh = addresses_of(&v);
-    if !fresh.is_empty() && fresh != c.addresses {
+    let fresh = merged_addresses(&c.addresses, request_addresses(&v, via_onion));
+    if fresh != c.addresses {
         c.addresses = fresh;
         save(node, &c)?;
     }
@@ -822,7 +862,7 @@ pub(crate) fn authenticate_relay_user(
     path: &str,
     body: &Bytes,
 ) -> AppResult<(String, String)> {
-    let (c, _) = known_contact(node, headers, path, body)?;
+    let (c, _) = known_contact(node, headers, path, body, false)?;
     if !trusted_for_updates(&c) {
         return Err(AppError::forbidden(
             "only friends and neighbors can use this relay",
@@ -831,28 +871,20 @@ pub(crate) fn authenticate_relay_user(
     Ok((c.id, c.name))
 }
 
-/// Друзья и соседи, у которых можно искать посредника: (id контакта, их основные адреса без туннельных).
+/// Друзья и соседи, у которых можно искать посредника: (id контакта, их основные адреса без туннельных). Адреса — по
+/// маршруту контакта; через Tor посредник не ищется: выданный им адрес раскрыл бы другим onion друга.
 pub(crate) fn relay_candidates(node: &Node) -> Vec<(String, Vec<String>)> {
-    let conn = node.db.lock().expect("db lock");
-    let Ok(mut stmt) = conn.prepare(&format!(
-        "SELECT {CONTACT_COLS} FROM family_contacts WHERE status IN ('friend','neighbor')"
-    )) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([], row_contact) else {
-        return Vec::new();
-    };
-    rows.flatten()
-        .map(|c| {
-            (
-                c.id,
-                c.addresses
-                    .into_iter()
-                    .filter(|a| !a.contains("/t/"))
-                    .collect::<Vec<_>>(),
-            )
+    contacts_where(node, "status IN ('friend','neighbor')")
+        .into_iter()
+        .filter_map(|c| {
+            let hops = crate::contact_route::hops_for(node, &c.id, &c.addresses, false).ok()?;
+            let addresses: Vec<String> = hops
+                .iter()
+                .filter(|h| !h.is_tor() && !crate::contact_route::is_relay(h.url()))
+                .map(|h| h.url().to_string())
+                .collect();
+            (!addresses.is_empty()).then_some((c.id, addresses))
         })
-        .filter(|(_, a)| !a.is_empty())
         .collect()
 }
 
@@ -865,18 +897,10 @@ pub(crate) async fn post_to(
     body: Value,
     timeout_secs: Option<u64>,
 ) -> AppResult<FamResponse> {
-    let c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    let mut c = load(node, contact_id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
     let key = key_for(node, &c)?;
-    fam_post_timeout(
-        node,
-        &key,
-        &c.their_key,
-        &[base.to_string()],
-        path,
-        body,
-        timeout_secs,
-    )
-    .await
+    c.addresses = vec![base.to_string()];
+    fam_post_timeout(node, &key, &c, path, body, timeout_secs, true).await
 }
 
 // ---------- Локальный API (только взрослый) ----------
@@ -975,40 +999,73 @@ pub async fn request_send(
         return Err(AppError::bad_request("this is your own contact code"));
     }
     let addresses = addresses_of(&code);
-    let payload = json!({
-        "public_key": key.public_key, "name": family_name(&node), "secret": code["secret"], "intro": intro,
-    });
-    let reply = json_reply(
-        fam_post(
-            &node,
-            &key,
-            &their_key,
-            &addresses,
-            "/api/peer/contact/request",
-            payload,
-        )
-        .await?,
-    )
-    .await?;
-    let id = fingerprint(&their_key);
-    let host_name = reply["name"].as_str().unwrap_or("contact").to_string();
-    save(
-        &node,
-        &Contact {
-            id: id.clone(),
-            name: host_name.clone(),
-            their_key,
-            addresses,
-            direction: "outgoing".into(),
-            status: "requested".into(),
-            intro,
-            trial_until: None,
-            requested_at: now(),
-            accepted_at: None,
-            rotation_pending: false,
-            rotation_from: String::new(),
+    let existing = load_by_key(&node, &their_key)?;
+    let known = existing.is_some();
+    let id = existing
+        .map(|c| c.id)
+        .unwrap_or_else(|| fingerprint(&their_key));
+    // Маршрут этого запроса: названный в нём; иначе у знакомого контакта прежний, у нового — обычный (неудачная
+    // попытка «через Tor» не должна молча действовать на следующую, где выбор сняли).
+    let stored = crate::contact_route::of(&node, &id)?;
+    let mode = match body["route"].as_str() {
+        Some(name) => Some(
+            crate::contact_route::Mode::parse(name)
+                .ok_or_else(|| AppError::bad_request("unknown route"))?,
+        ),
+        None if known => stored.mode,
+        None => Some(crate::contact_route::Mode::Auto),
+    };
+    let through_tor = crate::contact_route::plan(
+        &crate::contact_route::Route {
+            mode,
+            address: stored.address.clone(),
         },
-    )?;
+        &addresses,
+        crate::tor::config(&node).enabled,
+    )?
+    .iter()
+    .any(crate::contact_route::Hop::is_tor);
+    if through_tor && crate::tor::onion_address(&node).is_none() {
+        // Без обратного адреса другая семья запрос не примет и ответить не сможет.
+        return Err(AppError::conflict(
+            "to send a request through Tor this computer needs its own onion address",
+        )
+        .with_code("tor_onion_required"));
+    }
+    // Запрос ушёл через Tor — путь контакта закрепляется: иначе другая семья, прислав прямой адрес, перевела бы
+    // нас на прямое соединение и узнала бы наш адрес.
+    let mode = if through_tor {
+        Some(crate::contact_route::Mode::Tor)
+    } else {
+        mode
+    };
+    // Маршрут сохраняется до первого обращения: «только через Tor» действует уже на сам запрос.
+    if let Some(mode) = mode.filter(|m| stored.mode != Some(*m)) {
+        crate::contact_route::set(&node, &id, mode, &stored.address)?;
+    }
+    let mut contact = Contact {
+        id: id.clone(),
+        name: "contact".into(),
+        their_key,
+        addresses,
+        direction: "outgoing".into(),
+        status: "requested".into(),
+        intro,
+        trial_until: None,
+        requested_at: now(),
+        accepted_at: None,
+        rotation_pending: false,
+        rotation_from: String::new(),
+    };
+    let payload = json!({
+        "public_key": key.public_key, "name": family_name(&node), "secret": code["secret"], "intro": contact.intro,
+    });
+    let reply =
+        json_reply(fam_post(&node, &key, &contact, "/api/peer/contact/request", payload).await?)
+            .await?;
+    let host_name = reply["name"].as_str().unwrap_or("contact").to_string();
+    contact.name = host_name.clone();
+    save(&node, &contact)?;
     crate::applog::important(
         &node,
         "info",
@@ -1022,17 +1079,18 @@ pub async fn request_send(
 pub async fn list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     require_adult(&node)?;
     let days = trial_days(&node);
-    let items: Vec<Value> = {
+    let items: Vec<Contact> = {
         let conn = node.db.lock().expect("db lock");
         let mut stmt = conn.prepare(&format!(
             "SELECT {CONTACT_COLS} FROM family_contacts ORDER BY updated_at DESC"
         ))?;
         let rows = stmt.query_map([], row_contact)?;
         rows.collect::<Result<Vec<_>, _>>()?
-            .iter()
-            .map(contact_json)
-            .collect()
     };
+    let items: Vec<Value> = items
+        .iter()
+        .map(|c| contact_view(&node, c))
+        .collect::<AppResult<_>>()?;
     Ok(Json(json!({ "contacts": items, "trial_days": days })))
 }
 
@@ -1042,8 +1100,7 @@ async fn notify_decision(node: &Arc<Node>, c: &Contact, status: &str, trial_unti
         let _ = fam_post(
             node,
             &key,
-            &c.their_key,
-            &c.addresses,
+            c,
             "/api/peer/contact/decision",
             json!({ "status": status, "trial_until": trial_until }),
         )
@@ -1176,7 +1233,35 @@ pub async fn refresh(
         apply_decision(&node, &c, status, reply["trial_until"].as_i64())?;
     }
     let fresh = load(&node, &id)?.unwrap_or(c);
-    Ok(Json(contact_json(&fresh)))
+    Ok(Json(contact_view(&node, &fresh)?))
+}
+
+#[derive(serde::Deserialize)]
+pub struct RouteBody {
+    mode: String,
+    /// Адрес контакта, вписанный вручную; поля нет — не менять, пустая строка — убрать.
+    address: Option<String>,
+}
+
+/// PUT /api/contacts/{id}/route — каким путём обращаться к этому контакту.
+pub async fn route_put(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+    Json(body): Json<RouteBody>,
+) -> AppResult<Json<Value>> {
+    require_adult(&node)?;
+    let c = load(&node, &id)?.ok_or_else(|| AppError::not_found("contact not found"))?;
+    let mode = crate::contact_route::Mode::parse(&body.mode)
+        .ok_or_else(|| AppError::bad_request("unknown route"))?;
+    let address = match &body.address {
+        Some(raw) => crate::contact_route::manual_address(raw).ok_or_else(|| {
+            AppError::bad_request("enter an onion or Yggdrasil address")
+                .with_code("route_bad_address")
+        })?,
+        None => crate::contact_route::of(&node, &id)?.address,
+    };
+    crate::contact_route::set(&node, &id, mode, &address)?;
+    Ok(Json(contact_view(&node, &c)?))
 }
 
 // ---------- Сообщения ----------
@@ -1545,6 +1630,8 @@ pub async fn message_send(
     )
     .await;
     let delivered = attempt.is_ok();
+    // Код причины («Tor не запущен» и т. п.) — чтобы интерфейс сказал её понятными словами.
+    let code = attempt.as_ref().err().and_then(|e| e.code);
     let error = attempt
         .err()
         .map(|e| short_error(&e.message))
@@ -1553,7 +1640,7 @@ pub async fn message_send(
     record_outgoing(&node, &message_id, &id, &text, delivered, &error)?;
     Ok(Json(json!({
         "id": message_id, "delivered": delivered, "status": if delivered { "delivered" } else { "queued" },
-        "attempts": 1, "last_error": error,
+        "attempts": 1, "last_error": error, "code": code,
     })))
 }
 
@@ -1624,6 +1711,7 @@ pub async fn messages_clear(
 pub async fn peer_request(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let v: Value = serde_json::from_slice(&body)?;
@@ -1639,7 +1727,12 @@ pub async fn peer_request(
     {
         return Err(AppError::forbidden("invalid contact code"));
     }
-    let addresses = addresses_of(&v);
+    let mut addresses = addresses_of(&v);
+    // Запрос пришёл через Tor: отвечать можно только туда же. Иначе посторонний, знающий один onion, вписал бы в
+    // запрос свой сервер и получил бы на него прямое соединение с нашим настоящим адресом.
+    if via_onion.is_some() {
+        addresses.retain(|a| crate::contact_route::is_onion(a));
+    }
     if addresses.is_empty() {
         return Err(AppError::bad_request("missing addresses"));
     }
@@ -1673,7 +1766,25 @@ pub async fn peer_request(
             ));
         }
     }
+    // Повторный запрос знакомой семьи не стирает прежние прямые адреса (см. `merged_addresses`).
+    let addresses = match &existing {
+        Some(c) => merged_addresses(&c.addresses, addresses),
+        None => addresses,
+    };
     let t = now();
+    if via_onion.is_some() {
+        // Маршрут раньше контакта: ни на этом, ни на другом устройстве семьи не будет мгновения с прямым путём.
+        let id = existing.as_ref().map(|c| c.id.as_str()).unwrap_or(&id);
+        let previous = crate::contact_route::of(&node, id)?;
+        if previous.mode != Some(crate::contact_route::Mode::Tor) {
+            crate::contact_route::set(
+                &node,
+                id,
+                crate::contact_route::Mode::Tor,
+                &previous.address,
+            )?;
+        }
+    }
     save(
         &node,
         &Contact {
@@ -1710,9 +1821,16 @@ pub async fn peer_request(
 pub async fn peer_status(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/status", &body)?;
+    let (c, _) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/status",
+        &body,
+        via_onion.is_some(),
+    )?;
     if c.direction != "incoming" {
         return Err(AppError::forbidden("unknown contact"));
     }
@@ -1728,9 +1846,16 @@ pub async fn peer_status(
 pub async fn peer_decision(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let (c, v) = known_contact(&node, &headers, "/api/peer/contact/decision", &body)?;
+    let (c, v) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/decision",
+        &body,
+        via_onion.is_some(),
+    )?;
     if c.direction != "outgoing" {
         return Err(AppError::forbidden("unknown contact"));
     }
@@ -1746,9 +1871,16 @@ pub async fn peer_decision(
 pub async fn peer_message(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let (c, v) = known_contact(&node, &headers, "/api/peer/contact/message", &body)?;
+    let (c, v) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/message",
+        &body,
+        via_onion.is_some(),
+    )?;
     if !can_message(&c) {
         return Err(AppError::forbidden(
             "messages are not allowed for this contact",
@@ -1801,6 +1933,7 @@ pub async fn peer_message(
 pub async fn peer_rotate(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let v: Value = serde_json::from_slice(&body)?;
@@ -1817,10 +1950,7 @@ pub async fn peer_rotate(
         return Err(AppError::forbidden("new key ownership is not proven"));
     }
     c.their_key = new;
-    let fresh = addresses_of(&v);
-    if !fresh.is_empty() {
-        c.addresses = fresh;
-    }
+    c.addresses = merged_addresses(&c.addresses, request_addresses(&v, via_onion.is_some()));
     save(&node, &c)?;
     crate::applog::important(
         &node,
@@ -1916,16 +2046,7 @@ pub async fn maintenance(node: &Arc<Node>) {
                 .as_bytes(),
             );
             let body = json!({ "new_public_key": newest.public_key, "proof": proof });
-            if let Ok(resp) = fam_post(
-                node,
-                &from,
-                &c.their_key,
-                &c.addresses,
-                "/api/peer/contact/rotate",
-                body,
-            )
-            .await
-            {
+            if let Ok(resp) = fam_post(node, &from, &c, "/api/peer/contact/rotate", body).await {
                 if resp.status().is_success() {
                     c.rotation_pending = false;
                     c.rotation_from = String::new();
@@ -2071,6 +2192,16 @@ pub async fn remote_download(
             "file is too large to download through the contact channel",
         ));
     }
+    if size > MAX_TOR_DOWNLOAD
+        && crate::contact_route::hops_for(&node, &c.id, &c.addresses, false)?
+            .iter()
+            .any(crate::contact_route::Hop::is_tor)
+    {
+        return Err(
+            AppError::bad_request("file is too large to download through Tor")
+                .with_code("tor_file_too_big"),
+        );
+    }
     let key = key_for(&node, &c)?;
     let chunks = meta["chunks"].as_u64().unwrap_or(0);
     let mut hasher = Sha256::new();
@@ -2079,8 +2210,7 @@ pub async fn remote_download(
         let resp = fam_post(
             &node,
             &key,
-            &c.their_key,
-            &c.addresses,
+            &c,
             "/api/peer/contact/file",
             json!({ "file_id": file_id, "idx": idx }),
         )
@@ -2130,9 +2260,16 @@ pub async fn remote_download(
 pub async fn peer_shares(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/shares", &body)?;
+    let (c, _) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/shares",
+        &body,
+        via_onion.is_some(),
+    )?;
     if !can_share(&c) {
         return Err(AppError::forbidden("no files are open for this contact"));
     }
@@ -2142,10 +2279,17 @@ pub async fn peer_shares(
 pub async fn peer_file(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
-    let (c, v) = known_contact(&node, &headers, "/api/peer/contact/file", &body)?;
+    let (c, v) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/file",
+        &body,
+        via_onion.is_some(),
+    )?;
     if !can_share(&c) {
         return Err(AppError::forbidden("no files are open for this contact"));
     }
@@ -2182,9 +2326,16 @@ fn trusted_for_updates(c: &Contact) -> bool {
 pub async fn peer_update_offer(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/update/offer", &body)?;
+    let (c, _) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/update/offer",
+        &body,
+        via_onion.is_some(),
+    )?;
     if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
         return Err(AppError::forbidden(
             "updates are not shared with this contact",
@@ -2199,10 +2350,17 @@ pub async fn peer_update_offer(
 pub async fn peer_update_file(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<axum::response::Response> {
     use axum::response::IntoResponse;
-    let (c, v) = known_contact(&node, &headers, "/api/peer/contact/update/file", &body)?;
+    let (c, v) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/update/file",
+        &body,
+        via_onion.is_some(),
+    )?;
     if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
         return Err(AppError::forbidden(
             "updates are not shared with this contact",
@@ -2227,16 +2385,12 @@ pub async fn peer_update_file(
 pub(crate) async fn update_offers(node: &Arc<Node>) -> Vec<Value> {
     let mut out = Vec::new();
     for c in contacts_where(node, "status IN ('friend','neighbor')") {
+        // Обновление — большой файл: через Tor его не предлагаем.
+        if uses_tor(node, &c) {
+            continue;
+        }
         let Ok(key) = key_for(node, &c) else { continue };
-        let Ok(resp) = fam_post(
-            node,
-            &key,
-            &c.their_key,
-            &c.addresses,
-            "/api/peer/contact/update/offer",
-            json!({}),
-        )
-        .await
+        let Ok(resp) = fam_post(node, &key, &c, "/api/peer/contact/update/offer", json!({})).await
         else {
             continue;
         };
@@ -2262,12 +2416,15 @@ pub(crate) async fn update_file(
             "only friends and neighbors can share updates",
         ));
     }
+    if uses_tor(node, &c) {
+        return Err(AppError::conflict("updates are not downloaded through Tor")
+            .with_code("tor_file_too_big"));
+    }
     let key = key_for(node, &c)?;
     let resp = fam_post(
         node,
         &key,
-        &c.their_key,
-        &c.addresses,
+        &c,
         "/api/peer/contact/update/file",
         json!({ "part": part }),
     )
@@ -2289,9 +2446,16 @@ pub(crate) async fn update_file(
 pub async fn peer_update_status(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    via_onion: Option<Extension<crate::tor::ViaOnion>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let (c, _) = known_contact(&node, &headers, "/api/peer/contact/update/status", &body)?;
+    let (c, _) = known_contact(
+        &node,
+        &headers,
+        "/api/peer/contact/update/status",
+        &body,
+        via_onion.is_some(),
+    )?;
     if !trusted_for_updates(&c) || !crate::update_share::contacts_enabled(&node) {
         return Err(AppError::forbidden(
             "updates are not shared with this contact",
@@ -2307,15 +2471,7 @@ pub(crate) async fn status_from_contacts(node: &Arc<Node>) -> Vec<(Vec<u8>, Vec<
     let mut out = Vec::new();
     for c in contacts_where(node, "status IN ('friend','neighbor')") {
         let Ok(key) = key_for(node, &c) else { continue };
-        let Ok(resp) = fam_post(
-            node,
-            &key,
-            &c.their_key,
-            &c.addresses,
-            "/api/peer/contact/update/status",
-            json!({}),
-        )
-        .await
+        let Ok(resp) = fam_post(node, &key, &c, "/api/peer/contact/update/status", json!({})).await
         else {
             continue;
         };
@@ -2344,3 +2500,7 @@ mod address_tests {
         assert_eq!(super::addresses_of(&v), ["http://192.168.1.2:4061"]);
     }
 }
+
+#[cfg(test)]
+#[path = "contact_route_tests.rs"]
+mod route_tests;

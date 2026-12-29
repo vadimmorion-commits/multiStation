@@ -15,7 +15,10 @@
 //! UAC один раз за сеанс), такие твики идут через него: с проверками внутри
 //! помощника и снимком прежнего состояния перед каждым изменением.
 
+pub mod cleanup;
+pub mod health;
 pub mod helper;
+pub mod startup;
 
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
@@ -23,6 +26,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 pub const BATTERY_THRESHOLD_SETTING: &str = "syshelp_battery_threshold";
 pub const DEFAULT_BATTERY_THRESHOLD: i64 = 30;
@@ -533,6 +537,10 @@ pub fn catalog() -> &'static [Tweak] {
 
 pub fn find_tweak(id: &str) -> Option<&'static Tweak> {
     if let Some(t) = CATALOG.iter().find(|t| t.id == id) {
+        return Some(t);
+    }
+    // Пункты автозагрузки и службы: цель описана самим id.
+    if let Some(t) = startup::dynamic_tweak(id) {
         return Some(t);
     }
     #[cfg(test)]
@@ -1975,7 +1983,14 @@ pub fn command_protected(argv: &[&str]) -> bool {
                 && args[0].eq_ignore_ascii_case("dirty")
                 && args[1].eq_ignore_ascii_case("query"))
         }
-        Some("powershell") => ![BATTERY_PS, PROBLEM_DEVICES_PS].iter().any(|s| {
+        Some("powershell") => ![
+            BATTERY_PS,
+            PROBLEM_DEVICES_PS,
+            health::HEALTH_PS,
+            startup::STARTUP_PS,
+        ]
+        .iter()
+        .any(|s| {
             raw_args
                 == [
                     POWERSHELL_ARGS[0],
@@ -2225,6 +2240,64 @@ fn command(program: &str) -> std::process::Command {
         cmd.creation_flags(0x0800_0000);
     }
     cmd
+}
+
+/// Зависшая системная программа не должна навсегда занять поток узла и замок твиков.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `Command::output` со сроком: по его истечении программа останавливается.
+fn output_within(
+    mut cmd: std::process::Command,
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // Вывод читается отдельными потоками: полная труба остановила бы саму программу.
+    fn drain(
+        pipe: Option<impl std::io::Read + Send + 'static>,
+    ) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            let _ = send.send(bytes);
+        });
+        receive
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let started = std::time::Instant::now();
+    let mut pause = Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("не завершилась за {} с", limit.as_secs()));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    };
+    // Трубу может держать запущенный программой процесс: ждём не бесконечно.
+    let rest = |r: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let left = limit.saturating_sub(started.elapsed());
+        r.recv_timeout(left.max(Duration::from_secs(1)))
+            .map_err(|_| "вывод программы не дочитан".to_string())
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: rest(stdout)?,
+        stderr: rest(stderr)?,
+    })
 }
 
 /// Вывод консольной программы для сообщений: UTF-8 как есть, иначе только
@@ -2543,10 +2616,9 @@ impl WindowsOps {
         if command_protected(argv) {
             return Err(PROTECTED_TARGET_RU.to_string());
         }
-        command(argv[0])
-            .args(&argv[1..])
-            .output()
-            .map_err(|e| format!("{}: {e}", argv[0]))
+        let mut cmd = command(argv[0]);
+        cmd.args(&argv[1..]);
+        output_within(cmd, COMMAND_TIMEOUT).map_err(|e| format!("{}: {e}", argv[0]))
     }
 
     fn run(argv: &[&str]) -> Result<String, String> {
@@ -2714,6 +2786,11 @@ impl SystemOps for WindowsOps {
                     Some(v) => Ok(Some(v)),
                     None => Self::read_text_value(hive, path, name),
                 };
+            }
+            // Имя не из ASCII (ярлык в автозагрузке «Яндекс.lnk») reg.exe печатает в кодировке OEM и по выводу
+            // не узнаётся: значение есть, читаем его из выгрузки в UTF-16.
+            if !name.is_ascii() {
+                return Self::read_text_value(hive, path, name);
             }
             return Err(Self::unreadable(
                 &key,
@@ -3305,6 +3382,12 @@ fn db_record_apply(
     now: i64,
 ) -> Result<i64, String> {
     let conn = node.db.lock().expect("db lock");
+    // Прежняя запись «применено», если она осталась (пункт включали обратно вне программы), больше не действует.
+    conn.execute(
+        "UPDATE syshelp_journal SET rolled_back = 1 WHERE tweak_id = ?1 AND action = 'apply' AND rolled_back = 0",
+        rusqlite::params![tweak.id],
+    )
+    .map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO syshelp_journal(tweak_id, session_id, action, risk, before_value, after_value, applied_at, rolled_back)
          VALUES(?1, ?2, 'apply', ?3, ?4, ?5, ?6, 0)",
@@ -3399,6 +3482,25 @@ fn helper_can(tweak: &Tweak, helper_up: bool) -> bool {
     helper_up && helper::helper_allows(tweak)
 }
 
+/// Пункт автозагрузки или службу включили обратно вне программы: запись «применено» устарела, отключать нужно снова.
+/// Не прочиталось — считаем, что всё как было.
+fn turned_back_on(ops: &dyn SystemOps, tweak: &Tweak) -> bool {
+    if !startup::is_dynamic(tweak.id) {
+        return false;
+    }
+    match &tweak.kind {
+        TweakKind::Registry {
+            hive, path, name, ..
+        } => ops
+            .read_registry(hive, path, name)
+            .is_ok_and(|v| !v.is_some_and(|v| startup::marked_disabled(&v.data))),
+        TweakKind::Service { name } => ops
+            .service_info(name)
+            .is_ok_and(|info| info.start != ServiceStart::Disabled),
+        TweakKind::Hibernation => false,
+    }
+}
+
 /// Один шаг применения: права, чтение «до», запись «до» в журнал, изменение,
 /// проверка. При сбое всё, что успело измениться, возвращается назад.
 fn apply_step(
@@ -3412,7 +3514,7 @@ fn apply_step(
     if tweak_protected(tweak) {
         return Err(StepFail::Protected);
     }
-    if tweak_enabled(node, tweak.id) {
+    if tweak_enabled(node, tweak.id) && !turned_back_on(ops, tweak) {
         // Повторное применение безопасно: прежнее состояние в журнале не перезаписывается.
         let conn = node.db.lock().expect("db lock");
         let row: Option<(i64, String, Option<String>, Option<String>)> = conn
@@ -3596,6 +3698,7 @@ pub fn apply_tweak(
     refuse_protected_id(id)?;
     // Неизвестный id — «не найдено» на любой платформе, до проверки Windows.
     let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
+    startup::refuse_unlisted(id)?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
     let reading = current_power(ops);
@@ -3830,6 +3933,7 @@ pub fn preview_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str) -> AppResu
     refuse_protected_id(id)?;
     require_windows_ops(ops)?;
     let tweak = find_tweak(id).ok_or_else(|| AppError::not_found("unknown tweak id"))?;
+    startup::refuse_unlisted(id)?;
     let elevated = ops.is_elevated();
     Ok(preview_item(
         node,
@@ -4385,6 +4489,126 @@ pub fn computer_status(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value
     }))
 }
 
+/// Открыть на этом компьютере нужное окно Windows или папку. Что именно запускать, решает только этот список;
+/// путь берётся из белого списка очистки или из последнего списка автозагрузки, из запроса — только идентификатор.
+fn open_target(target: &str, id: Option<&str>) -> AppResult<(&'static str, String)> {
+    let fixed = |program: &'static str, arg: &str| Ok((program, arg.to_string()));
+    let unknown = || AppError::not_found("nothing to open");
+    match target {
+        "startup_apps" => fixed("explorer.exe", "ms-settings:startupapps"),
+        "storage" => fixed("explorer.exe", "ms-settings:storagesense"),
+        "apps" => fixed("explorer.exe", "ms-settings:appsfeatures"),
+        "update" => fixed("explorer.exe", "ms-settings:windowsupdate"),
+        "recycle_bin" => fixed("explorer.exe", "shell:RecycleBinFolder"),
+        "services" => fixed("mmc.exe", "services.msc"),
+        "tasks" => fixed("mmc.exe", "taskschd.msc"),
+        "events" => fixed("mmc.exe", "eventvwr.msc"),
+        "optional_updates" => fixed("explorer.exe", "ms-settings:windowsupdate-optionalupdates"),
+        "devices" => fixed("mmc.exe", "devmgmt.msc"),
+        "dump" => {
+            let file = id.and_then(health::dump_of).ok_or_else(unknown)?;
+            Ok(("explorer.exe", format!("/select,\"{}\"", file.display())))
+        }
+        "scan_item" => {
+            let path = id.and_then(crate::pcscan::known_path).ok_or_else(unknown)?;
+            Ok(("explorer.exe", format!("/select,\"{}\"", path.display())))
+        }
+        "cleanup_folder" => {
+            let dir = id.and_then(cleanup::folder_of).ok_or_else(unknown)?;
+            Ok(("explorer.exe", format!("\"{}\"", dir.display())))
+        }
+        "startup_folder" => {
+            let file = id
+                .and_then(startup::file_of)
+                .filter(|p| p.is_file())
+                .ok_or_else(unknown)?;
+            Ok(("explorer.exe", format!("/select,\"{}\"", file.display())))
+        }
+        _ => Err(unknown()),
+    }
+}
+
+/// Открыть окно так, как это делает двойной щелчок. Именно `ShellExecuteW`: `mmc.exe` просит прав
+/// (`highestAvailable`), и `CreateProcess` отвечает на это ошибкой 740, а оболочка сама показывает запрос прав.
+/// Программа берётся из папки Windows, а не поиском по имени.
+#[cfg(windows)]
+fn shell_open(program: &str, arg: &str) -> AppResult<isize> {
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let file = wide(&system_program(program).to_string_lossy());
+    let params = wide(arg);
+    // Свой поток: COM для оболочки не должен достаться потоку из общего пула.
+    std::thread::spawn(move || {
+        // SAFETY: COM для этого потока; освобождается, только если инициализация удалась.
+        let com = unsafe {
+            CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        // SAFETY: строки с нулём на конце живут до конца вызова, остальные указатели могут быть пустыми.
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                file.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if com >= 0 {
+            // SAFETY: пара к успешному CoInitializeEx.
+            unsafe { CoUninitialize() };
+        }
+        code
+    })
+    .join()
+    .map_err(|_| AppError::internal("cannot open the window"))
+}
+
+#[cfg(windows)]
+fn system_program(program: &str) -> std::path::PathBuf {
+    let windows = std::path::PathBuf::from(
+        std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+    );
+    match program {
+        "explorer.exe" => windows.join(program),
+        _ => windows.join("System32").join(program),
+    }
+}
+
+/// Ответ `ShellExecuteW`: больше 32 — открыто; 5 — человек отказал в запросе прав.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shell_result(code: isize) -> AppResult<Value> {
+    match code {
+        c if c > 32 => Ok(json!({ "opened": true })),
+        5 => Ok(json!({ "opened": false, "cancelled": true })),
+        c => Err(AppError::internal(format!(
+            "cannot open the window (code {c})"
+        ))),
+    }
+}
+
+/// Вызов блокирующий: ждёт ответа в окне запроса прав.
+pub fn open(target: &str, id: Option<&str>) -> AppResult<Value> {
+    let (program, arg) = open_target(target, id)?;
+    #[cfg(windows)]
+    {
+        shell_result(shell_open(program, &arg)?)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (program, arg);
+        Err(AppError::bad_request("only on Windows"))
+    }
+}
+
 pub fn settings(node: &Arc<Node>) -> AppResult<Value> {
     require_adult(node)?;
     Ok(json!({
@@ -4403,6 +4627,55 @@ pub fn set_settings(node: &Arc<Node>, threshold: Option<i64>) -> AppResult<Value
         node.set_setting(BATTERY_THRESHOLD_SETTING, &t.to_string())?;
     }
     settings(node)
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn only_listed_targets_can_be_opened() {
+        assert_eq!(open_target("services", None).unwrap().1, "services.msc");
+        assert!(open_target("cmd.exe", None).is_err());
+        assert_eq!(open_target("devices", None).unwrap().1, "devmgmt.msc");
+        assert!(open_target("dump", Some("..")).is_err());
+        assert!(open_target("scan_item", Some(r"C:\Windows\System32\cmd.exe")).is_err());
+        assert!(open_target("cleanup_folder", Some("..")).is_err());
+        assert!(open_target("startup_folder", Some(r"C:\Windows\notepad.exe")).is_err());
+    }
+
+    /// Окна в тесте не открываются: проверяются разбор ответа оболочки и путь программы.
+    #[test]
+    fn shell_answer_and_program_path() {
+        assert_eq!(shell_result(42).unwrap()["opened"], true);
+        assert_eq!(shell_result(5).unwrap()["cancelled"], true);
+        assert!(shell_result(2).is_err());
+        #[cfg(windows)]
+        for program in ["mmc.exe", "explorer.exe"] {
+            assert!(system_program(program).is_file(), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_hung_program_is_stopped_after_the_limit() {
+        let slow = if cfg!(windows) {
+            let mut c = command("ping.exe");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = command("sleep");
+            c.arg("30");
+            c
+        };
+        let started = std::time::Instant::now();
+        assert!(output_within(slow, Duration::from_millis(300)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let mut quick = command(if cfg!(windows) { "cmd.exe" } else { "sh" });
+        quick.args([if cfg!(windows) { "/C" } else { "-c" }, "echo ok"]);
+        let out = output_within(quick, Duration::from_secs(20)).unwrap();
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
+    }
 }
 
 #[cfg(test)]
@@ -4848,6 +5121,104 @@ mod protected_tests {
         fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String> {
             Ok(Vec::new())
         }
+    }
+
+    #[test]
+    fn startup_and_service_items_apply_only_when_listed_and_roll_back() {
+        let _serial = startup::TEST_LIST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        startup::parse_inventory(
+            &json!({
+                "run": [{ "loc": "hkcu_run", "name": "Test App", "command": "C:\\a.exe", "enabled": true }],
+                "services": [{ "name": "ListedSvc", "title": "Listed", "command": "C:\\Program Files\\l.exe" }],
+            }),
+            true,
+        );
+        assert!(apply_tweak(&node, &ops, "service.OtherSvc", true, None).is_err());
+        assert!(apply_tweak(&node, &ops, "service.WinDefend", true, None).is_err());
+        assert_eq!(ops.touched(), 0);
+
+        let path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        let item = "startup.hkcu_run.Test App";
+        let applied = apply_tweak(&node, &ops, item, true, None).unwrap();
+        assert_eq!(applied["status"], "applied", "{applied}");
+        let mark = ops.reg("HKCU", path, "Test App").unwrap();
+        assert_eq!(mark.kind, RegKind::Binary);
+        assert!(mark.data.starts_with("03"));
+        let session = applied["session_id"].as_str().unwrap();
+        apply_tweak(&node, &ops, "service.ListedSvc", true, Some(session)).unwrap();
+
+        // После перезапуска списка нет: откат идёт по журналу и id.
+        startup::parse_inventory(&json!({}), true);
+        rollback_session(&node, &ops, session, true).unwrap();
+        assert_eq!(ops.reg("HKCU", path, "Test App"), None);
+        let cmds = ops.cmds.lock().unwrap().join(";");
+        assert!(
+            cmds.contains("sc.exe config ListedSvc start= disabled"),
+            "{cmds}"
+        );
+        assert!(
+            cmds.contains("sc.exe config ListedSvc start= auto"),
+            "{cmds}"
+        );
+        assert!(!command_protected(&[
+            "reg.exe",
+            "add",
+            &format!("HKCU\\{path}"),
+            "/v",
+            "Test App",
+            "/t",
+            "REG_BINARY",
+            "/d",
+            &mark.data,
+            "/f",
+        ]));
+    }
+
+    #[test]
+    fn item_turned_on_outside_the_program_can_be_disabled_again() {
+        let _serial = startup::TEST_LIST.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        startup::parse_inventory(
+            &json!({ "run": [{ "loc": "hkcu_run", "name": "Back App", "command": "C:\\a.exe", "enabled": true }] }),
+            true,
+        );
+        let path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        let item = "startup.hkcu_run.Back App";
+        let first = apply_tweak(&node, &ops, item, true, None).unwrap();
+        assert_eq!(first["status"], "applied");
+        let again = apply_tweak(&node, &ops, item, true, None).unwrap();
+        assert_eq!(again["status"], "already_applied");
+
+        // Человек включил пункт в Диспетчере задач.
+        let on = RegValue::new(RegKind::Binary, "020000000000000000000000");
+        ops.write_registry("HKCU", path, "Back App", Some(&on))
+            .unwrap();
+        let second = apply_tweak(&node, &ops, item, true, None).unwrap();
+        assert_eq!(second["status"], "applied", "{second}");
+        assert!(ops
+            .reg("HKCU", path, "Back App")
+            .unwrap()
+            .data
+            .starts_with("03"));
+        let active: i64 = node
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM syshelp_journal WHERE tweak_id = ?1 AND action = 'apply' AND rolled_back = 0",
+                rusqlite::params![item],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active, 1, "прежняя запись закрыта");
+        // Возврат — к тому, что было перед вторым отключением.
+        rollback_tweak(&node, &ops, item, true).unwrap();
+        assert_eq!(ops.reg("HKCU", path, "Back App"), Some(on));
     }
 
     fn test_tweak(id: &'static str, kind: TweakKind) -> &'static Tweak {

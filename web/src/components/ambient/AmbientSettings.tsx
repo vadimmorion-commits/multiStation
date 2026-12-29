@@ -2,7 +2,8 @@ import React from 'react';
 import { AppSettings } from '../../types';
 import { Icon } from '../Icons';
 import { AMBIENT_THEMES, GARLAND_MODES, ambientConfig, isWeakDevice } from './meta';
-import { AmbientPatch, MotionButtons, StyleButtons, ambientSliders } from './AmbientControls';
+import { DecorLoadHint } from './DecorLoadHint';
+import { AmbientPatch, FpsButtons, MotionButtons, StyleButtons, ambientSliders } from './AmbientControls';
 
 const CHOSEN = 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]';
 const IDLE =
@@ -54,6 +55,25 @@ export const AmbientSettings: React.FC<{
           idleClass={IDLE}
         />
       </div>
+      <p className="text-[11px] text-[var(--text-muted)]" data-testid="decor-load-note">
+        {ru
+          ? 'Движущиеся украшения нагружают компьютер. Если он слабый, выберите «Выключено» или неподвижные рисунки.'
+          : 'Moving decorations put load on the computer. On a slow one, choose “Off” or still pictures.'}
+      </p>
+      {!isOff && cfg.motion !== 'static' && (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={ru ? 'Плавность украшений' : 'Decoration smoothness'}>
+          <span className="text-xs text-[var(--text-secondary)]">{ru ? 'Плавность (30 — для слабых компьютеров):' : 'Smoothness (30 for slow computers):'}</span>
+          <FpsButtons
+            cfg={cfg}
+            ru={ru}
+            onUpdate={onUpdate}
+            className="px-3 py-1.5 rounded-lg text-xs border cursor-pointer transition-colors"
+            activeClass={`${CHOSEN} font-semibold`}
+            idleClass={IDLE}
+          />
+        </div>
+      )}
+      <DecorLoadHint settings={settings} onUpdate={onUpdate} />
 
       <div className="space-y-3">
         {(['everyday', 'seasonal'] as const).map((group) => (

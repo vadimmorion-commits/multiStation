@@ -1,4 +1,5 @@
 import { PcDisk, PcDrivers } from './PcScan';
+import { PcCleanup, PcHealth, PcStartup } from './PcCare';
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppSettings } from '../types';
 import { nodeApi, ApiError } from '../api';
@@ -320,7 +321,7 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
               (ru ? ` · по замеру хватит ~${Math.round(p.own_estimate_min)} мин` : ` · measured to last ~${Math.round(p.own_estimate_min)} min`)}
           </div>
           <div>
-            {ru ? 'Применено твиков' : 'Tweaks applied'}: {status.tweaks_applied} · {ru ? 'снимков диска' : 'disk snapshots'}: {status.snapshots}
+            {ru ? 'Применено твиков' : 'Tweaks applied'}: {status.tweaks_applied}
             {!status.system_changes_available && (ru ? ' · изменения системы доступны только в Windows' : ' · system changes are available on Windows only')}
           </div>
         </section>
@@ -344,6 +345,9 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
         </section>
       ) : (
         <>
+          <PcHealth lang={lang} />
+          <PcStartup lang={lang} journal={journal} reload={load} />
+          <PcCleanup lang={lang} />
           <PcDisk ru={ru} onError={(e) => notifyError(e as any, 'scan')} />
           <PcDrivers ru={ru} onError={(e) => notifyError(e as any, 'load')} />
         </>

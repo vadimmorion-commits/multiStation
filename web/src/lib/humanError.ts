@@ -149,6 +149,14 @@ const CHAT_ERROR_CODES: Record<string, { kind: ErrorKind; retryable: boolean }> 
   attachment_unavailable: { kind: 'info', retryable: true },
 };
 
+/** Коды путей до контактов (Tor, Yggdrasil, маршрут): фразы `route_err_<код>` и подсказки. */
+const ROUTE_ERROR_CODES = new Set([
+  'tor_disabled', 'tor_not_running', 'tor_bad_proxy', 'tor_unreachable', 'tor_onion_required', 'tor_file_too_big',
+  'tor_bad_socks', 'tor_bad_dir', 'tor_bad_port', 'route_needs_tor', 'route_no_onion', 'route_no_ygg',
+  'route_no_direct', 'route_no_hub', 'route_no_address', 'route_unknown', 'route_bad_address', 'ygg_not_found',
+  'ygg_no_ipv6',
+]);
+
 function contextTitle(ctx: ErrorContext | undefined, lang: Lang): string | undefined {
   return ctx ? tr(lang, `msg_ctx_${ctx}`) : undefined;
 }
@@ -171,6 +179,9 @@ export function humanizeError(err: unknown, context?: ErrorContext, langOverride
   } else if (codeOf(err) === 'protected_target') {
     // Защищённая системная цель: спокойный отказ без повтора, ничего не менялось.
     out = { title: tr(lang, 'msg_protected_target'), kind: 'warn', retryable: false };
+  } else if (ROUTE_ERROR_CODES.has(codeOf(err))) {
+    const code = codeOf(err);
+    out = { title: tr(lang, `route_err_${code}`), hint: tr(lang, `route_err_${code}_hint`), kind: 'warn', retryable: false };
   } else if (CHAT_ERROR_CODES[codeOf(err)]) {
     const code = codeOf(err);
     // «Можно удалить только у себя» уместно лишь при удалении в чате: код child_forbidden приходит и от

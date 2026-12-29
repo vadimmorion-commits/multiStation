@@ -148,12 +148,15 @@ test('чёрный список: добавление и снятие идут �
   await expect.poll(async () => (await api(page, '/api/security/blacklist')).json.items.some((i: any) => i.source === source)).toBe(false);
 });
 
-test('каналы связи: Yggdrasil и Tor показаны как «в разработке» без переключателей, проб с выдуманными задержками нет', async ({ page }) => {
+test('каналы связи: Yggdrasil и Tor не каналы семьи, а выбор для контактов (выключен); проб с выдуманными задержками нет', async ({ page }) => {
   await openNetwork(page);
   await page.getByRole('tab', { name: 'Каналы связи' }).click();
   await expect(page.getByRole('switch', { name: /Локальная сеть/ })).toBeVisible();
   await expect(page.getByRole('switch', { name: /Yggdrasil/ })).toHaveCount(0);
-  await expect(page.getByRole('switch', { name: /Tor/ })).toHaveCount(0);
+  // У Tor единственный переключатель — в карточке для контактов, по умолчанию выключен.
+  await expect(page.getByRole('switch', { name: /Tor/ })).toHaveCount(1);
+  await expect(page.getByTestId('tor-card').getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+  await expect(page.getByText('Для контактов, ниже').first()).toBeVisible();
   await expect(page.getByText('В разработке').first()).toBeVisible();
   await expect(page.getByRole('button', { name: /Проверить канал/ })).toHaveCount(0);
 });

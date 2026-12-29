@@ -123,14 +123,14 @@ pub async fn reuse_running(data_dir: &Path) -> bool {
     if focus_existing_window(&profile) {
         return true;
     }
-    let Some(mut child) = spawn_window(&url, &profile) else {
+    let Some(child) = spawn_window(&url, &profile) else {
         return open_in_default_browser(&url);
     };
     #[cfg(windows)]
     brand_window(&profile);
-    let started = std::time::Instant::now();
-    let _ = tokio::task::spawn_blocking(move || child.wait()).await;
-    if started.elapsed() >= std::time::Duration::from_secs(5) {
+    let closed =
+        tokio::task::spawn_blocking(move || wait_window_closed(Some(child), &profile)).await;
+    if closed.unwrap_or(false) {
         if let Some((base, token)) = url.split_once("/?t=") {
             let _ = reqwest::Client::new()
                 .post(format!("{base}/api/app/window-closed"))
@@ -279,7 +279,9 @@ fn focus_existing_window(profile_dir: &Path) -> bool {
 /// Окно появляется не сразу, а браузер может вернуть свой значок после загрузки страницы — поэтому несколько попыток.
 #[cfg(windows)]
 fn brand_window(profile_dir: &Path) {
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::HiDpi::{
+        GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, SendMessageTimeoutW, ICON_BIG, ICON_SMALL, SMTO_ABORTIFHUNG,
         WM_GETICON, WM_SETICON,
@@ -305,6 +307,9 @@ fn brand_window(profile_dir: &Path) {
     let _ = std::thread::Builder::new()
         .name("ui-window-icon".into())
         .spawn(move || {
+            // Настоящие точки экрана, а не растянутые Windows: по ним считается размер окна.
+            // SAFETY: меняет только режим масштаба этого потока.
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
             // Значки ровно под масштаб экрана: растянутый или ужатый Windows значок на панели задач мылится.
             let mut icons: Option<(u32, usize, usize)> = None;
             let mut seen = false;
@@ -313,7 +318,7 @@ fn brand_window(profile_dir: &Path) {
                 std::thread::sleep(std::time::Duration::from_millis(if attempt < 40 {
                     500
                 } else {
-                    3000
+                    1000
                 }));
                 let Some(window) = profile_browser_pid(&profile).and_then(find_app_window) else {
                     if attempt < 40 {
@@ -323,6 +328,10 @@ fn brand_window(profile_dir: &Path) {
                 };
                 // SAFETY: функция только читает масштаб окна.
                 let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+                // Первые секунды окно ещё встаёт на место.
+                if attempt >= 6 {
+                    remember_window(window, dpi, &profile);
+                }
                 if icons.is_none_or(|(have, _, _)| have != dpi) {
                     // Панель задач рисует значок в 24 точки, заголовок окна — в 16 (при масштабе 100 %).
                     icons = Some((dpi, icon(24 * dpi / 96), icon(16 * dpi / 96)));
@@ -373,6 +382,63 @@ fn focus_existing_window(_profile_dir: &Path) -> bool {
     false
 }
 
+/// Где запоминается размер окна: браузер для окна приложения (`--app`) его сам не восстанавливает.
+const WINDOW_STATE: &str = "window-state.txt";
+
+/// Ключи браузера по запомненному: «x y ширина высота» — обычное окно, иначе (первый запуск, «max») — на весь экран.
+fn window_args(state: &str) -> Vec<String> {
+    let numbers: Vec<i32> = state
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    match numbers[..] {
+        [x, y, width, height] if width >= 400 && height >= 300 => vec![
+            format!("--window-position={x},{y}"),
+            format!("--window-size={width},{height}"),
+        ],
+        _ => vec!["--start-maximized".into()],
+    }
+}
+
+/// Запоминает размер окна, пока оно открыто. Свёрнутое окно прежнюю запись не меняет.
+#[cfg(windows)]
+fn remember_window(window: windows_sys::Win32::Foundation::HWND, dpi: u32, profile_dir: &Path) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsZoomed};
+
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: функции только читают состояние окна; `rect` живёт до конца вызова.
+    let state = unsafe {
+        if IsIconic(window) != 0 {
+            return;
+        }
+        if IsZoomed(window) != 0 {
+            "max".to_string()
+        } else if GetWindowRect(window, &mut rect) != 0 {
+            // Ключи браузера задаются в точках без учёта масштаба экрана.
+            let points = |px: i32| px * 96 / dpi as i32;
+            format!(
+                "{} {} {} {}",
+                points(rect.left),
+                points(rect.top),
+                points(rect.right - rect.left),
+                points(rect.bottom - rect.top)
+            )
+        } else {
+            return;
+        }
+    };
+    let file = profile_dir.join(WINDOW_STATE);
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(state.as_str()) {
+        let _ = std::fs::write(file, state);
+    }
+}
+
 /// Запускает окно приложения и возвращает процесс браузера (если запустился).
 fn spawn_window(url: &str, profile_dir: &Path) -> Option<std::process::Child> {
     let _ = std::fs::create_dir_all(profile_dir);
@@ -380,7 +446,9 @@ fn spawn_window(url: &str, profile_dir: &Path) -> Option<std::process::Child> {
         let child = std::process::Command::new(browser)
             .arg(format!("--app={url}"))
             .arg(format!("--user-data-dir={}", profile_dir.display()))
-            .arg("--window-size=1280,860")
+            .args(window_args(
+                &std::fs::read_to_string(profile_dir.join(WINDOW_STATE)).unwrap_or_default(),
+            ))
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             // Окно приложения не должно предлагать перевод страницы, вход в учётную запись и синхронизацию браузера.
@@ -411,36 +479,89 @@ fn open_in_default_browser(url: &str) -> bool {
     std::process::Command::new(opener).arg(url).spawn().is_ok()
 }
 
+/// Следит за окном по опросам раз в секунду: процесс браузера для этого не годится — он может передать адрес другому
+/// процессу и сразу выйти, а окно прежнего запуска открыто вообще без нашего процесса.
+#[derive(Default)]
+struct CloseTracker {
+    seen: bool,
+    missed: u32,
+}
+
+impl CloseTracker {
+    /// `None` — окно ещё открыто или ждём его появления. `Some(true)` — окно было и закрыто, сколько бы оно ни
+    /// прожило: иначе быстрый крестик оставлял узел работать невидимо. `Some(false)` — окно не появилось за минуту.
+    fn poll(&mut self, open: bool) -> Option<bool> {
+        if open {
+            self.seen = true;
+            self.missed = 0;
+            return None;
+        }
+        self.missed += 1;
+        if !self.seen {
+            (self.missed >= 60).then_some(false)
+        } else {
+            (self.missed >= 2).then_some(true)
+        }
+    }
+}
+
+/// Ждёт закрытия окна программы; см. [`CloseTracker::poll`]. Блокирующий вызов.
+#[cfg(windows)]
+fn wait_window_closed(_child: Option<std::process::Child>, profile_dir: &Path) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    let mut tracker = CloseTracker::default();
+    let mut known = None;
+    loop {
+        // Найденное окно держим по дескриптору: пока страница перезагружается, заголовок у него может быть другим.
+        // SAFETY: функция только проверяет, существует ли окно.
+        if known.is_none_or(|window| unsafe { IsWindow(window) } == 0) {
+            known = profile_browser_pid(profile_dir).and_then(find_app_window);
+        }
+        if let Some(lived_long) = tracker.poll(known.is_some()) {
+            return lived_long;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_window_closed(child: Option<std::process::Child>, _profile_dir: &Path) -> bool {
+    let Some(mut child) = child else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    let _ = child.wait();
+    started.elapsed() >= std::time::Duration::from_secs(5)
+}
+
 /// Открывает окно приложения и по его закрытию вызывает `on_close(true)`, если окно прожило не меньше 5 секунд.
-/// Быстрый выход процесса (браузер передал адрес уже открытому окну того же профиля) закрытием не считается.
+/// Уже открытое окно (осталось от прежнего запуска) выводится вперёд, и за ним следят так же.
 pub fn open_and_watch(
     url: &str,
     profile_dir: &Path,
     on_close: impl FnOnce(bool) + Send + 'static,
 ) -> bool {
-    if focus_existing_window(profile_dir) {
-        return true;
+    let child = if focus_existing_window(profile_dir) {
+        None
+    } else {
+        let Some(child) = spawn_window(url, profile_dir) else {
+            return false;
+        };
+        #[cfg(windows)]
+        brand_window(profile_dir);
+        Some(child)
+    };
+    let profile = profile_dir.to_path_buf();
+    // Builder::spawn: при `panic = "abort"` сбой `thread::spawn` уронил бы весь узел. Без потока окно открыто,
+    // но его закрытие не отслеживается (узел остаётся работать, выключается кнопкой).
+    let watcher = std::thread::Builder::new()
+        .name("ui-window-watch".into())
+        .spawn(move || on_close(wait_window_closed(child, &profile)));
+    if let Err(e) = watcher {
+        eprintln!("desktop: закрытие окна не отслеживается: {e}");
     }
-    match spawn_window(url, profile_dir) {
-        Some(mut child) => {
-            #[cfg(windows)]
-            brand_window(profile_dir);
-            // Builder::spawn: при `panic = "abort"` сбой `thread::spawn` уронил бы весь узел. Без потока окно открыто,
-            // но его закрытие не отслеживается (узел остаётся работать, выключается кнопкой).
-            let watcher = std::thread::Builder::new()
-                .name("ui-window-watch".into())
-                .spawn(move || {
-                    let started = std::time::Instant::now();
-                    let _ = child.wait();
-                    on_close(started.elapsed() >= std::time::Duration::from_secs(5));
-                });
-            if let Err(e) = watcher {
-                eprintln!("desktop: закрытие окна не отслеживается: {e}");
-            }
-            true
-        }
-        None => open_in_default_browser(url),
-    }
+    true
 }
 
 /// Закрывает все окна приложения (процесс браузера с профилем `ui-profile`): при сворачивании в трей, выходе и
@@ -667,6 +788,25 @@ pub fn window_closed_local(node: &std::sync::Arc<crate::db::Node>) -> bool {
     }
 }
 
+/// Значок в трее с самого запуска, пока открыто окно: работающий узел виден всегда, даже если закрытие окна не
+/// замечено. Решение «остаться в фоне или выключиться» по крестику этим не меняется.
+pub fn show_tray_icon(node: &std::sync::Arc<crate::db::Node>) {
+    if !crate::tray::supported() || crate::tray::disabled_for_tests() {
+        return;
+    }
+    let node = std::sync::Arc::clone(node);
+    let spawned = std::thread::Builder::new()
+        .name("tray-icon-start".into())
+        .spawn(move || {
+            if let Err(e) = crate::tray::ensure(&node, TRAY_START_WAIT) {
+                eprintln!("desktop: значок в трее не показан: {e:?}");
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("desktop: значок в трее не показан: {e}");
+    }
+}
+
 /// POST /api/app/window-closed — окно, открытое повторным запуском, закрыто.
 pub async fn window_closed(
     axum::extract::State(node): axum::extract::State<std::sync::Arc<crate::db::Node>>,
@@ -880,6 +1020,31 @@ pub fn create_desktop_shortcuts(_args: &str) -> AppResult<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_any_seen_window_is_reported() {
+        let run = |open: usize| {
+            let mut t = super::CloseTracker::default();
+            for _ in 0..open {
+                assert_eq!(t.poll(true), None);
+            }
+            (1..100).find_map(|n| t.poll(false).map(|r| (n, r)))
+        };
+        assert_eq!(run(0), Some((60, false)));
+        assert_eq!(run(1), Some((2, true)));
+        assert_eq!(run(5), Some((2, true)));
+    }
+
+    #[test]
+    fn window_opens_maximized_until_a_size_is_remembered() {
+        for state in ["", "max", "1 2 3", "0 0 100 50"] {
+            assert_eq!(super::window_args(state), ["--start-maximized"]);
+        }
+        assert_eq!(
+            super::window_args("-8 20 1000 700"),
+            ["--window-position=-8,20", "--window-size=1000,700"]
+        );
+    }
+
     use super::*;
 
     #[test]

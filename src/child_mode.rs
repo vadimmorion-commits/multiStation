@@ -69,9 +69,17 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/entitlements", Gate::Adult),
     ("POST", "/api/transport/settings", Gate::Adult),
     ("POST", "/api/proxy", Gate::Adult),
+    // Tor, Yggdrasil и маршрут контакта: куда и через чьи сети ходит семья, решает взрослый.
+    ("GET", "/api/tor", Gate::Adult),
+    ("POST", "/api/tor", Gate::Adult),
+    ("POST", "/api/tor/check", Gate::Adult),
+    ("GET", "/api/ygg", Gate::Adult),
+    ("POST", "/api/ygg", Gate::Adult),
+    ("PUT", "/api/contacts/*/route", Gate::Adult),
     ("POST", "/api/transfer/settings", Gate::Adult),
     ("PUT", "/api/applog/settings", Gate::Adult),
     ("PUT", "/api/syshelp/settings", Gate::Adult),
+    ("PUT", "/api/app/window-open", Gate::Adult),
     ("PUT", "/api/location/settings", Gate::Adult),
     // Свои источники видео: ребёнок их не видит и не меняет (в адресах бывают ключи доступа).
     ("GET", "/api/video-sources", Gate::Adult),
@@ -120,6 +128,11 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/media/excluded", Gate::Adult),
     ("POST", "/api/media/excluded/restore", Gate::Adult),
     ("POST", "/api/docs/scan", Gate::Adult),
+    // Порядок на рабочем столе: и список файлов стола, и перенос — только взрослому.
+    ("GET", "/api/desktop-tidy", Gate::Adult),
+    ("POST", "/api/desktop-tidy/preview", Gate::Adult),
+    ("POST", "/api/desktop-tidy/apply", Gate::Adult),
+    ("POST", "/api/desktop-tidy/undo", Gate::Adult),
     // Удаление: записи медиатеки и потоков, очистка, «хранить только по запросу» (удаляет локальную копию).
     ("POST", "/api/media/local/cleanup", Gate::FileDelete),
     ("DELETE", "/api/media/local/*", Gate::FileDelete),
@@ -530,6 +543,10 @@ mod tests {
             ("GET", "/api/bundle/export"),
             ("POST", "/api/bundle/import"),
             ("POST", "/api/docs/scan"),
+            ("GET", "/api/desktop-tidy"),
+            ("POST", "/api/desktop-tidy/preview"),
+            ("POST", "/api/desktop-tidy/apply"),
+            ("POST", "/api/desktop-tidy/undo"),
         ] {
             assert_eq!(
                 super::gate_for(method, path),

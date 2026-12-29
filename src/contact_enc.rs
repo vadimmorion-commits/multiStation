@@ -32,6 +32,12 @@ pub const HEADER_ENC: &str = "x-dpp-enc";
 pub const HEADER_RECIPIENT: &str = "x-dpp-recipient";
 const NONCE_LEN: usize = 12;
 const MAX_BODY: usize = 32 * 1024 * 1024;
+/// Сколько к открытому телу добавляет шифрование (nonce и тег).
+pub const SEAL_OVERHEAD: usize = NONCE_LEN + 16;
+
+/// Свой предел зашифрованного тела запроса: слой читает тело сам, `DefaultBodyLimit` на это не действует.
+#[derive(Clone, Copy)]
+pub struct MaxSealed(pub usize);
 pub const CONTACT_PREFIX: &str = "/api/peer/contact/";
 const TUNNEL_CONTACT_PREFIX: &str = "/api/peer/tunnel/contact/";
 
@@ -170,9 +176,16 @@ pub async fn middleware(State(node): State<Arc<Node>>, req: Request, next: Next)
         return next.run(req).await;
     }
     let (mut parts, body) = req.into_parts();
-    let sealed = match axum::body::to_bytes(body, MAX_BODY).await {
+    let limit = parts
+        .extensions
+        .get::<MaxSealed>()
+        .map_or(MAX_BODY, |m| m.0);
+    let sealed = match axum::body::to_bytes(body, limit).await {
         Ok(b) => b,
-        Err(_) => return AppError::bad_request("body is too large").into_response(),
+        Err(_) => {
+            return AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "body is too large")
+                .into_response()
+        }
     };
     let Some(recipient) = header_str(&parts.headers, HEADER_RECIPIENT) else {
         return AppError::bad_request("missing recipient key").into_response();

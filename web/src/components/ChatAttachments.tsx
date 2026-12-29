@@ -4,6 +4,7 @@ import { useDeviceRole } from '../lib/deviceRole';
 import { notifyError } from '../lib/notify';
 import { ChatMessage } from '../types';
 import { Icon } from './Icons';
+import { FilePreview, isImageName } from './FilePreview';
 
 /** Вложение чата: показ в переписке и выбор, съёмка, запись перед отправкой. */
 
@@ -33,8 +34,7 @@ export const durationText = (secs: number) =>
 export const ChatAttachmentView: React.FC<{
   attachment: Attachment;
   lang: Lang;
-  onOpenPhoto: (src: string) => void;
-}> = ({ attachment: a, lang, onOpenPhoto }) => {
+}> = ({ attachment: a, lang }) => {
   const ru = lang === 'ru';
   const [local, setLocal] = useState(Boolean(a.local));
   const [busy, setBusy] = useState(false);
@@ -42,6 +42,10 @@ export const ChatAttachmentView: React.FC<{
     if (a.local) setLocal(true);
   }, [a.local]);
   const src = api.attachmentUrl(a.hash!);
+  const [preview, setPreview] = useState(false);
+  const viewer = preview && (
+    <FilePreview src={src} downloadUrl={`${src}?dl=1`} name={a.title} lang={lang} onClose={() => setPreview(false)} />
+  );
 
   const download = (then?: () => void) => {
     setBusy(true);
@@ -63,11 +67,13 @@ export const ChatAttachmentView: React.FC<{
   if (a.type === 'photo') {
     const thumb = a.thumb ? `data:image/jpeg;base64,${a.thumb}` : local ? src : '';
     return (
+      <>
+      {viewer}
       <button
         type="button"
         data-testid="chat-att-photo"
         disabled={busy}
-        onClick={() => (local ? onOpenPhoto(src) : download(() => onOpenPhoto(src)))}
+        onClick={() => (local ? setPreview(true) : download(() => setPreview(true)))}
         className="block mb-2 rounded-lg overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-subtle)] cursor-pointer min-w-40"
       >
         {thumb ? (
@@ -79,6 +85,7 @@ export const ChatAttachmentView: React.FC<{
           <span className="block px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">{downloadText}</span>
         )}
       </button>
+      </>
     );
   }
 
@@ -107,6 +114,12 @@ export const ChatAttachmentView: React.FC<{
           <div className="text-[11px] text-[var(--status-warn)]">
             {ru ? 'Это программа: открывайте, только если доверяете отправителю' : 'This is a program: open it only if you trust the sender'}
           </div>
+        )}
+        {viewer}
+        {local && isImageName(a.title) && (
+          <button type="button" className="text-xs text-[var(--accent)] underline cursor-pointer mr-3" onClick={() => setPreview(true)}>
+            {ru ? 'Посмотреть' : 'View'}
+          </button>
         )}
         {local ? (
           <a href={`${src}?dl=1`} download={a.title} className="text-xs text-[var(--accent)] underline">

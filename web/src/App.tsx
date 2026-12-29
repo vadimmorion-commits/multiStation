@@ -78,6 +78,7 @@ import { downloadFiles } from './lib/download';
 import { MediaShareDialog } from './components/MediaShareDialog';
 import { AMBIENT_THEMES, ambientConfig } from './components/ambient/meta';
 import { HolidayHint } from './components/ambient/HolidayHint';
+import { DecorLoadHint } from './components/ambient/DecorLoadHint';
 import { mapLocalTrack, mapLocalVideo, mapFramePhotoItem } from './mediaMap';
 import { ONLINE_WINDOW_MS, displayName, useFamily } from './lib/family';
 import { notifyError, onToast, markNoticesSeen, clearNotices, refreshServerNotices, useNotices, ToastKind } from './lib/notify';
@@ -2132,6 +2133,7 @@ export default function App() {
             opacity={ambient.opacity}
             speed={ambient.speed}
             density={ambient.density}
+            fps={ambient.fps}
             garlandMode={ambient.garland}
             themeMode={currentTheme.mode}
             lang={settings.lang}
@@ -2514,7 +2516,10 @@ export default function App() {
           </div>
           <div key={section} className={`ms-page-enter${section === 'chats' ? ' flex-1 min-h-0 flex flex-col' : ''}`}>
             {(section === 'overview' || section === 'home') && (
-              <HolidayHint settings={settings} onUpdate={updateSettings} onNotify={showToast} />
+              <>
+                <HolidayHint settings={settings} onUpdate={updateSettings} onNotify={showToast} />
+                <DecorLoadHint settings={settings} onUpdate={updateSettings} />
+              </>
             )}
             {section === 'home' && (
               <LauncherHome
@@ -3160,7 +3165,7 @@ export default function App() {
                       });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
-                      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+                      const stamp = new Date().toLocaleString('sv-SE').replace(/[: ]/g, '-');
                       a.href = url;
                       a.download = `dpp-bundle-${stamp}.json`;
                       document.body.appendChild(a);

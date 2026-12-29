@@ -235,7 +235,7 @@ test('обычные права: полоска, подсказка про ад�
 
   // твик с правами администратора: предпросмотр объясняет, кнопка «Применить» недоступна
   await page.getByTestId('pc-preview-btn-disable_telemetry_policy').click();
-  await expect(page.getByTestId('pc-needs-admin-disable_telemetry_policy')).toContainText('Запустите MultiStation от имени администратора');
+  await expect(page.getByTestId('pc-needs-admin-disable_telemetry_policy')).toContainText('«Запуск от имени администратора»');
   await expect(page.getByTestId('pc-apply-disable_telemetry_policy')).toBeDisabled();
 
   // пакет: сначала предпросмотр, потом применение того, что доступно
@@ -418,7 +418,7 @@ test('диск и драйверы: папки, типы мест, истори�
   const disk = page.getByTestId('pc-disk');
   await expect(disk).toContainText('Кэш и временные файлы');
   await expect(disk).toContainText('Users');
-  await expect(disk).toContainText('Истории пока мало');
+  await expect(disk).not.toContainText('Истории пока мало');
   const drivers = page.getByTestId('pc-drivers');
   await expect(drivers).toContainText('неизвестно');
   await expect(drivers).toContainText('нет драйвера');

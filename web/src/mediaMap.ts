@@ -1,4 +1,4 @@
-import { localDateKey } from './lib/dates';
+import { dateKeyOfIso, localDateKey } from './lib/dates';
 import { LocalMediaItem } from './api';
 import { MusicTrack, PhotoItem, VideoItem } from './types';
 
@@ -26,7 +26,7 @@ function extOf(name: string): string {
 
 function isoDate(mtime: number | undefined, createdAt: string): string {
   if (mtime && mtime > 0) return localDateKey(new Date(mtime * 1000)); // местный день, а не день по Гринвичу
-  return (createdAt || '').slice(0, 10);
+  return dateKeyOfIso(createdAt);
 }
 
 /** Путь файла для дерева папок: папка + имя файла (последний сегмент отбрасывается при построении дерева). */
@@ -85,7 +85,7 @@ export function mapFramePhotoItem(p: { path?: string; name?: string; folder?: st
   const path = String(p?.path || '');
   const norm = path.replace(/\\/g, '/');
   const dir = norm.slice(0, Math.max(0, norm.lastIndexOf('/')));
-  const iso = p?.mtime ? new Date(p.mtime * 1000).toISOString().slice(0, 10) : '';
+  const iso = p?.mtime ? localDateKey(new Date(p.mtime * 1000)) : '';
   return {
     id: path,
     title: p?.name || lastSegment(path),

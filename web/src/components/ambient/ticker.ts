@@ -35,3 +35,31 @@ export function onDecorFrame(handler: FrameHandler): () => void {
     restart();
   };
 }
+
+/**
+ * Ровный такт по кадрам экрана для летящих частиц: 60 или 30 в секунду. Пауза таймером давала неровные
+ * промежутки, и снег падал рывками. При скрытом окне кадров нет.
+ */
+export function onSmoothFrame(handler: FrameHandler, fps: 30 | 60): () => void {
+  // Запас в 4 мс: кадры экрана приходят не точно через 16,7 мс.
+  const gap = 1000 / fps - 4;
+  let id = 0;
+  let last = -Infinity;
+  const tick = (now: number) => {
+    if (now - last >= gap) {
+      last = now;
+      handler(now);
+    }
+    id = window.requestAnimationFrame(tick);
+  };
+  const sync = () => {
+    window.cancelAnimationFrame(id);
+    if (!document.hidden) id = window.requestAnimationFrame(tick);
+  };
+  document.addEventListener('visibilitychange', sync);
+  sync();
+  return () => {
+    document.removeEventListener('visibilitychange', sync);
+    window.cancelAnimationFrame(id);
+  };
+}

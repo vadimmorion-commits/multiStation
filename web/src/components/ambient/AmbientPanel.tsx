@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppSettings } from '../../types';
 import { Icon } from '../Icons';
 import { AMBIENT_THEMES, GARLAND_MODES, ambientConfig } from './meta';
-import { AmbientPatch, MotionButtons, StyleButtons, ambientSliders } from './AmbientControls';
+import { AmbientPatch, FpsButtons, MotionButtons, StyleButtons, ambientSliders } from './AmbientControls';
 
 const CHIP = 'px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors truncate border';
 const CHIP_ON = 'bg-[var(--bg-active)] text-[var(--accent)] border-[var(--accent)]/40';
@@ -137,6 +137,9 @@ const AmbientPanel: React.FC<{
             idleClass="bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           />
         </div>
+        <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+          {ru ? 'Движение нагружает компьютер: на слабом лучше выключить.' : 'Motion puts load on the computer: turn it off on a slow one.'}
+        </p>
 
         {!isOff && (
           <div className="space-y-1.5 pt-0.5">
@@ -150,6 +153,18 @@ const AmbientPanel: React.FC<{
                 idleClass="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               />
             </div>
+            {cfg.motion !== 'static' && (
+              <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--bg-subtle)]" role="group" aria-label={ru ? 'Плавность украшений' : 'Decoration smoothness'}>
+                <FpsButtons
+                  cfg={cfg}
+                  ru={ru}
+                  onUpdate={onUpdate}
+                  className="flex-1 py-1 rounded text-[11px] font-medium cursor-pointer"
+                  activeClass="bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                  idleClass="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                />
+              </div>
+            )}
             {ambientSliders(cfg, ru).map((s) => (
               <label key={s.key} className="flex items-center gap-2.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
                 <span className="w-[104px] shrink-0">{s.label}</span>

@@ -9,6 +9,8 @@ export function localDateKey(d: Date): string {
 /** Ключ дня для ISO-времени с сервера; если время не разобрать, берём первые 10 символов как есть. */
 export function dateKeyOfIso(iso: string | undefined | null): string {
   const s = iso || '';
+  // Дата без времени — уже нужный день: Date.parse счёл бы её полночью по Гринвичу и сдвинул к соседнему.
+  if (/^\d{4}-\d\d-\d\d$/.test(s)) return s;
   const t = Date.parse(s);
   return Number.isNaN(t) ? s.slice(0, 10) : localDateKey(new Date(t));
 }
@@ -60,6 +62,19 @@ export function dayHeading(dateIso: string, lang: 'ru' | 'en', now: Date = new D
   }
   const month = MONTHS_EN[mo - 1];
   return y === now.getFullYear() ? `${month} ${d}` : `${month} ${d}, ${y}`;
+}
+
+/**
+ * «ГГГГ-ММ-ДД ЧЧ:ММ» по местному времени устройства. Узел хранит время по Гринвичу: RFC3339 с поясом
+ * или «ГГГГ-ММ-ДД ЧЧ:ММ:СС» из SQLite без него. Даты без времени и готовые подписи («Только что») — как есть.
+ */
+export function localDateTime(value: string | null | undefined): string {
+  const s = value || '';
+  const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(Z|[+-]\d\d:?\d\d)?$/i.exec(s);
+  if (!m) return s;
+  const d = new Date(`${m[1]}T${m[2]}${m[3] || 'Z'}`);
+  if (Number.isNaN(d.getTime())) return s;
+  return `${localDateKey(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** «только что», «5 мин назад», «3 ч назад», «2 дн. назад» по числу секунд (как присылает карта сети). */

@@ -39,5 +39,16 @@ for (const width of [390, 1280]) {
     await expect(page.getByTestId('chat-att-photo')).toBeVisible();
     await expect(page.getByTestId('chat-att-file')).toContainText('список.txt');
     await page.screenshot({ path: `test-results/attachments-${width}.png` });
+
+    // Нажатие по фото открывает его здесь же, а не уводит в галерею.
+    await page.getByTestId('chat-att-photo').click();
+    const preview = page.getByTestId('file-preview');
+    await expect(preview.getByRole('img', { name: 'точка.png' })).toBeVisible();
+    await expect(preview.getByRole('link', { name: 'Скачать' })).toHaveAttribute('href', /\/api\/attachments\/.+\?dl=1$/);
+    await page.keyboard.press('Escape');
+    await expect(preview).toHaveCount(0);
+    await page.getByTestId('chat-att-photo').click();
+    await preview.getByRole('button', { name: 'Закрыть' }).click();
+    await expect(preview).toHaveCount(0);
   });
 }

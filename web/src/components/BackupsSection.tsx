@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { AppSettings, BackupSnapshot } from '../types';
 import { tr } from '../i18n';
+import { localDateTime } from '../lib/dates';
 import { Icon } from './Icons';
 import { RecoveryPanel } from './RecoveryPanel';
 import { ChatConfirmDialog } from './ChatConfirmDialog';
@@ -312,7 +313,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
                 </span>
               </div>
               <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                {bk.createdAt} · {bk.size} · {bk.eventsCount}{' '}
+                {localDateTime(bk.createdAt)} · {bk.size} · {bk.eventsCount}{' '}
                 {lang === 'ru' ? 'событий' : 'events'} ·{' '}
                 {bk.encrypted ? 'AES-256-GCM' : lang === 'ru' ? 'Без шифрования' : 'Plain'}
               </div>

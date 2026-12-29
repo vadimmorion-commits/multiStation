@@ -399,6 +399,19 @@ pub fn local_router(node: Arc<Node>) -> Router {
             get(roles_blocks_list).post(roles_block_add),
         )
         .route("/api/media", get(media_list).post(media_add))
+        .route("/api/desktop-tidy", get(crate::desktop_tidy::scan))
+        .route(
+            "/api/desktop-tidy/preview",
+            post(crate::desktop_tidy::preview),
+        )
+        .route(
+            "/api/desktop-tidy/apply",
+            post(crate::desktop_tidy::apply_plan),
+        )
+        .route(
+            "/api/desktop-tidy/undo",
+            post(crate::desktop_tidy::undo_batch),
+        )
         .route("/api/docs", get(crate::doc_scan::list))
         .route("/api/docs/scan", post(crate::doc_scan::scan))
         .route("/api/docs/scan/status", get(crate::doc_scan::status))
@@ -554,6 +567,19 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/syshelp/status", get(syshelp_status))
         .route("/api/syshelp/catalog", get(syshelp_catalog))
         .route("/api/contacts", get(crate::contacts::list))
+        .route(
+            "/api/contacts/{id}/route",
+            axum::routing::put(crate::contacts::route_put),
+        )
+        .route(
+            "/api/tor",
+            get(crate::tor::get_settings).post(crate::tor::set_settings),
+        )
+        .route("/api/tor/check", post(crate::tor::check))
+        .route(
+            "/api/ygg",
+            get(crate::ygg::get_settings).post(crate::ygg::set_settings),
+        )
         .route("/api/contacts/code", get(crate::contacts::code_get))
         .route(
             "/api/contacts/code/rotate",
@@ -624,6 +650,19 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/syshelp/disk/snapshot", post(syshelp_disk_snapshot))
         .route("/api/syshelp/disk/changes", get(syshelp_disk_changes))
         .route("/api/syshelp/drivers", get(syshelp_drivers))
+        .route("/api/syshelp/cleanup", get(syshelp_cleanup_scan))
+        .route("/api/syshelp/cleanup/run", post(syshelp_cleanup_run))
+        .route(
+            "/api/syshelp/cleanup/progress",
+            get(syshelp_cleanup_progress),
+        )
+        .route("/api/syshelp/health", get(syshelp_health))
+        .route("/api/syshelp/startup", get(syshelp_startup))
+        .route("/api/syshelp/open", post(syshelp_open))
+        .route(
+            "/api/app/window-open",
+            get(crate::winopen::get_settings).put(crate::winopen::set_settings),
+        )
         .route("/api/pc/drives", get(pc_drives))
         .route("/api/pc/scan", get(pc_scan_status).post(pc_scan_start))
         .route("/api/pc/scan/cancel", post(pc_scan_cancel))
@@ -755,7 +794,18 @@ async fn dos_guard_impl(
     // Peer-порт слушает `[::]`/`0.0.0.0`: при глобальном IPv6 (или публичном IPv4) он виден всему интернету.
     // Пока владелец не включил «Доступ снаружи» (и узел не посредник и не объявлен по публичному адресу),
     // запросы не из своей сети отклоняются до всего остального. Настройка читается на каждый такой запрос.
-    if peer && !crate::reach::is_local_source(&ip) && !crate::reach::external_allowed(node) {
+    // Включённый адрес Yggdrasil открывает его сети только обращения контактов: синхронизация семьи, ключи,
+    // присоединение и остальное по-прежнему требуют «Доступа снаружи».
+    let ygg_contact = req
+        .uri()
+        .path()
+        .starts_with(crate::contact_enc::CONTACT_PREFIX)
+        && crate::ygg::accepts_source(node, &ip);
+    if peer
+        && !crate::reach::is_local_source(&ip)
+        && !ygg_contact
+        && !crate::reach::external_allowed(node)
+    {
         let now = crate::crypto::now_unix();
         if let Some(n) = node.dos.note_external_rejected(now) {
             crate::applog::temp(
@@ -2535,9 +2585,11 @@ async fn local_media_reveal(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.replace('/', "\\")))
-            .spawn();
+        crate::winopen::run(crate::winopen::minimized(&node), || {
+            let _ = std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", path.replace('/', "\\")))
+                .spawn();
+        });
     }
     #[cfg(not(windows))]
     {
@@ -3502,6 +3554,11 @@ fn guess_mime(name: &str) -> String {
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "opus" => "audio/opus",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
         _ => "application/octet-stream",
     };
     mime.to_string()
@@ -4090,7 +4147,11 @@ async fn pc_drivers_check(State(node): State<Arc<Node>>) -> AppResult<Json<Value
 
 async fn pc_windows_update(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     syshelp_require_adult(&node)?;
-    Ok(Json(crate::pcscan::open_windows_update()?))
+    let minimized = crate::winopen::minimized(&node);
+    Ok(Json(crate::winopen::run(
+        minimized,
+        crate::pcscan::open_windows_update,
+    )?))
 }
 
 /// reg.exe, sc.exe, powershell и обход диска блокируют поток на секунды: такие вызовы идут в пуле
@@ -4373,6 +4434,73 @@ async fn syshelp_drivers(State(node): State<Arc<Node>>) -> AppResult<Json<Value>
     syshelp_require_adult(&node)?;
     Ok(Json(
         blocking(|| crate::syshelp::driver_recommendations(crate::syshelp::real_ops())).await?,
+    ))
+}
+
+async fn syshelp_cleanup_scan(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(
+        blocking(|| Ok(crate::syshelp::cleanup::scan())).await?,
+    ))
+}
+
+/// Удаление по выбранным идентификаторам категорий; пути из запроса не принимаются.
+async fn syshelp_cleanup_run(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let ids: Vec<String> = serde_json::from_value(body["ids"].clone())
+        .map_err(|_| AppError::bad_request("ids must be a list of strings"))?;
+    let confirm = body["confirm"].as_bool().unwrap_or(false);
+    Ok(Json(
+        blocking(move || crate::syshelp::cleanup::run(&ids, confirm)).await?,
+    ))
+}
+
+async fn syshelp_cleanup_progress(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(crate::syshelp::cleanup::progress()))
+}
+
+async fn syshelp_health(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let refresh = params.get("refresh").is_some_and(|v| v == "1");
+    Ok(Json(
+        blocking(move || Ok(crate::syshelp::health::health(refresh))).await?,
+    ))
+}
+
+async fn syshelp_startup(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(
+        blocking(|| {
+            let elevated = crate::syshelp::SystemOps::is_elevated(crate::syshelp::real_ops());
+            Ok(crate::syshelp::startup::inventory(elevated))
+        })
+        .await?,
+    ))
+}
+
+async fn syshelp_open(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let target = body["target"]
+        .as_str()
+        .ok_or_else(|| AppError::bad_request("target is required"))?;
+    let target = target.to_string();
+    let id = body["id"].as_str().map(str::to_string);
+    let minimized = crate::winopen::minimized(&node);
+    Ok(Json(
+        blocking(move || {
+            crate::winopen::run(minimized, || crate::syshelp::open(&target, id.as_deref()))
+        })
+        .await?,
     ))
 }
 
@@ -6062,6 +6190,53 @@ mod external_access_tests {
             .unwrap()
             .status()
             .as_u16()
+    }
+
+    /// Включённый Yggdrasil открывает его сети только пути контактов.
+    #[tokio::test]
+    async fn yggdrasil_sources_reach_contact_paths_only() {
+        let (_dir, node) = open_node("http://192.168.1.5:4000");
+        let status = |path: &'static str| {
+            let node = Arc::clone(&node);
+            async move {
+                let mut req = axum::http::Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap();
+                let addr: std::net::SocketAddr = "[201:abcd::1]:5000".parse().unwrap();
+                req.extensions_mut()
+                    .insert(axum::extract::ConnectInfo(addr));
+                let res = peer_router(node).oneshot(req).await.unwrap();
+                let code = res.status().as_u16();
+                let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+                (
+                    code,
+                    String::from_utf8_lossy(&body).contains("external access is disabled"),
+                )
+            }
+        };
+        let contact = "/api/peer/contact/message";
+        assert_eq!(
+            status(contact).await,
+            (403, true),
+            "выключено — закрыто всё"
+        );
+        node.set_setting("ygg_enabled", "1").unwrap();
+        assert!(!status(contact).await.1, "контакт проходит");
+        assert!(!status("/api/peer/contact/request").await.1);
+        for path in [
+            "/api/peer/join",
+            "/api/peer/keys",
+            "/api/peer/sync/pull",
+            "/api/peer/sync/push",
+            "/api/peer/tunnel/poll",
+            "/api/peer/tunnel/contact/poll",
+            "/t/abc/api/peer/health",
+        ] {
+            assert_eq!(status(path).await, (403, true), "{path}");
+        }
+        assert_eq!(health_from(&node, "[201:abcd::1]:5000").await, 403);
     }
 
     fn security_log_entries(node: &Arc<Node>) -> usize {

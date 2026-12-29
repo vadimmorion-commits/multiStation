@@ -7,8 +7,9 @@ import {
   Lang,
 } from '../../types';
 import { GARLAND_MODES, hasFloatingObjects, isWeakDevice } from './meta';
-import { onDecorFrame } from './ticker';
+import { onDecorFrame, onSmoothFrame } from './ticker';
 import './ambient.css';
+import { SnowLayers, softwareRendering } from './SnowLayers';
 import {
   CHRISTMAS_LED_COLORS,
   ChristmasCornerArt,
@@ -49,6 +50,8 @@ interface AmbientDecorLayerProps {
   opacity: number; // 5..100
   speed: number; // 0.2..2.5
   density: number; // 0.2..2.5
+  /** Кадров в секунду для летящих украшений. */
+  fps: 30 | 60;
   themeMode: 'light' | 'dark';
   lang: Lang;
   /** Видео, звонок, фоторамка: рисунки остаются, движение останавливается. */
@@ -352,6 +355,7 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
   opacity,
   speed,
   density,
+  fps,
   themeMode,
   lang,
   paused,
@@ -425,6 +429,15 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
   const isAtmosphere = styleMode === 'atmosphere';
   const usesCanvasParticles = hasFloatingObjects(theme, styleMode) || theme === 'sea';
   const opacityScale = Math.max(0.05, Math.min(1, (opacity ?? 55) / 100));
+  // Снег без отклика на курсор падает слоями CSS; canvas тогда нужен только для искр по нажатию.
+  const narrow = window.innerWidth < 640;
+  const snowCount = Math.round(
+    (styleMode === 'engraving' ? (narrow ? 16 : 26) : styleMode === 'ornament' ? (narrow ? 22 : 40) : narrow ? 34 : 68) *
+      safeDensity *
+      (window.innerWidth < 400 ? 0.72 : 1) *
+      (isWeakDevice ? 0.5 : 1),
+  );
+  const layeredSnow = (theme === 'winter' || theme === 'christmas') && !isInteractive && !softwareRendering();
   const palette = theme === 'christmas' ? CHRISTMAS_LED_COLORS : LIGHT_PALETTES[lightPaletteIdx % LIGHT_PALETTES.length];
 
   const launchWitch = () => {
@@ -668,7 +681,7 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
     // Gentle eco density reduction on very narrow portrait phones to conserve battery
     const mobileEcoScale = (width < 400 ? 0.72 : 1) * (isWeakDevice ? 0.5 : 1);
     const targetCount =
-      safeDensity <= 0
+      safeDensity <= 0 || layeredSnow
         ? 0
         : Math.max(
             isSea && !isAtmosphere ? 0 : 1,
@@ -1242,7 +1255,14 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
       }
     };
 
+    let dirty = false;
     const drawFrame = (ts: number) => {
+      // Падающие слои canvas не трогают: без искр перерисовывать нечего.
+      if (layeredSnow && sparksRef.current.length === 0 && !dirty) {
+        lastTs = ts;
+        return;
+      }
+      dirty = sparksRef.current.length > 0;
       const dt = Math.min(3, Math.max(0.2, (ts - lastTs) / 16.67));
       lastTs = ts;
       const spd = Math.max(0.2, Math.min(2.5, speedRef.current || 1));
@@ -1443,13 +1463,13 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
     };
 
     drawFrame(lastTs);
-    const stop = onDecorFrame(drawFrame);
+    const stop = onSmoothFrame(drawFrame, fps);
     window.addEventListener('resize', resize);
     return () => {
       stop();
       window.removeEventListener('resize', resize);
     };
-  }, [theme, styleMode, isOff, isAtmosphere, usesCanvasParticles, effectiveStatic, isAnimated, isInteractive, themeMode, safeDensity]);
+  }, [theme, styleMode, isOff, isAtmosphere, usesCanvasParticles, effectiveStatic, isAnimated, isInteractive, themeMode, safeDensity, fps, layeredSnow]);
 
   const bottomOffsetClass = raised
     ? `${raised === 'chat' ? 'bottom-[calc(9.75rem+var(--safe-bottom))]' : 'bottom-[calc(7rem+var(--safe-bottom))]'} lg:bottom-[calc(5rem+var(--safe-bottom)+var(--dock-space))]`
@@ -1681,7 +1701,6 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
                   opacity: themeMode === 'dark' ? 0.52 : 0.34,
                   animationDuration: isAnimated ? `${(16 / safeSpeed).toFixed(2)}s` : undefined,
                   background: atmosphereGradient,
-                  filter: 'blur(34px)',
                 }}
               />
               {themeMode === 'dark' && theme !== 'sea' && theme !== 'march8' && (
@@ -1793,6 +1812,17 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
           ref={canvasRef}
           className="fixed inset-0 pointer-events-none z-[18]"
           aria-hidden="true"
+        />
+      )}
+
+      {!isOff && !effectiveStatic && layeredSnow && (
+        <SnowLayers
+          styleMode={activeStyle}
+          dark={themeMode === 'dark'}
+          count={snowCount}
+          speed={safeSpeed}
+          opacity={opacityScale}
+          fps={fps}
         />
       )}
 

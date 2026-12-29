@@ -3,7 +3,12 @@ import { AccessRequest, AppSettings, SharedFileItem } from '../types';
 import { tr } from '../i18n';
 import { Icon } from './Icons';
 import { DeviceDocsPanel } from './DeviceDocsPanel';
+import { DesktopTidyPanel } from './DesktopTidyPanel';
+import { useDeviceRole } from '../lib/deviceRole';
+import { isPhone } from '../lib/nativeAccess';
 import { ScrollTabs } from './ScrollTabs';
+import { FilePreview, isImageName } from './FilePreview';
+import { localDateTime } from '../lib/dates';
 import { FolderTreePanel, buildFolderTreeKey, matchesFolderPrefix } from './FolderTreePanel';
 import {
   SHOW_ACCESS_REQUESTS,
@@ -56,8 +61,6 @@ function loadFilesPrefs(): FilesPrefs {
   }
 }
 
-/** Дата узла без секунд и часового пояса; прочие подписи («Только что») как есть. */
-const dateText = (s: string) => (/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(s) ? s.slice(0, 16).replace('T', ' ') : s);
 
 interface FilesSectionProps {
   settings: AppSettings;
@@ -75,7 +78,7 @@ interface FilesSectionProps {
   onNotify: (msg: string) => void;
 }
 
-type FilesTab = 'all' | 'documents' | 'projects' | 'swarm' | 'approvals';
+type FilesTab = 'all' | 'recent' | 'documents' | 'desktop' | 'projects' | 'swarm' | 'approvals';
 
 export const FilesSection: React.FC<FilesSectionProps> = ({
   settings,
@@ -93,11 +96,16 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   onNotify,
 }) => {
   const { lang, showTechDetails } = settings;
+  const child = useDeviceRole().child;
   const [tab, setTab] = useState<FilesTab>('all');
   const [query, setQuery] = useState('');
   const [confirmDelId, setConfirmDelId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<SharedFileItem | null>(null);
   const ru = lang === 'ru';
-  const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs());
+  const [savedPrefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs());
+  // «Последние» — всегда новые сверху одним списком; сохранённые сортировка и группировка не меняются.
+  const recent = tab === 'recent';
+  const prefs: FilesPrefs = recent ? { ...savedPrefs, groupMode: 'flat', sortBy: 'updated', sortDir: 'desc' } : savedPrefs;
   const [selectedTreePath, setSelectedTreePath] = useState<string>('__all__');
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [selectedFolder, setSelectedFolder] = useState<string>('all');
@@ -114,11 +122,11 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
 
   useEffect(() => {
     try {
-      localStorage.setItem(FILES_PREFS_KEY, JSON.stringify(prefs));
+      localStorage.setItem(FILES_PREFS_KEY, JSON.stringify(savedPrefs));
     } catch {
       // ignore storage errors
     }
-  }, [prefs]);
+  }, [savedPrefs]);
 
   const folderKey = (f: SharedFileItem) =>
     buildFolderTreeKey(f.projectFolder ?? '', undefined, false) || (ru ? 'Без папки' : 'Unfiled');
@@ -180,6 +188,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
   }, [filtered, prefs.groupMode, ru]);
 
   const handleSort = (col: FilesSortBy) => {
+    if (recent) return;
     setPrefs((prev) =>
       prev.sortBy === col
         ? { ...prev, sortDir: prev.sortDir === 'asc' ? 'desc' : 'asc' }
@@ -216,6 +225,26 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
     return lang === 'ru' ? 'Открыт сети' : 'Network read';
   };
 
+  const fileUrl = (f: SharedFileItem, kind: 'download' | 'stream') => `/api/files/${encodeURIComponent(f.id)}/${kind}`;
+
+  /** Клик по имени: картинка открывается здесь же, остальное сохраняется на устройство. */
+  const renderName = (f: SharedFileItem) => {
+    if (f.id.startsWith('f-')) return f.name;
+    const cls = 'text-left font-medium break-words cursor-pointer hover:text-[var(--accent)]';
+    const hint = (text: string) => <span className="block text-[11px] font-normal text-[var(--accent)]">{text}</span>;
+    return isImageName(f.name) ? (
+      <button type="button" className={cls} data-testid="file-open" onClick={() => setPreview(f)}>
+        {f.name}
+        {hint(ru ? 'Посмотреть' : 'View')}
+      </button>
+    ) : (
+      <a href={fileUrl(f, 'download')} download={f.name} className={`block ${cls}`} data-testid="file-open">
+        {f.name}
+        {hint(ru ? 'Сохранить' : 'Save')}
+      </a>
+    );
+  };
+
   const renderSortHeader = (col: FilesSortBy, label: string, alignRight = false) => {
     const active = prefs.sortBy === col;
     return (
@@ -238,8 +267,8 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
     <div className="flex items-center justify-end gap-1">
       {!f.id.startsWith('f-') && (
         <a
-          href={`/api/files/${encodeURIComponent(f.id)}/download`}
-          download
+          href={fileUrl(f, 'download')}
+          download={f.name}
           className="ms-btn-ghost p-1.5"
           title={tr(lang, 'download')}
           aria-label={tr(lang, 'download')}
@@ -301,7 +330,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
           {items.map((f) => (
             <tr key={f.id} className="hover:bg-[var(--bg-hover)] transition-colors">
               <td className="py-3 px-3 min-w-[200px]">
-                <div className="font-medium text-[var(--text-primary)]">{f.name}</div>
+                <div className="font-medium text-[var(--text-primary)]">{renderName(f)}</div>
                 <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
                   {f.ownerDevice}
                   {showTechDetails ? ` · SHA-256 ${f.sha256.slice(0, 12)}` : ''}
@@ -314,7 +343,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                 {f.sizeLabel}
               </td>
               <td className="py-3 px-3 text-xs tabular-nums text-[var(--text-muted)] whitespace-nowrap">
-                {dateText(f.updatedAt)}
+                {localDateTime(f.updatedAt)}
               </td>
               <td className="py-3 px-3 text-xs">
                 <button
@@ -362,12 +391,12 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
           className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-[var(--bg-hover)] transition-colors"
         >
           <div className="min-w-0 flex-1 basis-56 space-y-0.5">
-            <div className="text-sm font-medium text-[var(--text-primary)] break-words">{f.name}</div>
+            <div className="text-sm font-medium text-[var(--text-primary)] break-words">{renderName(f)}</div>
             <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>{f.projectFolder ?? (ru ? 'Без папки' : 'Unfiled')}</span>
               <span>· {f.sizeLabel}</span>
               <span>· {f.ownerDevice}</span>
-              <span>· {dateText(f.updatedAt)}</span>
+              <span>· {localDateTime(f.updatedAt)}</span>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -430,6 +459,15 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
           testId="file-delete-dialog"
         />
       )}
+      {preview && (
+        <FilePreview
+          src={fileUrl(preview, 'stream')}
+          downloadUrl={fileUrl(preview, 'download')}
+          name={preview.name}
+          lang={lang}
+          onClose={() => setPreview(null)}
+        />
+      )}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-[var(--text-primary)]">
@@ -455,7 +493,10 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
         {(
           [
             { id: 'all', label: tr(lang, 'tabAllFiles') },
+            { id: 'recent', label: ru ? 'Последние' : 'Recent' },
             { id: 'documents', label: tr(lang, 'tabDocuments') },
+            // Рабочий стол компьютера: не для детского профиля и не для приложения на телефоне.
+            ...(child || isPhone() ? [] : [{ id: 'desktop', label: ru ? 'Рабочий стол' : 'Desktop' }]),
             { id: 'projects', label: tr(lang, 'tabProjectsDocs') },
             { id: 'swarm', label: tr(lang, 'tabSwarm') },
             ...(SHOW_ACCESS_REQUESTS
@@ -613,9 +654,10 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
       )}
 
       {tab === 'documents' && <DeviceDocsPanel lang={lang} kind="document" />}
+      {tab === 'desktop' && !child && <DesktopTidyPanel lang={lang} />}
 
       {/* FILES TABLE / LIST / FOLDER TREE */}
-      {(tab === 'all' || tab === 'projects' || tab === 'documents') && (
+      {(tab === 'all' || tab === 'recent' || tab === 'projects' || tab === 'documents') && (
         <div className="flex flex-col lg:flex-row gap-4 items-start">
           {prefs.groupMode === 'tree' && (
             <div className="w-full lg:w-64 shrink-0">
@@ -646,7 +688,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 {/* В списке нет заголовков колонок: сортировка выбирается здесь */}
-                {prefs.viewMode === 'list' && (
+                {prefs.viewMode === 'list' && !recent && (
                   <div className="flex items-center gap-1">
                     <select
                       data-testid="files-sort"
@@ -672,7 +714,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                 )}
 
                 {/* Grouping switcher: flat / folders / tree */}
-                <div
+                {!recent && <div
                   className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]"
                   role="group"
                   aria-label={ru ? 'Группировка' : 'Grouping'}
@@ -701,7 +743,7 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
                       <span className="hidden sm:inline">{opt.label}</span>
                     </button>
                   ))}
-                </div>
+                </div>}
 
                 {/* View switcher: list / table */}
                 <div

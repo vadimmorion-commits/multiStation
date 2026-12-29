@@ -364,6 +364,8 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     tasks.push(tokio::spawn(async move {
         serve_peer_until(peer_node, peer_listener, peer_stop).await;
     }));
+    // Входящие через Tor: отдельный порт на 127.0.0.1, только если Tor включён и задан каталог скрытого сервиса.
+    crate::tor::apply_listener(&node).await;
     // Смена сети (другой Wi-Fi, кабель, VPN): автоматически определённый адрес пересчитывается раз в 30 с без
     // перезапуска. Задача в `tasks`: `RunningNode::abort` снимает её вместе с серверами.
     tasks.push(crate::reach::spawn_advertise_refresh(
@@ -377,8 +379,9 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
         let watch_node = Arc::clone(&node);
         // Закрытие окна по умолчанию останавливает узел; в фоне он остаётся, только если пользователь включил
         // `keep_running_on_close` или нажал «Свернуть в трей» (тогда показывается значок в трее).
-        if crate::desktop::open_and_watch(&local_url, &profile, move |lived_long| {
-            if lived_long {
+        crate::desktop::show_tray_icon(&node);
+        if crate::desktop::open_and_watch(&local_url, &profile, move |was_open| {
+            if was_open {
                 crate::desktop::window_closed_local(&watch_node);
             }
         }) {

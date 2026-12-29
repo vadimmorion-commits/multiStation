@@ -7,6 +7,7 @@ import { ScrollTabs } from './ScrollTabs';
 import { planTransportRoute, TRANSPORT_SPECS } from '../data/transports';
 import { LanSetupAssistant } from './LanSetupAssistant';
 import { ContactsPanel } from './ContactsPanel';
+import { ContactNetworks } from './ContactNetworks';
 import { FamilyPanel } from './FamilyPanel';
 import { BlacklistPanel } from './BlacklistPanel';
 import { useFamily } from '../lib/family';
@@ -225,7 +226,13 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
                       </button>
                     ) : (
                       <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--bg-subtle)] text-[var(--text-muted)] shrink-0">
-                        {ru ? 'В разработке' : 'In development'}
+                        {item.name === 'onion' || item.name === 'ygg'
+                          ? ru
+                            ? 'Для контактов, ниже'
+                            : 'For contacts, below'
+                          : ru
+                            ? 'В разработке'
+                            : 'In development'}
                       </span>
                     )}
                   </div>
@@ -233,6 +240,8 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
               })}
             </div>
           </section>
+
+          <ContactNetworks lang={lang} onNotify={onNotify} />
 
           <section className="ms-card p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -310,7 +319,17 @@ export const NetworkSection: React.FC<NetworkSectionProps> = ({
                           {ru ? spec.nameRu : spec.nameEn}
                         </span>
                         <span className="text-xs font-medium" style={{ color: ready ? 'var(--status-ok)' : 'var(--text-muted)' }}>
-                          · {ready ? (ru ? 'Работает' : 'Working') : ru ? 'В разработке' : 'In development'}
+                          · {ready
+                            ? ru
+                              ? 'Работает'
+                              : 'Working'
+                            : spec.id === 'tor_onion' || spec.id === 'yggdrasil'
+                              ? ru
+                                ? 'Только для контактов, по вашему выбору'
+                                : 'Contacts only, if you turn it on'
+                              : ru
+                                ? 'В разработке'
+                                : 'In development'}
                         </span>
                       </div>
                       <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{ru ? spec.summaryRu : spec.summaryEn}</p>

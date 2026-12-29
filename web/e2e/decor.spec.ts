@@ -165,13 +165,13 @@ async function countFrames(page: Page) {
   };
 }
 
-test('движение: не чаще ~30 кадров в секунду, при скрытом окне и в фоторамке стоит', async ({ page }) => {
+test('движение: частицы идут с кадрами экрана, при скрытом окне и в фоторамке стоят', async ({ page }) => {
   const frames = await countFrames(page);
-  await open(page, { ambientStyle: 'atmosphere', ambientTheme: 'winter' });
+  await open(page, { ambientStyle: 'atmosphere', ambientTheme: 'winter', ambientMotion: 'interactive' });
   await expect(decor(page)).toHaveAttribute('data-paused', 'false');
   const running = await frames(2000);
   expect(running).toBeGreaterThan(8);
-  expect(running).toBeLessThanOrEqual(76);
+  expect(running).toBeLessThanOrEqual(150);
 
   const setHidden = (hidden: boolean) =>
     page.evaluate((h) => {
@@ -263,4 +263,51 @@ test('полоса вкладок: прокрутка колесом и пере
   await page.mouse.up();
   expect(await left()).toBeGreaterThan(100);
   await expect(page.getByTestId('ambient-settings')).toBeVisible();
+});
+
+test('снег: слои двигаются сами (только transform), canvas без искр не перерисовывается', async ({ page }) => {
+  // Тестовый браузер рисует без видеокарты, а там остаётся canvas: называем себя обычным компьютером.
+  await page.addInitScript(() => {
+    const get = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function (name) {
+      return name === 0x9246 ? 'Test GPU' : get.call(this, name);
+    };
+  });
+  const frames = await countFrames(page);
+  await open(page, { ambientStyle: 'atmosphere', ambientTheme: 'winter' });
+  const snow = page.getByTestId('ambient-snow');
+  await expect(snow).toHaveCount(1);
+  const running = () => snow.evaluate((e) => e.getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length);
+  await expect.poll(running).toBe(6);
+  expect(await frames(700)).toBeLessThanOrEqual(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(running).toBe(0);
+});
+
+test('слабое устройство: один раз предлагается остановить украшения, сами они не выключаются', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 2 }));
+  await open(page, { ambientStyle: 'ornament', ambientTheme: 'winter' });
+  const box = await openAppearance(page);
+  await expect(box.getByTestId('decor-load-note')).toBeVisible();
+  const hint = box.getByTestId('decor-load-hint');
+  await expect(hint).toBeVisible();
+  await expect(page.locator('[data-ambient-theme="winter"]')).toHaveCount(1);
+  await hint.getByRole('button', { name: 'Оставить как есть' }).click();
+  await expect(hint).toHaveCount(0);
+  await page.reload();
+  await expect((await openAppearance(page)).getByTestId('decor-load-hint')).toHaveCount(0);
+});
+
+test('плавность: по умолчанию 60, 30 выбирается в настройках, запоминается и даёт вдвое меньше кадров', async ({ page }) => {
+  const frames = await countFrames(page);
+  await open(page, { ambientStyle: 'atmosphere', ambientTheme: 'winter', ambientMotion: 'interactive' });
+  const box = await openAppearance(page);
+  await expect(box.locator('[data-ambient-fps-option="60"]')).toHaveAttribute('aria-pressed', 'true');
+  await box.locator('[data-ambient-fps-option="30"]').click();
+  expect(await frames(2000)).toBeLessThanOrEqual(66);
+  await page.reload();
+  await expect((await openAppearance(page)).locator('[data-ambient-fps-option="30"]')).toHaveAttribute('aria-pressed', 'true');
 });

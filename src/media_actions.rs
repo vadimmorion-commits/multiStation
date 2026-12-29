@@ -1,11 +1,12 @@
 //! Действия над локальными медиафайлами: перемещение в корзину и передача в хранилище файлов
 //! (для «Поделиться»). Все действия только для взрослого устройства.
 
+use crate::crypto;
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use axum::extract::{Path, State};
 use axum::Json;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -242,11 +243,59 @@ pub async fn import_photo(
             Some("bmp") => "image/bmp",
             _ => "image/jpeg",
         };
-        crate::files::store_file(&n, &name, mime, &bytes, share)
+        store_once(&n, &name, mime, &bytes, share)
     })
     .await
     .map_err(|e| AppError::internal(format!("import task: {e}")))??;
     Ok(Json(json!(uploaded)))
+}
+
+/// Копия в «Файлах» для «Поделиться» и «В документы». Тот же файл (содержимое и имя) этого устройства
+/// второй записью не заводится: раньше фото после обоих действий стояло в списке дважды.
+fn store_once(
+    node: &Arc<Node>,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+    share: bool,
+) -> AppResult<crate::files::UploadedFile> {
+    let hash = crypto::sha256_hex(bytes);
+    let owner = node.identity().device_id;
+    let existing: Option<(String, String)> = node
+        .db
+        .lock()
+        .expect("db lock")
+        .query_row(
+            "SELECT file_id, share_mode FROM files
+             WHERE hash=?1 AND name=?2 AND owner_device_id=?3
+             ORDER BY share_mode='network_read' DESC, created_at LIMIT 1",
+            params![hash, name, owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((file_id, share_mode)) = existing else {
+        return crate::files::store_file(node, name, mime, bytes, share);
+    };
+    // Куски могли освободить («по требованию»): возвращаем на место.
+    let mut chunks = 0;
+    for (idx, chunk) in bytes.chunks(crate::files::CHUNK_SIZE).enumerate() {
+        crate::files::write_chunk(node, &hash, idx as u64, chunk)?;
+        node.db.lock().expect("db lock").execute(
+            "INSERT OR REPLACE INTO file_chunks(hash, idx, size) VALUES(?1, ?2, ?3)",
+            params![hash, idx as i64, chunk.len() as i64],
+        )?;
+        chunks += 1;
+    }
+    if share && share_mode != "network_read" {
+        crate::files::set_share(node, &file_id, "network_read")?;
+    }
+    Ok(crate::files::UploadedFile {
+        file_id,
+        hash,
+        name: name.to_string(),
+        size: bytes.len() as u64,
+        chunks,
+    })
 }
 
 const DOCUMENT_TAG: &str = "document";
@@ -317,8 +366,9 @@ pub async fn photos_documents(
         let existing: Option<String> = {
             let conn = node.db.lock().expect("db lock");
             conn.query_row(
-                "SELECT file_id FROM photo_documents WHERE path=?1",
-                params![p],
+                "SELECT file_id FROM photo_documents WHERE path=?1
+                 AND (?2 OR file_id IN (SELECT file_id FROM files))",
+                params![p, !on],
                 |r| r.get(0),
             )
             .ok()
@@ -366,7 +416,7 @@ pub async fn photos_documents(
                 Some("bmp") => "image/bmp",
                 _ => "image/jpeg",
             };
-            crate::files::store_file(&n, &name, mime, &bytes, false)
+            store_once(&n, &name, mime, &bytes, false)
         })
         .await
         .map_err(|e| AppError::internal(format!("import task: {e}")))?;
@@ -435,9 +485,32 @@ pub async fn import_file(
         } else {
             title
         };
-        crate::files::store_file(&n, &name, mime_for(&name), &bytes, share)
+        store_once(&n, &name, mime_for(&name), &bytes, share)
     })
     .await
     .map_err(|e| AppError::internal(format!("import task: {e}")))??;
     Ok(Json(json!(uploaded)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_and_documents_reuse_one_record() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let node = crate::db::Node::open(crate::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "T".into(),
+            local_port: 0,
+            peer_port: 0,
+            advertise_url: None,
+        })
+        .expect("node");
+        let first = store_once(&node, "a.jpg", "image/jpeg", b"photo", false).expect("store");
+        let again = store_once(&node, "a.jpg", "image/jpeg", b"photo", false).expect("store");
+        assert_eq!(first.file_id, again.file_id);
+        let other = store_once(&node, "b.jpg", "image/jpeg", b"photo", false).expect("store");
+        assert_ne!(first.file_id, other.file_id);
+    }
 }

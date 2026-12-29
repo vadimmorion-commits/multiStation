@@ -1676,7 +1676,7 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                           )}
 
                           {msg.attachment?.hash && !msg.deleted && (
-                            <ChatAttachmentView attachment={msg.attachment} lang={lang} onOpenPhoto={onOpenPhotoLightbox} />
+                            <ChatAttachmentView attachment={msg.attachment} lang={lang} />
                           )}
 
                           {/* Attachment */}

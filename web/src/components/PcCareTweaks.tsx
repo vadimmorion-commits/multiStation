@@ -5,6 +5,7 @@ import { notifyError } from '../lib/notify';
 import { tr } from '../i18n';
 import type { Lang } from '../types';
 import { SoftNotice } from './SoftNotice';
+import { dynamicTitle } from './PcCare';
 
 // Вкладка «Мой ПК»: твики Windows с обязательным предпросмотром, откатом отдельного твика и целой сессии.
 // Состояние по умолчанию: «только показать». Ничего не меняется, пока пользователь сам не нажал «Применить»
@@ -80,8 +81,8 @@ export const ElevatedStrip: React.FC<{ elevated: boolean | undefined; lang: Lang
       </b>{' '}
       {pick(
         lang,
-        'Настройки системного уровня можно будет применить, если запустить MultiStation от имени администратора. Остальное работает как обычно.',
-        'System-level settings can be applied after running MultiStation as administrator. Everything else works as usual.',
+        'Чтобы применить настройки системного уровня, сначала выключите MultiStation полностью (кнопка питания в шапке), затем запустите его правой кнопкой по ярлыку → «Запуск от имени администратора». Остальное работает как обычно.',
+        'To apply system-level settings, first shut MultiStation down completely (the power button in the header), then right-click its shortcut → Run as administrator. Everything else works as usual.',
       )}
     </SoftNotice>
   );
@@ -114,7 +115,7 @@ export const BatteryConfirm: React.FC<{
       <button type="button" data-testid="pc-battery-continue" className="ms-btn-primary" disabled={busy} onClick={onContinue}>
         {pick(lang, 'Продолжить', 'Continue')}
       </button>
-      <button type="button" data-testid="pc-battery-cancel" className="ms-btn-ghost" onClick={onCancel}>
+      <button type="button" data-testid="pc-battery-cancel" className="ms-btn-secondary" onClick={onCancel}>
         {pick(lang, 'Отмена', 'Cancel')}
       </button>
     </div>
@@ -147,8 +148,8 @@ const NeedsAdminNote: React.FC<{ lang: Lang; testId?: string }> = ({ lang, testI
     </b>{' '}
     {pick(
       lang,
-      'Сейчас MultiStation запущен с обычными правами, поэтому это изменение пока недоступно, и в системе ничего не поменялось. Запустите MultiStation от имени администратора и откройте раздел снова.',
-      'MultiStation is running with standard rights, so this change is not available yet and nothing was changed. Run MultiStation as administrator and open this section again.',
+      'Сейчас MultiStation запущен с обычными правами, поэтому это изменение пока недоступно, и в системе ничего не поменялось. Выключите MultiStation полностью (кнопка питания в шапке), запустите правой кнопкой по ярлыку → «Запуск от имени администратора» и откройте раздел снова.',
+      'MultiStation is running with standard rights, so this change is not available yet and nothing was changed. Shut it down completely (the power button in the header), right-click its shortcut → Run as administrator, and open this section again.',
     )}
   </SoftNotice>
 );
@@ -173,7 +174,7 @@ const PreviewDetails: React.FC<{
         <div className="text-xs text-[var(--text-primary)] font-medium">
           {pick(lang, 'Предпросмотр: пока ничего не изменено', 'Preview: nothing has been changed yet')}
         </div>
-        <button type="button" className="ms-btn-ghost" onClick={onClose}>
+        <button type="button" className="ms-btn-secondary" onClick={onClose}>
           {pick(lang, 'Скрыть', 'Hide')}
         </button>
       </div>
@@ -261,7 +262,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
     tweaks.forEach((t) => (m[t.id] = t));
     return m;
   }, [tweaks]);
-  const titleOf = (id: string) => loc(byId[id], 'title', lang) || id;
+  const titleOf = (id: string) => loc(byId[id], 'title', lang) || dynamicTitle(id, lang) || id;
 
   const applied = useMemo(
     () => new Set(journal.filter((j) => j.action === 'apply' && !j.rolled_back).map((j) => j.tweak_id as string)),
@@ -476,11 +477,16 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
         <p className="text-xs text-[var(--text-secondary)]">
           {pick(
             lang,
-            'Сначала смотрим предпросмотр «было → станет». В системе ничего не меняется, пока вы сами не нажмёте «Применить». Каждое изменение можно откатить.',
-            'First look at the preview "now → will become". Nothing in the system changes until you press "Apply". Every change can be rolled back.',
+            'Сначала смотрим предпросмотр «было → станет»: после него у пункта становится доступна кнопка «Применить». В системе ничего не меняется, пока вы сами её не нажмёте. Файлы этот блок не удаляет (кроме файла гибернации, если вы отключите гибернацию). Каждое изменение можно откатить.',
+            'First look at the preview "now → will become": then the Apply button of that item becomes available. Nothing in the system changes until you press it. No files are deleted here (except the hibernation file if you turn hibernation off). Every change can be rolled back.',
           )}
         </p>
 
+        {busy && (
+          <div role="status" data-testid="pc-tweaks-working" className="sticky top-2 z-10 rounded-lg bg-[var(--status-warn-soft)] px-3 py-2 text-xs text-[var(--text-primary)]">
+            {pick(lang, 'Выполняю… это может занять до минуты.', 'Working… this may take up to a minute.')}
+          </div>
+        )}
         {protectedNote('package')}
         {protectedNote('session')}
         {notice && (
@@ -503,15 +509,15 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
               <div className="text-xs text-[var(--text-primary)] font-medium">
                 {pick(lang, 'Предпросмотр пакета: пока ничего не изменено', 'Package preview: nothing has been changed yet')}
               </div>
-              <button type="button" className="ms-btn-ghost" onClick={() => setPkgPreview(null)}>
+              <button type="button" className="ms-btn-secondary" onClick={() => setPkgPreview(null)}>
                 {pick(lang, 'Скрыть', 'Hide')}
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-              <button type="button" className="ms-btn-ghost text-xs" onClick={() => setAll(true)}>
+              <button type="button" className="ms-btn-secondary text-xs" onClick={() => setAll(true)}>
                 {pick(lang, 'Выбрать всё', 'Select all')}
               </button>
-              <button type="button" className="ms-btn-ghost text-xs" onClick={() => setAll(false)}>
+              <button type="button" className="ms-btn-secondary text-xs" onClick={() => setAll(false)}>
                 {pick(lang, 'Ничего', 'None')}
               </button>
               <span>

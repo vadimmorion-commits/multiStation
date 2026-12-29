@@ -227,6 +227,14 @@ CREATE TABLE IF NOT EXISTS family_contact_shares (
     PRIMARY KEY (contact_id, file_id)
 );
 
+-- Маршрут до контакта (`contact_route`), один на всю семью. Нет записи — `auto`.
+CREATE TABLE IF NOT EXISTS contact_route (
+    contact_id TEXT PRIMARY KEY,
+    mode       TEXT NOT NULL,
+    address    TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS knock_attempts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     source     TEXT NOT NULL,
@@ -728,6 +736,8 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     crate::organizer::migrate(conn)?;
     // Чаты: удаление и правка сообщений, закрепление, избранное, прочитано, локальные скрытия.
     crate::chat::migrate(conn)?;
+    // Маршруты контактов, пришедшие, пока программа их ещё не понимала.
+    crate::contact_route::replay(conn)?;
     let _ = conn.execute(
         "ALTER TABLE backups ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0",
         [],
@@ -845,6 +855,8 @@ pub struct Node {
     /// Состояние приёма UDP-обнаружения: `discovery::STATE_*` (не запускался, слушает, порт занят).
     pub discovery_state: std::sync::atomic::AtomicU8,
     pub tunnel: crate::tunnel::TunnelState,
+    /// Порт для входящих через Tor и его ограничитель.
+    pub tor: crate::tor::TorState,
     /// Состояние фоновой синхронизации семьи (защита от параллельного запуска, серии неудач).
     pub bg_sync: crate::sync::BgSyncState,
     /// Толчок «есть что отправить семье»: будит отправку, не дожидаясь интервала.
@@ -947,6 +959,7 @@ impl Node {
             peer_bind_fallback: Mutex::new(None),
             discovery_state: std::sync::atomic::AtomicU8::new(crate::discovery::STATE_NOT_STARTED),
             tunnel: crate::tunnel::TunnelState::default(),
+            tor: crate::tor::TorState::default(),
             bg_sync: crate::sync::BgSyncState::default(),
             sync_nudge: tokio::sync::Notify::new(),
             syshelp_helper: crate::syshelp::helper::HelperSlot::default(),

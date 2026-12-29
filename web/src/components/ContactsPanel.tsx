@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
-import { notifyError } from '../lib/notify';
+import { notifyError, notifyHuman } from '../lib/notify';
 import { tr } from '../i18n';
 import { ChatConfirmDialog } from './ChatConfirmDialog';
+import { ContactRoute, ContactRoutePanel, OldDevicesNote, routeLabel } from './ContactRoutePanel';
 
 interface Contact {
   contact_id: string;
@@ -12,6 +13,7 @@ interface Contact {
   intro: string;
   trial_until: number | null;
   can_message: boolean;
+  route: ContactRoute;
 }
 
 const STATUS_RU: Record<string, string> = {
@@ -32,6 +34,8 @@ const ContactFiles: React.FC<{ contact: Contact; ru: boolean; onNotify: (m: stri
   const [mine, setMine] = useState<any[]>([]);
   const [pick, setPick] = useState('');
   const incoming = contact.direction === 'incoming';
+  // Через Tor качаются только небольшие файлы (тот же предел, что в узле).
+  const tooBig = (size: number) => contact.route?.mode === 'tor' && size > 10 * 1024 * 1024;
   const base = `/api/contacts/${enc(contact.contact_id)}`;
 
   const load = useCallback(() => {
@@ -56,6 +60,8 @@ const ContactFiles: React.FC<{ contact: Contact; ru: boolean; onNotify: (m: stri
               <button type="button" className="ms-btn-primary text-xs" onClick={() => nodeApi(`${base}/shares/${enc(f.file_id)}`, 'DELETE').then(() => { onNotify(ru ? 'Файл закрыт' : 'Closed'); load(); }).catch((e) => notifyError(e, 'save'))}>
                 {ru ? 'Закрыть' : 'Close'}
               </button>
+            ) : tooBig(f.size) ? (
+              <span className="text-[var(--text-muted)]">{ru ? 'слишком большой для Tor' : 'too large for Tor'}</span>
             ) : (
               <a className="ms-btn-primary text-xs" href={`${base}/shared/${enc(f.file_id)}/download`} download>{ru ? 'Скачать' : 'Download'}</a>
             )}
@@ -88,6 +94,13 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [trialDays, setTrialDays] = useState(14);
   const [open, setOpen] = useState<string | null>(null);
   const [filesFor, setFilesFor] = useState<string | null>(null);
+  const [routeFor, setRouteFor] = useState<string | null>(null);
+  // Tor выключен по умолчанию: пока не включён, отправка запроса «через Tor» не предлагается.
+  const [torEnabled, setTorEnabled] = useState(false);
+  const [viaTor, setViaTor] = useState(false);
+  useEffect(() => {
+    nodeApi('/api/tor').then((r) => setTorEnabled(!!r.enabled)).catch(() => setTorEnabled(false));
+  }, []);
   const [msgs, setMsgs] = useState<any[]>([]);
   const [text, setText] = useState('');
   // Удаление переписки с контактом: только у себя, собеседник свою копию сохраняет (честная подпись в диалоге).
@@ -157,11 +170,25 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
         <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Попросить контакт у другой семьи' : 'Ask another family for contact'}</div>
         <input value={code} onChange={(e) => setCode(e.target.value)} placeholder={ru ? 'Код, который вам дали' : 'Code you received'} className="ms-input w-full text-xs" aria-label="contact-code" />
         <textarea value={intro} onChange={(e) => setIntro(e.target.value)} maxLength={500} rows={2} placeholder={ru ? 'Кто вы и почему просите принять' : 'Who you are'} className="ms-input w-full text-xs" aria-label="contact-intro" />
+        {torEnabled && (
+          <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+            <input type="checkbox" checked={viaTor} onChange={(e) => setViaTor(e.target.checked)} />
+            <span>{ru ? 'Отправить и дальше общаться только через Tor' : 'Send and keep talking through Tor only'}</span>
+          </label>
+        )}
+        {torEnabled && viaTor && (
+          <div className="text-xs">
+            <OldDevicesNote ru={ru} />
+          </div>
+        )}
         <button
           type="button"
           className={btn}
           onClick={() =>
-            act(nodeApi('/api/contacts/request', 'POST', { code, intro }).then(() => { setCode(''); setIntro(''); }), ru ? 'Запрос отправлен' : 'Request sent')
+            act(
+              nodeApi('/api/contacts/request', 'POST', viaTor && torEnabled ? { code, intro, route: 'tor' } : { code, intro }).then(() => { setCode(''); setIntro(''); }),
+              ru ? 'Запрос отправлен' : 'Request sent',
+            )
           }
         >
           {ru ? 'Отправить запрос' : 'Send request'}
@@ -212,7 +239,18 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
               {c.can_message && (
                 <button type="button" className={btn} onClick={() => openChat(c.contact_id)}>{ru ? 'Сообщения' : 'Messages'}</button>
               )}
+              {!['rejected', 'blocked'].includes(c.status) && (
+                <button type="button" className="ms-btn-secondary text-xs" aria-expanded={routeFor === c.contact_id} onClick={() => setRouteFor(routeFor === c.contact_id ? null : c.contact_id)}>
+                  {ru ? 'Путь' : 'Route'}
+                </button>
+              )}
             </div>
+            {c.route.mode !== 'auto' && (
+              <div className="text-[var(--text-muted)]" data-testid="contact-route-label">{routeLabel(c.route.mode, ru)}</div>
+            )}
+            {routeFor === c.contact_id && (
+              <ContactRoutePanel contactId={c.contact_id} route={c.route} torEnabled={torEnabled} lang={lang} onSaved={load} onNotify={onNotify} />
+            )}
             {filesFor === c.contact_id && <ContactFiles contact={c} ru={ru} onNotify={onNotify} />}
             {open === c.contact_id && (
               <div className="space-y-2" data-testid="contact-chat">
@@ -245,7 +283,12 @@ export const ContactsPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void
                     className={btn}
                     onClick={() =>
                       nodeApi(`/api/contacts/${enc(c.contact_id)}/messages`, 'POST', { body: text })
-                        .then(() => { setText(''); openChat(c.contact_id); })
+                        .then((r) => {
+                          // Не дошло из-за выбранного пути: сказать почему (сообщение уже в очереди).
+                          if (!r.delivered && r.code) notifyHuman({ title: tr(lang, `route_err_${r.code}`), hint: tr(lang, 'route_queued'), kind: 'warn', retryable: true });
+                          setText('');
+                          openChat(c.contact_id);
+                        })
                         .catch((e) => notifyError(e, 'send'))
                     }
                   >

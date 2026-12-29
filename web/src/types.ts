@@ -172,6 +172,8 @@ export interface AppSettings {
   ambientOpacity: number; // 5..100
   ambientSpeed: number; // 0.2..2.5
   ambientDensity: number; // 0..2.5
+  /** Плавность летящих украшений, кадров в секунду; не задано — 60. */
+  ambientFps?: 30 | 60;
   /** Плавающая кнопка быстрого выбора декора. */
   ambientPanelEnabled: boolean;
   /** Акцент кнопок в тон декора. */

@@ -831,7 +831,11 @@ fn apply_projection_tx_conn(
         return Ok(());
     }
     match (event.entity_type.as_str(), event.op.as_str()) {
-        ("contact_key", _) | ("contact", _) | ("contact_message", _) | ("contact_share", _) => {
+        ("contact_key", _)
+        | ("contact", _)
+        | ("contact_message", _)
+        | ("contact_share", _)
+        | ("contact_route", _) => {
             crate::contacts::project(conn, event)?;
         }
         ("device", "add") => {

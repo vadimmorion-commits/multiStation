@@ -75,6 +75,7 @@ fn contents(node: &Node) -> AppResult<Value> {
                                      ORDER BY created_at DESC, public_key DESC LIMIT 1")?,
         "contacts": rows(&conn, "SELECT contact_id, name, their_key, addresses, direction, status, intro, trial_until,
                                         requested_at, accepted_at, updated_at FROM family_contacts")?,
+        "contact_routes": rows(&conn, "SELECT contact_id, mode, address, updated_at FROM contact_route")?,
         "notes": rows(&conn, "SELECT note_id, title, body, updated_at, updated_by FROM notes")?,
         "tasks": rows(&conn, "SELECT task_id, title, done, due_date, priority, notes, updated_at, updated_by FROM tasks")?,
         "calendar": rows(&conn, "SELECT event_id, title, starts_at, remind_minutes, notes, done, created_at FROM calendar_events")?,
@@ -262,6 +263,15 @@ pub fn restore(node: &Node, data: &[u8], code: &str) -> AppResult<Value> {
             for old in current {
                 emit("contact_key", "set", &public, payload(&old))?;
             }
+        }
+        // Маршруты раньше самих контактов: «только через Tor» действует с первой же секунды после переноса.
+        for item in list("contact_routes") {
+            emit(
+                "contact_route",
+                "set",
+                &id(&item, "contact_id"),
+                item.clone(),
+            )?;
         }
         for item in list("contacts") {
             let contact_id = id(&item, "contact_id");

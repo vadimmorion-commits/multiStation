@@ -101,3 +101,28 @@ export const MotionButtons: React.FC<{
     ))}
   </>
 );
+
+/** Плавность летящих украшений: 30 кадров вдвое реже перерисовывают экран. */
+export const FpsButtons: React.FC<{
+  cfg: AmbientConfig;
+  ru: boolean;
+  onUpdate: (patch: AmbientPatch) => void;
+  className: string;
+  activeClass: string;
+  idleClass: string;
+}> = ({ cfg, ru, onUpdate, className, activeClass, idleClass }) => (
+  <>
+    {([60, 30] as const).map((fps) => (
+      <button
+        key={fps}
+        type="button"
+        aria-pressed={cfg.fps === fps}
+        data-ambient-fps-option={fps}
+        onClick={() => onUpdate({ ambientFps: fps })}
+        className={`${className} ${cfg.fps === fps ? activeClass : idleClass}`}
+      >
+        {fps} {ru ? 'кадров/с' : 'fps'}
+      </button>
+    ))}
+  </>
+);

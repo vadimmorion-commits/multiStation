@@ -918,6 +918,16 @@ export interface AutostartInfo {
 }
 
 /** Автозапуск узла при входе в систему: {supported, enabled}; только взрослый (у ребёнка 403). */
+export async function fetchWindowOpen(): Promise<{ supported: boolean; minimized: boolean }> {
+  const r = await fetchJson('/api/app/window-open');
+  return { supported: !!r?.supported, minimized: !!r?.minimized };
+}
+
+export async function saveWindowOpen(minimized: boolean): Promise<{ supported: boolean; minimized: boolean }> {
+  const r = await fetchJson('/api/app/window-open', 'PUT', { minimized });
+  return { supported: !!r?.supported, minimized: !!r?.minimized };
+}
+
 export async function fetchAutostart(): Promise<AutostartInfo> {
   const r = await fetchJson('/api/autostart');
   return { supported: !!r?.supported, enabled: !!r?.enabled, platform: typeof r?.platform === 'string' ? r.platform : undefined };

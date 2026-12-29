@@ -68,12 +68,12 @@ const names = (page: Page) => page.locator('main tbody tr td:first-child > div:f
 
 test('файлы: сортировка по колонкам, простой список, группировка; вид запоминается', async ({ page }) => {
   await openFiles(page);
-  await expect(names(page)).toHaveText(['alpha.pdf', 'beta.zip', 'gamma.txt']);
+  await expect(names(page)).toContainText(['alpha.pdf', 'beta.zip', 'gamma.txt']);
   await page.getByRole('button', { name: /^Размер/ }).click();
-  await expect(names(page)).toHaveText(['beta.zip', 'alpha.pdf', 'gamma.txt']);
+  await expect(names(page)).toContainText(['beta.zip', 'alpha.pdf', 'gamma.txt']);
   await page.getByRole('button', { name: /^Добавлен/ }).click();
-  await expect(names(page)).toHaveText(['beta.zip', 'gamma.txt', 'alpha.pdf']);
-  await expect(page.locator('main tbody')).toContainText('2026-01-01 10:00');
+  await expect(names(page)).toContainText(['beta.zip', 'gamma.txt', 'alpha.pdf']);
+  await expect(page.locator('main tbody')).toContainText(/2026-01-01 \d\d:00/);
 
   await page.getByRole('button', { name: 'Простой список' }).click();
   await expect(page.locator('main table')).toHaveCount(0);

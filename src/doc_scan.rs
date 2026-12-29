@@ -653,6 +653,7 @@ pub async fn open(
     AxPath(id): AxPath<String>,
 ) -> AppResult<Json<Value>> {
     let (_, _, path) = lookup(&node, &id)?;
+    crate::winopen::allow_foreground();
     launch(&path, false);
     Ok(Json(json!({ "ok": true })))
 }
@@ -663,7 +664,7 @@ pub async fn reveal(
     AxPath(id): AxPath<String>,
 ) -> AppResult<Json<Value>> {
     let (_, _, path) = lookup(&node, &id)?;
-    launch(&path, true);
+    crate::winopen::run(crate::winopen::minimized(&node), || launch(&path, true));
     Ok(Json(json!({ "ok": true })))
 }
 

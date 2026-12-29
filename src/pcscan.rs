@@ -17,11 +17,41 @@ const DUP_MIN: u64 = 5 * 1024 * 1024;
 const SNAP_MIN: u64 = 50 * 1024 * 1024;
 const SNAP_KEEP: usize = 60;
 const DAY: u64 = 86_400;
+/// За сколько дней показывается прирост по датам файлов.
+const PERIODS: [u64; 3] = [7, 14, 30];
+/// Папки прироста — не глубже этого от корня: глубже строк становится слишком много.
+const RECENT_DEPTH: usize = 4;
+const RECENT_TOP: usize = 10;
 
 #[derive(Default, Clone, Copy)]
 struct Dir {
     size: u64,
     mtime: u64,
+    /// Байты файлов, созданных за каждый из [`PERIODS`].
+    new: [u64; 3],
+    /// Байты старых файлов, изменённых за период (их полный размер, не прирост).
+    changed: [u64; 3],
+}
+
+type Top = BinaryHeap<Reverse<(u64, u64, PathBuf)>>;
+
+#[derive(Default)]
+struct Recent {
+    new_bytes: u64,
+    new_files: u64,
+    changed_bytes: u64,
+    changed_files: u64,
+    new_top: Top,
+    changed_top: Top,
+}
+
+fn keep(top: &mut Top, max: usize, size: u64, time: u64, path: &Path) {
+    if top.len() < max || top.peek().is_some_and(|m| size > m.0 .0) {
+        top.push(Reverse((size, time, path.to_path_buf())));
+        if top.len() > max {
+            top.pop();
+        }
+    }
 }
 
 struct Report {
@@ -37,6 +67,7 @@ struct Report {
     types: Vec<(String, u64, u64)>,
     categories: HashMap<&'static str, (u64, u64)>,
     duplicates: Vec<(u64, Vec<PathBuf>)>,
+    recent: [Recent; 3],
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -115,6 +146,12 @@ fn sample(path: &Path, size: u64) -> Option<String> {
 }
 
 fn walk(root: &Path) -> Report {
+    walk_at(root, now())
+}
+
+/// `at` — «сейчас», от которого отсчитываются периоды прироста.
+fn walk_at(root: &Path, at: u64) -> Report {
+    let mut recent: [Recent; 3] = Default::default();
     let mut dirs: HashMap<PathBuf, Dir> = HashMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
     let mut largest: BinaryHeap<Reverse<(u64, u64, PathBuf)>> = BinaryHeap::new();
@@ -156,6 +193,23 @@ fn walk(root: &Path) -> Report {
             let mtime = meta.modified().map(secs).unwrap_or(0);
             own.size += size;
             own.mtime = own.mtime.max(mtime);
+            // Где даты создания нет, файл считается только изменённым.
+            let created = meta.created().map(secs).unwrap_or(0);
+            for (i, days) in PERIODS.iter().enumerate() {
+                let since = at.saturating_sub(days * DAY);
+                let r = &mut recent[i];
+                if created >= since && created > 0 {
+                    own.new[i] += size;
+                    r.new_bytes += size;
+                    r.new_files += 1;
+                    keep(&mut r.new_top, RECENT_TOP, size, created, &path);
+                } else if mtime >= since && mtime > 0 {
+                    own.changed[i] += size;
+                    r.changed_bytes += size;
+                    r.changed_files += 1;
+                    keep(&mut r.changed_top, RECENT_TOP, size, mtime, &path);
+                }
+            }
             files += 1;
             bytes += size;
             FILES.store(files, Ordering::Relaxed);
@@ -195,6 +249,10 @@ fn walk(root: &Path) -> Report {
             if let Some(p) = dirs.get_mut(parent) {
                 p.size += own.size;
                 p.mtime = p.mtime.max(own.mtime);
+                for i in 0..PERIODS.len() {
+                    p.new[i] += own.new[i];
+                    p.changed[i] += own.changed[i];
+                }
                 children
                     .entry(parent.to_path_buf())
                     .or_default()
@@ -241,7 +299,76 @@ fn walk(root: &Path) -> Report {
         types,
         categories,
         duplicates,
+        recent,
     }
+}
+
+/// Прирост по папкам без двойного счёта: папки на глубине [`RECENT_DEPTH`] берутся целиком, а выше — только
+/// файлы, лежащие прямо в них.
+fn recent_folders(r: &Report, i: usize) -> Vec<(u64, u64, &PathBuf)> {
+    let base = r.root.components().count();
+    let mut out: Vec<(u64, u64, &PathBuf)> = r
+        .dirs
+        .iter()
+        .filter_map(|(path, d)| {
+            let depth = path.components().count() - base;
+            if depth > RECENT_DEPTH {
+                return None;
+            }
+            let (mut new, mut changed) = (d.new[i], d.changed[i]);
+            if depth < RECENT_DEPTH {
+                for kid in r.children.get(path).into_iter().flatten() {
+                    new = new.saturating_sub(r.dirs[kid].new[i]);
+                    changed = changed.saturating_sub(r.dirs[kid].changed[i]);
+                }
+            }
+            (new > 0).then_some((new, changed, path))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(b.2)));
+    out.truncate(RECENT_TOP);
+    out
+}
+
+fn recent_json(r: &Report) -> Value {
+    let files = |top: &Top| {
+        let mut list: Vec<&(u64, u64, PathBuf)> = top.iter().map(|x| &x.0).collect();
+        list.sort_by_key(|x| Reverse(x.0));
+        list.iter()
+            .map(|(s, t, p)| json!({ "path": p.to_string_lossy(), "size": s, "time": t }))
+            .collect::<Vec<_>>()
+    };
+    PERIODS
+        .iter()
+        .enumerate()
+        .map(|(i, days)| {
+            let x = &r.recent[i];
+            json!({
+                "days": days,
+                "new_bytes": x.new_bytes,
+                "new_files": x.new_files,
+                "per_day": x.new_bytes / days,
+                "changed_bytes": x.changed_bytes,
+                "changed_files": x.changed_files,
+                "folders": recent_folders(r, i).iter().map(|(n, c, p)| json!({ "path": p.to_string_lossy(), "new": n, "changed": c })).collect::<Vec<_>>(),
+                "new_largest": files(&x.new_top),
+                "changed_largest": files(&x.changed_top),
+            })
+        })
+        .collect()
+}
+
+/// Путь из последнего отчёта (для «Показать в папке»): чужой путь из запроса не открывается.
+pub fn known_path(path: &str) -> Option<PathBuf> {
+    let r = lock(&REPORT).clone()?;
+    let p = PathBuf::from(path);
+    let listed = r.dirs.contains_key(&p)
+        || r.largest.iter().any(|x| x.2 == p)
+        || r.duplicates.iter().any(|(_, v)| v.contains(&p))
+        || r.recent
+            .iter()
+            .any(|x| x.new_top.iter().chain(&x.changed_top).any(|f| f.0 .2 == p));
+    listed.then_some(p)
 }
 
 /// Запускает разбор в фоне; второй одновременно не начинается.
@@ -416,6 +543,7 @@ pub fn status(data_dir: &Path, dir: Option<&str>) -> Value {
         "categories": r.categories.iter().map(|(c, (s, n))| json!({ "id": c, "size": s, "count": n })).collect::<Vec<_>>(),
         "duplicates": r.duplicates.iter().map(|(s, v)| json!({ "size": s, "paths": v.iter().map(|p| path(p)).collect::<Vec<_>>() })).collect::<Vec<_>>(),
     });
+    out["report"]["recent"] = recent_json(&r);
     let root = path(&r.root);
     out["week"] = changes(data_dir, &root, 7);
     out["month"] = changes(data_dir, &root, 30);
@@ -536,7 +664,38 @@ mod tests {
             types: Vec::new(),
             categories: HashMap::new(),
             duplicates: Vec::new(),
+            recent: Default::default(),
         }
+    }
+
+    #[test]
+    fn growth_is_counted_by_file_dates_without_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("disk");
+        std::fs::create_dir_all(root.join("a/b/c/d/e")).unwrap();
+        std::fs::write(root.join("a/one.bin"), vec![1u8; 100]).unwrap();
+        std::fs::write(root.join("a/b/c/d/e/deep.bin"), vec![1u8; 50]).unwrap();
+        let _serial = lock(&SCAN_TEST_LOCK);
+        CANCEL.store(false, Ordering::SeqCst);
+        // Десять дней спустя: за неделю новых нет, за две — есть.
+        let r = walk_at(&root, now() + 10 * DAY);
+        let v = recent_json(&r);
+        assert_eq!(v[0]["days"], 7);
+        assert_eq!(v[0]["new_bytes"], 0);
+        assert_eq!(v[1]["new_bytes"], 150);
+        assert_eq!(v[1]["per_day"], 150 / 14);
+        assert_eq!(v[2]["new_files"], 2);
+        assert_eq!(v[1]["new_largest"][0]["size"], 100);
+        // Без двойного счёта: сумма по папкам равна общему приросту.
+        let folders = v[1]["folders"].as_array().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(
+            folders
+                .iter()
+                .map(|f| f["new"].as_u64().unwrap())
+                .sum::<u64>(),
+            150
+        );
     }
 
     #[test]

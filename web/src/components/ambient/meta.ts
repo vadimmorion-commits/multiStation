@@ -150,6 +150,7 @@ export interface AmbientConfig {
   opacity: number; // 5..100
   speed: number; // 0.2..2.5
   density: number; // 0..2.5
+  fps: 30 | 60;
   garland: ChristmasGarlandMode;
 }
 
@@ -168,6 +169,7 @@ export function ambientConfig(s: AppSettings): AmbientConfig {
     opacity: clamp(s.ambientOpacity, 5, 100, 55),
     speed: clamp(s.ambientSpeed, 0.2, 2.5, 1),
     density: clamp(s.ambientDensity, 0, 2.5, 1),
+    fps: s.ambientFps === 30 ? 30 : 60,
     garland: pick(GARLAND_MODES, s.christmasGarlandMode, 'twinkle'),
   };
 }

@@ -69,7 +69,8 @@ const ENABLED_KEY: &str = "enabled_transports";
 /// пакет — `/api/bundle/export|import`. Yggdrasil — те же HTTP-запросы по адресу 0200::/7, своего клиента у узла нет:
 /// готов, только если демон Yggdrasil запущен на этом компьютере (`ygg_ready`: есть свой адрес 0200::/7 —
 /// [`crate::reach::yggdrasil_address`]) и peer-порт слушает IPv6 (dual-stack), иначе узлы Yggdrasil до него не
-/// достучатся. Tor — только в плане (`docs/plans/wave-5-blocks-2026-12-23.md`, блоки 20–21): подключения нет. Прокси
+/// достучатся. Tor есть только для контактов ([`crate::tor`], путь выбирается у каждого в [`crate::contact_route`]):
+/// устройства своей семьи через него не связываются, поэтому в этом списке он не «готов». Прокси
 /// (`proxy_url`) — не транспорт и к запросам не применяется, поэтому в этом списке его нет вовсе.
 pub fn is_ready(t: Transport, ygg_ready: bool) -> bool {
     match t {

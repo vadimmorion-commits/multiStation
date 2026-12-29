@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { fetchAutostart, fetchBackground, fetchTrayInfo, quitApp, saveAutostart, saveBackground } from '../api';
+import { fetchAutostart, fetchBackground, fetchTrayInfo, fetchWindowOpen, quitApp, saveAutostart, saveBackground, saveWindowOpen } from '../api';
 import { notifyError } from '../lib/notify';
 
 /** Переключатель в стиле раздела «Сеть»: название, пояснение, кнопка role=switch. */
@@ -60,6 +60,10 @@ export function AppControls({ lang }: { lang: string }) {
   // Кнопки шапки («Свернуть в трей», «Выключить полностью») есть только на Windows: подсказки о них — тоже.
   const [headerButtons, setHeaderButtons] = useState(false);
 
+  // Как показывать папки и окна Windows, открытые из программы. null — не Windows или нет ответа.
+  const [minimized, setMinimized] = useState<boolean | null>(null);
+  const [minimizedBusy, setMinimizedBusy] = useState(false);
+
   useEffect(() => {
     let alive = true;
     // 403 (ребёнок) и сбой связи: переключатели просто не показываются.
@@ -72,6 +76,9 @@ export function AppControls({ lang }: { lang: string }) {
       .catch(() => {});
     fetchAutostart()
       .then((v) => alive && setAutostart(v))
+      .catch(() => {});
+    fetchWindowOpen()
+      .then((v) => alive && v.supported && setMinimized(v.minimized))
       .catch(() => {});
     fetchTrayInfo()
       .then((v) => alive && setHeaderButtons(v.supported))
@@ -103,6 +110,18 @@ export function AppControls({ lang }: { lang: string }) {
         notifyError(err, 'save');
       })
       .finally(() => setAutostartBusy(false));
+  };
+
+  const toggleMinimized = (on: boolean) => {
+    setMinimized(on);
+    setMinimizedBusy(true);
+    saveWindowOpen(on)
+      .then((v) => setMinimized(v.minimized))
+      .catch((err) => {
+        setMinimized(!on);
+        notifyError(err, 'save');
+      })
+      .finally(() => setMinimizedBusy(false));
   };
 
   const quit = async () => {
@@ -163,6 +182,20 @@ export function AppControls({ lang }: { lang: string }) {
           checked={background}
           busy={backgroundBusy}
           onChange={toggleBackground}
+        />
+      )}
+      {minimized !== null && (
+        <SwitchRow
+          testId="setting-open-minimized"
+          label={ru ? 'Открывать папки и окна Windows свёрнутыми' : 'Open folders and Windows tools minimized'}
+          hint={
+            ru
+              ? 'Выключено: папка, диспетчер или «Параметры», открытые из программы, появляются сразу на экране. Включено: остаются в панели задач.'
+              : 'Off: a folder, a system tool or Settings opened from the app appears on screen right away. On: it stays on the taskbar.'
+          }
+          checked={minimized}
+          busy={minimizedBusy}
+          onChange={toggleMinimized}
         />
       )}
       {done ? (

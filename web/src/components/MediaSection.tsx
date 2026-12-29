@@ -145,6 +145,8 @@ type GalleryFolderTile = {
   cover: string;
   videoId?: string;
   videoUrl?: string;
+  /** Полный путь самой папки («C:/Фото/Отпуск», на Android «DCIM/Camera»). */
+  path: string;
 };
 
 /** Сетка галереи: один проход по уже отсортированному списку, дни — в том же порядке, что и снимки. */
@@ -302,6 +304,11 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const toggleFileNames = (on: boolean) => {
     setFileNames(on);
     localStorage.setItem('ms_gallery_names', on ? '1' : '0');
+  };
+  const [fullPaths, setFullPaths] = useState(() => localStorage.getItem('ms_gallery_full_path') === '1');
+  const toggleFullPaths = (on: boolean) => {
+    setFullPaths(on);
+    localStorage.setItem('ms_gallery_full_path', on ? '1' : '0');
   };
   // Вложенные папки отдельными плитками (настройка этого устройства).
   const [nestedTiles, setNestedTiles] = useState(() => localStorage.getItem('ms_gallery_nested') !== '0');
@@ -782,6 +789,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
           label: seg || (lang === 'ru' ? 'Без папки' : 'Unfiled'),
           count: 0,
           cover: '',
+          path: folderOfItem(it) || key,
         };
         if (libTab === 'photos') {
           const p = it as PhotoItem;
@@ -2271,7 +2279,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               </div>
             )}
             <div className="absolute inset-x-0 bottom-0 p-2.5 pt-8 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white pointer-events-none">
-              <div className="text-xs font-semibold truncate">{tile.label}</div>
+              {fileNames && <div className="text-xs font-semibold truncate">{tile.label}</div>}
+              {fullPaths && tile.path && (
+                <div data-testid="gallery-tile-path" className="text-[10px] leading-tight text-white/90 break-all line-clamp-4">
+                  {tile.path}
+                </div>
+              )}
               <div className="text-[11px] text-white/80 tabular-nums">{countLabel(tile.count)}</div>
             </div>
           </button>
@@ -2560,6 +2573,11 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   {libTab === 'photos' ? filteredPhotos.length : filteredVideos.length}
                 </span>
               </h1>
+              {fullPaths && selectedFolderTree !== NO_FOLDER_KEY && (
+                <div data-testid="gallery-folder-path" className="order-last basis-full text-[11px] text-[var(--text-muted)] break-all">
+                  {galleryFolders.find((t) => t.key === selectedFolderTree)?.path || selectedFolderTree}
+                </div>
+              )}
             </>
           ) : (
             <span
@@ -2582,7 +2600,19 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
               </span>
             </button>
           )}
-          {!(galleryView === 'folders' && selectedFolderTree === '__all__') && (
+          {galleryView === 'folders' && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                data-testid="gallery-full-path"
+                className="accent-[var(--accent)]"
+                checked={fullPaths}
+                onChange={(e) => toggleFullPaths(e.target.checked)}
+              />
+              {lang === 'ru' ? 'Полный путь папки' : 'Full folder path'}
+            </label>
+          )}
+          {libTab !== 'music' && (
             <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer shrink-0">
               <input
                 type="checkbox"

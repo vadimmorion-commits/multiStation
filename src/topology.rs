@@ -47,7 +47,7 @@ pub mod via {
     pub const INTERNET: &str = "internet";
     /// Yggdrasil (0200::/7).
     pub const YGG: &str = "ygg";
-    /// Адрес `.onion` (Tor; в этой версии узел по нему не подключается).
+    /// Адрес `.onion` (Tor: только для контактов, см. [`crate::contact_route`]).
     pub const ONION: &str = "onion";
     /// Через посредника (адрес `…/t/…` или живое подключение к посреднику).
     pub const RELAY: &str = "relay";
@@ -595,7 +595,13 @@ pub fn build(node: &Node, now: i64) -> Topology {
         let as_slot = slot_ago
             .get(format!("c-{}", c.contact_id).as_str())
             .copied();
-        let route = contact_via(&routes, near.is_some());
+        // Выбранный у контакта путь важнее набора адресов: «только через Tor» не должен выглядеть прямой связью.
+        let route = match crate::contact_route::of(node, &c.contact_id).map(|r| r.mode) {
+            Ok(Some(crate::contact_route::Mode::Tor)) => via::ONION,
+            Ok(Some(crate::contact_route::Mode::Ygg)) => via::YGG,
+            Ok(Some(crate::contact_route::Mode::Hub)) => via::RELAY,
+            _ => contact_via(&routes, near.is_some()),
+        };
         let ex = exchange.get(&c.contact_id);
         let last_ok = ex.and_then(|e| e.last_ok).map(|t| (now - t).max(0));
         let last_failed = ex.and_then(|e| e.last_failed).map(|t| (now - t).max(0));

@@ -7,6 +7,7 @@ import {
   TaskItem,
 } from '../types';
 import { tr } from '../i18n';
+import { localDateTime } from '../lib/dates';
 import { Icon } from './Icons';
 import { ScrollTabs } from './ScrollTabs';
 import { DeviceDocsPanel } from './DeviceDocsPanel';
@@ -356,7 +357,7 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                     )}
                   </div>
                   <div className="mt-1 text-xs text-[var(--text-muted)] truncate">
-                    {n.updatedAt} · {n.authorDevice}
+                    {localDateTime(n.updatedAt)} · {n.authorDevice}
                   </div>
                 </button>
               ))}
@@ -374,8 +375,8 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                     </div>
                     <p className="text-xs text-[var(--text-secondary)]">
                       {lang === 'ru'
-                        ? `Два устройства отредактировали заметку офлайн. Версия с «${activeNote.conflictVersion.authorDevice}» (${activeNote.conflictVersion.updatedAt}):`
-                        : `Two devices edited this note offline. Version from "${activeNote.conflictVersion.authorDevice}" (${activeNote.conflictVersion.updatedAt}):`}
+                        ? `Два устройства отредактировали заметку офлайн. Версия с «${activeNote.conflictVersion.authorDevice}» (${localDateTime(activeNote.conflictVersion.updatedAt)}):`
+                        : `Two devices edited this note offline. Version from "${activeNote.conflictVersion.authorDevice}" (${localDateTime(activeNote.conflictVersion.updatedAt)}):`}
                     </p>
                     <pre className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs whitespace-pre-wrap font-sans text-[var(--text-primary)]">
                       {activeNote.conflictVersion.body}
@@ -435,8 +436,8 @@ export const WorkspaceSection: React.FC<WorkspaceSectionProps> = ({
                   />
                   <div className="text-xs text-[var(--text-muted)]">
                     {lang === 'ru'
-                      ? `Автосохранение на этом устройстве · ${activeNote.updatedAt}`
-                      : `Auto-saved on this device · ${activeNote.updatedAt}`}
+                      ? `Автосохранение на этом устройстве · ${localDateTime(activeNote.updatedAt)}`
+                      : `Auto-saved on this device · ${localDateTime(activeNote.updatedAt)}`}
                   </div>
                 </div>
                 {deleteNoteOpen && (

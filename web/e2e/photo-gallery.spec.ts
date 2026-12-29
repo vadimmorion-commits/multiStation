@@ -572,3 +572,23 @@ test('галерея «Фото»: названия файлов показан�
   await page.getByTestId('gallery-names').uncheck();
   await expect(page.getByTestId('gallery-name')).toHaveCount(0);
 });
+
+test('галерея «Фото», вид «Папки»: галочки «Названия» и «Полный путь папки»', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const base = Math.floor(Date.now() / 1000) - 60;
+  await mockPhotos(page, [{ path: '/test/Camera/a.jpg', name: 'a.jpg', folder: 'Camera', size: 100, mtime: base }]);
+  await page.goto(start('photos'));
+  await page.getByTestId('gallery-mode-folders').click();
+  const tile = page.getByTestId('gallery-folder-tile');
+  await expect(tile).toContainText('Camera');
+  await expect(page.getByTestId('gallery-tile-path')).toHaveCount(0);
+  await page.getByTestId('gallery-names').uncheck();
+  await expect(tile).not.toContainText('Camera');
+  await page.getByTestId('gallery-full-path').check();
+  await expect(page.getByTestId('gallery-tile-path')).toHaveText('/test/Camera');
+  await tile.click();
+  await expect(page.getByTestId('gallery-folder-path')).toHaveText('/test/Camera');
+  await expect(page.getByTestId('gallery-name')).toHaveCount(0);
+  await page.getByTestId('gallery-names').check();
+  await expect(page.getByTestId('gallery-name')).toHaveText('a.jpg');
+});

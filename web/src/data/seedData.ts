@@ -920,6 +920,23 @@ export const HELP_CHAPTERS = [
     ],
   },
   {
+    id: 'tor-ygg',
+    titleRu: 'Контакты через Tor и Yggdrasil',
+    titleEn: 'Contacts through Tor and Yggdrasil',
+    bodyRu: [
+      'Нужно, только если напрямую до другой семьи не достучаться. Всё выключено, пока вы сами не включите. Это сторонние сети: вы устанавливаете их сами и отвечаете за их использование, анонимность не обещаем. Подходят для текста и небольших файлов (через Tor — до 10 МБ), без звонков и видео.',
+      'Tor: установите tor или Tor Browser, затем «Сеть и каналы» → «Каналы связи» → Tor. Включите, проверьте адрес SOCKS. Чтобы вам могли писать, укажите папку скрытого сервиса, добавьте показанные строки в torrc и перезапустите Tor.',
+      'Yggdrasil: установите и запустите его, на той же вкладке нажмите «Использовать».',
+      'Путь выбирается у каждого контакта отдельно (кнопка «Путь»). «Только через Tor» не имеет запасного прямого пути: если Tor не работает, сообщения ждут в очереди. Обе семьи выбирают путь каждая у себя. Обновите все свои устройства: старая версия этот выбор не знает.',
+    ],
+    bodyEn: [
+      'Needed only when the other family cannot be reached directly. Everything is off until you turn it on. These are third-party networks: you install them yourself and are responsible for using them, and no anonymity is promised. They suit text and small files (up to 10 MB through Tor), no calls or video.',
+      'Tor: install tor or Tor Browser, then Network → Channels → Tor. Turn it on and check the SOCKS address. So that others can write to you, set the hidden service folder, add the shown lines to torrc and restart Tor.',
+      'Yggdrasil: install and start it, then press “Use it” on the same tab.',
+      'The route is chosen for each contact separately (the “Route” button). “Through Tor only” has no direct fallback: if Tor does not work, messages wait in the queue. Each family chooses its own route. Update all your devices: an older version does not know this choice.',
+    ],
+  },
+  {
     id: 'media',
     titleRu: 'Медиасервер и плеер',
     titleEn: 'Media Server & Player',
@@ -984,13 +1001,13 @@ export const HELP_CHAPTERS = [
     titleRu: 'Сеть: LAN, Yggdrasil, Tor и офлайн',
     titleEn: 'Network: LAN, Yggdrasil, Tor & Offline',
     bodyRu: [
-      'Платформа автоматически выбирает лучший доступный транспорт: сначала гигабитный LAN (UDP 43100), затем WebRTC/HTTPS, при блокировках — Yggdrasil IPv6, прокси SOCKS5h/obfs4 и Tor Onion v3.',
+      'Устройства связываются напрямую: в своей сети (LAN, поиск по UDP 43100) и по HTTP/HTTPS. Yggdrasil и Tor включаются вручную и только для связи с контактами (глава «Контакты через Tor и Yggdrasil»).',
       'При полном отсутствии интернета доступны локальный Wi-Fi Direct / BLE Mesh и гарантированный пакетный перенос .dpp-bundle на флешке.',
       'В расширенных настройках сети можно выбрать, какие технологии связи разрешены: например, оставить только локальную сеть и отключить интернет-каналы для чатов.',
       'Помощник настройки локальной сети показывает реальные IP-адреса, адрес и порты узла, найденные устройства и готовую команду правила брандмауэра.',
     ],
     bodyEn: [
-      'MultiStation automatically ranks available transports: Gigabit LAN first, then WebRTC/HTTPS, failing over to Yggdrasil IPv6, SOCKS5h/obfs4 proxies, and Tor Onion v3 under censorship.',
+      'Devices connect directly: on the local network (LAN, UDP 43100 discovery) and over HTTP/HTTPS. Yggdrasil and Tor are turned on by hand and serve contacts only (see “Contacts through Tor and Yggdrasil”).',
       'During complete blackouts, near-field mesh and air-gapped USB .dpp-bundle transfers keep your family synced.',
       'Advanced network settings let you choose which transport technologies are allowed: for example, keep only the local network and turn off internet channels for chats.',
       'The LAN setup assistant shows real IP addresses, the node address and ports, discovered devices, and a ready-to-paste firewall rule command.',

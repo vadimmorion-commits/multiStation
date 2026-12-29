@@ -636,6 +636,13 @@ html[data-ambient-active="true"] main .ms-card:not(.fixed, .absolute, .shadow-2x
   transform: scale(0.985);
 }
 
+/* Неактивная кнопка должна выглядеть неактивной, иначе долгое действие похоже на «ничего не происходит». */
+.ms-btn-primary:disabled, .ms-btn-secondary:disabled, .ms-btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: default;
+  transform: none;
+}
+
 .ms-btn-secondary {
   background-color: var(--bg-elevated);
   color: var(--text-primary);
