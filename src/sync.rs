@@ -233,6 +233,21 @@ pub fn verify_peer_request(
     path: &str,
     body: &[u8],
 ) -> AppResult<AuthenticatedDevice> {
+    let (device, nonce) = verify_peer_signature(node, headers, method, path, body)?;
+    // Номер тратится только после проверки подписи: чужой запрос не «сжигает» номер настоящего.
+    consume_nonce(node, &nonce, crypto::now_unix())?;
+    Ok(device)
+}
+
+/// То же без траты одноразового номера: только для сообщений, у которых своя защита от повтора (сеанс удалённого
+/// управления: номера внутри шифрованного канала). Второе значение — номер из запроса.
+pub(crate) fn verify_peer_signature(
+    node: &Node,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> AppResult<(AuthenticatedDevice, String)> {
     let device_id = header(headers, HEADER_DEVICE)
         .ok_or_else(|| AppError::unauthorized("missing device header"))?;
     let timestamp = header(headers, HEADER_TIMESTAMP)
@@ -282,14 +297,13 @@ pub fn verify_peer_request(
             "device is not registered in this network",
         ));
     }
-    // Номер тратится только после проверки подписи: чужой запрос не «сжигает» номер настоящего.
-    consume_nonce(node, &nonce, now)?;
-    Ok(AuthenticatedDevice {
+    let device = AuthenticatedDevice {
         device_id,
         network_id,
         name,
         public_key,
-    })
+    };
+    Ok((device, nonce))
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {

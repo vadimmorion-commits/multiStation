@@ -138,6 +138,13 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("DELETE", "/api/media/local/*", Gate::FileDelete),
     ("DELETE", "/api/media/*", Gate::FileDelete),
     ("POST", "/api/files/*/policy", Gate::FileDelete),
+    // Удалённое управление: детский профиль не подключается к другим и не меняет настройку и пароль доступа.
+    // «Отключить» идущий сеанс и закрыть своё окно можно всем.
+    ("PUT", "/api/remote/settings", Gate::Adult),
+    ("POST", "/api/remote/connect", Gate::Adult),
+    ("POST", "/api/remote/view/*/frame", Gate::Adult),
+    ("POST", "/api/remote/view/*/input", Gate::Adult),
+    ("DELETE", "/api/remote/saved/*", Gate::Adult),
 ];
 
 /// Маршруты с путём файла на диске, который проверяется по запрещённым папкам.

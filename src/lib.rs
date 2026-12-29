@@ -51,6 +51,7 @@ pub mod platform;
 pub mod plugins;
 pub mod reach;
 pub mod release;
+pub mod remote;
 pub mod roles;
 pub mod security;
 pub mod server;

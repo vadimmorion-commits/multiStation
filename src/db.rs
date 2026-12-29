@@ -863,6 +863,8 @@ pub struct Node {
     pub sync_nudge: tokio::sync::Notify,
     /// Помощник «Мой ПК» с правами администратора (запускается владельцем через UAC, один на узел).
     pub syshelp_helper: crate::syshelp::helper::HelperSlot,
+    /// Удалённое управление экраном: подмена в тестах, идущий сеанс, открытые окна, `remote.db`.
+    pub remote: crate::remote::RemoteState,
     /// Запрос корректной остановки узла (`POST /api/app/shutdown`, меню значка в трее): серверы и фоновые задачи
     /// завершаются, `server::RunningNode::wait` возвращает управление, процесс выходит.
     shutdown: tokio::sync::watch::Sender<bool>,
@@ -963,6 +965,7 @@ impl Node {
             bg_sync: crate::sync::BgSyncState::default(),
             sync_nudge: tokio::sync::Notify::new(),
             syshelp_helper: crate::syshelp::helper::HelperSlot::default(),
+            remote: Default::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))

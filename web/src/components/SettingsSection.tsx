@@ -7,6 +7,7 @@ import { AppControls } from './AppControls';
 import { TrashedChats } from './TrashedChats';
 import { ParentPanel } from './ParentPanel';
 import { AccessPanel } from './AccessPanel';
+import { RemoteControlPanel } from './RemoteControlPanel';
 import { TipsToggle } from './Tips';
 import { NetworkSecurityPanel } from './NetworkSecurityPanel';
 import React, { useState } from 'react';
@@ -653,6 +654,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
       {tab === 'security' && (
         <div className="space-y-5">
           <ParentPanel lang={lang} onNotify={onNotify} />
+          <RemoteControlPanel lang={lang} onNotify={onNotify} />
           <NetworkSecurityPanel lang={lang} onNotify={onNotify} />
           <AnalyticsPanel lang={lang} onNotify={onNotify} />
           <AppLogPanel lang={lang} onNotify={onNotify} />

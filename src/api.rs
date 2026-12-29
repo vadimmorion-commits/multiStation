@@ -756,6 +756,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/video-sources/{id}",
             axum::routing::put(crate::video_sources::update).delete(crate::video_sources::remove),
         )
+        // Удалённое управление экраном (`remote/`).
+        .merge(crate::remote::api::local_routes())
         .fallback(web_static)
         // Детский профиль: закрытые маршруты и запрещённые папки (после проверки входа).
         .layer(axum::middleware::from_fn_with_state(
@@ -828,7 +830,9 @@ async fn dos_guard_impl(
             return AppError::forbidden("source is blocked").into_response();
         }
     }
-    if node.dos.allow(ip, peer).is_err() {
+    // Кадры и ввод идущего сеанса управления идут чаще общего предела: у сеанса свой ограничитель.
+    let in_session = peer && crate::remote::is_session_request(node, req.uri().path(), ip);
+    if !in_session && node.dos.allow(ip, peer).is_err() {
         let mut res = AppError::new(
             axum::http::StatusCode::TOO_MANY_REQUESTS,
             "too many requests, slow down",
@@ -1083,6 +1087,7 @@ pub fn peer_router(node: Arc<Node>) -> Router {
             "/api/peer/attachments/{hash}/chunks/{idx}",
             get(peer_attachment_chunk),
         )
+        .merge(crate::remote::api::peer_routes())
         .layer(guard)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&node),
@@ -5347,6 +5352,7 @@ async fn peer_tls_guard(
     let family = path.starts_with("/api/peer/sync/")
         || path.starts_with("/api/peer/files/")
         || path.starts_with("/api/peer/attachments/")
+        || path.starts_with(crate::remote::PEER_PREFIX)
         || matches!(
             path.as_str(),
             "/api/peer/keys" | "/api/peer/tunnel/poll" | "/api/peer/tunnel/reply"

@@ -1,0 +1,1165 @@
+//! Управляемый компьютер: кого принять, проверка пароля, единственный сеанс, кадры, ввод и конец сеанса.
+
+use super::backend::{Backend, Banner, Monitor};
+use super::frame::{self, Image};
+use super::input::{Held, InputEvent, MAX_EVENTS};
+use super::{source_allowed, store, wire};
+use crate::crypto;
+use crate::db::Node;
+use crate::error::{AppError, AppResult};
+use crate::sync::AuthenticatedDevice;
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const MIN_PASSWORD: usize = 8;
+pub const MAX_PASSWORD: usize = 256;
+/// Ошибок подряд до долгой паузы и её длительность.
+pub const LOCKOUT_AFTER: u32 = 5;
+pub const LOCKOUT_SECS: i64 = 900;
+const HANDSHAKE_TTL: Duration = Duration::from_secs(60);
+const MAX_PENDING: usize = 16;
+/// Тело запроса сеанса не больше.
+const MAX_BODY: usize = 64 * 1024;
+/// Не чаще 15 кадров в секунду; без изменений ответ ждёт не дольше [`FRAME_WAIT`].
+const FRAME_INTERVAL: Duration = Duration::from_millis(66);
+const FRAME_WAIT: Duration = Duration::from_millis(800);
+/// Свой ограничитель сеанса (общий peer-ограничитель его запросы не считает).
+const SESSION_RPS: u32 = 150;
+const HASH_PREFIX: &str = "argon2id";
+
+#[derive(Default)]
+pub struct HostState {
+    pending: Mutex<HashMap<String, Pending>>,
+    session: Mutex<Option<Session>>,
+    /// Пароли проверяются по одному, и сеанс открывается по одному.
+    auth: tokio::sync::Mutex<()>,
+    /// Растёт при каждой смене настройки: открываемый в этот момент сеанс не начинается.
+    generation: AtomicU64,
+    /// Запись настройки и чтение её вместе со счётчиком попыток не перемежаются.
+    settings: Mutex<()>,
+}
+
+struct Pending {
+    device_id: String,
+    ip: IpAddr,
+    keys: wire::Keys,
+    created: Instant,
+}
+
+struct Session {
+    sid: String,
+    device_id: String,
+    device_name: String,
+    ip: IpAddr,
+    keys: Arc<wire::Keys>,
+    journal: Option<i64>,
+    started: Instant,
+    started_at: i64,
+    last_seen: Instant,
+    frame_seq: u64,
+    input_seq: u64,
+    bye_seq: u64,
+    held: Held,
+    /// Показываемый монитор: в его координатах приходит мышь.
+    monitor: Monitor,
+    capture: Arc<tokio::sync::Mutex<Capture>>,
+    /// Плашка на экране; снимается вместе с сеансом.
+    banner: Box<dyn Banner>,
+    window: (Instant, u32),
+}
+
+#[derive(Default)]
+struct Capture {
+    monitor: usize,
+    previous: Option<Image>,
+    taken: Option<Instant>,
+}
+
+impl HostState {
+    pub(crate) fn is_session(&self, sid: &str, ip: IpAddr) -> bool {
+        self.session
+            .lock()
+            .expect("remote session lock")
+            .as_ref()
+            .is_some_and(|s| s.sid == sid && s.ip == ip.to_canonical())
+    }
+}
+
+/// Идущий сеанс для интерфейса этого компьютера.
+pub fn current(node: &Node) -> Option<Value> {
+    node.remote
+        .host
+        .session
+        .lock()
+        .expect("remote session lock")
+        .as_ref()
+        .map(|s| {
+            json!({
+                "device_id": s.device_id,
+                "device_name": s.device_name,
+                "started_at": s.started_at,
+            })
+        })
+}
+
+/// Заканчивает сеанс (`sid` — только этот): отпускает зажатое, снимает плашку, пишет журнал и уведомление.
+pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
+    let session = {
+        let mut slot = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock");
+        if !slot
+            .as_ref()
+            .is_some_and(|s| sid.is_none_or(|sid| s.sid == sid))
+        {
+            return false;
+        }
+        let Some(mut session) = slot.take() else {
+            return false;
+        };
+        // Под замком: после этого ввод этого сеанса уже не подаётся, а следующий сеанс ещё не начался.
+        let up = session.held.release();
+        if !up.is_empty() {
+            node.remote.backend().input(&up);
+        }
+        session
+    };
+    let Session {
+        banner,
+        journal,
+        device_name,
+        device_id,
+        started,
+        ..
+    } = session;
+    drop(banner);
+    let seconds = started.elapsed().as_secs();
+    if let Some(id) = journal {
+        let _ = store::session_ended(node, id, crypto::now_unix(), reason);
+    }
+    crate::applog::important(
+        node,
+        "info",
+        "security",
+        "Сеанс управления экраном закончен",
+        &format!("{device_name} ({device_id}), {seconds} с, причина: {reason}"),
+    );
+    let _ = crate::notifications::emit(
+        node,
+        "security",
+        "Управление экраном закончено",
+        &format!("{device_name}: {seconds} с"),
+        None,
+    );
+    true
+}
+
+/// Почему этому устройству семьи нельзя управлять (кроме подписи: она проверяется на каждом запросе).
+/// Блокировки устройства (блок 27) в программе ещё нет; когда появится, её проверка должна быть здесь.
+pub fn refusal(node: &Arc<Node>, device_id: &str, ip: IpAddr) -> Option<&'static str> {
+    if crate::knocks::is_blacklisted(node, device_id)
+        || crate::knocks::is_blacklisted(node, &ip.to_string())
+    {
+        return Some("remote_blocked");
+    }
+    let network = node.network_id().unwrap_or_default();
+    let conn = node.db.lock().expect("db lock");
+    let active = conn
+        .query_row(
+            "SELECT 1 FROM devices WHERE device_id=?1 AND network_id=?2 AND status='active'",
+            params![device_id, network],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some();
+    if !active || crate::family_keys::is_revoked(&conn, device_id) {
+        return Some("remote_blocked");
+    }
+    match crate::child_mode::trusted_adult(&conn, device_id) {
+        Ok(true) => None,
+        _ => Some("remote_child"),
+    }
+}
+
+fn error(status: StatusCode, code: &'static str) -> AppError {
+    AppError::new(status, format!("remote control: {code}")).with_code(code)
+}
+
+fn refused(code: &'static str) -> AppError {
+    let status = if code == "remote_blocked" {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::CONFLICT
+    };
+    error(status, code)
+}
+
+fn ended() -> AppError {
+    error(StatusCode::GONE, "remote_ended")
+}
+
+/// Общие проверки каждого запроса: домашняя сеть, подпись устройства семьи, не своё, не заблокированное, не детское.
+/// `handshake` — одноразовый номер подписи тратится; внутри сеанса повтор отсекают счётчики канала.
+async fn admit(
+    node: &Arc<Node>,
+    req: Request,
+    handshake: bool,
+) -> AppResult<(AuthenticatedDevice, IpAddr, Vec<u8>)> {
+    let (parts, body) = req.into_parts();
+    // Без адреса соединения запрос не принимается (а не считается «своим»).
+    let ip = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_canonical())
+        .filter(|ip| source_allowed(node, ip))
+        .ok_or_else(|| error(StatusCode::FORBIDDEN, "remote_not_home"))?;
+    let body = axum::body::to_bytes(body, MAX_BODY)
+        .await
+        .map_err(|_| AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "body is too large"))?;
+    let path = parts.uri.path();
+    let device = if handshake {
+        crate::sync::verify_peer_request(node, &parts.headers, "POST", path, &body)?
+    } else {
+        crate::sync::verify_peer_signature(node, &parts.headers, "POST", path, &body)?.0
+    };
+    if device.device_id == node.identity().device_id {
+        return Err(refused("remote_blocked"));
+    }
+    if let Some(code) = refusal(node, &device.device_id, ip) {
+        return Err(refused(code));
+    }
+    Ok((device, ip, body.to_vec()))
+}
+
+#[derive(Deserialize)]
+struct Hello {
+    v: u32,
+    to: String,
+    eph: String,
+}
+
+/// Первый шаг: одноразовые ключи. Пароль ещё не передаётся.
+pub async fn hello(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
+    let (device, ip, body) = admit(&node, req, true).await?;
+    let hello: Hello = serde_json::from_slice(&body)?;
+    let identity = node.identity();
+    if hello.v != 1 || hello.to != identity.device_id {
+        return Err(AppError::bad_request("unexpected hello"));
+    }
+    if !node.remote.backend().supported() {
+        return Err(refused("remote_unsupported"));
+    }
+    if !store::enabled(&node) {
+        return Err(refused("remote_off"));
+    }
+    let mine = wire::ephemeral()?;
+    let public = mine.public.clone();
+    let sid = uuid::Uuid::new_v4().simple().to_string();
+    let transcript = wire::transcript(
+        &device.network_id,
+        &device.device_id,
+        &identity.device_id,
+        &sid,
+        &hello.eph,
+        &public,
+    );
+    let keys = wire::derive(mine, &hello.eph, &sid, &transcript)?;
+    let signature = crypto::sign(&crate::db::signing_key(&identity)?, transcript.as_bytes());
+    {
+        let mut pending = node.remote.host.pending.lock().expect("pending lock");
+        pending
+            .retain(|_, p| p.created.elapsed() < HANDSHAKE_TTL && p.device_id != device.device_id);
+        if pending.len() >= MAX_PENDING {
+            return Err(error(StatusCode::TOO_MANY_REQUESTS, "remote_busy"));
+        }
+        pending.insert(
+            sid.clone(),
+            Pending {
+                device_id: device.device_id,
+                ip,
+                keys,
+                created: Instant::now(),
+            },
+        );
+    }
+    Ok(Json(json!({ "sid": sid, "eph": public, "sig": signature })))
+}
+
+#[derive(Deserialize)]
+struct OpenBody {
+    sid: String,
+    r#box: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct OpenRequest {
+    pub password: String,
+    #[serde(default)]
+    pub monitor: usize,
+}
+
+/// Ответ на пароль (внутри зашифрованного канала).
+#[derive(Serialize, Deserialize, Default)]
+pub struct OpenReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub retry_after: i64,
+    #[serde(default)]
+    pub monitors: Vec<Monitor>,
+    #[serde(default)]
+    pub monitor: usize,
+}
+
+/// Второй шаг: пароль. На одну пару ключей — одна попытка.
+pub async fn open(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
+    let (device, ip, body) = admit(&node, req, true).await?;
+    let body: OpenBody = serde_json::from_slice(&body)?;
+    let pending = {
+        let mut pending = node.remote.host.pending.lock().expect("pending lock");
+        let fits = pending.get(&body.sid).is_some_and(|p| {
+            p.device_id == device.device_id && p.ip == ip && p.created.elapsed() < HANDSHAKE_TTL
+        });
+        fits.then(|| pending.remove(&body.sid)).flatten()
+    }
+    .ok_or_else(|| refused("remote_handshake"))?;
+    let sealed = crypto::b64_decode(&body.r#box)?;
+    let plain = pending.keys.open_from_controller(wire::OPEN, 1, &sealed)?;
+    let request: OpenRequest = serde_json::from_slice(&plain)?;
+    let keys = Arc::new(pending.keys);
+    let attempt = Start {
+        sid: body.sid,
+        device,
+        ip,
+        keys: Arc::clone(&keys),
+        generation: 0,
+        monitor: request.monitor,
+    };
+    // Отдельной задачей: если соединение оборвётся (или истечёт время запроса) и обработчик будет отброшен,
+    // начатое доводится до конца и открытый сеанс не остаётся без сторожа.
+    let reply = tokio::spawn(authorize(Arc::clone(&node), attempt, request.password))
+        .await
+        .map_err(|_| AppError::internal("session start failed"))??;
+    let sealed = keys.seal_to_controller(wire::OPEN, 1, serde_json::to_vec(&reply)?)?;
+    Ok(Json(json!({ "box": crypto::b64_encode(&sealed) })))
+}
+
+/// Пароль, сеанс и сторож. Выполняется целиком, даже если запроса уже никто не ждёт.
+async fn authorize(node: Arc<Node>, mut start: Start, password: String) -> AppResult<OpenReply> {
+    let _one_at_a_time = node.remote.host.auth.lock().await;
+    start.generation = match check_password(&node, &start.device, password).await? {
+        Ok(generation) => generation,
+        Err((code, retry_after)) => {
+            return Ok(OpenReply {
+                error: code.to_string(),
+                retry_after,
+                ..Default::default()
+            })
+        }
+    };
+    let sid = start.sid.clone();
+    let owner = Arc::clone(&node);
+    let reply = tokio::task::spawn_blocking(move || start_session(&owner, start))
+        .await
+        .map_err(|_| AppError::internal("session start failed"))?;
+    if reply.ok {
+        spawn_watchdog(Arc::clone(&node), sid);
+    }
+    Ok(reply)
+}
+
+pub fn hash_password(password: &str) -> String {
+    let salt = crypto::random_bytes(16);
+    let hash = crate::vault::derive_argon2id(password, &salt);
+    format!(
+        "{HASH_PREFIX}${}${}",
+        crypto::b64_encode(&salt),
+        crypto::b64_encode(&hash)
+    )
+}
+
+fn password_matches(stored: &str, password: &str) -> bool {
+    let mut parts = stored.split('$');
+    let (Some(HASH_PREFIX), Some(salt), Some(hash)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(salt), Ok(hash)) = (crypto::b64_decode(salt), crypto::b64_decode(hash)) else {
+        return false;
+    };
+    crypto::constant_time_eq(&crate::vault::derive_argon2id(password, &salt), &hash)
+}
+
+/// Пауза после `failures`-й ошибки подряд: 2, 4, 8, 16 секунд, с пятой — 15 минут.
+fn delay_after(failures: u32) -> i64 {
+    if failures >= LOCKOUT_AFTER {
+        LOCKOUT_SECS
+    } else {
+        1 << failures
+    }
+}
+
+/// Проверка пароля с тормозом подбора. Счётчик общий для всех устройств: перебор с нескольких не быстрее.
+/// `Ok(Ok(n))` — пароль верен, `n` — номер настроек на момент проверки.
+async fn check_password(
+    node: &Arc<Node>,
+    device: &AuthenticatedDevice,
+    password: String,
+) -> AppResult<Result<u64, (&'static str, i64)>> {
+    let Attempt {
+        generation,
+        hash,
+        failures,
+    } = match reserve_attempt(node)? {
+        Ok(attempt) => attempt,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let delay = delay_after(failures);
+    let locked = failures >= LOCKOUT_AFTER;
+    let right = password.chars().count() <= MAX_PASSWORD
+        && tokio::task::spawn_blocking(move || password_matches(&hash, &password))
+            .await
+            .map_err(|_| AppError::internal("password check failed"))?;
+    if right {
+        let _settings = node.remote.host.settings.lock().expect("settings lock");
+        // Пока проверяли, пароль сменили или управление выключили: по прежнему паролю не пускаем.
+        if node.remote.host.generation.load(Ordering::SeqCst) != generation {
+            return Ok(Err((outdated(node), 0)));
+        }
+        store::set_attempts(node, 0, 0)?;
+        return Ok(Ok(generation));
+    }
+    let who = format!("{} ({})", device.name, device.device_id);
+    crate::applog::important(
+        node,
+        "warn",
+        "security",
+        "Неверный пароль управления экраном",
+        &format!("{who}, подряд ошибок: {failures}"),
+    );
+    let _ = crate::notifications::emit(
+        node,
+        "security",
+        "Неверный пароль управления экраном",
+        &if locked {
+            format!("{}: вход по паролю закрыт на 15 минут", device.name)
+        } else {
+            device.name.clone()
+        },
+        None,
+    );
+    Ok(Err((
+        if locked {
+            "remote_locked"
+        } else {
+            "remote_password_wrong"
+        },
+        delay,
+    )))
+}
+
+/// Занятая попытка: по какой настройке проверять.
+struct Attempt {
+    generation: u64,
+    hash: String,
+    /// Какая это ошибка подряд, если пароль не подойдёт.
+    failures: u32,
+}
+
+/// Читает настройку и занимает попытку разом. Попытка занимается до дорогой проверки и переживает перезапуск.
+fn reserve_attempt(node: &Node) -> AppResult<Result<Attempt, (&'static str, i64)>> {
+    let _settings = node.remote.host.settings.lock().expect("settings lock");
+    let generation = node.remote.host.generation.load(Ordering::SeqCst);
+    let config = store::host(node)?;
+    let Some(hash) = config.password_hash.filter(|_| config.enabled) else {
+        return Ok(Err(("remote_off", 0)));
+    };
+    let now = crypto::now_unix();
+    let left = config.next_attempt_at - now;
+    if left > 0 {
+        let code = if left > delay_after(LOCKOUT_AFTER - 1) {
+            "remote_locked"
+        } else {
+            "remote_wait"
+        };
+        return Ok(Err((code, left)));
+    }
+    let failures = config.failures + 1;
+    let kept = if failures >= LOCKOUT_AFTER {
+        0
+    } else {
+        failures
+    };
+    store::set_attempts(node, kept, now + delay_after(failures))?;
+    Ok(Ok(Attempt {
+        generation,
+        hash,
+        failures,
+    }))
+}
+
+/// Записывает настройку: номер, хеш и «разрешено» для проверки пароля меняются разом.
+fn apply_settings(node: &Node, hash: Option<&str>, enabled: bool) -> AppResult<()> {
+    let _settings = node.remote.host.settings.lock().expect("settings lock");
+    // Сначала номер: открываемый прямо сейчас сеанс уже не начнётся, а начатый вызывающий закончит после.
+    node.remote.host.generation.fetch_add(1, Ordering::SeqCst);
+    if let Some(hash) = hash {
+        store::set_password_hash(node, hash)?;
+    }
+    store::set_enabled(node, enabled)
+}
+
+/// Почему не открыть сеанс, если настройка изменилась по дороге.
+fn outdated(node: &Node) -> &'static str {
+    if store::enabled(node) {
+        "remote_refused"
+    } else {
+        "remote_off"
+    }
+}
+
+struct Start {
+    sid: String,
+    device: AuthenticatedDevice,
+    ip: IpAddr,
+    keys: Arc<wire::Keys>,
+    generation: u64,
+    monitor: usize,
+}
+
+fn failed(code: &str) -> OpenReply {
+    OpenReply {
+        error: code.to_string(),
+        ..Default::default()
+    }
+}
+
+/// Открывает сеанс (вызывающий держит `auth`): сначала плашка — без неё сеанса нет.
+fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
+    let backend = node.remote.backend();
+    let monitors = backend.monitors();
+    if monitors.is_empty() {
+        return failed("remote_screen");
+    }
+    let index = start.monitor.min(monitors.len() - 1);
+    let previous = {
+        let slot = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock");
+        match slot.as_ref() {
+            // Один сеанс: другое устройство ждёт, то же самое переподключается.
+            Some(s)
+                if s.device_id != start.device.device_id
+                    && s.last_seen.elapsed() < node.remote.end_after() =>
+            {
+                return failed("remote_busy")
+            }
+            other => other.map(|s| s.sid.clone()),
+        }
+    };
+    if let Some(sid) = previous {
+        end(node, Some(&sid), "replaced");
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let on_disconnect = {
+        let node = Arc::downgrade(node);
+        let sid = start.sid.clone();
+        let cancelled = Arc::clone(&cancelled);
+        Box::new(move || {
+            cancelled.store(true, Ordering::SeqCst);
+            if let Some(node) = node.upgrade() {
+                end(&node, Some(&sid), "local");
+            }
+        })
+    };
+    let Some(banner) = backend.banner(&start.device.name, on_disconnect) else {
+        return failed("remote_banner");
+    };
+    let started_at = crypto::now_unix();
+    {
+        let mut slot = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock");
+        if node.remote.host.generation.load(Ordering::SeqCst) != start.generation {
+            return failed(outdated(node));
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return failed("remote_refused");
+        }
+        if slot.is_some() {
+            return failed("remote_busy");
+        }
+        let journal = store::session_started(
+            node,
+            &start.device.device_id,
+            &start.device.name,
+            started_at,
+        )
+        .ok();
+        let now = Instant::now();
+        *slot = Some(Session {
+            sid: start.sid,
+            device_id: start.device.device_id.clone(),
+            device_name: start.device.name.clone(),
+            ip: start.ip,
+            keys: start.keys,
+            journal,
+            started: now,
+            started_at,
+            last_seen: now,
+            frame_seq: 0,
+            input_seq: 0,
+            bye_seq: 0,
+            held: Held::default(),
+            monitor: monitors[index],
+            capture: Arc::new(tokio::sync::Mutex::new(Capture {
+                monitor: index,
+                ..Default::default()
+            })),
+            banner,
+            window: (now, 0),
+        });
+    }
+    crate::applog::important(
+        node,
+        "warn",
+        "security",
+        "Начат сеанс управления экраном",
+        &format!("{} ({})", start.device.name, start.device.device_id),
+    );
+    let _ = crate::notifications::emit(
+        node,
+        "security",
+        "Вашим экраном управляют",
+        &start.device.name,
+        None,
+    );
+    OpenReply {
+        ok: true,
+        monitors,
+        monitor: index,
+        ..Default::default()
+    }
+}
+
+/// Следит за сеансом, пока он идёт: тишина, выключение настройки, блокировка устройства, пропавшая плашка.
+fn spawn_watchdog(node: Arc<Node>, sid: String) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !watch(&node, &sid) {
+                break;
+            }
+        }
+    });
+}
+
+/// `false` — этого сеанса больше нет.
+fn watch(node: &Arc<Node>, sid: &str) -> bool {
+    let (device_id, ip, idle, banner) = {
+        let slot = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock");
+        let Some(s) = slot.as_ref().filter(|s| s.sid == sid) else {
+            return false;
+        };
+        (
+            s.device_id.clone(),
+            s.ip,
+            s.last_seen.elapsed(),
+            s.banner.alive(),
+        )
+    };
+    let reason = if node.shutdown_requested() {
+        Some("shutdown")
+    } else if !banner {
+        Some("banner")
+    } else if idle > node.remote.end_after() {
+        Some("lost")
+    } else if !store::enabled(node) {
+        Some("disabled")
+    } else if refusal(node, &device_id, ip).is_some() {
+        Some("blocked")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        end(node, Some(sid), reason);
+        return false;
+    }
+    if idle > node.remote.release_after() {
+        let mut slot = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock");
+        if let Some(s) = slot.as_mut().filter(|s| s.sid == sid) {
+            let up = s.held.release();
+            if !up.is_empty() {
+                node.remote.backend().input(&up);
+            }
+        }
+    }
+    true
+}
+
+#[derive(Deserialize)]
+struct Sealed {
+    seq: u64,
+    r#box: String,
+}
+
+/// Сообщение идущего сеанса: то же устройство и адрес, номер только растёт, шифр сходится. `run` выполняется под
+/// замком сеанса: конец сеанса не вклинится между проверкой и действием.
+fn with_session<T>(
+    node: &Node,
+    sid: &str,
+    device: &AuthenticatedDevice,
+    ip: IpAddr,
+    channel: u8,
+    body: &[u8],
+    run: impl FnOnce(&mut Session, Message) -> AppResult<T>,
+) -> AppResult<T> {
+    let message: Sealed = serde_json::from_slice(body)?;
+    let sealed = crypto::b64_decode(&message.r#box)?;
+    let mut slot = node
+        .remote
+        .host
+        .session
+        .lock()
+        .expect("remote session lock");
+    let session = slot
+        .as_mut()
+        .filter(|s| s.sid == sid && s.device_id == device.device_id && s.ip == ip)
+        .ok_or_else(ended)?;
+    if session.window.0.elapsed() >= Duration::from_secs(1) {
+        session.window = (Instant::now(), 0);
+    }
+    session.window.1 += 1;
+    if session.window.1 > SESSION_RPS {
+        return Err(error(StatusCode::TOO_MANY_REQUESTS, "remote_busy"));
+    }
+    let last = match channel {
+        wire::FRAME => session.frame_seq,
+        wire::INPUT => session.input_seq,
+        _ => session.bye_seq,
+    };
+    if message.seq <= last {
+        return Err(error(StatusCode::CONFLICT, "remote_replay"));
+    }
+    let plain = session
+        .keys
+        .open_from_controller(channel, message.seq, &sealed)?;
+    match channel {
+        wire::FRAME => session.frame_seq = message.seq,
+        wire::INPUT => session.input_seq = message.seq,
+        _ => session.bye_seq = message.seq,
+    }
+    session.last_seen = Instant::now();
+    run(
+        session,
+        Message {
+            seq: message.seq,
+            plain,
+            skipped: message.seq > last + 1,
+        },
+    )
+}
+
+/// Принятое и расшифрованное сообщение сеанса.
+struct Message {
+    seq: u64,
+    plain: Vec<u8>,
+    /// Перед ним посылка этого вида пропала.
+    skipped: bool,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct FrameRequest {
+    #[serde(default)]
+    pub full: bool,
+    #[serde(default)]
+    pub monitor: usize,
+}
+
+fn alive(node: &Node, sid: &str) -> bool {
+    node.remote
+        .host
+        .session
+        .lock()
+        .expect("remote session lock")
+        .as_ref()
+        .is_some_and(|s| s.sid == sid)
+}
+
+struct Shot {
+    width: u32,
+    height: u32,
+    full: bool,
+    tiles: Vec<(frame::Rect, Vec<u8>)>,
+}
+
+/// Снимок и изменившиеся плитки относительно прежнего. `None` вместо снимка — экран сейчас не снять.
+fn shoot(
+    backend: &dyn Backend,
+    monitor: &Monitor,
+    previous: Option<Image>,
+) -> (Option<Image>, Option<Shot>) {
+    let Some(image) = backend.capture(monitor) else {
+        return (None, None);
+    };
+    let full = previous
+        .as_ref()
+        .is_none_or(|p| p.width != image.width || p.height != image.height);
+    let mut tiles = Vec::new();
+    for rect in frame::changed(previous.as_ref(), &image) {
+        match backend.encode_jpeg(&image, rect) {
+            Some(jpeg) => tiles.push((rect, jpeg)),
+            None => return (None, None),
+        }
+    }
+    let shot = Shot {
+        width: image.width,
+        height: image.height,
+        full,
+        tiles,
+    };
+    (Some(image), Some(shot))
+}
+
+/// Следующий кадр: сразу, если экран изменился; иначе ждём изменения недолго.
+pub async fn frame(
+    State(node): State<Arc<Node>>,
+    Path(sid): Path<String>,
+    req: Request,
+) -> AppResult<Response> {
+    let (device, ip, body) = admit(&node, req, false).await?;
+    let (request, seq, keys, capture) = with_session(
+        &node,
+        &sid,
+        &device,
+        ip,
+        wire::FRAME,
+        &body,
+        |session, message| {
+            Ok((
+                serde_json::from_slice::<FrameRequest>(&message.plain)?,
+                message.seq,
+                Arc::clone(&session.keys),
+                Arc::clone(&session.capture),
+            ))
+        },
+    )?;
+    let mut capture = capture.lock().await;
+    let backend = node.remote.backend();
+    let monitors = backend.monitors();
+    if monitors.is_empty() {
+        return Err(refused("remote_screen"));
+    }
+    let index = request.monitor.min(monitors.len() - 1);
+    let monitor = monitors[index];
+    if request.full || index != capture.monitor {
+        capture.previous = None;
+        capture.monitor = index;
+    }
+    if let Some(s) = node
+        .remote
+        .host
+        .session
+        .lock()
+        .expect("remote session lock")
+        .as_mut()
+        .filter(|s| s.sid == sid)
+    {
+        s.monitor = monitor;
+    }
+    let deadline = Instant::now() + FRAME_WAIT;
+    let packet = loop {
+        if let Some(taken) = capture.taken {
+            tokio::time::sleep_until((taken + FRAME_INTERVAL).into()).await;
+        }
+        if !alive(&node, &sid) {
+            return Err(ended());
+        }
+        capture.taken = Some(Instant::now());
+        let previous = capture.previous.take();
+        let shooter = Arc::clone(&backend);
+        let (image, shot) =
+            tokio::task::spawn_blocking(move || shoot(shooter.as_ref(), &monitor, previous))
+                .await
+                .map_err(|_| AppError::internal("capture failed"))?;
+        capture.previous = image;
+        let late = Instant::now() >= deadline;
+        match shot {
+            Some(shot) if !shot.tiles.is_empty() || late => {
+                break frame::pack(shot.width, shot.height, index, shot.full, true, &shot.tiles);
+            }
+            None if late => {
+                break frame::pack(monitor.w as u32, monitor.h as u32, index, false, false, &[]);
+            }
+            _ => {}
+        }
+    };
+    // Пока снимали, сеанс могли закончить: снимок не отдаётся.
+    {
+        let mut slot = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock");
+        let session = slot.as_mut().filter(|s| s.sid == sid).ok_or_else(ended)?;
+        session.last_seen = Instant::now();
+    }
+    let sealed = keys.seal_to_controller(wire::FRAME, seq, packet)?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+        sealed,
+    )
+        .into_response())
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct InputRequest {
+    pub events: Vec<InputEvent>,
+}
+
+pub async fn input(
+    State(node): State<Arc<Node>>,
+    Path(sid): Path<String>,
+    req: Request,
+) -> AppResult<Json<Value>> {
+    let (device, ip, body) = admit(&node, req, false).await?;
+    let backend = node.remote.backend();
+    let sealed = with_session(
+        &node,
+        &sid,
+        &device,
+        ip,
+        wire::INPUT,
+        &body,
+        |session, message| {
+            let request: InputRequest = serde_json::from_slice(&message.plain)?;
+            if request.events.len() > MAX_EVENTS {
+                return Err(AppError::bad_request("too many events"));
+            }
+            let monitor = session.monitor;
+            // Пропавшая посылка могла нести отпускание клавиши: сначала отпускаем всё.
+            let mut actions = if message.skipped {
+                session.held.release()
+            } else {
+                Vec::new()
+            };
+            actions.extend(
+                request
+                    .events
+                    .iter()
+                    .flat_map(|e| session.held.apply(e, &monitor)),
+            );
+            backend.input(&actions);
+            session
+                .keys
+                .seal_to_controller(wire::INPUT, message.seq, b"{\"ok\":true}".to_vec())
+        },
+    )?;
+    Ok(Json(json!({ "box": crypto::b64_encode(&sealed) })))
+}
+
+/// Управляющий отключился.
+pub async fn bye(
+    State(node): State<Arc<Node>>,
+    Path(sid): Path<String>,
+    req: Request,
+) -> AppResult<Json<Value>> {
+    let (device, ip, body) = admit(&node, req, false).await?;
+    with_session(&node, &sid, &device, ip, wire::BYE, &body, |_, _| Ok(()))?;
+    let owner = Arc::clone(&node);
+    let _ = tokio::task::spawn_blocking(move || end(&owner, Some(&sid), "controller")).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Изменение настройки на этом компьютере.
+pub struct Change<'a> {
+    pub enabled: bool,
+    /// Новый пароль доступа.
+    pub password: Option<&'a str>,
+}
+
+/// Включить, выключить или сменить пароль. Только взрослый; включение и смена пароля — опасное действие (пароль
+/// и второй фактор программы, если они включены). Любое выключение и смена пароля обрывают идущий сеанс.
+pub fn configure(
+    node: &Arc<Node>,
+    change: Change<'_>,
+    proof: &crate::security::Proof<'_>,
+) -> AppResult<()> {
+    crate::child_mode::require_adult(node, "remote control settings")?;
+    let config = store::host(node)?;
+    if change.enabled && !node.remote.backend().supported() {
+        return Err(refused("remote_unsupported"));
+    }
+    if let Some(password) = change.password {
+        let length = password.chars().count();
+        if !(MIN_PASSWORD..=MAX_PASSWORD).contains(&length) {
+            return Err(error(StatusCode::BAD_REQUEST, "remote_password_short"));
+        }
+    } else if change.enabled && config.password_hash.is_none() {
+        return Err(error(StatusCode::BAD_REQUEST, "remote_password_needed"));
+    }
+    if change.password.is_some() || (change.enabled && !config.enabled) {
+        crate::security::confirm(node, proof)?;
+    }
+    // Только после подтверждения: иначе по этому отказу можно было бы подбирать пароль программы.
+    if let Some(password) = change.password {
+        if crate::vault::verify_password(node, password)
+            || crate::security::is_app_password(node, password)?
+        {
+            return Err(error(StatusCode::BAD_REQUEST, "remote_password_reused"));
+        }
+    }
+    let hash = change.password.map(hash_password);
+    apply_settings(node, hash.as_deref(), change.enabled)?;
+    node.remote
+        .host
+        .pending
+        .lock()
+        .expect("pending lock")
+        .clear();
+    if !change.enabled {
+        end(node, None, "disabled");
+    } else if hash.is_some() {
+        end(node, None, "password");
+    }
+    let what = match (config.enabled, change.enabled, hash.is_some()) {
+        (false, true, _) => Some("Управление этим компьютером разрешено"),
+        (true, false, _) => Some("Управление этим компьютером запрещено"),
+        (_, _, true) => Some("Изменён пароль управления экраном"),
+        _ => None,
+    };
+    if let Some(what) = what {
+        crate::applog::important(node, "warn", "security", what, "");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::backend::Fake;
+    use std::collections::HashMap;
+
+    fn node() -> (Arc<Node>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(crate::db::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "host".into(),
+            local_port: 0,
+            peer_port: 4000,
+            advertise_url: None,
+        })
+        .unwrap();
+        node.remote.use_fake_for_tests(Arc::new(Fake::new(None)));
+        (node, dir)
+    }
+
+    /// Пароль сменили, пока проверялся прежний: сеанс не открывается, сброшенный счётчик не затирается.
+    #[test]
+    fn a_session_does_not_start_after_the_password_changed_during_the_check() {
+        let (node, _dir) = node();
+        apply_settings(&node, Some("old"), true).unwrap();
+        let attempt = reserve_attempt(&node).unwrap().ok().unwrap();
+        assert_eq!((attempt.hash.as_str(), attempt.failures), ("old", 1));
+        apply_settings(&node, Some("new"), true).unwrap();
+        let config = store::host(&node).unwrap();
+        assert_eq!((config.failures, config.next_attempt_at), (0, 0));
+
+        let (mine, theirs) = (wire::ephemeral().unwrap(), wire::ephemeral().unwrap());
+        let public = theirs.public.clone();
+        let keys = Arc::new(wire::derive(mine, &public, "sid", "transcript").unwrap());
+        let device = AuthenticatedDevice {
+            device_id: "other".into(),
+            network_id: "n".into(),
+            name: "Other".into(),
+            public_key: String::new(),
+        };
+        let reply = start_session(
+            &node,
+            Start {
+                sid: "sid".into(),
+                device,
+                ip: "192.168.1.2".parse().unwrap(),
+                keys,
+                generation: attempt.generation,
+                monitor: 0,
+            },
+        );
+        assert!(!reply.ok);
+        assert_eq!(reply.error, "remote_refused");
+        assert!(current(&node).is_none());
+    }
+
+    /// Номер настройки и хеш читаются только согласованной парой, даже если пароль меняют в это же время.
+    #[test]
+    fn the_checked_hash_always_matches_its_settings_number() {
+        let (node, _dir) = node();
+        apply_settings(&node, Some("h1"), true).unwrap();
+        let done = AtomicBool::new(false);
+        let mut seen: HashMap<u64, String> = HashMap::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for number in 2..150u64 {
+                    apply_settings(&node, Some(&format!("h{number}")), true).unwrap();
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+            while !done.load(Ordering::SeqCst) {
+                if let Ok(attempt) = reserve_attempt(&node).unwrap() {
+                    seen.insert(attempt.generation, attempt.hash);
+                }
+            }
+        });
+        assert!(!seen.is_empty());
+        for (number, hash) in seen {
+            assert_eq!(hash, format!("h{number}"));
+        }
+    }
+
+    #[test]
+    fn only_a_salted_hash_is_stored_and_delays_grow() {
+        let a = hash_password("correct horse");
+        assert!(a.starts_with("argon2id$") && !a.contains("correct"));
+        assert_ne!(a, hash_password("correct horse"));
+        assert!(password_matches(&a, "correct horse"));
+        assert!(!password_matches(&a, "correct horsf"));
+        assert!(!password_matches("plain", "plain"));
+        assert_eq!(
+            (1..=6).map(delay_after).collect::<Vec<_>>(),
+            vec![2, 4, 8, 16, LOCKOUT_SECS, LOCKOUT_SECS]
+        );
+    }
+}

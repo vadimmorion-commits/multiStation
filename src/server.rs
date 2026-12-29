@@ -61,6 +61,8 @@ impl RunningNode {
             }
         }
         if self.node.shutdown_requested() {
+            // Идущий сеанс управления экраном: отпустить клавиши и снять плашку.
+            crate::remote::shutdown(&self.node);
             let node = Arc::clone(&self.node);
             let helper = tokio::task::spawn_blocking(move || {
                 let _ = node.syshelp_helper.stop();

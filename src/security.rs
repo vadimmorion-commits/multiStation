@@ -101,6 +101,11 @@ pub fn totp_enabled(node: &Node) -> AppResult<bool> {
     Ok(get_setting(node, TOTP_ENABLED_KEY)?.as_deref() == Some("1"))
 }
 
+/// Совпадает ли строка с паролем программы (пароль удалённого управления должен быть другим).
+pub(crate) fn is_app_password(node: &Node, password: &str) -> AppResult<bool> {
+    Ok(get_setting(node, PASSWORD_KEY)?.is_some_and(|s| verify_password_hash(&s, password)))
+}
+
 fn require_password(node: &Node, password: Option<&str>) -> AppResult<()> {
     let Some(stored) = get_setting(node, PASSWORD_KEY)? else {
         return Ok(());

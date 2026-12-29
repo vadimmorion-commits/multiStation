@@ -1,0 +1,404 @@
+//! Управляющий компьютер: его узел договаривается с управляемым, шифрует пароль и ввод, расшифровывает кадры и
+//! отдаёт их своему окну. Окно с управляемым компьютером напрямую не соединяется.
+
+use super::backend::Monitor;
+use super::host::{FrameRequest, InputRequest, OpenReply, OpenRequest, MAX_PASSWORD};
+use super::input::{InputEvent, MAX_EVENTS};
+use super::{source_allowed, store, wire};
+use crate::crypto;
+use crate::db::Node;
+use crate::error::{AppError, AppResult};
+use axum::http::StatusCode;
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Окно, которое столько не обращалось, забывается (управляемый сам заканчивает сеанс гораздо раньше).
+const VIEW_IDLE: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+pub struct ClientState {
+    views: Mutex<HashMap<String, Arc<View>>>,
+}
+
+/// Одно открытое окно сеанса.
+struct View {
+    device_id: String,
+    base: String,
+    sid: String,
+    keys: wire::Keys,
+    /// Номера сообщений; замок держится на время запроса, чтобы управляемый получал их по порядку.
+    frame: tokio::sync::Mutex<u64>,
+    input: tokio::sync::Mutex<u64>,
+    used: Mutex<Instant>,
+}
+
+struct Target {
+    name: String,
+    public_key: String,
+    base: String,
+}
+
+fn error(status: StatusCode, code: &'static str) -> AppError {
+    AppError::new(status, format!("remote control: {code}")).with_code(code)
+}
+
+fn refused(code: &'static str) -> AppError {
+    error(StatusCode::CONFLICT, code)
+}
+
+fn ended() -> AppError {
+    error(StatusCode::GONE, "remote_ended")
+}
+
+/// Отказ управляемого → код для интерфейса. 401 и 403 своему окну не передаются: свой узел счёл бы их неудачным
+/// входом.
+fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
+    const KNOWN: &[&str] = &[
+        "remote_off",
+        "remote_unsupported",
+        "remote_child",
+        "remote_blocked",
+        "remote_not_home",
+        "remote_screen",
+        "remote_busy",
+        "remote_ended",
+        "remote_handshake",
+        "remote_replay",
+    ];
+    let code = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v["code"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    if let Some(known) = KNOWN.iter().find(|k| **k == code) {
+        return known;
+    }
+    match status {
+        StatusCode::GONE => "remote_ended",
+        // Старая версия не знает этих маршрутов.
+        StatusCode::NOT_FOUND => "remote_unsupported",
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => "remote_refused",
+        StatusCode::TOO_MANY_REQUESTS => "remote_busy",
+        _ => "remote_refused",
+    }
+}
+
+async fn post(node: &Node, url: &str, body: Value) -> AppResult<Vec<u8>> {
+    let unreachable = || error(StatusCode::BAD_GATEWAY, "remote_unreachable");
+    let response = crate::sync::signed_post_json(node, url, body)
+        .await
+        .map_err(|_| unreachable())?;
+    let status = response.status();
+    let bytes = response.bytes().await.map_err(|_| unreachable())?;
+    if status.is_success() {
+        return Ok(bytes.to_vec());
+    }
+    let code = remote_code(status, &bytes);
+    let status = if code == "remote_ended" {
+        StatusCode::GONE
+    } else {
+        StatusCode::CONFLICT
+    };
+    Err(error(status, code))
+}
+
+fn target(node: &Node, device_id: &str) -> AppResult<Target> {
+    if device_id == node.identity().device_id {
+        return Err(AppError::bad_request("cannot control this computer itself"));
+    }
+    let network = node.network_id().unwrap_or_default();
+    let row = {
+        let conn = node.db.lock().expect("db lock");
+        let row: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT name, public_key, COALESCE(address, '') FROM devices
+                 WHERE device_id=?1 AND network_id=?2 AND status='active'",
+                params![device_id, network],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        row.filter(|_| !crate::family_keys::is_revoked(&conn, device_id))
+    };
+    let (name, public_key, address) = row.ok_or_else(|| AppError::not_found("device not found"))?;
+    let base = address.trim_end_matches('/').to_string();
+    if !crate::sync::peer_url_ok(&base) {
+        return Err(refused("remote_unreachable"));
+    }
+    // Только домашняя сеть, и только по IP-адресу: имя могло бы разрешиться куда угодно, причём при отправке уже
+    // иначе, чем при проверке.
+    let ip = reqwest::Url::parse(&base)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .and_then(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .ok()
+        });
+    match ip {
+        None => return Err(refused("remote_needs_ip")),
+        Some(ip) if !source_allowed(node, &ip) => return Err(refused("remote_not_home")),
+        Some(_) => {}
+    }
+    Ok(Target {
+        name,
+        public_key,
+        base,
+    })
+}
+
+/// Привязка сохранённого пароля: к устройству и его ключу.
+fn entropy(device_id: &str, public_key: &str) -> Vec<u8> {
+    format!("dpp-remote|{device_id}|{public_key}").into_bytes()
+}
+
+/// Шифрование паролей средствами системы. Вне Windows пароли не запоминаются.
+fn protect(data: &[u8], entropy: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        super::win::protect(data, entropy)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data, entropy);
+        None
+    }
+}
+
+fn unprotect(data: &[u8], entropy: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        super::win::unprotect(data, entropy)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data, entropy);
+        None
+    }
+}
+
+fn saved_password(node: &Node, device_id: &str, public_key: &str) -> AppResult<Option<String>> {
+    Ok(store::secret(node, device_id, public_key)?
+        .and_then(|secret| unprotect(&secret, &entropy(device_id, public_key)))
+        .and_then(|bytes| String::from_utf8(bytes).ok()))
+}
+
+pub struct Connect {
+    pub device_id: String,
+    /// `None` — взять сохранённый.
+    pub password: Option<String>,
+    pub remember: bool,
+    pub monitor: usize,
+}
+
+/// Открыть сеанс. Отказ по паролю возвращается как `ok: false` с причиной и паузой.
+pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
+    crate::child_mode::require_adult(node, "remote control")?;
+    if !node.remote.backend().supported() {
+        return Err(refused("remote_unsupported_here"));
+    }
+    prune(node);
+    let target = target(node, &request.device_id)?;
+    let typed = request.password.filter(|p| !p.is_empty());
+    let saved = typed.is_none();
+    let password = match typed {
+        Some(p) => p,
+        None => saved_password(node, &request.device_id, &target.public_key)?
+            .ok_or_else(|| refused("remote_password_needed"))?,
+    };
+    if password.chars().count() > MAX_PASSWORD {
+        return Err(AppError::bad_request("password is too long"));
+    }
+
+    let me = node.identity().device_id;
+    let network = node.network_id().unwrap_or_default();
+    let mine = wire::ephemeral()?;
+    let public = mine.public.clone();
+    let hello: Value = serde_json::from_slice(
+        &post(
+            node,
+            &format!("{}/api/peer/remote/hello", target.base),
+            json!({ "v": 1, "to": request.device_id, "eph": public }),
+        )
+        .await?,
+    )?;
+    let field = |name: &str| hello[name].as_str().unwrap_or_default();
+    let (sid, theirs) = (field("sid").to_string(), field("eph").to_string());
+    // Номер идёт в адрес запросов: только буквы и цифры.
+    if sid.is_empty() || sid.len() > 64 || !sid.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(refused("remote_handshake"));
+    }
+    let transcript = wire::transcript(&network, &me, &request.device_id, &sid, &public, &theirs);
+    // Подпись ключом именно этого устройства: пароль никому другому не уйдёт.
+    if !crypto::verify(&target.public_key, transcript.as_bytes(), field("sig")) {
+        return Err(refused("remote_handshake"));
+    }
+    let keys = wire::derive(mine, &theirs, &sid, &transcript)?;
+
+    let open = serde_json::to_vec(&OpenRequest {
+        password: password.clone(),
+        monitor: request.monitor,
+    })?;
+    let sealed = keys.seal_to_host(wire::OPEN, 1, open)?;
+    let answer: Value = serde_json::from_slice(
+        &post(
+            node,
+            &format!("{}/api/peer/remote/open", target.base),
+            json!({ "sid": sid, "box": crypto::b64_encode(&sealed) }),
+        )
+        .await?,
+    )?;
+    let sealed = crypto::b64_decode(answer["box"].as_str().unwrap_or_default())?;
+    let reply: OpenReply = serde_json::from_slice(&keys.open_from_host(wire::OPEN, 1, &sealed)?)?;
+    if !reply.ok {
+        if saved && reply.error == "remote_password_wrong" {
+            store::forget_secret(node, &request.device_id)?;
+        }
+        return Ok(json!({ "ok": false, "error": reply.error, "retry_after": reply.retry_after }));
+    }
+
+    let mut remembered = saved;
+    if !saved {
+        if request.remember {
+            if let Some(secret) = protect(
+                password.as_bytes(),
+                &entropy(&request.device_id, &target.public_key),
+            ) {
+                store::save_secret(node, &request.device_id, &target.public_key, &secret)?;
+                remembered = true;
+            }
+        } else {
+            store::forget_secret(node, &request.device_id)?;
+        }
+    }
+    let view = uuid::Uuid::new_v4().simple().to_string();
+    node.remote.client.views.lock().expect("views lock").insert(
+        view.clone(),
+        Arc::new(View {
+            device_id: request.device_id,
+            base: target.base,
+            sid,
+            keys,
+            frame: Default::default(),
+            input: Default::default(),
+            used: Mutex::new(Instant::now()),
+        }),
+    );
+    crate::applog::important(
+        node,
+        "info",
+        "security",
+        "Открыто управление другим компьютером",
+        &target.name,
+    );
+    let monitors: Vec<Monitor> = reply.monitors;
+    Ok(json!({
+        "ok": true,
+        "view": view,
+        "device_name": target.name,
+        "monitors": monitors,
+        "monitor": reply.monitor,
+        "remembered": remembered,
+    }))
+}
+
+fn prune(node: &Node) {
+    node.remote
+        .client
+        .views
+        .lock()
+        .expect("views lock")
+        .retain(|_, v| v.used.lock().expect("view lock").elapsed() < VIEW_IDLE);
+}
+
+fn forget(node: &Node, view_id: &str) -> Option<Arc<View>> {
+    node.remote
+        .client
+        .views
+        .lock()
+        .expect("views lock")
+        .remove(view_id)
+}
+
+fn view(node: &Arc<Node>, view_id: &str) -> AppResult<Arc<View>> {
+    crate::child_mode::require_adult(node, "remote control")?;
+    let view = node
+        .remote
+        .client
+        .views
+        .lock()
+        .expect("views lock")
+        .get(view_id)
+        .cloned()
+        .ok_or_else(ended)?;
+    // Устройство отключили от семьи — своё окно тоже закрывается.
+    if target(node, &view.device_id).is_err() {
+        forget(node, view_id);
+        return Err(ended());
+    }
+    *view.used.lock().expect("view lock") = Instant::now();
+    Ok(view)
+}
+
+/// Один запрос сеанса: шифрует, отправляет, расшифровывает ответ.
+async fn exchange(
+    node: &Node,
+    view_id: &str,
+    view: &View,
+    channel: u8,
+    seq: u64,
+    plain: Vec<u8>,
+) -> AppResult<Vec<u8>> {
+    let name = match channel {
+        wire::FRAME => "frame",
+        wire::INPUT => "input",
+        _ => "bye",
+    };
+    let sealed = view.keys.seal_to_host(channel, seq, plain)?;
+    let url = format!("{}/api/peer/remote/s/{}/{name}", view.base, view.sid);
+    let body = json!({ "seq": seq, "box": crypto::b64_encode(&sealed) });
+    let answer = post(node, &url, body).await.inspect_err(|e| {
+        if e.code == Some("remote_ended") {
+            forget(node, view_id);
+        }
+    })?;
+    match channel {
+        wire::FRAME => view.keys.open_from_host(channel, seq, &answer),
+        wire::INPUT => {
+            let value: Value = serde_json::from_slice(&answer)?;
+            let sealed = crypto::b64_decode(value["box"].as_str().unwrap_or_default())?;
+            view.keys.open_from_host(channel, seq, &sealed)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Следующий кадр (пакет [`super::frame::pack`]).
+pub async fn frame(node: &Arc<Node>, view_id: &str, request: FrameRequest) -> AppResult<Vec<u8>> {
+    let view = view(node, view_id)?;
+    let mut seq = view.frame.lock().await;
+    *seq += 1;
+    let plain = serde_json::to_vec(&request)?;
+    exchange(node, view_id, &view, wire::FRAME, *seq, plain).await
+}
+
+pub async fn input(node: &Arc<Node>, view_id: &str, events: Vec<InputEvent>) -> AppResult<()> {
+    if events.len() > MAX_EVENTS {
+        return Err(AppError::bad_request("too many events"));
+    }
+    let view = view(node, view_id)?;
+    let mut seq = view.input.lock().await;
+    *seq += 1;
+    let plain = serde_json::to_vec(&InputRequest { events })?;
+    exchange(node, view_id, &view, wire::INPUT, *seq, plain).await?;
+    Ok(())
+}
+
+/// Отключиться. Если сообщение не дошло, управляемый сам закончит сеанс по тишине.
+pub async fn close(node: &Arc<Node>, view_id: &str) {
+    if let Some(view) = forget(node, view_id) {
+        let _ = exchange(node, view_id, &view, wire::BYE, 1, b"{}".to_vec()).await;
+    }
+}

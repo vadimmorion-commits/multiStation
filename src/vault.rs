@@ -74,7 +74,7 @@ fn derive(password: &str, salt: &[u8], iterations: u32) -> Vec<u8> {
     out
 }
 
-fn derive_argon2id(password: &str, salt: &[u8]) -> Vec<u8> {
+pub(crate) fn derive_argon2id(password: &str, salt: &[u8]) -> Vec<u8> {
     let params = argon2::Params::new(ARGON_MEM_KIB, ARGON_PASSES, ARGON_LANES, Some(32))
         .expect("argon2 params");
     let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
