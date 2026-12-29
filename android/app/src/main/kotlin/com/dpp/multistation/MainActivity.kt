@@ -526,6 +526,26 @@ class MainActivity : Activity() {
         fun setBackground(color: String) {
             runOnUiThread { if (fromNodePage()) applyChromeColor(color) }
         }
+
+        /** Держать экран горизонтально (управление компьютером), даже если поворот телефона выключен. */
+        @JavascriptInterface
+        fun setLandscape(on: Boolean) {
+            runOnUiThread { if (fromNodePage()) applyLandscape(on) }
+        }
+    }
+
+    private var forcedLandscape = false
+
+    private fun applyLandscape(on: Boolean) {
+        forcedLandscape = on
+        val wanted = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (fullscreenView == null) {
+            requestedOrientation = wanted
+        } else {
+            // Во весь экран: прежнее положение вернётся при выходе.
+            savedOrientation = wanted
+            requestedOrientation = if (on) wanted else ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        }
     }
 
     private fun applyChromeColor(value: String) {
@@ -986,7 +1006,8 @@ class MainActivity : Activity() {
         savedSystemUiVisibility =
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) window.decorView.systemUiVisibility else 0
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        requestedOrientation =
+            if (forcedLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR
         hideSystemBars()
         view.setBackgroundColor(android.graphics.Color.BLACK)
         containerView?.setPadding(0, 0, 0, 0)

@@ -309,6 +309,31 @@ test('телефон 390 px: касания, долгое нажатие, пер
     await touch('touchEnd', []);
     await expect.poll(() => screen.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(zoomed);
 
+    // «Настоящий размер» на телефоне — увеличение: картинку можно двигать пальцем, мышь не тащится.
+    const scale = session.getByTestId('remote-scale');
+    // Картинка уже увеличена двумя пальцами: сначала вернуть по размеру окна.
+    if ((await scale.textContent()) === 'По размеру окна') await scale.click();
+    await expect(scale).toHaveText('Настоящий размер');
+    await scale.click();
+    await expect(scale).toHaveText('По размеру окна');
+    await expect(screen).toHaveAttribute('style', /scale\(/);
+    const before = await screen.getAttribute('style');
+    const pressed = count('"left"');
+    await touch('touchStart', [{ x: cx, y: cy, id: 7 }]);
+    await touch('touchMove', [{ x: cx + 60, y: cy + 10, id: 7 }]);
+    await touch('touchEnd', []);
+    await expect(screen).not.toHaveAttribute('style', before!);
+    expect(count('"left"')).toBe(pressed);
+    await scale.click();
+    await expect(scale).toHaveText('Настоящий размер');
+    await scale.click();
+    const area = (await session.getByTestId('remote-area').boundingBox())!;
+    const top = area.y + 10;
+    await touch('touchStart', [{ x: area.x + 20, y: top, id: 8 }, { x: area.x + area.width - 20, y: top, id: 9 }]);
+    await touch('touchMove', [{ x: cx - 5, y: top, id: 8 }, { x: cx + 5, y: top, id: 9 }]);
+    await touch('touchEnd', []);
+    await expect(scale).toHaveText('Настоящий размер');
+
     // Экранная клавиатура: текст уходит как набран, раскладка компьютера не влияет.
     await session.getByTestId('remote-keyboard').click();
     const keys = session.getByTestId('remote-keyboard-input');

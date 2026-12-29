@@ -257,6 +257,9 @@ function textInputEvents(text: string): RemoteInput[] {
   return out;
 }
 
+/** Больше этого картинка пальцами не увеличивается (широкий экран на узком телефоне — примерно пятикратно). */
+const MAX_ZOOM = 8;
+
 /** Точка указателя в долях показываемого экрана; `null` — мимо изображения (поля вокруг при подгонке). */
 function screenPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number, clamp: boolean) {
   const box = canvas.getBoundingClientRect();
@@ -546,12 +549,35 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     };
   }, []);
 
+  // На сенсорном экране «настоящий размер» — это увеличение картинки, а не прокрутка: палец занят управлением,
+  // а два пальца и перемещение работают так же, как после увеличения вручную.
+  const [touchScreen] = useState(() => window.matchMedia('(pointer: coarse)').matches);
+  const toggleScale = () => {
+    if (!touchScreen) return setActual(!actual);
+    const target = canvas.current;
+    const box = target?.parentElement;
+    if (!target?.width || !box) return;
+    const fitted = Math.min(box.clientWidth / target.width, box.clientHeight / target.height);
+    const zoom = viewRef.current.zoom > 1.01 ? 1 : Math.min(MAX_ZOOM, Math.max(1, 1 / fitted));
+    const next = { zoom, x: 0, y: 0 };
+    moveView(next);
+  };
+
+  // Горизонтально принудительно: только в приложении Android, браузер сам этого не умеет.
+  const chrome = (window as any).__dppChrome as { setLandscape?: (on: boolean) => void } | undefined;
+  const [landscape, setLandscapeState] = useState(false);
+  const setLandscape = (on: boolean) => {
+    chrome?.setLandscape?.(on);
+    setLandscapeState(on);
+  };
+  useEffect(() => () => (window as any).__dppChrome?.setLandscape?.(false), []);
+
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     else void root.current?.requestFullscreen?.().catch(() => {});
   };
 
-  const button = (e: React.PointerEvent<HTMLCanvasElement>, down: boolean) => {
+  const button = (e: React.PointerEvent<HTMLElement>, down: boolean) => {
     const b = BUTTONS[e.button];
     const point = canvas.current && screenPoint(canvas.current, e.clientX, e.clientY, !down);
     if (!b || !point) return;
@@ -570,8 +596,24 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     if (point) send({ t: 'move', ...point });
   };
 
+  /** Сдвиг не дальше края картинки: иначе её можно было увести с экрана целиком. */
+  const moveView = (next: { zoom: number; x: number; y: number }) => {
+    const target = canvas.current;
+    const box = target?.parentElement;
+    if (target?.width && box) {
+      const fitted = Math.min(box.clientWidth / target.width, box.clientHeight / target.height);
+      const limit = (v: number, picture: number, room: number) => {
+        const edge = Math.max(0, (picture * fitted * next.zoom - room) / 2);
+        return Math.min(edge, Math.max(-edge, v));
+      };
+      next = { zoom: next.zoom, x: limit(next.x, target.width, box.clientWidth), y: limit(next.y, target.height, box.clientHeight) };
+    }
+    viewRef.current = next;
+    setView(next);
+  };
+
   const LONG_PRESS_MS = 500;
-  const touchDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const touchDown = (e: React.PointerEvent<HTMLElement>) => {
     if (over.current) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -624,7 +666,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     }
   };
 
-  const touchMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const touchMove = (e: React.PointerEvent<HTMLElement>) => {
     const track = touches.current.get(e.pointerId);
     if (!track) return;
     e.preventDefault();
@@ -651,13 +693,12 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       const dist = Math.max(1, Math.hypot(b.lastX - a.lastX, b.lastY - a.lastY));
       const midX = (a.lastX + b.lastX) / 2;
       const midY = (a.lastY + b.lastY) / 2;
-      const zoom = Math.min(4, Math.max(1, (g.zoom * dist) / g.dist));
+      const zoom = Math.min(MAX_ZOOM, Math.max(1, (g.zoom * dist) / g.dist));
       const next =
         zoom <= 1.001
           ? { zoom: 1, x: 0, y: 0 }
           : { zoom, x: g.x + (midX - g.midX), y: g.y + (midY - g.midY) };
-      viewRef.current = next;
-      setView(next);
+      moveView(next);
       return;
     }
     if (touches.current.size !== 1 || pinch.current) return;
@@ -671,8 +712,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       if (viewRef.current.zoom > 1.01) {
         const v = viewRef.current;
         const next = { ...v, x: v.x + (e.clientX - prevX), y: v.y + (e.clientY - prevY) };
-        viewRef.current = next;
-        setView(next);
+        moveView(next);
       } else {
         track.dragging = true;
         sendButtonAt('left', true, track.startX, track.startY);
@@ -683,12 +723,11 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     } else if (viewRef.current.zoom > 1.01) {
       const v = viewRef.current;
       const next = { ...v, x: v.x + (e.clientX - prevX), y: v.y + (e.clientY - prevY) };
-      viewRef.current = next;
-      setView(next);
+      moveView(next);
     }
   };
 
-  const touchEnd = (e: React.PointerEvent<HTMLCanvasElement>, cancel: boolean) => {
+  const touchEnd = (e: React.PointerEvent<HTMLElement>, cancel: boolean) => {
     const track = touches.current.get(e.pointerId);
     if (!track) return;
     e.preventDefault();
@@ -847,9 +886,14 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
               ))}
             </select>
           )}
-          <button type="button" className={tool} onClick={() => setActual(!actual)} data-testid="remote-scale">
-            {actual ? (ru ? 'По размеру окна' : 'Fit to window') : ru ? 'Настоящий размер' : 'Actual size'}
+          <button type="button" className={tool} onClick={toggleScale} data-testid="remote-scale">
+            {(touchScreen ? view.zoom > 1.01 : actual) ? (ru ? 'По размеру окна' : 'Fit to window') : ru ? 'Настоящий размер' : 'Actual size'}
           </button>
+          {chrome?.setLandscape && (
+            <button type="button" className={landscape ? toolActive : tool} aria-pressed={landscape} onClick={() => setLandscape(!landscape)} data-testid="remote-rotate">
+              {ru ? 'Повернуть' : 'Rotate'}
+            </button>
+          )}
           <button type="button" className={tool} onClick={toggleFullscreen}>
             {fullscreen ? (ru ? 'Выйти из полного экрана' : 'Exit full screen') : ru ? 'Во весь экран' : 'Full screen'}
           </button>
@@ -938,7 +982,35 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       )}
 
       <div className="relative flex-1 min-h-0">
-        <div className={`absolute inset-0 ${actual ? 'overflow-auto' : 'overflow-hidden flex items-center justify-center'}`}>
+        {/* Касания ловит вся область: увеличенную и сдвинутую картинку можно уменьшить, начав рядом с ней. */}
+        <div
+          data-testid="remote-area"
+          className={`absolute inset-0 touch-none ${actual ? 'overflow-auto' : 'overflow-hidden flex items-center justify-center'}`}
+          onPointerDown={(e) => {
+            // Фокус уходит с кнопок панели на экран.
+            canvas.current?.focus({ preventScroll: true });
+            if (e.pointerType === 'touch') touchDown(e);
+            else button(e, true);
+          }}
+          onPointerUp={(e) => {
+            if (e.pointerType === 'touch') touchEnd(e, false);
+            else button(e, false);
+          }}
+          onPointerCancel={(e) => {
+            if (e.pointerType === 'touch') touchEnd(e, true);
+            else send({ t: 'release' });
+          }}
+          onPointerMove={(e) => {
+            if (e.pointerType === 'touch') {
+              touchMove(e);
+              return;
+            }
+            const point = canvas.current && screenPoint(canvas.current, e.clientX, e.clientY, e.buttons !== 0);
+            if (point) send({ t: 'move', ...point });
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+        >
           <canvas
             ref={canvas}
             width={0}
@@ -951,30 +1023,6 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
                 : undefined
             }
             data-testid="remote-screen"
-            onPointerDown={(e) => {
-              // Фокус уходит с кнопок панели на экран.
-              e.currentTarget.focus({ preventScroll: true });
-              if (e.pointerType === 'touch') touchDown(e);
-              else button(e, true);
-            }}
-            onPointerUp={(e) => {
-              if (e.pointerType === 'touch') touchEnd(e, false);
-              else button(e, false);
-            }}
-            onPointerCancel={(e) => {
-              if (e.pointerType === 'touch') touchEnd(e, true);
-              else send({ t: 'release' });
-            }}
-            onPointerMove={(e) => {
-              if (e.pointerType === 'touch') {
-                touchMove(e);
-                return;
-              }
-              const point = canvas.current && screenPoint(canvas.current, e.clientX, e.clientY, e.buttons !== 0);
-              if (point) send({ t: 'move', ...point });
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
           />
         </div>
         {!picture && !ended && (
