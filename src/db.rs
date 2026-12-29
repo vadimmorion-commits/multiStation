@@ -891,6 +891,8 @@ pub struct Node {
     /// Удалённое управление экраном: подмена в тестах, идущий сеанс, открытые окна, `remote.db`.
     pub explorer: crate::explorer::ExplorerState,
     pub remote: crate::remote::RemoteState,
+    /// Демонстрация экрана: идущий показ, приглашения и открытые окна просмотра (только в памяти).
+    pub screen_share: crate::screen_share::ScreenShare,
     /// Запрос корректной остановки узла (`POST /api/app/shutdown`, меню значка в трее): серверы и фоновые задачи
     /// завершаются, `server::RunningNode::wait` возвращает управление, процесс выходит.
     shutdown: tokio::sync::watch::Sender<bool>,
@@ -993,6 +995,7 @@ impl Node {
             syshelp_helper: crate::syshelp::helper::HelperSlot::default(),
             explorer: Default::default(),
             remote: Default::default(),
+            screen_share: Default::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))

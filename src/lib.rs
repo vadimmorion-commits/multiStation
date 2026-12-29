@@ -57,6 +57,7 @@ pub mod reach;
 pub mod release;
 pub mod remote;
 pub mod roles;
+pub mod screen_share;
 pub mod security;
 pub mod server;
 pub mod socks5;

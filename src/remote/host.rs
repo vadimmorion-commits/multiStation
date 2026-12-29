@@ -32,12 +32,12 @@ const MAX_PENDING: usize = 16;
 /// Тело запроса сеанса не больше.
 const MAX_BODY: usize = 64 * 1024;
 /// Не чаще 15 кадров в секунду; без изменений ответ ждёт не дольше [`FRAME_WAIT`].
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// Экономный режим для слабой сети: реже, меньше и грубее.
-const ECONOMY_INTERVAL: Duration = Duration::from_millis(150);
+pub(crate) const ECONOMY_INTERVAL: Duration = Duration::from_millis(150);
 const QUALITY: i32 = 60;
 const ECONOMY_QUALITY: i32 = 35;
-const FRAME_WAIT: Duration = Duration::from_millis(800);
+pub(crate) const FRAME_WAIT: Duration = Duration::from_millis(800);
 /// Свой ограничитель сеанса (общий peer-ограничитель его запросы не считает).
 const SESSION_RPS: u32 = 150;
 const HASH_PREFIX: &str = "argon2id";
@@ -1010,15 +1010,15 @@ fn alive(node: &Node, sid: &str) -> bool {
         .is_some_and(|s| s.sid == sid)
 }
 
-struct Shot {
-    width: u32,
-    height: u32,
-    full: bool,
-    tiles: Vec<(frame::Rect, Vec<u8>)>,
+pub(crate) struct Shot {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) full: bool,
+    pub(crate) tiles: Vec<(frame::Rect, Vec<u8>)>,
 }
 
 /// Снимок и изменившиеся плитки относительно прежнего. `None` вместо снимка — экран сейчас не снять.
-fn shoot(
+pub(crate) fn shoot(
     backend: &dyn Backend,
     monitor: &Monitor,
     previous: Option<Image>,

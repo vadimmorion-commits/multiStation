@@ -72,6 +72,7 @@ import { CommandPalette, PaletteItem } from './components/CommandPalette';
 import { SmartOrganizerModal } from './components/SmartOrganizerModal';
 import { PresenceMenu } from './components/PresenceMenu';
 import { IncomingEventOverlay } from './components/IncomingEventOverlay';
+import { ScreenShareCenter } from './components/ScreenShare';
 import { GlobalMiniPlayer } from './components/GlobalMiniPlayer';
 import { VideoPipWindow } from './components/VideoPipWindow';
 import { VideoModalPlayer } from './components/VideoModalPlayer';
@@ -3595,6 +3596,8 @@ export default function App() {
         lang={settings.lang}
         onClose={() => setOrganizerOpen(false)}
       />
+
+      <ScreenShareCenter lang={settings.lang} />
 
       <IncomingEventOverlay
         lang={settings.lang}

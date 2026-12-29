@@ -155,6 +155,8 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/remote/view/*/frame", Gate::Adult),
     ("POST", "/api/remote/view/*/input", Gate::Adult),
     ("DELETE", "/api/remote/saved/*", Gate::Adult),
+    // Демонстрация экрана: детский профиль свой экран не показывает. Смотреть и останавливать можно всем.
+    ("POST", "/api/screen-share/start", Gate::Adult),
     // Проводник по сети: детский профиль не видит файлы этого и других устройств и не меняет доступ.
     ("GET", "/api/explorer/devices", Gate::Adult),
     ("POST", "/api/explorer/roots", Gate::Adult),
