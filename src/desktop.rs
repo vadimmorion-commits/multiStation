@@ -482,11 +482,13 @@ fn open_in_default_browser(url: &str) -> bool {
 /// Следит за окном по опросам раз в секунду: процесс браузера для этого не годится — он может передать адрес другому
 /// процессу и сразу выйти, а окно прежнего запуска открыто вообще без нашего процесса.
 #[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct CloseTracker {
     seen: bool,
     missed: u32,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl CloseTracker {
     /// `None` — окно ещё открыто или ждём его появления. `Some(true)` — окно было и закрыто, сколько бы оно ни
     /// прожило: иначе быстрый крестик оставлял узел работать невидимо. `Some(false)` — окно не появилось за минуту.
