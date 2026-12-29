@@ -1,6 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import { spawn, ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openBlock } from './settings-blocks';
@@ -11,13 +11,17 @@ import { openBlock } from './settings-blocks';
 const EXE = process.env.DPP_EXE || path.resolve(process.cwd(), '../target/release/dpp.exe');
 const PASSWORD = 'correct horse 7';
 
-async function start(name: string, port: number) {
+async function start(name: string, port: number, phone = false) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'dpp-e2e-remote-'));
   const log = path.join(dataDir, 'fake-input.jsonl');
+  // Подменённый «телефон»: что человек ответил на нём, читается из этого файла.
+  const answers = path.join(dataDir, 'phone-answer');
+  const env: NodeJS.ProcessEnv = { ...process.env, DPP_ALLOW_UNOFFICIAL: '1', DPP_SCAN_ROOTS: dataDir, DPP_REMOTE_FAKE: log };
+  if (phone) env.DPP_REMOTE_FAKE_PHONE = answers;
   const child = spawn(
     EXE,
     ['serve', '--data-dir', dataDir, '--port', String(port), '--peer-port', String(port + 100), '--name', name, '--advertise-url', `http://127.0.0.1:${port + 100}`],
-    { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, DPP_ALLOW_UNOFFICIAL: '1', DPP_SCAN_ROOTS: dataDir, DPP_REMOTE_FAKE: log } },
+    { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env },
   );
   const url = await new Promise<string>((resolve, reject) => {
     let buf = '';
@@ -42,7 +46,8 @@ async function start(name: string, port: number) {
     return r.json();
   };
   const input = () => (existsSync(log) ? readFileSync(log, 'utf8') : '');
-  return { url, call, child, dataDir, input };
+  const answer = (word: 'allow' | 'deny' | 'stop') => writeFileSync(answers, word);
+  return { url, call, child, dataDir, input, answer };
 }
 
 type Node = Awaited<ReturnType<typeof start>>;
@@ -342,6 +347,30 @@ test('телефон 390 px: касания, долгое нажатие, пер
     await touch('touchEnd', []);
     await expect(screen).not.toHaveAttribute('style', before!);
     expect(count('"left"')).toBe(pressed);
+
+    // Долгое нажатие и движение тащит левой кнопкой даже на увеличенной картинке, без правого щелчка.
+    const zoomedStyle = await screen.getAttribute('style');
+    const rights = count('"right"');
+    await touch('touchStart', [{ x: cx, y: cy, id: 12 }]);
+    await expect(session.getByTestId('remote-held')).toBeVisible();
+    await touch('touchMove', [{ x: cx + 60, y: cy + 10, id: 12 }]);
+    await touch('touchEnd', []);
+    await expect.poll(() => count('"left"')).toBeGreaterThanOrEqual(pressed + 2);
+    await expect(session.getByTestId('remote-held')).toHaveCount(0);
+    expect(count('"right"')).toBe(rights);
+    expect(await screen.getAttribute('style')).toBe(zoomedStyle);
+
+    // «Назад» телефона (приложение шлёт искусственный Escape, браузер — возврат по истории) переспрашивает.
+    await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    await expect(session.getByTestId('remote-leave')).toBeVisible();
+    await page.evaluate(() => window.history.back());
+    await expect(session.getByTestId('remote-leave')).toHaveCount(0);
+    // Приложение вернуло историю на прежнее место: сеанс и раздел остались.
+    await expect.poll(() => page.evaluate(() => window.history.state?.ms?.depth)).toBe(1);
+    await page.evaluate(() => window.history.back());
+    await expect(session.getByTestId('remote-leave')).toBeVisible();
+    await session.getByTestId('remote-stay').click();
+
     await scale.click();
     await expect(scale).toHaveText('Настоящий размер');
     await scale.click();
@@ -391,5 +420,124 @@ test('телефон 390 px: касания, долгое нажатие, пер
     if (context) await context.close();
     stop(mine);
     stop(home);
+  }
+});
+
+test('телефон как управляемый: подтверждение на нём, касания и кнопки, два отказа — пауза', async ({ browser }) => {
+  test.setTimeout(120_000);
+  let mine: Node | undefined;
+  let phone: Node | undefined;
+  const contexts: { close: () => Promise<void> }[] = [];
+  try {
+    mine = await start('Ноутбук', 3977);
+    phone = await start('Телефон мамы', 3978, true);
+    await mine.call('/api/network/create', { name: 'Дом' });
+    const invite = await mine.call('/api/network/invite', {});
+    const code = invite.invite_code;
+    const first = await phone.call('/api/network/join', { invite_code: code });
+    if (!first.joined) {
+      const id = (await phone.call('/api/status')).identity.device_id;
+      await mine.call(`/api/devices/${id}/approve`, {});
+      await phone.call('/api/network/join', { invite_code: code });
+    }
+
+    // Настройки на телефоне: свои слова, чего не хватает и что не получится.
+    const hostContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    contexts.push(hostContext);
+    let inputOff = true;
+    await hostContext.route('**/api/remote/status', async (route) => {
+      const response = await route.fetch();
+      const status = await response.json();
+      await route.fulfill({ response, json: { ...status, phone: { missing: inputOff ? 'remote_input_off' : null } } });
+    });
+    await hostContext.addInitScript(() => {
+      const opened: string[] = ((window as any).__opened = []);
+      (window as any).__dppRemote = {
+        openAccessibility: () => opened.push('accessibility'),
+        openNotifications: () => opened.push('notifications'),
+        openAppInfo: () => opened.push('info'),
+      };
+    });
+    const host = await hostContext.newPage();
+    await open(host, phone);
+    await host.getByRole('button', { name: 'Настройки' }).first().click();
+    await host.getByRole('button', { name: /Безопасность/ }).first().click();
+    await openBlock(host, 'sec-remote-accordion');
+    const panel = host.getByTestId('remote-panel');
+    await expect(panel).toContainText('Разрешить управление этим телефоном');
+    await expect(panel.getByTestId('remote-input-off')).toContainText('ограниченн');
+    await panel.getByRole('button', { name: 'Открыть специальные возможности' }).click();
+    expect(await host.evaluate(() => (window as any).__opened)).toEqual(['accessibility']);
+    await expect(panel.getByTestId('remote-phone-limits')).toContainText('чёрными');
+    expect(await noSideScroll(host)).toBeLessThanOrEqual(0);
+    inputOff = false;
+    await panel.getByTestId('remote-enabled').click();
+    await panel.getByTestId('remote-new-password').fill(PASSWORD);
+    await panel.getByTestId('remote-repeat-password').fill(PASSWORD);
+    await panel.getByTestId('remote-save').click();
+    await expect(panel.getByTestId('remote-enabled')).toBeChecked();
+    await expect(panel.getByTestId('remote-input-off')).toHaveCount(0, { timeout: 10_000 });
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    contexts.push(context);
+    const page = await context.newPage();
+    await open(page, mine);
+    await page.getByRole('button', { name: 'Сеть и каналы' }).first().click();
+    const dialog = page.getByTestId('remote-connect');
+    const session = page.getByTestId('remote-session');
+    const connect = async () => {
+      await page.getByTestId('remote-open').click();
+      await dialog.getByTestId('remote-password').fill(PASSWORD);
+      await dialog.getByTestId('remote-connect-ok').click();
+    };
+
+    await connect();
+    await expect(session.getByTestId('remote-waiting')).toContainText('Подтвердите на телефоне');
+    await expect(panel.getByTestId('remote-session-now')).toContainText('ждёт вашего подтверждения', { timeout: 10_000 });
+    const screen = session.getByTestId('remote-screen');
+    // До согласия нет ни кадров, ни ввода.
+    await session.getByTestId('remote-home').click();
+    await page.waitForTimeout(1200);
+    await expect(screen).toHaveAttribute('width', '0');
+    expect(phone.input()).toBe('');
+
+    phone.answer('allow');
+    await expect(screen).toHaveAttribute('width', '360', { timeout: 10_000 });
+    await expect(session.getByTestId('remote-waiting')).toHaveCount(0);
+    await expect(session.getByTestId('remote-phone-note')).toContainText('поля паролей');
+    for (const id of ['remote-win', 'remote-alt-tab', 'remote-ctrl', 'remote-alt', 'remote-tab']) {
+      await expect(session.getByTestId(id), id).toHaveCount(0);
+    }
+
+    await screen.click();
+    await expect.poll(() => phone!.input()).toContain('"c":"stroke"');
+    // Физическая клавиатура компьютера печатает знаками.
+    await page.keyboard.press('KeyQ');
+    await expect.poll(() => phone!.input()).toContain('"text":"q"');
+    for (const [id, key] of [['remote-back', 'back'], ['remote-home', 'home'], ['remote-recents', 'recents'], ['remote-backspace', 'backspace']]) {
+      await session.getByTestId(id).click();
+      await expect.poll(() => phone!.input(), id).toContain(`"key":"${key}"`);
+    }
+
+    // «Отключить» на телефоне.
+    phone.answer('stop');
+    await expect(page.getByTestId('remote-ended')).toContainText('Сеанс завершён', { timeout: 10_000 });
+    await page.getByTestId('remote-ended').getByRole('button', { name: 'Закрыть' }).click();
+
+    for (let i = 0; i < 2; i += 1) {
+      await connect();
+      await expect(session.getByTestId('remote-waiting')).toBeVisible();
+      phone.answer('deny');
+      await expect(page.getByTestId('remote-ended')).toContainText('не разрешили', { timeout: 10_000 });
+      await page.getByTestId('remote-ended').getByRole('button', { name: 'Закрыть' }).click();
+    }
+    await connect();
+    await expect(dialog.getByTestId('remote-connect-problem')).toContainText('дважды не разрешили');
+    await expect(dialog.getByTestId('remote-connect-ok')).toBeDisabled();
+    await expect(panel.getByTestId('remote-journal')).toContainText('отклонили на телефоне', { timeout: 10_000 });
+  } finally {
+    for (const c of contexts) await c.close();
+    stop(mine);
+    stop(phone);
   }
 });

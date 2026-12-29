@@ -2555,3 +2555,97 @@ async fn child_sends_photo_and_voice_but_not_files() {
     )
     .await;
 }
+
+/// Бывшее детское устройство, само объявившее себя взрослым, не удаляет и не очищает общие чаты, пока главное это
+/// не подтвердило; после подтверждения — может, даже если его действие пришло раньше самого подтверждения.
+#[tokio::test]
+async fn former_child_moderates_chats_only_after_the_main_device_confirms() {
+    let (a, b) = pair().await;
+    let chat = b.new_chat("Мой чат").await;
+    b.send_message(&chat, "привет").await;
+    set_child(&b).await;
+    b.put("/api/roles/policy", json!({ "role": "adult" })).await;
+    b.sync().await;
+
+    // Своё устройство говорит об этом сразу.
+    let (status, err) = b
+        .send(
+            reqwest::Method::DELETE,
+            &format!("/api/chats/{chat}?scope=all"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, err["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("adult_unconfirmed")),
+        "{err}"
+    );
+    // Изменённой программе, которая это не проверяет, семья не верит.
+    let trash = |node: &TestNode| {
+        dpp::events::create_local_event(
+            &node.node,
+            "conversation",
+            "trash",
+            &chat,
+            json!({ "conversation_id": chat }),
+        )
+        .unwrap();
+    };
+    trash(&b);
+    b.sync().await;
+    assert!(
+        a.chat(&chat).await.is_some(),
+        "без подтверждения не удаляется"
+    );
+
+    a.post("/api/family/confirm-adult", json!({ "device_id": b.id() }))
+        .await;
+    b.sync().await;
+    assert!(
+        a.chat(&chat).await.is_some(),
+        "сделанное до подтверждения не оживает"
+    );
+    // Подтверждение ещё не дошло до третьего устройства, а действие уже дошло: применяется вместе с ним.
+    let confirm: (String, u64) = {
+        let conn = a.node.db.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT by_device, by_seq FROM device_role_confirmed WHERE device_id=?1",
+                [b.id()],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap();
+        conn.execute("DELETE FROM device_role_confirmed", [])
+            .unwrap();
+        row
+    };
+    trash(&b);
+    b.sync().await;
+    assert!(a.chat(&chat).await.is_some());
+    // Номер сети берётся до блокировки базы: сам он тоже ходит в базу.
+    let network_id = a.node.network_id().unwrap();
+    {
+        let conn = a.node.db.lock().unwrap();
+        let event = dpp::events::Event {
+            event_id: "replayed-confirm".into(),
+            network_id,
+            device_id: confirm.0,
+            seq: confirm.1,
+            entity_type: "device_role".into(),
+            op: "confirm".into(),
+            entity_id: b.id(),
+            payload: json!({ "device_id": b.id(), "upto": i64::MAX }),
+            created_at: String::new(),
+            deps: Default::default(),
+            signature: String::new(),
+            payload_hash: None,
+            sig2: None,
+            redacted: false,
+        };
+        dpp::child_mode::project_confirm(&conn, &event).unwrap();
+    }
+    assert!(
+        a.chat(&chat).await.is_none(),
+        "дошедшее раньше подтверждения"
+    );
+}

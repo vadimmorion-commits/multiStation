@@ -136,6 +136,7 @@ const CHAT_ERROR_CODES: Record<string, { kind: ErrorKind; retryable: boolean }> 
   not_author: { kind: 'warn', retryable: false },
   not_owner: { kind: 'warn', retryable: false },
   child_forbidden: { kind: 'warn', retryable: false },
+  adult_unconfirmed: { kind: 'warn', retryable: false },
   message_not_found: { kind: 'info', retryable: false },
   chat_not_found: { kind: 'info', retryable: false },
   message_deleted: { kind: 'info', retryable: false },

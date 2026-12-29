@@ -553,7 +553,9 @@ CREATE TABLE IF NOT EXISTS role_blocks (
 -- события устройства с номером seq — последняя запись этого устройства с меньшим seq.
 CREATE TABLE IF NOT EXISTS device_role_confirmed (
     device_id TEXT PRIMARY KEY,
-    upto      INTEGER NOT NULL
+    upto      INTEGER NOT NULL,
+    by_device TEXT,
+    by_seq    INTEGER
 );
 CREATE TABLE IF NOT EXISTS device_role_history (
     device_id  TEXT NOT NULL,
@@ -710,7 +712,8 @@ CREATE TABLE IF NOT EXISTS iptv_channels (
     name_key      TEXT NOT NULL,
     grp           TEXT NOT NULL DEFAULT '',
     favorite      INTEGER NOT NULL DEFAULT 0,
-    child_allowed INTEGER NOT NULL DEFAULT 0
+    child_allowed INTEGER NOT NULL DEFAULT 0,
+    watched_at    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS iptv_channels_playlist ON iptv_channels(playlist_id, grp);
 CREATE TABLE IF NOT EXISTS iptv_urls (
@@ -730,6 +733,11 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(crate::doc_scan::SCHEMA)?;
     conn.execute_batch(IPTV_SCHEMA)?;
+    // Когда канал смотрели последний раз: для «Недавних».
+    let _ = conn.execute(
+        "ALTER TABLE iptv_channels ADD COLUMN watched_at INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
     crate::events::migrate(conn)?;
     // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).
@@ -760,6 +768,15 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
         [],
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
+    // Каким событием главного подтверждено, что устройством снова пользуется взрослый.
+    let _ = conn.execute(
+        "ALTER TABLE device_role_confirmed ADD COLUMN by_device TEXT",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE device_role_confirmed ADD COLUMN by_seq INTEGER",
+        [],
+    );
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
     // Приоритет задачи у существующих баз: у старых задач он обычный.
     let _ = conn.execute(
@@ -874,6 +891,8 @@ pub struct Node {
     /// Удалённое управление экраном: подмена в тестах, идущий сеанс, открытые окна, `remote.db`.
     pub explorer: crate::explorer::ExplorerState,
     pub remote: crate::remote::RemoteState,
+    /// Демонстрация экрана: идущий показ, приглашения и открытые окна просмотра (только в памяти).
+    pub screen_share: crate::screen_share::ScreenShare,
     /// Запрос корректной остановки узла (`POST /api/app/shutdown`, меню значка в трее): серверы и фоновые задачи
     /// завершаются, `server::RunningNode::wait` возвращает управление, процесс выходит.
     shutdown: tokio::sync::watch::Sender<bool>,
@@ -976,6 +995,7 @@ impl Node {
             syshelp_helper: crate::syshelp::helper::HelperSlot::default(),
             explorer: Default::default(),
             remote: Default::default(),
+            screen_share: Default::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             demo_mode: std::env::var("DPP_DEMO").map(|v| v == "1").unwrap_or(false),
         }))

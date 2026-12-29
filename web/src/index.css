@@ -1272,3 +1272,8 @@ html[data-density="comfortable"] .ms-card.p-5 { padding: 1.55rem; }
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* «Кинотеатр»: мягкое свечение вокруг плеера на странице. Без анимации. */
+.ms-tv-glow {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 8px 40px color-mix(in srgb, var(--accent) 22%, transparent);
+}

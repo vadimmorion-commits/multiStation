@@ -122,6 +122,13 @@ impl ChatError {
             "attachment is not on this device",
         )
     }
+    fn adult_unconfirmed() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "adult_unconfirmed",
+            "После детского профиля главное устройство семьи должно подтвердить, что этим устройством снова пользуется взрослый.",
+        )
+    }
     fn child_forbidden() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,
@@ -765,7 +772,7 @@ fn conversation_clear(conn: &Connection, event: &Event) -> Result<(), AppError> 
     let Some(None) = deleted else { return Ok(()) };
     // Детский профиль не модерирует: роль автора события — из журнала (`device_role/set`) на момент события.
     if !may_moderate(conn, &id, &event.device_id)?
-        || crate::child_mode::was_child(conn, &event.device_id, event.seq)?
+        || !crate::child_mode::may_change_for_family(conn, event)?
     {
         return Ok(());
     }
@@ -850,7 +857,7 @@ fn conversation_delete(conn: &Connection, event: &Event) -> Result<(), AppError>
         str_field(&event.payload, "conversation_id").unwrap_or_else(|| event.entity_id.clone());
     let at = str_field(&event.payload, "deleted_at").unwrap_or_else(|| event.created_at.clone());
     // Удаление чата у всех от устройства, которое тогда было детским, не применяется (и не ждёт создания чата).
-    if crate::child_mode::was_child(conn, &event.device_id, event.seq)? {
+    if !crate::child_mode::may_change_for_family(conn, event)? {
         return Ok(());
     }
     let exists: Option<i64> = conn
@@ -877,9 +884,7 @@ pub const TRASH_DAYS: i64 = 30;
 /// самого чата, не теряется; устройство в детском профиле корзиной не управляет.
 fn conversation_trash(conn: &Connection, event: &Event) -> Result<(), AppError> {
     let id = event.entity_id.clone();
-    if crate::child_mode::was_child(conn, &event.device_id, event.seq)?
-        || !may_trash(conn, &id, event)?
-    {
+    if !crate::child_mode::may_change_for_family(conn, event)? || !may_trash(conn, &id, event)? {
         return Ok(());
     }
     let at = normalize_ts(&event.created_at).unwrap_or_else(now);
@@ -1509,6 +1514,42 @@ pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
     if events.is_empty() {
         return Ok(0);
     }
+    let tx = conn.unchecked_transaction()?;
+    let applied = replay(&tx, events, key.as_deref())?;
+    tx.commit()?;
+    Ok(applied)
+}
+
+/// Действия устройства `device` с общими чатами, сделанные после того, как оно увидело подтверждение главного
+/// (`by`, `seq`), но пришедшие раньше него: применяются теперь. Внутри транзакции вызывающего.
+pub fn replay_confirmed(
+    conn: &Connection,
+    device: &str,
+    by: &str,
+    seq: u64,
+) -> Result<usize, AppError> {
+    let key: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='network_key'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut events: Vec<Event> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM events
+             WHERE device_id=?1 AND entity_type='conversation' AND op IN ('clear', 'delete', 'trash')
+             ORDER BY seq"
+        ))?;
+        let rows = stmt.query_map(params![device], event_from_row)?;
+        rows.collect::<Result<_, _>>()?
+    };
+    events.retain(|e| e.deps.get(by).copied().unwrap_or(0) >= seq);
+    replay(conn, events, key.as_deref())
+}
+
+/// Применяет события заново, без уведомлений; ошибка одного не останавливает остальные.
+fn replay(conn: &Connection, events: Vec<Event>, key: Option<&str>) -> Result<usize, AppError> {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -1517,7 +1558,6 @@ pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
     }
     REPLAYING.with(|r| r.set(true));
     let _reset = Reset;
-    let tx = conn.unchecked_transaction()?;
     let mut applied = 0usize;
     for mut ev in events {
         if let Some(sealed) = ev
@@ -1526,7 +1566,7 @@ pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
             .and_then(Value::as_str)
             .map(str::to_string)
         {
-            match key.as_deref().and_then(|k| {
+            match key.and_then(|k| {
                 crate::e2ee::open_payload_any(conn, &sealed, k)
                     .ok()
                     .flatten()
@@ -1536,23 +1576,22 @@ pub fn replay_chat_events(conn: &Connection) -> Result<usize, AppError> {
                 None => continue,
             }
         }
-        tx.execute_batch("SAVEPOINT chat_replay")?;
+        conn.execute_batch("SAVEPOINT chat_replay")?;
         let result = if ev.redacted {
-            project_redacted(&tx, &ev)
+            project_redacted(conn, &ev)
         } else if ev.entity_type == "contact_message" {
-            crate::contacts::project(&tx, &ev)
+            crate::contacts::project(conn, &ev)
         } else {
-            project(&tx, &ev).map(|_| ())
+            project(conn, &ev).map(|_| ())
         };
         match result {
             Ok(()) => {
-                tx.execute_batch("RELEASE chat_replay")?;
+                conn.execute_batch("RELEASE chat_replay")?;
                 applied += 1;
             }
-            Err(_) => tx.execute_batch("ROLLBACK TO chat_replay; RELEASE chat_replay")?,
+            Err(_) => conn.execute_batch("ROLLBACK TO chat_replay; RELEASE chat_replay")?,
         }
     }
-    tx.commit()?;
     Ok(applied)
 }
 
@@ -2439,6 +2478,14 @@ pub fn validate_upto(
     Ok(t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
+/// Бывшее детское устройство, ещё не подтверждённое главным: семья его действие не применит — говорим сразу.
+fn require_confirmed_adult(conn: &Connection, me: &str) -> ChatResult<()> {
+    if !is_main_device(conn, me)? && !crate::child_mode::trusted_adult(conn, me)? {
+        return Err(ChatError::adult_unconfirmed());
+    }
+    Ok(())
+}
+
 /// Проверка «у всех» для чата: взрослый профиль и право модерации.
 fn require_moderator(node: &Arc<Node>, conv: &str, me: &str) -> ChatResult<()> {
     if !is_adult(node) {
@@ -2448,7 +2495,7 @@ fn require_moderator(node: &Arc<Node>, conv: &str, me: &str) -> ChatResult<()> {
     if !may_moderate(&conn, conv, me)? {
         return Err(ChatError::not_owner());
     }
-    Ok(())
+    require_confirmed_adult(&conn, me)
 }
 
 pub async fn chat_clear(
@@ -2517,6 +2564,7 @@ pub async fn chat_delete(
         }
     }
     require_deleter(&node, &conversation_id, &me)?;
+    require_confirmed_adult(&node.db.lock().expect("db lock"), &me)?;
     let event = create_local_event(
         &node,
         "conversation",

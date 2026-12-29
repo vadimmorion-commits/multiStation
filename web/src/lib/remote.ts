@@ -33,15 +33,17 @@ export interface RemoteInternetStatus {
 export type RemotePath = 'home' | 'direct' | 'relay' | 'unknown';
 
 export interface RemoteStatus {
-  /** Умеет показывать свой экран (только Windows). */
+  /** Умеет показывать свой экран (Windows и Android). */
   supported: boolean;
+  /** Это телефон: чего не хватает, чтобы принять управление (`null` — всё есть). Отсутствует на компьютере. */
+  phone?: { missing: string | null } | null;
   /** Умеет подключаться к чужому экрану (Windows и Android). */
   control: boolean;
   /** Можно запоминать пароль доступа (только Windows). */
   remember: boolean;
   enabled: boolean;
   has_password: boolean;
-  session: { device_id: string; device_name: string; started_at: number; internet: boolean } | null;
+  session: { device_id: string; device_name: string; started_at: number; waiting?: boolean; internet: boolean } | null;
   journal: RemoteJournalItem[];
   /** Устройства, пароль которых сохранён на этом компьютере. */
   saved: string[];
@@ -61,6 +63,10 @@ export interface RemoteView {
   monitor: number;
   /** Подключились через интернет, а не в домашней сети. */
   internet: boolean;
+  /** Управляемый — телефон. */
+  phone?: boolean;
+  /** На телефоне ещё должны подтвердить. */
+  confirm?: boolean;
 }
 
 export type RemoteConnectReply =
@@ -82,8 +88,14 @@ export interface RemoteFrame {
   full: boolean;
   /** `false` — экран управляемого сейчас не снять (блокировка, запрос прав администратора). */
   available: boolean;
+  /** На телефоне ещё не подтвердили. */
+  waiting: boolean;
   tiles: { x: number; y: number; w: number; h: number; data: Uint8Array<ArrayBuffer> }[];
 }
+
+/** По такому коду сеанса на той стороне больше нет. */
+export const sessionOver = (error: unknown): boolean =>
+  error instanceof ApiError && ['remote_ended', 'remote_declined', 'remote_idle'].includes(error.code);
 
 export const fetchRemoteStatus = (): Promise<RemoteStatus> => nodeApi('/api/remote/status');
 
@@ -97,7 +109,7 @@ export function parseFrame(buffer: ArrayBuffer): RemoteFrame {
     offset += length;
     return { x, y, w, h, data };
   });
-  return { w: json.w, h: json.h, monitor: json.monitor, full: !!json.full, available: !!json.available, tiles };
+  return { w: json.w, h: json.h, monitor: json.monitor, full: !!json.full, available: !!json.available, waiting: !!json.waiting, tiles };
 }
 
 export async function fetchFrame(view: string, full: boolean, monitor: number, eco: boolean, signal: AbortSignal): Promise<RemoteFrame> {
@@ -137,12 +149,12 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
     remote_child: ['Из детского профиля управлять другими компьютерами нельзя.', 'A child profile cannot control other computers.'],
     remote_blocked: ['Тот компьютер заблокировал это устройство.', 'That computer has blocked this device.'],
     remote_not_home: [
-      'Этот компьютер не в домашней сети. Чтобы управлять им отсюда, включите на обоих устройствах управление экраном через интернет: «Настройки» → «Безопасность».',
-      'That computer is not on the home network. To control it from here, turn on screen control over the internet on both devices: Settings → Security.',
+      'Это устройство не в домашней сети. Чтобы управлять им отсюда, включите на обоих устройствах управление экраном через интернет: «Настройки» → «Безопасность».',
+      'That device is not on the home network. To control it from here, turn on screen control over the internet on both devices: Settings → Security.',
     ],
     remote_internet_unreachable: [
-      'Не удалось связаться через интернет. Проверьте, что компьютер включён, программа на нём запущена, и там разрешены и управление этим компьютером, и управление экраном через интернет.',
-      'Could not connect over the internet. Check that the computer is on with the app running, and that both remote control and screen control over the internet are allowed there.',
+      'Не удалось связаться через интернет. Проверьте, что то устройство включено, программа на нём запущена, и там разрешены и управление этим устройством, и управление экраном через интернет.',
+      'Could not connect over the internet. Check that the device is on with the app running, and that both remote control and screen control over the internet are allowed there.',
     ],
     remote_internet_off: ['Управление экраном через интернет на этом устройстве выключено.', 'Screen control over the internet is off on this device.'],
     remote_internet_failed: ['Не удалось запустить связь через интернет на этом устройстве.', 'The internet link could not start on this device.'],
@@ -154,8 +166,8 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
     ],
     remote_unreachable: ['Компьютер не отвечает. Проверьте, что он включён и в той же сети. Не из дома — включите на обоих устройствах управление экраном через интернет.', 'The computer does not respond. Check it is on and in the same network. Away from home, turn on screen control over the internet on both devices.'],
     remote_unsupported: [
-      'Тот компьютер этого не умеет: пока только Windows и свежая версия программы.',
-      'That computer cannot do this: Windows only for now, with an up to date version.',
+      'То устройство этого не умеет: нужны Windows или Android и свежая версия программы.',
+      'That device cannot do this: it needs Windows or Android and an up to date version.',
     ],
     remote_unsupported_here: ['Пока только Windows.', 'Windows only for now.'],
     remote_busy: ['Тем компьютером уже управляют.', 'Someone is already controlling that computer.'],
@@ -167,6 +179,26 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
     remote_refused: ['Тот компьютер отклонил подключение. Проверьте, что оба устройства в семье.', 'That computer refused the connection. Check both devices are in the family.'],
     remote_handshake: ['Не удалось договориться о защищённом соединении. Попробуйте ещё раз.', 'Could not set up a secure connection. Try again.'],
     remote_ended: ['Сеанс завершён.', 'The session has ended.'],
+    remote_declined: [
+      'На телефоне не разрешили: отклонили или не ответили.',
+      'It was not allowed on the phone: declined or not answered.',
+    ],
+    remote_idle: [
+      'Сеанс завершён: 10 минут не было ни одного действия, и телефон закрыл его сам. Подключитесь снова.',
+      'The session has ended: there were no actions for 10 minutes, so the phone closed it. Connect again.',
+    ],
+    remote_declined_wait: [
+      `На телефоне дважды не разрешили. Новый запрос — через ${wait}.`,
+      `The phone refused twice. A new request is possible in ${wait}.`,
+    ],
+    remote_input_off: [
+      'На том телефоне не включена служба ввода MultiStation («Специальные возможности»). Включить её можно только на самом телефоне.',
+      'The MultiStation accessibility service is off on that phone. It can only be turned on at the phone itself.',
+    ],
+    remote_notify_off: [
+      'На том телефоне выключены уведомления MultiStation: спросить разрешения и показать «Отключить» нечем.',
+      'MultiStation notifications are off on that phone: there is no way to ask and to show “Disconnect”.',
+    ],
     remote_password_short: ['Пароль доступа — не короче 8 символов.', 'The access password needs at least 8 characters.'],
     remote_password_reused: [
       'Придумайте отдельный пароль: не такой, как пароль программы или родителя.',
@@ -196,6 +228,10 @@ export function endReasonText(reason: string | null, lang: Lang): string {
     shutdown: ['программа закрылась', 'the app was closed'],
     replaced: ['переподключение', 'reconnected'],
     interrupted: ['прерван: программа была остановлена', 'interrupted: the app was stopped'],
+    capture: ['телефон прекратил передачу экрана', 'the phone stopped sharing the screen'],
+    declined: ['отклонили на телефоне', 'declined on the phone'],
+    unanswered: ['не подтвердили на телефоне', 'not confirmed on the phone'],
+    idle: ['10 минут не было действий', 'no actions for 10 minutes'],
   };
   if (!reason) return lang === 'ru' ? 'идёт' : 'in progress';
   const text = texts[reason];

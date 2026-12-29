@@ -2,11 +2,13 @@
 //! Внешние серверы не нужны; экран и ввод — подмена ([`Fake`]).
 
 use dpp::db::{Node, NodeConfig};
+use dpp::remote::backend::Button;
 use dpp::remote::backend::{Action, Fake};
 use dpp::remote::client::{self, Connect};
 use dpp::remote::host::{self, Change, FrameRequest};
 use dpp::remote::input::InputEvent;
 use dpp::remote::internet::{self, TestNet};
+use dpp::remote::phone::{FakePhone, Phone};
 use dpp::remote::{frame, store};
 use dpp::security::Proof;
 use dpp::sync;
@@ -201,7 +203,7 @@ async fn a_session_over_the_internet_is_marked_and_ends_with_the_setting() {
     // Человек у экрана видит, что управляют не из дома.
     assert_eq!(
         b.screen.banner().as_deref(),
-        Some("Телефон (через интернет)")
+        Some("Через интернет: Телефон")
     );
     assert_eq!(host::current(&b.node).unwrap()["internet"], true);
     assert_eq!(client::path(&a.node, &view).unwrap(), "direct");
@@ -334,6 +336,103 @@ async fn a_slow_frame_does_not_end_the_session() {
         down: false,
     };
     assert!(!b.screen.actions().contains(&released));
+}
+
+/// Телефоном через интернет управляют на тех же условиях, что и дома: согласие на нём перед каждым сеансом, пауза
+/// после отказов, конец без действий. Чем управляют не из дома, видно и при длинном имени.
+#[tokio::test]
+async fn a_phone_over_the_internet_keeps_confirmation_pause_and_idle_limit() {
+    let (a, b, _book) = pair().await;
+    let device = Arc::new(FakePhone::new(None, None));
+    b.node
+        .remote
+        .use_fake_for_tests(Arc::new(Phone::new(Arc::clone(&device))));
+    b.sql(
+        "UPDATE devices SET name=?2 WHERE device_id=?1",
+        &[&a.id(), &"Очень длинное имя ".repeat(4)],
+    );
+    a.internet(true).await;
+    b.internet(true).await;
+    let ended = || {
+        wait_until("конец сеанса", || {
+            host::current(&b.node).is_none()
+        })
+    };
+    let tap = |down| InputEvent::Button {
+        b: Button::Left,
+        down,
+        x: 0.5,
+        y: 0.5,
+    };
+    let look = |view: String| {
+        let node = a.node.clone();
+        async move {
+            client::frame(&node, &view, FrameRequest::default())
+                .await
+                .map(|packet| frame::header(&packet).unwrap())
+        }
+    };
+
+    // До согласия — ни кадров, ни ввода.
+    let view = session(&a, &b).await;
+    let asked = device.controller().unwrap();
+    assert!(asked.starts_with("Через интернет: "), "{asked}");
+    assert_eq!(look(view.clone()).await.unwrap()["waiting"], true);
+    client::input(&a.node, &view, vec![tap(true), tap(false)])
+        .await
+        .unwrap();
+    assert!(device.commands().is_empty());
+    assert_eq!(device.grabs.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Согласились: работает. Дальше действий нет, а служебные пустые посылки сеанс не продлевают.
+    b.node.remote.set_idle_input_for_tests(1_500);
+    device.allow();
+    assert_eq!(look(view.clone()).await.unwrap()["w"], 360);
+    client::input(&a.node, &view, vec![tap(true), tap(false)])
+        .await
+        .unwrap();
+    assert_eq!(device.commands().len(), 1);
+    let code = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let _ = client::input(&a.node, &view, Vec::new()).await;
+            match look(view.clone()).await {
+                Ok(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Err(e) => break e.code,
+            }
+        }
+    })
+    .await
+    .expect("сеанс без действий не закончился");
+    // Последним мог ответить и ввод: тогда окно уже закрыто.
+    assert!(
+        matches!(code, Some("remote_idle" | "remote_ended")),
+        "{code:?}"
+    );
+    ended().await;
+    assert_eq!(reason(&b), "idle");
+    assert!(device.controller().is_none(), "захват прекращён");
+
+    // Выключили связь через интернет, пока телефон спрашивает: вопрос убирается.
+    session(&a, &b).await;
+    b.internet(false).await;
+    ended().await;
+    assert!(device.controller().is_none());
+    b.internet(true).await;
+
+    // Два отказа подряд — пауза.
+    for _ in 0..2 {
+        session(&a, &b).await;
+        device.decline();
+        ended().await;
+        assert_eq!(reason(&b), "declined");
+    }
+    let asked = device.asked.load(std::sync::atomic::Ordering::SeqCst);
+    let reply = connect(&a, &b, PASSWORD).await;
+    assert_eq!(reply["error"], "remote_declined_wait", "{reply}");
+    assert_eq!(
+        device.asked.load(std::sync::atomic::Ordering::SeqCst),
+        asked
+    );
 }
 
 /// Настоящий путь: общие посредники iroh, имена через систему, адрес собеседника не известен. Нужен интернет, поэтому

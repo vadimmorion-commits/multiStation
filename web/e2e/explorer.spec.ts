@@ -244,3 +244,23 @@ test('проводник: доступ, копирование, занятые �
     await stop(home);
   }
 });
+
+test('проводник: «Выбрать всё» не берёт молча то, что не показано', async ({ browser }) => {
+  let node: Node | undefined;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    node = await start('Ноутбук', 3983, 'Мои файлы');
+    for (let i = 0; i < 503; i += 1) node.put(`файл-${String(i).padStart(3, '0')}.txt`, 'x');
+    const page = await context.newPage();
+    await explorer(page, node);
+    const left = page.getByTestId('explorer-panel-left');
+    await left.getByRole('checkbox', { name: 'Выбрать всё' }).check();
+    await expect(left).toContainText('Выбрано: 500 из 503');
+    await left.getByRole('button', { name: 'Отметить все 503' }).click();
+    await expect(left).toContainText('Выбрано: 503 из 503');
+    await expect(left.getByTestId('explorer-only-shown-left')).toHaveCount(0);
+  } finally {
+    await context.close();
+    await stop(node);
+  }
+});

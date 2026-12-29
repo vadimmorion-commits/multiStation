@@ -6,6 +6,7 @@ use serde_json::json;
 pub const TILE: u32 = 128;
 
 /// Снимок экрана: 4 байта на точку (BGRX), строки подряд сверху вниз.
+#[derive(Clone)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -133,6 +134,23 @@ pub fn pack(
     for (_, jpeg) in tiles {
         out.extend_from_slice(jpeg);
     }
+    out
+}
+
+/// Пакет без картинки: на телефоне ещё не подтвердили сеанс.
+pub fn waiting(monitor: usize) -> Vec<u8> {
+    let header = json!({
+        "w": 0,
+        "h": 0,
+        "monitor": monitor,
+        "full": false,
+        "available": false,
+        "waiting": true,
+        "tiles": [],
+    })
+    .to_string();
+    let mut out = (header.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(header.as_bytes());
     out
 }
 

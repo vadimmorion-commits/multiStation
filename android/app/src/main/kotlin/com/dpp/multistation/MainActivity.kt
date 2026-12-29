@@ -305,6 +305,7 @@ class MainActivity : Activity() {
         web.addJavascriptInterface(ScannerBridge(), "__dppScanner")
         web.addJavascriptInterface(MediaBridge(), "__dppMedia")
         web.addJavascriptInterface(ChromeBridge(), "__dppChrome")
+        web.addJavascriptInterface(RemoteSetupBridge(), "__dppRemote")
         web.setDownloadListener(DownloadListener { url, _userAgent, contentDisposition, mimetype, contentLength ->
             handleDownload(url, contentDisposition, mimetype, contentLength)
         })
@@ -531,6 +532,44 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun setLandscape(on: Boolean) {
             runOnUiThread { if (fromNodePage()) applyLandscape(on) }
+        }
+    }
+
+    /** Чего не хватает для управления этим телефоном: открыть нужный экран системы (включает сам человек). */
+    private inner class RemoteSetupBridge {
+        @JavascriptInterface
+        fun openAccessibility() {
+            runOnUiThread {
+                if (fromNodePage()) runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+        }
+
+        @JavascriptInterface
+        fun openNotifications() {
+            runOnUiThread {
+                if (fromNodePage()) {
+                    runCatching {
+                        startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        )
+                    }
+                }
+            }
+        }
+
+        /** «Сведения о приложении»: там разрешают «настройки с ограниченным доступом». */
+        @JavascriptInterface
+        fun openAppInfo() {
+            runOnUiThread {
+                if (fromNodePage()) {
+                    runCatching {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        )
+                    }
+                }
+            }
         }
     }
 

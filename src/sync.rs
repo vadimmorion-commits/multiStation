@@ -204,6 +204,10 @@ pub fn decode_invite(code: &str) -> AppResult<(InvitePayload, Option<String>)> {
 }
 
 const MAX_NONCE_LEN: usize = 128;
+/// Номер запроса может называть получателя (`<номер>.to.<устройство>`): другое устройство такой запрос не примет, и
+/// переслать его туда, где отправителю открыто больше, нельзя. Номер подписан; прежние версии его не разбирают, и
+/// запросы без получателя принимаются как раньше.
+const NONCE_TO: &str = ".to.";
 
 /// Atomically record a request nonce in SQLite; rejects replays even across node restarts.
 pub fn consume_nonce(node: &Node, nonce: &str, now: i64) -> AppResult<()> {
@@ -291,6 +295,14 @@ pub(crate) fn verify_peer_signature(
     if !crypto::verify(&public_key, signing_input.as_bytes(), &signature) {
         return Err(AppError::unauthorized("invalid request signature"));
     }
+    if nonce
+        .split_once(NONCE_TO)
+        .is_some_and(|(_, to)| to != node.identity().device_id)
+    {
+        return Err(AppError::unauthorized(
+            "the request is addressed to another device",
+        ));
+    }
     // Устройство прежней сети (узел вступил в другую) доступа не имеет.
     if node.network_id().as_deref() != Some(network_id.as_str()) {
         return Err(AppError::unauthorized(
@@ -313,17 +325,21 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Заголовки подписанного запроса этого устройства: устройство, время, одноразовый номер, подпись.
+/// Заголовки подписанного запроса этого устройства: устройство, время, одноразовый номер (с получателем `to`), подпись.
 pub(crate) fn signed_headers(
     node: &Node,
     method: &str,
     path: &str,
     body: &[u8],
+    to: Option<&str>,
 ) -> AppResult<[(&'static str, String); 4]> {
     let identity = node.identity();
     let sk = signing_key(&identity)?;
     let timestamp = crypto::now_unix();
-    let nonce = uuid::Uuid::new_v4().to_string();
+    let mut nonce = uuid::Uuid::new_v4().to_string();
+    if let Some(to) = to {
+        nonce = format!("{nonce}{NONCE_TO}{to}");
+    }
     let signing_input = crypto::request_signing_input(method, path, timestamp, &nonce, body);
     let signature = crypto::sign(&sk, signing_input.as_bytes());
     Ok([
@@ -339,12 +355,13 @@ fn signed_request(
     method: &str,
     url: &str,
     bytes: Vec<u8>,
+    to: Option<&str>,
 ) -> AppResult<impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder> {
     let path = reqwest::Url::parse(url)
         .map_err(|e| AppError::bad_request(format!("invalid peer url: {e}")))?
         .path()
         .to_string();
-    let headers = signed_headers(node, method, &path, &bytes)?;
+    let headers = signed_headers(node, method, &path, &bytes, to)?;
     let get = method == "GET";
     Ok(move |client: &reqwest::Client, url: &str| {
         let request = if get {
@@ -367,8 +384,9 @@ async fn sent(
     url: &str,
     bytes: Vec<u8>,
     owner_key: Option<&str>,
+    to: Option<&str>,
 ) -> AppResult<reqwest::Response> {
-    let build = signed_request(node, method, url, bytes)?;
+    let build = signed_request(node, method, url, bytes, to)?;
     crate::peer_link::send(node, url, owner_key, false, build)
         .await?
         .map(|s| s.response)
@@ -376,7 +394,29 @@ async fn sent(
 }
 
 pub async fn signed_post_json(node: &Node, url: &str, body: Value) -> AppResult<reqwest::Response> {
-    sent(node, "POST", url, serde_json::to_vec(&body)?, None).await
+    sent(node, "POST", url, serde_json::to_vec(&body)?, None, None).await
+}
+
+/// То же, с получателем в подписи: для запросов, пересылка которых другому устройству дала бы лишнее.
+pub async fn signed_post_json_to(
+    node: &Node,
+    url: &str,
+    to: &str,
+    body: Value,
+) -> AppResult<reqwest::Response> {
+    sent(
+        node,
+        "POST",
+        url,
+        serde_json::to_vec(&body)?,
+        None,
+        Some(to),
+    )
+    .await
+}
+
+pub async fn signed_get_to(node: &Node, url: &str, to: &str) -> AppResult<reqwest::Response> {
+    sent(node, "GET", url, Vec::new(), None, Some(to)).await
 }
 
 /// POST только по TLS; `None` — зашифрованного соединения нет, ничего не отправлено открытым текстом.
@@ -394,7 +434,7 @@ pub async fn signed_post_tls_bytes(
     url: &str,
     body: Vec<u8>,
 ) -> AppResult<Option<reqwest::Response>> {
-    let build = signed_request(node, "POST", url, body)?;
+    let build = signed_request(node, "POST", url, body, None)?;
     Ok(crate::peer_link::send(node, url, None, true, build)
         .await?
         .filter(|s| s.tls)
@@ -402,7 +442,7 @@ pub async fn signed_post_tls_bytes(
 }
 
 pub async fn signed_get(node: &Node, url: &str) -> AppResult<reqwest::Response> {
-    sent(node, "GET", url, Vec::new(), None).await
+    sent(node, "GET", url, Vec::new(), None, None).await
 }
 
 pub fn create_network(node: &Node, name: &str) -> AppResult<Value> {
@@ -658,6 +698,7 @@ async fn signed_join_request(
         &format!("{base_url}/api/peer/join"),
         serde_json::to_vec(&body)?,
         owner_key,
+        None,
     )
     .await?;
     let status = response.status();
@@ -1446,6 +1487,10 @@ mod tests {
         assert!(call("here", "n1", "/p").is_err(), "replay");
         assert!(call("here", &"x".repeat(129), "/p").is_err());
         assert!(call("old", "n2", "/p").is_err());
+        // Запрос с получателем в подписи принимает только он.
+        let me = node.identity().device_id;
+        assert!(call("here", "n3.to.someone-else", "/p").is_err());
+        assert!(call("here", &format!("n4.to.{me}"), "/p").is_ok());
     }
 
     #[test]

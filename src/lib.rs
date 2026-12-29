@@ -3,6 +3,8 @@ pub mod admin;
 pub mod analytics;
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "android")]
+mod android_remote;
 pub mod api;
 pub mod applog;
 pub mod attachments;
@@ -22,6 +24,7 @@ pub mod discovery;
 pub mod doc_scan;
 pub mod dos;
 pub mod e2ee;
+pub mod engine;
 pub mod error;
 pub mod events;
 pub mod explorer;
@@ -54,6 +57,7 @@ pub mod reach;
 pub mod release;
 pub mod remote;
 pub mod roles;
+pub mod screen_share;
 pub mod security;
 pub mod server;
 pub mod socks5;

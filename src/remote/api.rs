@@ -47,6 +47,7 @@ async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
         "enabled": config.enabled,
         "has_password": config.password_hash.is_some(),
         "session": host::current(&node),
+        "phone": node.remote.backend().phone().then(|| json!({ "missing": node.remote.backend().missing() })),
         "journal": store::journal(&node, 30)?,
         "saved": store::saved_devices(&node)?,
         "internet": internet::status(&node)?,
@@ -139,7 +140,10 @@ async fn path(State(node): State<Arc<Node>>, Path(view): Path<String>) -> AppRes
 
 /// «Отключить» из интерфейса этого компьютера (то же, что кнопка на плашке).
 async fn disconnect(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let ended = host::end(&node, None, "local");
+    // Конец сеанса пишет в базу и отпускает ввод: не в цикле запросов.
+    let ended = tokio::task::spawn_blocking(move || host::end(&node, None, "local"))
+        .await
+        .map_err(|_| AppError::internal("disconnect failed"))?;
     Ok(Json(json!({ "ended": ended })))
 }
 

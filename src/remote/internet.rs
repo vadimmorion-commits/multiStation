@@ -635,7 +635,7 @@ pub(super) async fn post(
     loop {
         let (connection, reused) = call(node, public_key).await?;
         let [device, timestamp, nonce, signature] =
-            crate::sync::signed_headers(node, "POST", path, body)?.map(|(_, value)| value);
+            crate::sync::signed_headers(node, "POST", path, body, None)?.map(|(_, value)| value);
         let head = serde_json::to_vec(&Head {
             path: path.to_string(),
             device,
@@ -838,7 +838,9 @@ mod tests {
             let body = json!({ "v": 1, "to": host_node.identity().device_id, "eph": eph });
             let body = serde_json::to_vec(&body).unwrap();
             let mut request = axum::http::Request::post(path);
-            for (name, value) in crate::sync::signed_headers(&phone, "POST", path, &body).unwrap() {
+            for (name, value) in
+                crate::sync::signed_headers(&phone, "POST", path, &body, None).unwrap()
+            {
                 request = request.header(name, value);
             }
             let mut request = request.body(axum::body::Body::from(body)).unwrap();

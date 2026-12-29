@@ -739,7 +739,24 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/iptv/playlists/{id}/refresh",
             post(crate::iptv::playlist_refresh),
         )
+        // Необязательный модуль внешнего торрент-движка (`engine.rs`), по умолчанию выключен.
+        .route(
+            "/api/engine",
+            get(crate::engine::config_get).put(crate::engine::config_set),
+        )
+        .route("/api/engine/check", post(crate::engine::check))
+        .route("/api/engine/open", post(crate::engine::open))
+        .route(
+            "/api/engine/session/{id}",
+            get(crate::engine::session_get).delete(crate::engine::session_close),
+        )
+        .route(
+            "/api/engine/session/{id}/address",
+            get(crate::engine::address),
+        )
+        .route("/api/engine/stream/{id}", get(crate::engine::stream))
         .route("/api/iptv/channels", get(crate::iptv::channels))
+        .route("/api/iptv/history", delete(crate::iptv::history_clear))
         .route(
             "/api/iptv/channels/{id}",
             axum::routing::put(crate::iptv::channel_mark),
@@ -761,6 +778,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         )
         // Удалённое управление экраном (`remote/`).
         .merge(crate::remote::api::local_routes())
+        // Демонстрация экрана (`screen_share/`): только смотреть.
+        .merge(crate::screen_share::api::local_routes())
         // Проводник по локальной сети (`explorer/`).
         .merge(crate::explorer::api::local_routes())
         .fallback(web_static)
@@ -839,6 +858,7 @@ async fn dos_guard_impl(
     // Куски файла от проверенного устройства тоже идут чаще: у проводника свой предел.
     let in_session = peer
         && (crate::remote::is_session_request(node, req.uri().path(), ip)
+            || crate::screen_share::is_session_request(node, req.uri().path(), ip)
             || crate::explorer::is_trusted_request(node, req.uri().path(), ip));
     if !in_session && node.dos.allow(ip, peer).is_err() {
         let mut res = AppError::new(
@@ -1096,6 +1116,7 @@ pub fn peer_router(node: Arc<Node>) -> Router {
             get(peer_attachment_chunk),
         )
         .merge(crate::remote::api::peer_routes())
+        .merge(crate::screen_share::api::peer_routes())
         .merge(crate::explorer::host::peer_routes())
         .layer(guard)
         .layer(axum::middleware::from_fn_with_state(
@@ -5479,6 +5500,7 @@ async fn peer_tls_guard(
         || path.starts_with("/api/peer/files/")
         || path.starts_with("/api/peer/attachments/")
         || path.starts_with(crate::remote::PEER_PREFIX)
+        || path.starts_with(crate::screen_share::PEER_PREFIX)
         || path.starts_with(crate::explorer::PEER_PREFIX)
         || matches!(
             path.as_str(),

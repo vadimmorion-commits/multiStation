@@ -290,8 +290,8 @@ pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
     Ok((out, skipped))
 }
 
-/// Заменяет каналы плейлиста. Отметки «избранное» и «для детей» переходят только на канал с тем же названием;
-/// пропавший или переименованный канал отметку теряет.
+/// Заменяет каналы плейлиста. Отметки «избранное» и «для детей» и время последнего просмотра переходят только на
+/// канал с тем же названием; пропавший или переименованный канал их теряет.
 fn store(conn: &Connection, playlist: i64, entries: &[Entry]) -> AppResult<usize> {
     let tx = conn.unchecked_transaction()?;
     let exists: bool = tx.query_row(
@@ -302,13 +302,13 @@ fn store(conn: &Connection, playlist: i64, entries: &[Entry]) -> AppResult<usize
     if !exists {
         return Err(AppError::not_found("playlist not found"));
     }
-    let marks: HashMap<String, (i64, i64)> = {
+    let marks: HashMap<String, (i64, i64, i64)> = {
         let mut stmt = tx.prepare(
-            "SELECT name_key, favorite, child_allowed FROM iptv_channels
-             WHERE playlist_id=?1 AND (favorite=1 OR child_allowed=1)",
+            "SELECT name_key, favorite, child_allowed, watched_at FROM iptv_channels
+             WHERE playlist_id=?1 AND (favorite=1 OR child_allowed=1 OR watched_at>0)",
         )?;
         let rows = stmt.query_map(params![playlist], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
         })?;
         rows.collect::<Result<_, _>>()?
     };
@@ -323,8 +323,8 @@ fn store(conn: &Connection, playlist: i64, entries: &[Entry]) -> AppResult<usize
     let mut channels: HashMap<String, (i64, std::collections::HashSet<&str>)> = HashMap::new();
     {
         let mut add_channel = tx.prepare(
-            "INSERT INTO iptv_channels(playlist_id, name, name_key, grp, favorite, child_allowed)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO iptv_channels(playlist_id, name, name_key, grp, favorite, child_allowed, watched_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         let mut add_url = tx.prepare(
             "INSERT INTO iptv_urls(channel_id, url, user_agent, referer) VALUES(?1, ?2, ?3, ?4)",
@@ -332,8 +332,10 @@ fn store(conn: &Connection, playlist: i64, entries: &[Entry]) -> AppResult<usize
         for e in entries {
             let key = name_key(&e.name);
             if !channels.contains_key(&key) {
-                let (favorite, child) = marks.get(&key).copied().unwrap_or((0, 0));
-                add_channel.execute(params![playlist, e.name, key, e.group, favorite, child])?;
+                let (favorite, child, watched) = marks.get(&key).copied().unwrap_or((0, 0, 0));
+                add_channel.execute(params![
+                    playlist, e.name, key, e.group, favorite, child, watched
+                ])?;
                 channels.insert(key.clone(), (tx.last_insert_rowid(), Default::default()));
             }
             let (id, urls) = channels.get_mut(&key).expect("just added");
@@ -507,6 +509,9 @@ pub struct ChannelQuery {
     q: String,
     #[serde(default)]
     favorite: bool,
+    /// Только недавно смотренные, последние первыми.
+    #[serde(default)]
+    recent: bool,
     #[serde(default)]
     offset: i64,
 }
@@ -536,6 +541,12 @@ fn channel_page(conn: &Connection, query: &ChannelQuery, child: bool) -> AppResu
     if query.favorite {
         wheres.push("favorite=1".into());
     }
+    let order = if query.recent {
+        wheres.push("watched_at>0".into());
+        "watched_at DESC, id"
+    } else {
+        "id"
+    };
     let filter = wheres.join(" AND ");
     let total: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM iptv_channels WHERE {filter}"),
@@ -547,8 +558,8 @@ fn channel_page(conn: &Connection, query: &ChannelQuery, child: bool) -> AppResu
         let mut stmt = conn.prepare(&format!(
             "SELECT id, name, grp, favorite, child_allowed,
                     NOT EXISTS(SELECT 1 FROM iptv_urls u WHERE u.channel_id=c.id AND u.dead=0),
-                    (SELECT COUNT(*) FROM iptv_urls u WHERE u.channel_id=c.id)
-             FROM iptv_channels c WHERE {filter} ORDER BY id LIMIT {PAGE} OFFSET {offset}"
+                    (SELECT COUNT(*) FROM iptv_urls u WHERE u.channel_id=c.id), watched_at
+             FROM iptv_channels c WHERE {filter} ORDER BY {order} LIMIT {PAGE} OFFSET {offset}"
         ))?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
             Ok(json!({
@@ -559,6 +570,7 @@ fn channel_page(conn: &Connection, query: &ChannelQuery, child: bool) -> AppResu
                 "child_allowed": r.get::<_, bool>(4)?,
                 "dead": r.get::<_, bool>(5)?,
                 "addresses": r.get::<_, i64>(6)?,
+                "watched_at": r.get::<_, i64>(7)?,
             }))
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -609,6 +621,25 @@ pub async fn channel_mark(
     if changed == 0 {
         return Err(AppError::not_found("channel not found"));
     }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Отмечает просмотр: канал попадает в «Недавние».
+fn mark_watched(node: &Node, source_id: i64) {
+    if let Ok(conn) = node.db.lock() {
+        let _ = conn.execute(
+            "UPDATE iptv_channels SET watched_at=?1
+             WHERE id=(SELECT channel_id FROM iptv_urls WHERE id=?2)",
+            params![crate::crypto::now_unix(), source_id],
+        );
+    }
+}
+
+/// DELETE /api/iptv/history — очистить «Недавние» (только взрослый).
+pub async fn history_clear(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "DELETE /api/iptv/history")?;
+    let conn = node.db.lock().expect("db lock");
+    conn.execute("UPDATE iptv_channels SET watched_at=0", [])?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -814,6 +845,7 @@ pub async fn play(State(node): State<Arc<Node>>, Path(id): Path<i64>) -> AppResu
     match probe(url, &ask).await {
         Ok(kind) => {
             mark_dead(&node, id, false);
+            mark_watched(&node, id);
             Ok(Json(
                 json!({ "kind": kind, "url": format!("/api/iptv/stream/{id}") }),
             ))
@@ -966,6 +998,7 @@ mod tests {
             group: None,
             q: String::new(),
             favorite: false,
+            recent: false,
             offset: 0,
         }
     }
@@ -995,6 +1028,31 @@ mod tests {
             .unwrap();
         assert!(visible(&conn, hidden, true).is_err());
         assert!(visible(&conn, hidden, false).is_ok());
+    }
+
+    #[test]
+    fn recent_channels_survive_a_refresh_and_child_sees_only_allowed() {
+        let conn = db();
+        let list = [
+            entry("Первый", "http://a/1"),
+            entry("Второй", "http://a/2"),
+            entry("Третий", "http://a/3"),
+        ];
+        store(&conn, 1, &list).unwrap();
+        conn.execute_batch(
+            "UPDATE iptv_channels SET watched_at=10 WHERE name='Первый';
+             UPDATE iptv_channels SET watched_at=20, child_allowed=1 WHERE name='Третий';",
+        )
+        .unwrap();
+        store(&conn, 1, &list).unwrap();
+        let mut q = query();
+        q.recent = true;
+        let page = channel_page(&conn, &q, false).unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["channels"][0]["name"], "Третий");
+        assert_eq!(page["channels"][1]["name"], "Первый");
+        let kid = channel_page(&conn, &q, true).unwrap();
+        assert_eq!(kid["total"], 1);
     }
 
     #[test]

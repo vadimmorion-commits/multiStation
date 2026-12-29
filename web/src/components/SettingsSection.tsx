@@ -43,6 +43,7 @@ import { SETTINGS_SEARCH_ENTRIES, type SettingsBlock, type SettingsSearchEntry, 
 import { getFontOption, resolveUiScalePercent } from '../data/fontCatalog';
 import { FontAndScaleControls } from './FontAndScaleControls';
 import { VideoSourcesPanel } from './VideoSourcesPanel';
+import { EngineSettings } from './cinema/EngineSettings';
 import { applyUpdate, checkUpdate, UpdateInfo } from '../api';
 
 interface SettingsSectionProps {
@@ -737,8 +738,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <AccordionCard
             testId="sec-remote-accordion"
             icon="device"
-            title={lang === 'ru' ? 'Управление этим компьютером' : 'Remote control of this computer'}
-            subtitle={lang === 'ru' ? 'Экран, мышь и клавиатура с компьютеров семьи' : 'Screen, mouse and keyboard from family computers'}
+            title={lang === 'ru' ? 'Управление этим устройством' : 'Remote control of this device'}
+            subtitle={lang === 'ru' ? 'Экран и ввод с устройств семьи' : 'Screen and input from family devices'}
             panel="hide-title"
             {...block('secRemote')}
           >
@@ -898,7 +899,12 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         </div>
       )}
 
-      {tab === 'video' && <VideoSourcesPanel lang={lang} />}
+      {tab === 'video' && (
+        <div className="space-y-4">
+          <VideoSourcesPanel lang={lang} />
+          <EngineSettings lang={lang} />
+        </div>
+      )}
 
       {/* TAB 4: ADVANCED MODE (HIDE SECTIONS + TECH DETAILS) */}
       {tab === 'advanced' && (

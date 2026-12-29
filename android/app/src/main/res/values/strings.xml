@@ -6,4 +6,7 @@
     <string name="shortcut_videos_long">Открыть видео</string>
     <string name="shortcut_chats">Чаты</string>
     <string name="shortcut_chats_long">Открыть чаты</string>
+    <string name="remote_input_label">MultiStation: управление с другого устройства</string>
+    <string name="remote_input_summary">Нажатия и текст с устройства семьи во время сеанса</string>
+    <string name="remote_input_description">Нужна, только если вы разрешаете управлять этим телефоном с устройства своей семьи. Во время сеанса, который вы подтвердили на телефоне, выполняет нажатия, листание, кнопки «Назад», «Домой», «Недавние» и набирает текст в поле, где стоит курсор. Вне сеанса ничего не делает, экран и набранное никуда не записывает. Включить и выключить можно только здесь.</string>
 </resources>

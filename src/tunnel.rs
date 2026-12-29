@@ -28,8 +28,8 @@ use tower::ServiceExt;
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use crate::sync::{
-    signed_post_json, verify_peer_request, HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE,
-    HEADER_TIMESTAMP,
+    signed_post_json, signed_post_json_to, verify_peer_request, HEADER_DEVICE, HEADER_NONCE,
+    HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
 
 const HUB_SETTING: &str = "tunnel_hub";
@@ -579,9 +579,9 @@ async fn poll_hub(node: &Arc<Node>, hub_id: &str, hub_addr: &str) {
     let base = hub_addr.trim_end_matches('/').to_string();
     let mut pause = Duration::from_millis(500);
     while client_enabled(node) {
-        let resp = match signed_post_json(node, &format!("{base}/api/peer/tunnel/poll"), json!({}))
-            .await
-        {
+        // Получатель в подписи: другое устройство семьи, получившее этот опрос, не заберёт им запросы у третьего.
+        let url = format!("{base}/api/peer/tunnel/poll");
+        let resp = match signed_post_json_to(node, &url, hub_id, json!({})).await {
             Ok(r) if r.status().is_success() => {
                 pause = Duration::from_millis(500);
                 r

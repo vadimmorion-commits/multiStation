@@ -10,6 +10,7 @@ import { copyText } from '../lib/clipboard';
 import { Icon } from './Icons';
 import { SoftNotice } from './SoftNotice';
 import { RemoteControlButton } from './RemoteControl';
+import { ScreenShareButton } from './ScreenShare';
 import { fetchRemoteStatus } from '../lib/remote';
 import { QrCode } from './QrCode';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
@@ -107,7 +108,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   // Детский профиль: создать, вступить и отключить может только взрослый; приглашать и подтверждать — с разрешения.
   const role = useDeviceRole();
   const childProfile = role.child;
-  // Управление экраном пока только с компьютера Windows.
+  // Управлять чужим экраном умеют Windows и Android (это решает узел).
   const [remoteSupported, setRemoteSupported] = useState(false);
   useEffect(() => {
     fetchRemoteStatus()
@@ -844,6 +845,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                     {!d.isMe && !childProfile && remoteSupported && (
                       <RemoteControlButton lang={lang} deviceId={d.id} deviceName={displayName(d)} />
                     )}
+                    {!d.isMe && !childProfile && <ScreenShareButton lang={lang} deviceId={d.id} deviceName={displayName(d)} />}
                     {SHOW_CALLS && !d.isMe && (d.reach === 'online') && (
                       <button type="button" onClick={() => onStartCall(displayName(d), d.id, 'video')} className="ms-btn-secondary text-xs py-1 px-2.5">
                         <Icon name="video" size={14} />

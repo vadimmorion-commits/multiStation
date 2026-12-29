@@ -1,4 +1,4 @@
-// «Настройки → Безопасность → Управление этим компьютером»: управление экраном через интернет. Выключено по
+// «Настройки → Безопасность → Управление этим устройством»: управление экраном через интернет. Выключено по
 // умолчанию; включается на каждом из двух устройств. Здесь же честно сказано, чьи серверы при этом участвуют.
 import React, { useState } from 'react';
 import { nodeApi, type Lang } from '../api';
@@ -55,7 +55,7 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
         : net.accepting
           ? ru ? 'Связи с сервером-посредником пока нет. Проверьте интернет.' : 'No connection to the relay server yet. Check the internet.'
           : status.supported
-            ? ru ? 'С этого устройства можно подключаться к другим. Чтобы подключались к нему, разрешите управление этим компьютером выше.' : 'This device can connect to others. To let others connect to it, allow remote control of this computer above.'
+            ? ru ? 'С этого устройства можно подключаться к другим. Чтобы подключались к нему, разрешите выше управление этим устройством.' : 'This device can connect to others. To let others connect to it, allow remote control of this device above.'
             : ru ? 'С этого устройства можно подключаться к другим.' : 'This device can connect to others.';
 
   return (
@@ -69,8 +69,8 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
         <>
           <p className="text-xs text-[var(--text-muted)]">
             {ru
-              ? 'Нужно включить на обоих устройствах: и там, где экран, и там, откуда управляют. Подключиться смогут только устройства вашей семьи и только с паролем доступа. Порты на роутере не открываются.'
-              : 'Turn this on for both devices: the one with the screen and the one that controls it. Only devices of your family can connect, and only with the access password. No router ports are opened.'}
+              ? 'Нужно включить на обоих устройствах: и там, где экран, и там, откуда управляют. Подключиться смогут только устройства вашей семьи и только с паролем доступа; телефон каждый раз спросит согласие на месте. Порты на роутере не открываются.'
+              : 'Turn this on for both devices: the one with the screen and the one that controls it. Only devices of your family can connect, and only with the access password; a phone also asks for consent on the spot every time. No router ports are opened.'}
           </p>
           <details className="text-xs text-[var(--text-muted)]" data-testid="remote-internet-privacy">
             <summary className="cursor-pointer text-[var(--text-secondary)]">
@@ -85,8 +85,8 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
               <p className="break-words">{net.default_relays.join(', ')}</p>
               <p>
                 {ru
-                  ? 'Посредник видит: IP-адреса устройств (по ним понятны провайдер и примерное место), постоянные номера устройств, какое с каким связывается, когда и сколько передано. Пока эта связь включена и управление компьютером разрешено, он видит и то, что компьютер в сети.'
-                  : 'The relay sees: IP addresses of the devices (which reveal the provider and rough location), permanent device numbers, which device talks to which, when and how much. While this is on and remote control is allowed, it also sees that the computer is online.'}
+                  ? 'Посредник видит: IP-адреса устройств (по ним понятны провайдер и примерное место), постоянные номера устройств, какое с каким связывается, когда и сколько передано. Пока эта связь включена и управление этим устройством разрешено, он видит и то, что оно в сети.'
+                  : 'The relay sees: IP addresses of the devices (which reveal the provider and rough location), permanent device numbers, which device talks to which, when and how much. While this is on and remote control is allowed, it also sees that this device is online.'}
               </p>
               <p>
                 {ru

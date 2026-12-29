@@ -1,4 +1,5 @@
-// «Настройки → Безопасность»: разрешить управление этим компьютером, пароль доступа, идущий сеанс и журнал.
+// «Настройки → Безопасность»: разрешить управление этим компьютером или телефоном, пароль доступа, идущий сеанс и
+// журнал.
 import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, type Lang } from '../api';
 import { useDeviceRole } from '../lib/deviceRole';
@@ -31,6 +32,13 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
     return () => window.clearInterval(timer);
   }, [reload]);
 
+  // На телефоне свои слова: подтверждение на месте, служба ввода и то, что не работает.
+  const phone = status?.phone ?? null;
+  const thisDevice = phone ? (ru ? 'этим телефоном' : 'this phone') : ru ? 'этим компьютером' : 'this computer';
+  const setup = (window as any).__dppRemote as
+    | { openAccessibility(): void; openNotifications(): void; openAppInfo(): void }
+    | undefined;
+
   const closeForm = () => {
     setEditing(false);
     setPassword('');
@@ -50,10 +58,10 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
       closeForm();
       onNotify(
         !enabled
-          ? ru ? 'Управление этим компьютером запрещено' : 'Remote control of this computer is off'
+          ? ru ? `Управление ${thisDevice} запрещено` : `Remote control of ${thisDevice} is off`
           : accessPassword && status?.enabled
             ? ru ? 'Пароль доступа изменён' : 'Access password changed'
-            : ru ? 'Управление этим компьютером разрешено' : 'Remote control of this computer is on',
+            : ru ? `Управление ${thisDevice} разрешено` : `Remote control of ${thisDevice} is on`,
       );
     } catch (e) {
       setProblem(remoteFailure(e, lang));
@@ -104,24 +112,78 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
   return (
     <section className="ms-card p-4 sm:p-6 space-y-3" data-testid="remote-panel">
       <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-        {ru ? 'Управление этим компьютером' : 'Remote control of this computer'}
+        {ru ? `Управление ${thisDevice}` : `Remote control of ${thisDevice}`}
       </h2>
       {status && !status.supported ? (
         <SoftNotice kind="info" testId="remote-unsupported">
-          {ru ? 'Пока только Windows.' : 'Windows only for now.'}
+          {ru ? 'Пока только Windows и Android.' : 'Windows and Android only for now.'}
         </SoftNotice>
       ) : (
         <>
           <p className="text-xs text-[var(--text-muted)]">
-            {ru
-              ? 'Другое устройство вашей семьи в домашней сети сможет видеть этот экран и управлять мышью и клавиатурой, если знает пароль доступа. Здесь при этом ничего подтверждать не нужно: поверх всех окон висит предупреждение с кнопкой «Отключить».'
-              : 'Another device of your family on the home network can see this screen and use the mouse and keyboard if it knows the access password. Nothing has to be confirmed here: a warning with a Disconnect button stays on top of all windows.'}
+            {phone
+              ? ru
+                ? 'Другое устройство вашей семьи в домашней сети сможет видеть экран этого телефона, нажимать и набирать текст, если знает пароль доступа. Каждый сеанс нужно подтвердить здесь, на телефоне: без этого ничего не видно. Пока управляют, на экране плашка «Отключить» и уведомление; погасили экран — сеанс закончен.'
+                : 'Another device of your family on the home network can see this phone screen, tap and type if it knows the access password. Every session has to be confirmed here on the phone: nothing is visible without it. While it lasts, a Disconnect badge and a notification are shown; turning the screen off ends the session.'
+              : ru
+                ? 'Другое устройство вашей семьи в домашней сети сможет видеть этот экран и управлять мышью и клавиатурой, если знает пароль доступа. Здесь при этом ничего подтверждать не нужно: поверх всех окон висит предупреждение с кнопкой «Отключить».'
+                : 'Another device of your family on the home network can see this screen and use the mouse and keyboard if it knows the access password. Nothing has to be confirmed here: a warning with a Disconnect button stays on top of all windows.'}
           </p>
+
+          {phone && (
+            <div className="space-y-2" data-testid="remote-phone">
+              {phone.missing === 'remote_input_off' && (
+                <SoftNotice kind="warn" testId="remote-input-off">
+                  <span>
+                    {ru
+                      ? 'Сначала включите службу ввода: «Специальные возможности» → «Установленные приложения» → «MultiStation: управление с другого устройства». Без неё подключения не принимаются.'
+                      : 'First turn on the input service: Accessibility → Installed apps → “MultiStation”. Connections are not accepted without it.'}
+                  </span>
+                  <span className="block mt-1">
+                    {ru
+                      ? 'Если телефон пишет про «ограниченный доступ»: сведения о приложении MultiStation → меню ⋮ → «Разрешить ограниченные настройки», потом включите службу.'
+                      : 'If the phone says the setting is restricted: MultiStation app info → ⋮ menu → “Allow restricted settings”, then turn the service on.'}
+                  </span>
+                  {setup && (
+                    <span className="flex flex-wrap gap-2 mt-2">
+                      <button type="button" className="ms-btn-primary text-xs py-1 px-2.5" onClick={() => setup.openAccessibility()}>
+                        {ru ? 'Открыть специальные возможности' : 'Open accessibility settings'}
+                      </button>
+                      <button type="button" className="ms-btn-secondary text-xs py-1 px-2.5" onClick={() => setup.openAppInfo()}>
+                        {ru ? 'Сведения о приложении' : 'App info'}
+                      </button>
+                    </span>
+                  )}
+                </SoftNotice>
+              )}
+              {phone.missing === 'remote_notify_off' && (
+                <SoftNotice kind="warn" testId="remote-notify-off">
+                  <span>
+                    {ru
+                      ? 'Включите уведомления MultiStation: ими телефон спрашивает разрешение и показывает «Отключить».'
+                      : 'Turn on MultiStation notifications: the phone uses them to ask and to show “Disconnect”.'}
+                  </span>
+                  {setup && (
+                    <button type="button" className="ms-btn-primary text-xs py-1 px-2.5 mt-2" onClick={() => setup.openNotifications()}>
+                      {ru ? 'Открыть настройки уведомлений' : 'Open notification settings'}
+                    </button>
+                  )}
+                </SoftNotice>
+              )}
+              <p className="text-[11px] text-[var(--text-muted)]" data-testid="remote-phone-limits">
+                {ru
+                  ? 'Что не получится: защищённые окна (банки, пароли, часть видео) видны чёрными; в поля паролей и в некоторые другие поля текст не набирается; звук не передаётся; заблокированный телефон не открыть.'
+                  : 'What does not work: secure windows (banking, passwords, some video) show black; text cannot be typed into password fields and some other fields; no sound; a locked phone cannot be opened.'}
+              </p>
+            </div>
+          )}
 
           {status?.session && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 bg-[var(--status-warn-soft)]" data-testid="remote-session-now">
               <span className="text-xs font-semibold text-[var(--text-primary)] min-w-0 break-words">
-                {ru ? `Вашим экраном управляет «${status.session.device_name}»${status.session.internet ? ' через интернет' : ''}` : `"${status.session.device_name}" controls your screen${status.session.internet ? ' over the internet' : ''}`}
+                {status.session.waiting
+                  ? ru ? `«${status.session.device_name}» ждёт вашего подтверждения${status.session.internet ? ' (через интернет)' : ''}` : `"${status.session.device_name}" is waiting for your confirmation${status.session.internet ? ' (over the internet)' : ''}`
+                  : ru ? `Вашим экраном управляет «${status.session.device_name}»${status.session.internet ? ' через интернет' : ''}` : `"${status.session.device_name}" controls your screen${status.session.internet ? ' over the internet' : ''}`}
               </span>
               <button type="button" onClick={() => void disconnect()} className="ms-btn-primary text-xs py-1 px-3">
                 {ru ? 'Отключить' : 'Disconnect'}
@@ -146,7 +208,7 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
                   onChange={(e) => toggle(e.target.checked)}
                   data-testid="remote-enabled"
                 />
-                <span>{ru ? 'Разрешить управление этим компьютером' : 'Allow remote control of this computer'}</span>
+                <span>{ru ? `Разрешить управление ${thisDevice}` : `Allow remote control of ${thisDevice}`}</span>
               </label>
 
               {editing ? (

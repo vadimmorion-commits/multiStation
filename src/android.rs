@@ -74,7 +74,7 @@ static CONTENT_BRIDGE: Mutex<Option<ContentBridge>> = Mutex::new(None);
 static INSTALL_BRIDGE: Mutex<Option<InstallBridge>> = Mutex::new(None);
 
 /// JavaVM процесса (для вызовов из потоков Rust).
-unsafe fn global_vm(env: *mut *const *const c_void) -> Option<JavaVm> {
+pub(crate) unsafe fn global_vm(env: *mut *const *const c_void) -> Option<JavaVm> {
     if let Ok(slot) = JAVA_VM.lock() {
         if let Some(vm) = *slot {
             return Some(vm as JavaVm);
@@ -102,53 +102,63 @@ fn call_bridge_int(method: fn(&ContentBridge) -> usize, arg: &str) -> Option<i32
     call_object_int(obj, method_id, arg)
 }
 
+/// Выполняет вызовы JNI из любого потока Rust: не присоединённый к Java поток присоединяется на время вызова.
+/// `None` — нет JavaVM или Java бросила исключение (оно снято).
+pub(crate) unsafe fn with_env<T>(run: impl FnOnce(*mut *const *const c_void) -> T) -> Option<T> {
+    let vm = JAVA_VM.lock().ok().and_then(|s| *s)? as JavaVm;
+    let mut env: *mut c_void = std::ptr::null_mut();
+    let get_env: extern "system" fn(JavaVm, *mut *mut c_void, i32) -> i32 =
+        std::mem::transmute(vm_fn(vm, VM_GET_ENV));
+    let mut res = get_env(vm, &mut env, JNI_VERSION_1_6);
+    let attached = res == JNI_EDETACHED;
+    if attached {
+        let attach: extern "system" fn(JavaVm, *mut *mut c_void, *mut c_void) -> i32 =
+            std::mem::transmute(vm_fn(vm, VM_ATTACH_CURRENT_THREAD));
+        res = attach(vm, &mut env, std::ptr::null_mut());
+    }
+    if res != 0 || env.is_null() {
+        return None;
+    }
+    let env = env as *mut *const *const c_void;
+    let out = run(env);
+    let check: extern "system" fn(*mut *const *const c_void) -> JBoolean =
+        std::mem::transmute(jni_fn(env, EXCEPTION_CHECK));
+    let failed = check(env) != 0;
+    if failed {
+        let clear: extern "system" fn(*mut *const *const c_void) =
+            std::mem::transmute(jni_fn(env, EXCEPTION_CLEAR));
+        clear(env);
+    }
+    if attached {
+        let detach: extern "system" fn(JavaVm) -> i32 =
+            std::mem::transmute(vm_fn(vm, VM_DETACH_CURRENT_THREAD));
+        detach(vm);
+    }
+    (!failed).then_some(out)
+}
+
+pub(crate) unsafe fn delete_local_ref(env: *mut *const *const c_void, object: *mut c_void) {
+    let delete: extern "system" fn(*mut *const *const c_void, JObject) =
+        std::mem::transmute(jni_fn(env, DELETE_LOCAL_REF));
+    delete(env, object);
+}
+
 /// Вызов метода `(String)Int` у Java-объекта из любого потока Rust.
 fn call_object_int(obj: usize, method_id: usize, arg: &str) -> Option<i32> {
-    let vm = JAVA_VM.lock().ok().and_then(|s| *s)? as JavaVm;
     unsafe {
-        let mut env: *mut c_void = std::ptr::null_mut();
-        let get_env: extern "system" fn(JavaVm, *mut *mut c_void, i32) -> i32 =
-            std::mem::transmute(vm_fn(vm, VM_GET_ENV));
-        let mut res = get_env(vm, &mut env, JNI_VERSION_1_6);
-        let attached = res == JNI_EDETACHED;
-        if attached {
-            let attach: extern "system" fn(JavaVm, *mut *mut c_void, *mut c_void) -> i32 =
-                std::mem::transmute(vm_fn(vm, VM_ATTACH_CURRENT_THREAD));
-            res = attach(vm, &mut env, std::ptr::null_mut());
-        }
-        if res != 0 || env.is_null() {
-            return None;
-        }
-        let env = env as *mut *const *const c_void;
-        let jarg = new_string(env, arg);
-        let call: extern "system" fn(
-            *mut *const *const c_void,
-            JObject,
-            JMethodId,
-            JString,
-        ) -> JInt = std::mem::transmute(jni_fn(env, CALL_INT_METHOD));
-        let out = call(env, obj as JObject, method_id as JMethodId, jarg);
-        let check: extern "system" fn(*mut *const *const c_void) -> JBoolean =
-            std::mem::transmute(jni_fn(env, EXCEPTION_CHECK));
-        let failed = check(env) != 0;
-        if failed {
-            let clear: extern "system" fn(*mut *const *const c_void) =
-                std::mem::transmute(jni_fn(env, EXCEPTION_CLEAR));
-            clear(env);
-        }
-        let delete_local: extern "system" fn(*mut *const *const c_void, JObject) =
-            std::mem::transmute(jni_fn(env, DELETE_LOCAL_REF));
-        delete_local(env, jarg);
-        if attached {
-            let detach: extern "system" fn(JavaVm) -> i32 =
-                std::mem::transmute(vm_fn(vm, VM_DETACH_CURRENT_THREAD));
-            detach(vm);
-        }
-        if failed {
-            None
-        } else {
-            Some(out)
-        }
+        with_env(|env| {
+            let jarg = new_string(env, arg);
+            let call: extern "system" fn(
+                *mut *const *const c_void,
+                JObject,
+                JMethodId,
+                JString,
+            ) -> JInt = std::mem::transmute(jni_fn(env, CALL_INT_METHOD));
+            let out = call(env, obj as JObject, method_id as JMethodId, jarg);
+            // После исключения удалять локальную ссылку можно.
+            delete_local_ref(env, jarg);
+            out
+        })
     }
 }
 
@@ -249,7 +259,7 @@ unsafe fn jni_table(env: *mut *const *const c_void) -> *const *const c_void {
     *env
 }
 
-unsafe fn jni_fn(env: *mut *const *const c_void, index: usize) -> *const c_void {
+pub(crate) unsafe fn jni_fn(env: *mut *const *const c_void, index: usize) -> *const c_void {
     *jni_table(env).add(index)
 }
 
@@ -270,7 +280,7 @@ unsafe fn get_string(env: *mut *const *const c_void, value: JString) -> Option<S
     Some(text)
 }
 
-unsafe fn new_string(env: *mut *const *const c_void, text: &str) -> JString {
+pub(crate) unsafe fn new_string(env: *mut *const *const c_void, text: &str) -> JString {
     let Ok(c_text) = CString::new(text) else {
         return std::ptr::null_mut();
     };

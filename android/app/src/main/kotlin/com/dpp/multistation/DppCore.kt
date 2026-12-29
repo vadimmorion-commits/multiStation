@@ -34,6 +34,13 @@ object DppCore {
 
     /** Контекст приложения для связи через интернет: без него она не включается. */
     external fun setAppContext(context: Any)
+
+    /** Управление этим телефоном: мост для ядра, новый снимок экрана и то, что произошло с запросом. */
+    external fun setRemoteBridge(bridge: Any)
+
+    external fun remoteFrame(buffer: java.nio.ByteBuffer, width: Int, height: Int, stride: Int)
+
+    external fun remoteEvent(id: Int, event: Int)
 }
 
 /** Общее состояние между сервисом и экраном. */

@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { nodeApi } from '../api';
-import { copyText } from '../lib/clipboard';
 import { errorText } from '../lib/humanError';
 import { Lang } from '../types';
 import { ChatConfirmDialog } from './ChatConfirmDialog';
 import { Icon } from './Icons';
-import { IptvPlayer } from './IptvPlayer';
+import { iptvItem, useTv } from './cinema/tvPlayer';
 import { SoftNotice } from './SoftNotice';
 
 interface Playlist {
@@ -24,6 +23,7 @@ export interface IptvChannel {
   child_allowed: boolean;
   dead: boolean;
   addresses: number;
+  watched_at: number;
 }
 
 interface Page {
@@ -47,19 +47,18 @@ const ERRORS: Record<string, [string, string]> = {
   iptv_limit: ['Плейлистов уже слишком много: удалите ненужные.', 'Too many playlists: delete some.'],
 };
 
-type MediaBridge = { openExternal?: (url: string) => boolean };
-const bridge = () => (window as unknown as { __dppMedia?: MediaBridge }).__dppMedia;
-
 interface IptvPanelProps {
   lang: Lang;
   child: boolean;
   onNotify: (msg: string) => void;
   /** Ребёнку без разрешённых каналов вместо пустого списка показывают это. */
   emptyForChild: React.ReactNode;
+  /** Каналы, отметки или плейлисты изменились: полкам «Кинотеатра» пора перечитать их. */
+  onChanged?: () => void;
 }
 
 /** Телеканалы из своих плейлистов. Программа не добавляет своих каналов и адресов. */
-export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emptyForChild }) => {
+export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emptyForChild, onChanged }) => {
   const ru = lang === 'ru';
   const t = (r: string, e: string) => (ru ? r : e);
   const message = (e: any) => {
@@ -83,12 +82,15 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
   const [busy, setBusy] = useState(false);
   const [addError, setAddError] = useState('');
   const [removeAsk, setRemoveAsk] = useState<Playlist | null>(null);
-  const [playing, setPlaying] = useState<IptvChannel | null>(null);
+  const tv = useTv();
   const [version, setVersion] = useState(0);
   const request = useRef(0);
   const refreshed = useRef(false);
 
-  const reload = () => setVersion((v) => v + 1);
+  const reload = () => {
+    setVersion((v) => v + 1);
+    onChanged?.();
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(query.trim()), 300);
@@ -196,7 +198,7 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
       .then(() => {
         setPlaylist(null);
         setGroup(null);
-        setPlaying(null);
+        if (tv.item?.kind === 'iptv') tv.close();
         reload();
       })
       .catch((e) => setError(message(e)));
@@ -204,34 +206,18 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
 
   const mark = (c: IptvChannel, patch: { favorite?: boolean; child_allowed?: boolean }) => {
     nodeApi(`/api/iptv/channels/${c.id}`, 'PUT', patch)
-      .then(() =>
-        setPage((p) => p && { ...p, channels: p.channels.map((x) => (x.id === c.id ? { ...x, ...patch } : x)) }),
-      )
+      .then(() => {
+        setPage((p) => p && { ...p, channels: p.channels.map((x) => (x.id === c.id ? { ...x, ...patch } : x)) });
+        onChanged?.();
+      })
       .catch((e) => setError(message(e)));
   };
 
-  const setDead = useCallback((channel: number, dead: boolean) => {
-    setPage((p) => p && { ...p, channels: p.channels.map((x) => (x.id === channel ? { ...x, dead } : x)) });
-  }, []);
-
-  /** Адрес нужен только для другой программы — и только взрослому. */
-  const openElsewhere = async (c: IptvChannel) => {
-    try {
-      const { url: address } = await nodeApi(`/api/iptv/channels/${c.id}/address`);
-      const android = bridge();
-      if (android?.openExternal) {
-        if (!android.openExternal(address)) onNotify(t('Не получилось открыть этот адрес.', 'Could not open this address.'));
-        return;
-      }
-      onNotify(
-        (await copyText(address))
-          ? t('Адрес канала скопирован: вставьте его в другой проигрыватель.', 'Channel address copied: paste it into another player.')
-          : t('Не получилось скопировать адрес.', 'Could not copy the address.'),
-      );
-    } catch (e) {
-      onNotify(message(e));
-    }
-  };
+  // Плеер сообщает, отвечает ли канал.
+  useEffect(() => {
+    const d = tv.dead;
+    if (d) setPage((p) => p && { ...p, channels: p.channels.map((x) => (x.id === d.channel ? { ...x, dead: d.dead } : x)) });
+  }, [tv.dead]);
 
   const hasPlaylists = child || !!playlists?.length;
   const nothingForChild = child && page !== null && page.total === 0 && !search && group === null && !onlyFavorite;
@@ -292,17 +278,6 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
         <p className="text-xs text-[var(--text-muted)]" data-testid="iptv-empty">
           {t('Плейлистов пока нет. Программа не добавляет свои каналы.', 'No playlists yet. The app adds no channels of its own.')}
         </p>
-      )}
-
-      {playing && (
-        <IptvPlayer
-          key={playing.id}
-          lang={lang}
-          channel={playing}
-          onClose={() => setPlaying(null)}
-          onDead={setDead}
-          onOpenElsewhere={child ? undefined : () => openElsewhere(playing)}
-        />
       )}
 
       {hasPlaylists && (
@@ -369,7 +344,14 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
           <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
             {page?.channels.map((c) => (
               <li key={c.id} data-testid="iptv-channel" className="ms-card p-2.5 flex items-center gap-2 min-w-0">
-                <button type="button" onClick={() => setPlaying(c)} className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer" aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}>
+                <button
+                  type="button"
+                  data-cinema-card
+                  onClick={() => tv.play(iptvItem(c))}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer rounded-lg"
+                  aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
+                  aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
+                >
                   <span className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0" aria-hidden="true">
                     <Icon name="play" size={14} />
                   </span>

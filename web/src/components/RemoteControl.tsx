@@ -8,6 +8,7 @@ import {
   fetchRemoteStatus,
   remoteErrorText,
   remoteFailure,
+  sessionOver,
   type RemoteConnectReply,
   type RemoteInput,
   type RemoteMonitor,
@@ -286,9 +287,14 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const [fullscreen, setFullscreen] = useState(false);
   const [available, setAvailable] = useState(true);
   const [picture, setPicture] = useState(false);
+  // Телефон: ждём, пока там подтвердят.
+  const [waiting, setWaiting] = useState(!!session.confirm);
+  const phone = !!session.phone;
   const [ended, setEnded] = useState('');
   // Переспрашиваем: кнопку легко задеть пальцем.
   const [leaving, setLeaving] = useState(false);
+  // Палец держат на месте дольше полсекунды: отпустят — правая кнопка, поведут — перетаскивание.
+  const [held, setHeld] = useState(false);
   // Экономный режим для слабой сети; выбор помнится на этом устройстве.
   const [eco, setEco] = useState(() => localStorage.getItem(ECO_KEY) === '1');
   const [path, setPath] = useState<RemotePath>(session.internet ? 'unknown' : 'home');
@@ -368,6 +374,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     touches.current.clear();
     pinch.current = null;
     taps.current = null;
+    setHeld(false);
   }, []);
 
   const resetModifiers = useCallback(() => {
@@ -383,10 +390,9 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       queue.current = [];
       clearTouches();
       resetModifiers();
-      const code = error instanceof ApiError ? error.code : '';
       setEnded(
-        code === 'remote_ended'
-          ? remoteErrorText('remote_ended', 0, lang)
+        sessionOver(error)
+          ? remoteErrorText((error as ApiError).code, 0, lang)
           : ru
             ? `Связь потеряна. ${remoteFailure(error, lang)}`
             : `Connection lost. ${remoteFailure(error, lang)}`,
@@ -408,7 +414,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       try {
         await nodeApi(`${base}/input`, 'POST', { events });
       } catch (e) {
-        if (e instanceof ApiError && e.code === 'remote_ended') {
+        if (sessionOver(e)) {
           finish(e);
           break;
         }
@@ -484,6 +490,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
             });
             if (images.length > 0) setPicture(true);
           }
+          setWaiting(frame.waiting);
           setAvailable(frame.available);
         } catch (e) {
           if (stopped) return;
@@ -491,7 +498,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
           next = null;
           full = true;
           failures += 1;
-          if ((e instanceof ApiError && e.code === 'remote_ended') || failures > 5) {
+          if (sessionOver(e) || failures > 5) {
             finish(e);
             return;
           }
@@ -539,6 +546,30 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     };
   }, [base, clearTouches, resetModifiers]);
 
+  /** «Назад» телефона: сеанс сам не закрывается, а переспрашивает (повторное «Назад» убирает вопрос). */
+  const backRef = useRef(() => {});
+  backRef.current = () => {
+    if (ended) return disconnect();
+    releaseAll();
+    setLeaving((v) => !v);
+  };
+  useEffect(() => {
+    // Приложение Android на «Назад» шлёт странице искусственный Escape, браузер — возвращает по истории (App.tsx).
+    const onBack = () => backRef.current();
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.isTrusted || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      backRef.current();
+    };
+    window.addEventListener('dpp:remote-back', onBack);
+    window.addEventListener('keydown', onEscape, true);
+    return () => {
+      window.removeEventListener('dpp:remote-back', onBack);
+      window.removeEventListener('keydown', onEscape, true);
+    };
+  }, []);
+
   // Клавиатура целиком уходит на управляемый компьютер: сочетания программы и браузера здесь не срабатывают.
   useEffect(() => {
     const key = (down: boolean) => (e: KeyboardEvent) => {
@@ -547,6 +578,11 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       if (over.current || !e.code) return;
       e.preventDefault();
       e.stopPropagation();
+      // Телефону клавиши нажать нечем: знак уходит готовым текстом, уже в раскладке этого компьютера.
+      if (phone && down && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        send({ t: 'text', text: e.key });
+        return;
+      }
       send({ t: 'key', code: e.code, down });
     };
     const onDown = key(true);
@@ -565,7 +601,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [send, releaseAll]);
+  }, [send, releaseAll, phone]);
 
   // Колесо: обработчик не пассивный, чтобы страница не прокручивалась вместе с чужим экраном.
   useEffect(() => {
@@ -681,13 +717,15 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
         const cur = touches.current.get(e.pointerId);
         if (!cur || cur.moved || cur.dragging || cur.longFired || touches.current.size !== 1 || over.current) return;
         cur.timer = null;
+        // Что это было, станет ясно дальше: отпустят на месте — правый щелчок, поведут — перетаскивание.
         cur.longFired = true;
-        sendButtonAt('right', true, cur.startX, cur.startY);
-        sendButtonAt('right', false, cur.startX, cur.startY);
+        setHeld(true);
+        (navigator as any).vibrate?.(30);
       }, LONG_PRESS_MS);
     }
     touches.current.set(e.pointerId, track);
     if (touches.current.size === 2) {
+      setHeld(false);
       const pair = Array.from(touches.current.values());
       for (const one of pair) {
         if (one.timer !== null) {
@@ -783,7 +821,9 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
         window.clearTimeout(track.timer);
         track.timer = null;
       }
-      if (viewRef.current.zoom > 1.01) {
+      setHeld(false);
+      // Увеличенную картинку палец двигает; после долгого нажатия он и на ней тащит левой кнопкой.
+      if (viewRef.current.zoom > 1.01 && !track.longFired) {
         const v = viewRef.current;
         const next = { ...v, x: v.x + (e.clientX - prevX), y: v.y + (e.clientY - prevY) };
         moveView(next);
@@ -835,6 +875,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       return;
     }
     if (cancel) {
+      setHeld(false);
       if (track.dragging) sendButtonAt('left', false, track.lastX, track.lastY);
       send({ t: 'release' });
       return;
@@ -843,7 +884,13 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       sendButtonAt('left', false, track.lastX, track.lastY);
       return;
     }
-    if (track.longFired || track.moved) return;
+    setHeld(false);
+    if (track.moved) return;
+    if (track.longFired) {
+      sendButtonAt('right', true, track.startX, track.startY);
+      sendButtonAt('right', false, track.startX, track.startY);
+      return;
+    }
     const now = performance.now();
     const last = taps.current;
     const doubleTap = !!last && now - last.t < 350 && Math.hypot(track.startX - last.x, track.startY - last.y) < 30;
@@ -997,24 +1044,46 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
           <button type="button" className={tool} onClick={toggleFullscreen}>
             {fullscreen ? (ru ? 'Выйти из полного экрана' : 'Exit full screen') : ru ? 'Во весь экран' : 'Full screen'}
           </button>
-          <button type="button" className={tool} onClick={() => tap('AltLeft', 'Tab')} data-testid="remote-alt-tab">
-            Alt+Tab
-          </button>
-          <button type="button" className={tool} onClick={() => tap('MetaLeft')} data-testid="remote-win">
-            Win
-          </button>
-          <button type="button" className={tool} onClick={() => tap('Escape')} data-testid="remote-esc">
-            Esc
-          </button>
-          <button type="button" className={tool} onClick={() => tap('Tab')} data-testid="remote-tab">
-            Tab
-          </button>
+          {/* Телефону те же клавиши значат «назад», «домой» и «недавние»; Tab, Ctrl и Alt там нажать нечем. */}
+          {phone ? (
+            <>
+              <button type="button" className={tool} onClick={() => tap('Escape')} data-testid="remote-back">
+                {ru ? 'Назад' : 'Back'}
+              </button>
+              <button type="button" className={tool} onClick={() => tap('MetaLeft')} data-testid="remote-home">
+                {ru ? 'Домой' : 'Home'}
+              </button>
+              <button type="button" className={tool} onClick={() => tap('AltLeft', 'Tab')} data-testid="remote-recents">
+                {ru ? 'Недавние' : 'Recents'}
+              </button>
+              <button type="button" className={tool} onClick={() => tap('Backspace')} data-testid="remote-backspace">
+                {ru ? 'Стереть' : 'Backspace'}
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className={tool} onClick={() => tap('AltLeft', 'Tab')} data-testid="remote-alt-tab">
+                Alt+Tab
+              </button>
+              <button type="button" className={tool} onClick={() => tap('MetaLeft')} data-testid="remote-win">
+                Win
+              </button>
+              <button type="button" className={tool} onClick={() => tap('Escape')} data-testid="remote-esc">
+                Esc
+              </button>
+              <button type="button" className={tool} onClick={() => tap('Tab')} data-testid="remote-tab">
+                Tab
+              </button>
+            </>
+          )}
           <button type="button" className={tool} onClick={() => {
               tap('Enter');
               clearTyped();
             }} data-testid="remote-enter">
             Enter
           </button>
+          {!phone && (
+          <>
           <button
             type="button"
             className={ctrlHeld ? toolActive : tool}
@@ -1033,6 +1102,8 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
           >
             Alt
           </button>
+          </>
+          )}
           <button
             type="button"
             className={keyboardOpen ? toolActive : tool}
@@ -1065,20 +1136,29 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
               data-testid="remote-keyboard-input"
               onKeyDown={onTouchKeyboardKey}
               onInput={onTouchKeyboardInput}
-              placeholder={ru ? 'Введите текст для компьютера' : 'Type text for the computer'}
-              aria-label={ru ? 'Текст для компьютера' : 'Text for the computer'}
+              placeholder={phone ? (ru ? 'Введите текст для телефона' : 'Type text for the phone') : ru ? 'Введите текст для компьютера' : 'Type text for the computer'}
+              aria-label={phone ? (ru ? 'Текст для телефона' : 'Text for the phone') : ru ? 'Текст для компьютера' : 'Text for the computer'}
               className="ms-input text-sm w-full min-w-0"
             />
           </div>
         )}
       </div>
 
-      {!ended && !available && (
+      {!ended && !waiting && !available && (
         <SoftNotice kind="warn" className="m-2" testId="remote-unavailable">
-          {ru
-            ? 'Экран сейчас не показывается: там блокировка или запрос прав администратора. Ими отсюда управлять нельзя.'
-            : 'The screen is not shown right now: it is locked or asks for administrator rights. Those cannot be controlled from here.'}
+          {phone
+            ? ru ? 'Телефон сейчас не передаёт изображение.' : 'The phone is not sending the picture right now.'
+            : ru
+              ? 'Экран сейчас не показывается: там блокировка или запрос прав администратора. Ими отсюда управлять нельзя.'
+              : 'The screen is not shown right now: it is locked or asks for administrator rights. Those cannot be controlled from here.'}
         </SoftNotice>
+      )}
+      {phone && !ended && !waiting && (
+        <p className="shrink-0 px-2 sm:px-3 py-1 text-[11px] text-[var(--text-muted)]" data-testid="remote-phone-note">
+          {ru
+            ? 'Защищённые окна телефона видны чёрными; в поля паролей и часть других полей текст не набирается. Перетаскивание выполняется, когда вы отпускаете. Без действий 10 минут сеанс закончится сам.'
+            : 'Secure phone windows show black; text cannot be typed into password and some other fields. A drag is performed when you let go. With no actions for 10 minutes the session ends by itself.'}
+        </p>
       )}
 
       <div className="relative flex-1 min-h-0">
@@ -1125,9 +1205,23 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
             data-testid="remote-screen"
           />
         </div>
-        {!picture && !ended && (
+        {held && !ended && (
+          <p className="ms-card absolute left-1/2 top-2 -translate-x-1/2 px-3 py-1.5 text-[11px] whitespace-nowrap pointer-events-none" role="status" data-testid="remote-held">
+            {ru ? 'Отпустите — правая кнопка, ведите — перетаскивание' : 'Lift for right click, move to drag'}
+          </p>
+        )}
+        {!picture && !ended && !waiting && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-[var(--text-muted)]">
             {ru ? 'Ждём изображение…' : 'Waiting for the picture…'}
+          </div>
+        )}
+        {waiting && !ended && (
+          <div className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none">
+            <p className="ms-card p-4 max-w-sm text-sm text-[var(--text-primary)] break-words" role="status" data-testid="remote-waiting">
+              {ru
+                ? `Подтвердите на телефоне «${session.device_name}»: там появился вопрос (или уведомление). Ответ ждём минуту.`
+                : `Confirm on the phone "${session.device_name}": a question (or a notification) has appeared there. The answer is awaited for a minute.`}
+            </p>
           </div>
         )}
         {leaving && !ended && (

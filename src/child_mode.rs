@@ -95,6 +95,16 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("DELETE", "/api/iptv/playlists/*", Gate::Adult),
     ("PUT", "/api/iptv/channels/*", Gate::Adult),
     ("GET", "/api/iptv/channels/*/address", Gate::Adult),
+    ("DELETE", "/api/iptv/history", Gate::Adult),
+    // Внешний торрент-движок: детскому профилю закрыт целиком.
+    ("GET", "/api/engine", Gate::Adult),
+    ("PUT", "/api/engine", Gate::Adult),
+    ("POST", "/api/engine/check", Gate::Adult),
+    ("POST", "/api/engine/open", Gate::Adult),
+    ("GET", "/api/engine/session/*", Gate::Adult),
+    ("DELETE", "/api/engine/session/*", Gate::Adult),
+    ("GET", "/api/engine/session/*/address", Gate::Adult),
+    ("GET", "/api/engine/stream/*", Gate::Adult),
     // Безопасность: пароль входа, второй фактор, чёрный список, TLS.
     ("GET", "/api/security/attempts", Gate::Adult),
     ("POST", "/api/security/password", Gate::Adult),
@@ -147,6 +157,8 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/remote/view/*/input", Gate::Adult),
     ("GET", "/api/remote/view/*/path", Gate::Adult),
     ("DELETE", "/api/remote/saved/*", Gate::Adult),
+    // Демонстрация экрана: детский профиль свой экран не показывает. Смотреть и останавливать можно всем.
+    ("POST", "/api/screen-share/start", Gate::Adult),
     // Проводник по сети: детский профиль не видит файлы этого и других устройств и не меняет доступ.
     ("GET", "/api/explorer/devices", Gate::Adult),
     ("POST", "/api/explorer/roots", Gate::Adult),
@@ -431,6 +443,42 @@ pub fn was_child(conn: &Connection, device_id: &str, seq: u64) -> rusqlite::Resu
     Ok(role.as_deref() == Some(crate::roles::ROLE_CHILD))
 }
 
+/// Может ли это событие уничтожать общее для семьи (очистить или удалить чат у всех). Детское устройство —
+/// нет. Бывшее детское, само объявившее себя взрослым, — только когда главное это подтвердило и автор подтверждение
+/// уже видел (`deps`): так все устройства решают одинаково, в каком бы порядке ни пришли события. Главному
+/// подтверждать себя некому.
+pub fn may_change_for_family(
+    conn: &Connection,
+    event: &crate::events::Event,
+) -> rusqlite::Result<bool> {
+    if was_child(conn, &event.device_id, event.seq)? {
+        return Ok(false);
+    }
+    let child_seq: Option<i64> = conn.query_row(
+        "SELECT MAX(seq) FROM device_role_history WHERE device_id=?1 AND role=?2 AND seq<?3",
+        params![event.device_id, crate::roles::ROLE_CHILD, event.seq as i64],
+        |r| r.get(0),
+    )?;
+    let Some(child_seq) = child_seq else {
+        return Ok(true);
+    };
+    if crate::ownership::was_owner(conn, &event.network_id, &event.device_id, event.seq)? {
+        return Ok(true);
+    }
+    let confirmed: Option<(Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT by_device, by_seq FROM device_role_confirmed WHERE device_id=?1 AND upto>=?2",
+            params![event.device_id, child_seq],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(confirmed.is_some_and(|(by, seq)| match (by, seq) {
+        (Some(by), Some(seq)) => event.deps.get(&by).copied().unwrap_or(0) >= seq as u64,
+        // Подтверждение прежней версии: номера не записаны.
+        _ => true,
+    }))
+}
+
 /// Можно ли считать устройство взрослым там, где решается судьба семьи (голоса, выборы, запасное главное).
 /// Свою роль устройство объявляет само, поэтому слову «я снова взрослое» после детского профиля здесь не верят:
 /// нужно подтверждение главного устройства (`device_role/confirm`).
@@ -471,10 +519,13 @@ pub fn project_confirm(conn: &Connection, event: &crate::events::Event) -> AppRe
         return Ok(());
     }
     conn.execute(
-        "INSERT INTO device_role_confirmed(device_id, upto) VALUES(?1, ?2)
-         ON CONFLICT(device_id) DO UPDATE SET upto=MAX(upto, excluded.upto)",
-        params![device, upto],
+        "INSERT INTO device_role_confirmed(device_id, upto, by_device, by_seq) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(device_id) DO UPDATE SET upto=excluded.upto, by_device=excluded.by_device, by_seq=excluded.by_seq
+          WHERE excluded.upto > device_role_confirmed.upto",
+        params![device, upto, event.device_id, event.seq as i64],
     )?;
+    // Действия, сделанные уже с этим подтверждением, могли прийти раньше него.
+    crate::chat::replay_confirmed(conn, device, &event.device_id, event.seq)?;
     Ok(())
 }
 

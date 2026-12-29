@@ -81,6 +81,8 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
         "remote_screen",
         "remote_busy",
         "remote_ended",
+        "remote_declined",
+        "remote_idle",
         "remote_handshake",
         "remote_replay",
     ];
@@ -99,6 +101,14 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
         StatusCode::TOO_MANY_REQUESTS => "remote_busy",
         _ => "remote_refused",
     }
+}
+
+/// Сеанса на той стороне больше нет.
+fn is_over(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("remote_ended" | "remote_declined" | "remote_idle")
+    )
 }
 
 /// Подписанный запрос управляемому. `first` — первый шаг: его можно повторить по новому соединению.
@@ -129,7 +139,7 @@ async fn post(
         return Ok(bytes);
     }
     let code = remote_code(status, &bytes);
-    let status = if code == "remote_ended" {
+    let status = if is_over(Some(code)) {
         StatusCode::GONE
     } else {
         StatusCode::CONFLICT
@@ -418,6 +428,8 @@ pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
         "device_name": target.name,
         "monitors": monitors,
         "monitor": reply.monitor,
+        "phone": reply.phone,
+        "confirm": reply.confirm,
         "remembered": remembered,
         "internet": online,
     }))
@@ -488,7 +500,7 @@ async fn exchange(
     let answer = post(node, &view.route, &view.public_key, &path, body, false)
         .await
         .inspect_err(|e| {
-            if e.code == Some("remote_ended") {
+            if is_over(e.code) {
                 forget(node, view_id);
             }
         })?;

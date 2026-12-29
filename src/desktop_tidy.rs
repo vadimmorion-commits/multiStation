@@ -575,6 +575,9 @@ pub struct Op {
     pub state: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// Куда «Отменить» начало возвращать: после обрыва там может остаться недописанная или уже готовая копия.
+    #[serde(default)]
+    pub back: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -623,6 +626,7 @@ pub fn plan(
             mtime: item.mtime,
             state: "planned".into(),
             error: None,
+            back: None,
         });
     }
     Ok(out)
@@ -759,10 +763,22 @@ fn same_content(a: &Path, b: &Path) -> bool {
     matches!((io::hash_file(a), io::hash_file(b)), (Ok(x), Ok(y)) if x == y)
 }
 
+/// Недописанная копия переноса между дисками (наш временный файл рядом с назначением).
+fn drop_part(target: &Path) {
+    let _ = std::fs::remove_file(io::long_path(&io::part_path(target)));
+}
+
 fn undo_one(batch_dir: &Path, batch: &mut Batch, i: usize) -> Result<(), String> {
     let op = batch.ops[i].clone();
-    // Обрыв посреди переноса между дисками мог оставить недописанную копию.
-    let _ = std::fs::remove_file(io::long_path(&io::part_path(&op.to)));
+    // Обрыв посреди переноса между дисками мог оставить недописанную копию — и там, и при прошлой отмене.
+    drop_part(&op.to);
+    if let Some(back) = &op.back {
+        drop_part(back);
+        // Прошлая отмена успела скопировать, но не убрала копию из папки назначения: второй копии не нужно.
+        if io::exists(back) && io::exists(&op.to) && same_content(back, &op.to) {
+            return std::fs::remove_file(io::long_path(&op.to)).map_err(|_| "io".into());
+        }
+    }
     let (at_from, at_to) = (io::exists(&op.from), io::exists(&op.to));
     if !at_to {
         return if at_from {
@@ -790,6 +806,7 @@ fn undo_one(batch_dir: &Path, batch: &mut Batch, i: usize) -> Result<(), String>
         io::ensure_dir(folder).map_err(|e| e.code().to_string())?;
     }
     batch.ops[i].state = "undoing".into();
+    batch.ops[i].back = Some(back.clone());
     save(batch_dir, batch).map_err(|_| "journal")?;
     move_file(&op.to, &back).map_err(|e| e.code().to_string())
 }
@@ -799,6 +816,11 @@ pub fn undo(batch_dir: &Path, id: &str) -> AppResult<Batch> {
     let mut batch =
         load(batch_dir, id).ok_or_else(|| AppError::not_found("Такого переноса нет в журнале"))?;
     for i in (0..batch.ops.len()).rev() {
+        // Неудавшийся перенос возвращать не надо, но его недописанная копия могла остаться (и не дала бы убрать
+        // созданную папку).
+        if batch.ops[i].state == "failed" {
+            drop_part(&batch.ops[i].to);
+        }
         if !matches!(
             batch.ops[i].state.as_str(),
             "moving" | "done" | "undoing" | "undo_failed"
@@ -1372,6 +1394,49 @@ mod tests {
         assert!(d.desktop.join("a.txt").exists() && d.desktop.join("b.txt").exists());
         assert!(!second_copy.exists());
         assert!(undo(&d.data, "..").is_err());
+    }
+
+    /// «Отменить» убирает недописанные копии: от неудавшегося переноса и от прерванной прошлой отмены.
+    #[test]
+    fn undo_cleans_up_partial_and_doubled_copies() {
+        let d = desk();
+        put(&d.desktop.join("a.txt"), "a");
+        put(&d.desktop.join("b.txt"), "b");
+        let items = scan_dirs(&d.desktop, None).unwrap();
+        let mut ops = plan(
+            &items,
+            &ids(&items, &["a.txt", "b.txt"]),
+            &d.dest,
+            true,
+            "2026-01-01",
+        )
+        .unwrap();
+        let folder = ops[0].to.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&folder).unwrap();
+        // Первый перенос не удался и оставил кусок копии.
+        ops[0].state = "failed".into();
+        put(&io::part_path(&ops[0].to), "half");
+        // Второй перенесён; прошлая отмена скопировала его под свободным именем (старое уже занято), но оборвалась.
+        std::fs::rename(&ops[1].from, &ops[1].to).unwrap();
+        put(&ops[1].from, "new file with the old name");
+        let back = d.desktop.join("b (2).txt");
+        std::fs::copy(&ops[1].to, &back).unwrap();
+        ops[1].state = "undoing".into();
+        ops[1].back = Some(back.clone());
+        let second = ops[1].to.clone();
+        let part = io::part_path(&ops[0].to);
+        let batch = Batch {
+            id: "2-x".into(),
+            created_at: String::new(),
+            dest: d.dest.clone(),
+            state: "partial".into(),
+            ops,
+            created_dirs: vec![folder.clone()],
+        };
+        save(&d.data, &batch).unwrap();
+        assert_eq!(undo(&d.data, "2-x").unwrap().state, "undone");
+        assert!(!part.exists() && !second.exists() && !folder.exists());
+        assert!(back.exists() && !d.desktop.join("b (3).txt").exists());
     }
 
     #[test]
