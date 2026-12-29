@@ -12,7 +12,7 @@ export interface ExplorerDevice {
 export interface Root {
   id: string;
   name: string;
-  kind: 'drive' | 'photos' | 'camera' | 'documents' | 'downloads' | 'home' | 'folder' | 'share';
+  kind: 'drive' | 'photos' | 'camera' | 'documents' | 'downloads' | 'desktop' | 'home' | 'folder' | 'share';
   write: boolean;
   replace: boolean;
   trash: boolean;
@@ -111,6 +111,17 @@ export const fetchDevices = (): Promise<{ me: ExplorerDevice; devices: ExplorerD
 export const fetchRoots = (device: string): Promise<{ access: 'full' | 'shares' | 'none'; roots: Root[] }> =>
   nodeApi('/api/explorer/roots', 'POST', { device });
 export const fetchListing = (place: Place): Promise<Listing> => nodeApi('/api/explorer/list', 'POST', place);
+/** Картинка файла для значка: байты миниатюры или самого файла. */
+export async function fetchThumb(place: Place, signal?: AbortSignal): Promise<Blob> {
+  const res = await fetch('/api/explorer/thumb', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(place),
+    signal,
+  });
+  if (!res.ok) throw new ApiError(res.status, '', '/api/explorer/thumb');
+  return res.blob();
+}
 export const makeFolder = (place: Place) => nodeApi('/api/explorer/mkdir', 'POST', place);
 export const fetchPlan = (t: Transfer): Promise<Plan> => nodeApi('/api/explorer/plan', 'POST', t);
 export const startCopy = (t: Transfer): Promise<{ id: string }> => nodeApi('/api/explorer/copy', 'POST', t);
@@ -194,6 +205,8 @@ export function rootName(root: Root, ru: boolean): string {
       return ru ? 'Документы' : 'Documents';
     case 'downloads':
       return ru ? 'Загрузки' : 'Downloads';
+    case 'desktop':
+      return ru ? 'Рабочий стол' : 'Desktop';
     case 'home':
       return ru ? 'Домашняя папка' : 'Home folder';
     default:

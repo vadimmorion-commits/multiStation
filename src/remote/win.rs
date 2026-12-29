@@ -383,6 +383,10 @@ impl Backend for Windows {
                         }
                         send(key_input(scan, flags));
                     }
+                    Action::Text { unit } => {
+                        send(key_input(unit, KEYEVENTF_UNICODE));
+                        send(key_input(unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                    }
                 }
             }
         }

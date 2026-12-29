@@ -206,6 +206,26 @@ test('проводник: доступ, копирование, занятые �
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
     await shot(page, 'desktop.png');
 
+    // Виды: значки с картинками (своими и с другого устройства), список и снова таблица.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWmjtwAAAABJRU5ErkJggg==', 'base64');
+    writeFileSync(path.join(mine.files, 'своя.png'), png);
+    writeFileSync(path.join(home.files, 'Архив', 'чужая.png'), png);
+    const left = page.getByTestId('explorer-panel-left');
+    await left.getByRole('button', { name: 'Обновить' }).click();
+    await right.getByRole('button', { name: 'Обновить' }).click();
+    await left.getByTestId('explorer-view-left').selectOption('medium');
+    await right.getByTestId('explorer-view-right').selectOption('small');
+    await expect(row(page, 'left', 'своя.png').getByTestId('explorer-thumb')).toBeVisible();
+    await expect(row(page, 'right', 'чужая.png').getByTestId('explorer-thumb')).toBeVisible();
+    await row(page, 'left', 'своя.png').getByRole('checkbox').check();
+    await expect(page.getByTestId('explorer-copy')).toBeEnabled();
+    await shot(page, 'icons.png');
+    await left.getByTestId('explorer-view-left').selectOption('list');
+    await expect(row(page, 'left', 'своя.png')).toBeVisible();
+    await shot(page, 'list.png');
+    await left.getByTestId('explorer-view-left').selectOption('table');
+    await right.getByTestId('explorer-view-right').selectOption('table');
+
     // Узкий экран: одна панель и переключатель, без прокрутки вбок.
     await page.setViewportSize({ width: 390, height: 800 });
     await page.getByTestId('explorer-tab-left').click();

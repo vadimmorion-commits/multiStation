@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 /// Событий в одной посылке не больше.
 pub const MAX_EVENTS: usize = 256;
 const MAX_WHEEL: i32 = 1200;
+/// Знаков в одном тексте не больше.
+const MAX_TEXT: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -28,6 +30,8 @@ pub enum InputEvent {
     },
     /// `code` — `KeyboardEvent.code` (физическая клавиша; раскладка — управляемого компьютера).
     Key { code: String, down: bool },
+    /// Готовый текст с экранной клавиатуры телефона: раскладка управляемого компьютера на него не влияет.
+    Text { text: String },
     /// Отпустить всё (окно управляющего потеряло фокус).
     Release,
 }
@@ -99,6 +103,15 @@ impl Held {
                     down: *down,
                 }]
             }
+            // Управляющие знаки не набираются: для Enter и Tab есть клавиши.
+            InputEvent::Text { text } => text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_TEXT)
+                .collect::<String>()
+                .encode_utf16()
+                .map(|unit| Action::Text { unit })
+                .collect(),
             InputEvent::Release => self.release(),
         }
     }
@@ -277,6 +290,26 @@ mod tests {
                 &MONITOR
             )
             .is_empty());
+    }
+
+    #[test]
+    fn text_is_typed_as_utf16_without_control_characters() {
+        let mut held = Held::default();
+        let out = held.apply(
+            &InputEvent::Text {
+                text: "Жя\n\u{1F600}".into(),
+            },
+            &MONITOR,
+        );
+        let units: Vec<u16> = "Жя\u{1F600}".encode_utf16().collect();
+        assert_eq!(
+            out,
+            units
+                .into_iter()
+                .map(|unit| Action::Text { unit })
+                .collect::<Vec<_>>()
+        );
+        assert!(held.is_empty());
     }
 
     #[test]

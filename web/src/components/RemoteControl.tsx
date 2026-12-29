@@ -279,6 +279,8 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const [available, setAvailable] = useState(true);
   const [picture, setPicture] = useState(false);
   const [ended, setEnded] = useState('');
+  // Переспрашиваем: кнопку легко задеть пальцем.
+  const [leaving, setLeaving] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const monitorRef = useRef(monitor);
@@ -767,12 +769,18 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     }
   };
 
+  // Текст уходит как есть (на языке телефона); с зажатым Ctrl или Alt — клавишами, чтобы работали сочетания.
+  const typeText = (text: string) => {
+    if (!text) return;
+    send(...(ctrlRef.current || altRef.current ? textInputEvents(text) : [{ t: 'text', text } as RemoteInput]));
+  };
+
   const onTouchKeyboardInput = (e: React.FormEvent<HTMLInputElement>) => {
     const el = e.currentTarget;
     const value = el.value;
     const prev = lastText.current;
     if (value.length > prev.length && value.startsWith(prev)) {
-      send(...textInputEvents(value.slice(prev.length)));
+      typeText(value.slice(prev.length));
     } else if (value.length < prev.length && prev.startsWith(value)) {
       for (let i = 0; i < prev.length - value.length; i += 1) {
         send({ t: 'key', code: 'Backspace', down: true }, { t: 'key', code: 'Backspace', down: false });
@@ -781,7 +789,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       for (let i = 0; i < prev.length; i += 1) {
         send({ t: 'key', code: 'Backspace', down: true }, { t: 'key', code: 'Backspace', down: false });
       }
-      send(...textInputEvents(value));
+      typeText(value);
     }
     lastText.current = value;
   };
@@ -807,7 +815,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
             type="button"
             className="ms-btn-primary text-xs py-1 px-2.5 shrink-0"
             style={{ backgroundColor: 'var(--status-danger)', color: 'var(--accent-ink)' }}
-            onClick={disconnect}
+            onClick={() => (ended ? disconnect() : setLeaving(true))}
             data-testid="remote-disconnect"
           >
             {ru ? 'Отключиться' : 'Disconnect'}
@@ -962,6 +970,23 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
         {!picture && !ended && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-[var(--text-muted)]">
             {ru ? 'Ждём изображение…' : 'Waiting for the picture…'}
+          </div>
+        )}
+        {leaving && !ended && (
+          <div className="absolute inset-0 flex items-center justify-center p-4 bg-black/60">
+            <div className="ms-card p-5 space-y-4 w-full max-w-sm" role="alertdialog" data-testid="remote-leave">
+              <p className="text-sm text-[var(--text-primary)] break-words">
+                {ru ? `Отключиться от «${session.device_name}»?` : `Disconnect from "${session.device_name}"?`}
+              </p>
+              <div className="flex flex-col gap-2">
+                <button type="button" className="ms-btn-secondary text-sm py-3 justify-center" onClick={() => setLeaving(false)} data-testid="remote-stay">
+                  {ru ? 'Остаться' : 'Stay'}
+                </button>
+                <button type="button" className="ms-btn-primary text-sm py-3 justify-center" onClick={disconnect} data-testid="remote-leave-ok">
+                  {ru ? 'Отключиться' : 'Disconnect'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
         {ended && (

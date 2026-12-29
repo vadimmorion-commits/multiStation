@@ -35,35 +35,39 @@ pub struct Folders {
 }
 
 /// Известные папки Windows: учитывают перенос рабочего стола и «Документов» (например в OneDrive).
+/// Где лежит известная папка Windows («Рабочий стол», «Документы», «Загрузки»).
+#[cfg(windows)]
+pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: система выделяет строку с завершающим нулём, освобождаем её CoTaskMemFree в любом случае.
+    unsafe {
+        let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw);
+        let path = (hr >= 0 && !raw.is_null()).then(|| {
+            let mut len = 0;
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
+                raw, len,
+            )))
+        });
+        CoTaskMemFree(raw as *const _);
+        path
+    }
+}
+
 #[cfg(windows)]
 pub fn known_folders() -> Option<Folders> {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_PublicDesktop, SHGetKnownFolderPath,
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_PublicDesktop,
     };
-    fn get(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-        use std::os::windows::ffi::OsStringExt;
-        let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
-        // SAFETY: система выделяет строку с завершающим нулём, освобождаем её CoTaskMemFree в любом случае.
-        unsafe {
-            let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw);
-            let path = (hr >= 0 && !raw.is_null()).then(|| {
-                let mut len = 0;
-                while *raw.add(len) != 0 {
-                    len += 1;
-                }
-                PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(
-                    raw, len,
-                )))
-            });
-            CoTaskMemFree(raw as *const _);
-            path
-        }
-    }
     Some(Folders {
-        desktop: get(&FOLDERID_Desktop)?,
-        public_desktop: get(&FOLDERID_PublicDesktop),
-        documents: get(&FOLDERID_Documents)?,
+        desktop: known_folder(&FOLDERID_Desktop)?,
+        public_desktop: known_folder(&FOLDERID_PublicDesktop),
+        documents: known_folder(&FOLDERID_Documents)?,
     })
 }
 

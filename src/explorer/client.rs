@@ -158,6 +158,12 @@ pub async fn call<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| refused("explorer_io"))
 }
 
+pub async fn thumb(node: &Node, peer: &Peer, root: &str, parts: &[String]) -> AppResult<Vec<u8>> {
+    let body = json!({ "root": root, "parts": parts });
+    let response = send(node, peer, "thumb", serde_json::to_vec(&body)?).await?;
+    body_of(response, super::fsops::MAX_PREVIEW).await
+}
+
 pub async fn read(
     node: &Node,
     peer: &Peer,

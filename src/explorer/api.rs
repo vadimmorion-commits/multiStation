@@ -8,6 +8,7 @@ use super::{paths, roots};
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use axum::extract::{Path, State};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rusqlite::params;
@@ -20,6 +21,7 @@ pub fn local_routes() -> Router<Arc<Node>> {
         .route("/api/explorer/devices", get(devices))
         .route("/api/explorer/roots", post(list_roots))
         .route("/api/explorer/list", post(list))
+        .route("/api/explorer/thumb", post(thumb))
         .route("/api/explorer/mkdir", post(mkdir))
         .route("/api/explorer/plan", post(plan))
         .route("/api/explorer/copy", post(copy))
@@ -110,6 +112,14 @@ async fn list(State(node): State<Arc<Node>>, Json(body): Json<Place>) -> AppResu
     paths::check_parts(&body.parts)?;
     let side = Side::new(&node, &body.device)?;
     Ok(Json(side.list(&node, &body.root, &body.parts).await?))
+}
+
+async fn thumb(State(node): State<Arc<Node>>, Json(body): Json<Place>) -> AppResult<Response> {
+    adult(&node)?;
+    paths::check_parts(&body.parts)?;
+    let side = Side::new(&node, &body.device)?;
+    let data = side.thumb(&node, &body.root, &body.parts).await?;
+    Ok(super::host::image_response(data))
 }
 
 async fn mkdir(State(node): State<Arc<Node>>, Json(body): Json<Place>) -> AppResult<Json<Value>> {

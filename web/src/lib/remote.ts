@@ -49,6 +49,7 @@ export type RemoteInput =
   | { t: 'button'; b: 'left' | 'right' | 'middle' | 'back' | 'forward'; down: boolean; x: number; y: number }
   | { t: 'wheel'; dx: number; dy: number }
   | { t: 'key'; code: string; down: boolean }
+  | { t: 'text'; text: string }
   | { t: 'release' };
 
 export interface RemoteFrame {

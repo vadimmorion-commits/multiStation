@@ -9,6 +9,7 @@ import { useModal } from '../lib/useModal';
 import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
 import { ChildModeNotice } from './ChildModeNotice';
 import { ExplorerAccessDialog } from './ExplorerAccessDialog';
+import { EntriesView, useExplorerView, ViewSwitch } from './ExplorerViews';
 import { Icon } from './Icons';
 
 type Side = 'left' | 'right';
@@ -481,6 +482,7 @@ const PanelView: React.FC<{
     return saved ? saved === '1' : window.matchMedia('(pointer: coarse)').matches;
   });
   const anchor = useRef('');
+  const [view, setView] = useExplorerView(side);
   const enter = (name: string) => panel.go({ parts: [...place.parts, name] });
   const pick = (name: string, dir: boolean, event: React.MouseEvent) => {
     // detail 0 — это Enter с клавиатуры: он открывает, как и в проводнике.
@@ -594,74 +596,34 @@ const PanelView: React.FC<{
         <p className="p-4 text-xs text-[var(--text-muted)]">{t('Загрузка…', 'Loading…')}</p>
       ) : (
         <div className="overflow-auto h-[26rem] max-h-[55dvh] min-h-[14rem]">
-          <label className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-[var(--text-muted)]">
-            <input
-              type="checkbox"
-              data-testid={`explorer-one-tap-${side}`}
-              checked={oneTap}
-              onChange={(event) => {
-                localStorage.setItem(ONE_TAP_KEY, event.target.checked ? '1' : '0');
-                setOneTap(event.target.checked);
-              }}
-            />
-            {t('Открывать папку одним нажатием', 'Open a folder with one tap')}
-          </label>
-          <table className="w-full text-xs table-fixed">
-            <thead className="sticky top-0 bg-[var(--bg-surface)] text-[10px] text-[var(--text-muted)]">
-              <tr>
-                <th className="w-8 py-1">
-                  <input type="checkbox" aria-label={t('Выбрать всё', 'Select all')} checked={all} onChange={() => panel.setSelected(all ? [] : entries.map((e) => e.name))} />
-                </th>
-                <th className="text-left font-normal">{t('Имя', 'Name')}</th>
-                <th className="text-right font-normal w-20">{t('Размер', 'Size')}</th>
-                <th className="text-right font-normal w-24 pr-2 hidden sm:table-cell">{t('Изменён', 'Changed')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {place.parts.length > 0 && (
-                <tr className="border-t border-[var(--border-hairline)]">
-                  <td />
-                  <td colSpan={3}>
-                    <button type="button" data-testid="explorer-up" className="w-full text-left py-1.5" onClick={() => panel.go({ parts: place.parts.slice(0, -1) })}>
-                      .. {t('(наверх)', '(up)')}
-                    </button>
-                  </td>
-                </tr>
-              )}
-              {entries.slice(0, panel.limit).map((e) => {
-                const marked = selected.includes(e.name);
-                return (
-                  <tr key={e.name} data-testid="explorer-row" data-name={e.name} className={`border-t border-[var(--border-hairline)] ${marked ? 'bg-[var(--accent-soft)]' : ''}`}>
-                    <td className="text-center">
-                      <input type="checkbox" aria-label={t(`Выбрать ${e.name}`, `Select ${e.name}`)} checked={marked} onChange={() => toggle(e.name)} />
-                    </td>
-                    <td className="min-w-0">
-                      <button
-                        type="button"
-                        data-testid="explorer-name"
-                        title={e.name}
-                        className="flex w-full items-center gap-1.5 py-1.5 text-left min-w-0"
-                        onClick={(event) => pick(e.name, e.dir, event)}
-                        onDoubleClick={() => e.dir && !oneTap && enter(e.name)}
-                        onKeyDown={(event) => {
-                          if (event.key === ' ') {
-                            event.preventDefault();
-                            toggle(e.name);
-                          }
-                        }}
-                      >
-                        <Icon name={e.dir ? 'folder' : 'files'} size={14} className={`shrink-0 ${e.dir ? 'text-[var(--status-warn)]' : 'text-[var(--text-muted)]'}`} />
-                        <span className={`truncate ${e.dir ? 'font-semibold' : ''}`}>{e.name}</span>
-                        {e.link && <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{t('ссылка', 'link')}</span>}
-                      </button>
-                    </td>
-                    <td className="text-right tabular-nums text-[var(--text-muted)]">{e.dir ? '' : ex.sizeText(e.size, ru)}</td>
-                    <td className="text-right tabular-nums text-[var(--text-muted)] pr-2 hidden sm:table-cell">{e.mtime ? new Date(e.mtime * 1000).toLocaleDateString(ru ? 'ru-RU' : 'en-GB') : ''}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 py-1 text-[11px] text-[var(--text-muted)]">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                data-testid={`explorer-one-tap-${side}`}
+                checked={oneTap}
+                onChange={(event) => {
+                  localStorage.setItem(ONE_TAP_KEY, event.target.checked ? '1' : '0');
+                  setOneTap(event.target.checked);
+                }}
+              />
+              {t('Открывать папку одним нажатием', 'Open a folder with one tap')}
+            </label>
+            <ViewSwitch ru={ru} side={side} view={view} onChange={setView} />
+          </div>
+          <EntriesView
+            ru={ru}
+            view={view}
+            place={place}
+            entries={entries.slice(0, panel.limit)}
+            selected={selected}
+            all={all}
+            onAll={() => panel.setSelected(all ? [] : entries.map((e) => e.name))}
+            onUp={place.parts.length > 0 ? () => panel.go({ parts: place.parts.slice(0, -1) }) : undefined}
+            onToggle={toggle}
+            onPick={pick}
+            onDoubleClick={(e) => e.dir && !oneTap && enter(e.name)}
+          />
           {entries.length === 0 && <p className="p-4 text-xs text-[var(--text-muted)]">{t('Папка пуста.', 'The folder is empty.')}</p>}
           {entries.length > panel.limit && (
             <button type="button" className="ms-btn-secondary text-xs m-2" onClick={panel.more}>

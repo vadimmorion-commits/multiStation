@@ -229,7 +229,7 @@ async fn nothing_is_open_by_default_and_outsiders_are_refused() {
     assert_eq!(status, 200, "{roots}");
     assert_eq!(roots["access"], "none");
     assert_eq!(roots["roots"].as_array().unwrap().len(), 0);
-    for op in ["list", "mkdir", "trash"] {
+    for op in ["list", "thumb", "mkdir", "trash"] {
         let (status, reply) =
             raw(&a, &b, op, json!({ "root": "t0", "parts": ["secret.txt"] })).await;
         assert_eq!(
@@ -350,6 +350,20 @@ async fn own_device_copies_both_ways_without_silent_overwrite() {
     };
     assert_eq!(modified(&a), modified(&b), "время изменения сохраняется");
 
+    // Картинка для значка: своя и с другого устройства; не картинка так не читается.
+    let picture = b"\x89PNG not really a picture";
+    b.write("Фото/pic.png", picture);
+    let side = jobs::Side::new(&a.node, &b.id()).unwrap();
+    let preview = side
+        .thumb(&a.node, "t0", &["Фото".into(), "pic.png".into()])
+        .await
+        .unwrap();
+    assert_eq!(preview, picture);
+    assert!(side
+        .thumb(&a.node, "t0", &["Фото".into(), "big.bin".into()])
+        .await
+        .is_err());
+
     // Обратно: на другое устройство.
     a.write("report.txt", b"v1");
     let sent = transfer(
@@ -444,7 +458,7 @@ async fn paths_cannot_leave_the_root_or_reach_program_data() {
         vec!["Windows"],
         vec!["ok", "a.txt."],
     ] {
-        for op in ["list", "read", "mkdir", "trash"] {
+        for op in ["list", "read", "thumb", "mkdir", "trash"] {
             // `PROGRA~1` на Linux — обычное имя: «создать» создало бы настоящую папку, поэтому не просим.
             if bad == ["PROGRA~1"] && op == "mkdir" {
                 continue;
@@ -820,6 +834,7 @@ fn every_local_route_is_closed_to_a_child_profile() {
         ("GET", "/api/explorer/devices"),
         ("POST", "/api/explorer/roots"),
         ("POST", "/api/explorer/list"),
+        ("POST", "/api/explorer/thumb"),
         ("POST", "/api/explorer/mkdir"),
         ("POST", "/api/explorer/plan"),
         ("POST", "/api/explorer/copy"),

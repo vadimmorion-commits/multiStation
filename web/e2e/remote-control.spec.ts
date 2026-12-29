@@ -172,6 +172,11 @@ test('управление экраном: разрешить, подключи�
 
     // Shift всё ещё зажат: отключение должно отпустить его на управляемом.
     await session.getByTestId('remote-disconnect').click();
+    // Случайное нажатие не отключает.
+    await session.getByTestId('remote-stay').click();
+    await expect(session.getByTestId('remote-leave')).toHaveCount(0);
+    await session.getByTestId('remote-disconnect').click();
+    await session.getByTestId('remote-leave-ok').click();
     await expect(session).toHaveCount(0);
     await expect
       .poll(() => home!.input().split('\n').filter((l) => l.includes('"scan":42')).pop() || '')
@@ -304,14 +309,15 @@ test('телефон 390 px: касания, долгое нажатие, пер
     await touch('touchEnd', []);
     await expect.poll(() => screen.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(zoomed);
 
-    // Экранная клавиатура: текст уходит клавишами, Shift поднимается для заглавных.
+    // Экранная клавиатура: текст уходит как набран, раскладка компьютера не влияет.
     await session.getByTestId('remote-keyboard').click();
     const keys = session.getByTestId('remote-keyboard-input');
     await expect(keys).toBeVisible();
-    await keys.fill('Hi!');
-    await expect.poll(() => input()).toContain('"scan":35');
-    expect(input()).toContain('"scan":23');
-    expect(input()).toContain('"scan":2');
+    await keys.fill('Жи!');
+    // Коды UTF-16: «Ж», «и», «!».
+    await expect.poll(() => input()).toContain('"unit":1046');
+    expect(input()).toContain('"unit":1080');
+    expect(input()).toContain('"unit":33');
     await session.getByTestId('remote-enter').click();
     await expect.poll(() => input()).toContain('"scan":28');
     await session.getByTestId('remote-esc').click();
@@ -335,6 +341,7 @@ test('телефон 390 px: касания, долгое нажатие, пер
     const off = await session.getByTestId('remote-disconnect').boundingBox();
     expect(off && off.y >= 0 && off.y + off.height <= 844).toBeTruthy();
     await session.getByTestId('remote-disconnect').click();
+    await session.getByTestId('remote-leave-ok').click();
     await expect(session).toHaveCount(0);
   } finally {
     if (context) await context.close();

@@ -97,6 +97,25 @@ impl Side {
         }
     }
 
+    pub async fn thumb(
+        &self,
+        node: &Arc<Node>,
+        root: &str,
+        parts: &[String],
+    ) -> AppResult<Vec<u8>> {
+        match self {
+            Side::Local => {
+                let (node, root, parts) = (Arc::clone(node), root.to_string(), parts.to_vec());
+                blocking(move || {
+                    let env = roots::owner(&node);
+                    fsops::preview(&env, env.root(&root)?, &parts, &node.data_dir)
+                })
+                .await
+            }
+            Side::Peer(peer) => client::thumb(node, peer, root, parts).await,
+        }
+    }
+
     pub async fn mkdir(&self, node: &Arc<Node>, root: &str, parts: &[String]) -> AppResult<()> {
         match self {
             Side::Local => {

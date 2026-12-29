@@ -1,6 +1,7 @@
 //! Корни и запреты этого устройства.
 //!
-//! Windows — локальные и съёмные диски без системных мест; Android — только «Фото», «Камера», «Документы»,
+//! Windows — локальные и съёмные диски без системных мест и быстрые переходы в «Загрузки», «Рабочий стол»
+//! и «Документы»; Android — только «Фото», «Камера», «Документы»,
 //! «Загрузки»; прочие системы — домашняя папка.
 
 use super::access::{Level, Share};
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct Root {
     pub id: String,
     pub name: String,
-    /// `drive`, `photos`, `camera`, `documents`, `downloads`, `home`, `folder` или `share`.
+    /// `drive`, `photos`, `camera`, `documents`, `downloads`, `desktop`, `home`, `folder` или `share`.
     pub kind: &'static str,
     /// Раскрытый путь.
     pub path: PathBuf,
@@ -94,7 +95,25 @@ fn system_roots() -> Vec<(String, String, &'static str, PathBuf)> {
                 )
             })
         })
+        .chain(user_folders())
         .collect()
+}
+
+/// Быстрые переходы: те же файлы, что и на дисках, но без поиска по профилю. Где папка лежит на самом деле,
+/// говорит Windows (её могли перенести, например в OneDrive).
+#[cfg(windows)]
+fn user_folders() -> impl Iterator<Item = (String, String, &'static str, PathBuf)> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads};
+    [
+        ("downloads", "Загрузки", &FOLDERID_Downloads),
+        ("desktop", "Рабочий стол", &FOLDERID_Desktop),
+        ("documents", "Документы", &FOLDERID_Documents),
+    ]
+    .into_iter()
+    .filter_map(|(id, name, folder)| {
+        let path = crate::desktop_tidy::known_folder(folder)?;
+        Some((id.to_string(), name.to_string(), id, path))
+    })
 }
 
 #[cfg(target_os = "android")]

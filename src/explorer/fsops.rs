@@ -174,6 +174,43 @@ pub fn read_chunk(
     })
 }
 
+/// Картинка для значка в панели больше этого размера без системной миниатюры не отдаётся.
+pub const MAX_PREVIEW: usize = 12 * 1024 * 1024;
+
+/// Картинка для значка: маленький JPEG от системы (Windows), иначе сам файл, если он невелик — уменьшит окно.
+pub fn preview(
+    env: &Env,
+    root: &Root,
+    parts: &[String],
+    data_dir: &std::path::Path,
+) -> AppResult<Vec<u8>> {
+    let path = paths::resolve(&env.policy, &root.path, parts)?;
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic"].contains(&extension.as_str()) {
+        return Err(paths::missing());
+    }
+    let file = std::fs::File::open(&path).map_err(io_error)?;
+    paths::opened_inside(&env.policy, &root.path, &file)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() {
+        return Err(paths::missing());
+    }
+    if let Some(bytes) = crate::thumbs::get(data_dir, &path) {
+        return Ok(bytes);
+    }
+    let mut data = Vec::new();
+    file.take(MAX_PREVIEW as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(io_error)?;
+    if data.len() > MAX_PREVIEW {
+        return Err(paths::missing());
+    }
+    Ok(data)
+}
+
 /// Новая папка; уже существующая — не ошибка (`false`).
 pub fn mkdir(env: &Env, root: &Root, parts: &[String]) -> AppResult<bool> {
     if !root.write {

@@ -149,6 +149,7 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("GET", "/api/explorer/devices", Gate::Adult),
     ("POST", "/api/explorer/roots", Gate::Adult),
     ("POST", "/api/explorer/list", Gate::Adult),
+    ("POST", "/api/explorer/thumb", Gate::Adult),
     ("POST", "/api/explorer/mkdir", Gate::Adult),
     ("POST", "/api/explorer/plan", Gate::Adult),
     ("POST", "/api/explorer/copy", Gate::Adult),

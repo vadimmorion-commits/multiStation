@@ -58,6 +58,7 @@ pub fn peer_routes() -> Router<Arc<Node>> {
         .route("/api/peer/explorer/{to}/roots", post(list_roots))
         .route("/api/peer/explorer/{to}/list", post(list))
         .route("/api/peer/explorer/{to}/read", post(read))
+        .route("/api/peer/explorer/{to}/thumb", post(thumb))
         .route("/api/peer/explorer/{to}/mkdir", post(mkdir))
         .route("/api/peer/explorer/{to}/begin", post(begin))
         .route("/api/peer/explorer/{to}/chunk/{id}/{offset}", post(chunk))
@@ -207,6 +208,25 @@ async fn read(State(node): State<Arc<Node>>, req: Request) -> AppResult<Response
         chunk.data,
     )
         .into_response())
+}
+
+async fn thumb(State(node): State<Arc<Node>>, req: Request) -> AppResult<Response> {
+    let data = serve(node, req, |node, _, env, body: Place| {
+        fsops::preview(&env, env.root(&body.root)?, &body.parts, &node.data_dir)
+    })
+    .await?;
+    Ok(image_response(data))
+}
+
+pub fn image_response(data: Vec<u8>) -> Response {
+    (
+        [
+            ("content-type", "application/octet-stream"),
+            ("cache-control", "no-store"),
+        ],
+        data,
+    )
+        .into_response()
 }
 
 async fn mkdir(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
