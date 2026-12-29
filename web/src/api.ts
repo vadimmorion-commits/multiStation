@@ -710,17 +710,37 @@ export async function savePhotoFolders(folders: string[]): Promise<string[]> {
   return (data && data.folders) || [];
 }
 
-/** Сначала отдаёт `onFirst` первую страницу большого списка, потом дочитывает остальное. */
+/** Сначала отдаёт `onFirst` первую страницу большого списка, потом дочитывает остальное страницами. */
 const FIRST_PAGE = 300;
+const NEXT_PAGE = 1000;
 async function fetchPaged(url: string, key: 'items' | 'photos', onFirst?: (part: any[]) => void): Promise<any> {
-  if (!onFirst) return fetchJson(url);
-  const first = await fetchJson(`${url}?limit=${FIRST_PAGE}`);
-  const head: any[] = (first && first[key]) || [];
-  if (!(first?.total > head.length)) return first;
-  onFirst(head);
-  // Смещение — размер страницы: у медиатеки она считается по каждому виду отдельно.
-  const rest = await fetchJson(`${url}?offset=${FIRST_PAGE}`);
-  return { ...rest, [key]: head.concat((rest && rest[key]) || []) };
+  const all: any[] = [];
+  let meta: any = {};
+  let total = 0;
+  let offset = 0;
+  let first = true;
+  for (;;) {
+    const limit = first ? FIRST_PAGE : NEXT_PAGE;
+    const res = await fetchJson(`${url}?offset=${offset}&limit=${limit}`);
+    if (first) {
+      meta = res || {};
+      total = Number(res?.total) || 0;
+      const head: any[] = (res && res[key]) || [];
+      all.push(...head);
+      if (!(total > all.length)) break;
+      if (onFirst) onFirst(all.slice());
+      first = false;
+    } else {
+      const part: any[] = (res && res[key]) || [];
+      if (res && res.tags_pending !== undefined) meta = { ...meta, tags_pending: res.tags_pending };
+      if (res && res.total !== undefined) total = Number(res.total) || total;
+      all.push(...part);
+      if (!part.length || all.length >= total) break;
+    }
+    // Смещение — сумма размеров страниц: у медиатеки оно считается по каждому виду отдельно.
+    offset += limit;
+  }
+  return { ...meta, [key]: all };
 }
 
 type FramePhoto = { path: string; name: string; folder?: string; size?: number; mtime?: number; document?: boolean };

@@ -54,7 +54,7 @@ export const HolidayHint: React.FC<{
               ambientStyle: cfg.style === 'off' ? 'ornament' : cfg.style,
               ambientHintSeen: holiday.key,
             });
-            onNotify(ru ? 'Готово. Изменить или выключить: Настройки → Внешний вид' : 'Done. Change or turn off: Settings → Appearance');
+            onNotify(ru ? 'Готово. Изменить или выключить: Настройки → Вид и темы' : 'Done. Change or turn off: Settings → Appearance');
           }}
         >
           {ru ? 'Украсить' : 'Decorate'}

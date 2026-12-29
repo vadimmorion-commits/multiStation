@@ -3,6 +3,7 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { openBlock } from './settings-blocks';
 
 // Удалённое управление: два настоящих узла, экран и ввод на обоих подменены (DPP_REMOTE_FAKE).
 // Настоящий экран не снимается, настоящий ввод не подаётся; всё по 127.0.0.1.
@@ -31,9 +32,9 @@ async function start(name: string, port: number) {
     });
   });
   const u = new URL(url);
-  const call = async (p: string, body?: unknown): Promise<any> => {
+  const call = async (p: string, body?: unknown, method?: string): Promise<any> => {
     const r = await fetch(u.origin + p, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: method || (body === undefined ? 'GET' : 'POST'),
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${u.searchParams.get('t')}` },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -85,6 +86,7 @@ test('управление экраном: разрешить, подключи�
     await open(host, home);
     await host.getByRole('button', { name: 'Настройки' }).first().click();
     await host.getByRole('button', { name: /Безопасность/ }).first().click();
+    await openBlock(host, 'sec-remote-accordion');
     const panel = host.getByTestId('remote-panel');
     await expect(panel.getByTestId('remote-enabled')).not.toBeChecked();
     await panel.getByTestId('remote-enabled').click();
@@ -191,6 +193,151 @@ test('управление экраном: разрешить, подключи�
     await expect(page.getByTestId('remote-session')).toHaveCount(0);
   } finally {
     for (const c of contexts) await c.close();
+    stop(mine);
+    stop(home);
+  }
+});
+
+test('телефон 390 px: касания, долгое нажатие, перетаскивание, два пальца, клавиатура и кнопки', async ({ browser }) => {
+  test.setTimeout(120_000);
+  let mine: Node | undefined;
+  let home: Node | undefined;
+  let context: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+  try {
+    mine = await start('Телефон', 3975);
+    home = await start('Рабочий ПК', 3976);
+    await mine.call('/api/network/create', { name: 'Семья' });
+    const invite = await mine.call('/api/network/invite', {});
+    const code = invite.invite_code;
+    const first = await home.call('/api/network/join', { invite_code: code });
+    if (!first.joined) {
+      const id = (await home.call('/api/status')).identity.device_id;
+      await mine.call(`/api/devices/${id}/approve`, {});
+      await home.call('/api/network/join', { invite_code: code });
+    }
+    await home.call('/api/remote/settings', { enabled: true, access_password: PASSWORD }, 'PUT');
+
+    context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    // Так выглядит узел на Android: свой экран не показывает, управлять чужим умеет, пароль не запоминает.
+    await context.route('**/api/remote/status', async (route) => {
+      const response = await route.fetch();
+      const status = await response.json();
+      await route.fulfill({ response, json: { ...status, supported: false, control: true, remember: false } });
+    });
+    const page = await context.newPage();
+    await open(page, mine);
+    await page.getByRole('button', { name: 'Сеть и каналы' }).first().click();
+    await page.getByTestId('remote-open').click();
+    const dialog = page.getByTestId('remote-connect');
+    await expect(dialog.getByTestId('remote-remember')).toHaveCount(0);
+    await dialog.getByTestId('remote-password').fill(PASSWORD);
+    await dialog.getByTestId('remote-connect-ok').click();
+
+    const session = page.getByTestId('remote-session');
+    const screen = session.getByTestId('remote-screen');
+    await expect(screen).toHaveAttribute('width', '640', { timeout: 15_000 });
+    await expect(session.getByTestId('remote-disconnect')).toBeVisible();
+    expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+    for (const id of ['remote-disconnect', 'remote-esc', 'remote-tab', 'remote-enter', 'remote-win', 'remote-ctrl', 'remote-alt', 'remote-keyboard']) {
+      const b = await session.getByTestId(id).boundingBox();
+      expect(b, id).toBeTruthy();
+      expect(b!.x >= 0 && b!.x + b!.width <= 390 && b!.y >= 0 && b!.y + b!.height <= 844, id).toBeTruthy();
+    }
+    const canvasBox = (await screen.boundingBox())!;
+    const headerBottom = await session.evaluate((el) => {
+      const firstBar = el.firstElementChild as HTMLElement;
+      return firstBar.getBoundingClientRect().bottom;
+    });
+    expect(canvasBox.y).toBeGreaterThanOrEqual(headerBottom - 1);
+
+    const input = () => home!.input();
+    const cdp = await context.newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', points: { x: number; y: number; id: number }[]) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: points.map((p) => ({ x: p.x, y: p.y, id: p.id, radiusX: 2, radiusY: 2, force: 1 })),
+      });
+    const cx = canvasBox.x + canvasBox.width / 2;
+    const cy = canvasBox.y + canvasBox.height / 2;
+    const count = (needle: string) => input().split(needle).length - 1;
+
+    // Касание — левый щелчок.
+    let leftDown = count('"left"');
+    await page.touchscreen.tap(cx, cy);
+    await expect.poll(() => count('"left"')).toBeGreaterThan(leftDown);
+    expect(input()).toContain('"down":true');
+
+    // Долгое нажатие — правый щелчок.
+    const rightBefore = count('"right"');
+    await touch('touchStart', [{ x: cx, y: cy, id: 1 }]);
+    await page.waitForTimeout(700);
+    await touch('touchEnd', []);
+    await expect.poll(() => count('"right"')).toBeGreaterThan(rightBefore);
+    expect(input().split('\n').filter((l) => l.includes('"right"'))[0]).toContain('"down":true');
+
+    // Двойное касание — два щелчка подряд.
+    const beforeDouble = count('"left"');
+    await page.touchscreen.tap(cx, cy);
+    await page.waitForTimeout(80);
+    await page.touchscreen.tap(cx, cy);
+    await expect.poll(() => count('"left"')).toBeGreaterThanOrEqual(beforeDouble + 4);
+
+    // Перетаскивание: кнопка зажата на время движения и отпущена.
+    const beforeDrag = count('"left"');
+    await touch('touchStart', [{ x: cx, y: cy, id: 2 }]);
+    await touch('touchMove', [{ x: cx + 40, y: cy + 10, id: 2 }]);
+    await touch('touchMove', [{ x: cx + 80, y: cy + 20, id: 2 }]);
+    await touch('touchEnd', []);
+    await expect.poll(() => count('"Move"')).toBeGreaterThan(0);
+    const dragLines = input().split('\n').slice(beforeDrag);
+    expect(dragLines.some((l) => l.includes('"left"') && l.includes('"down":true'))).toBeTruthy();
+    expect(dragLines.some((l) => l.includes('"left"') && l.includes('"down":false'))).toBeTruthy();
+
+    // Два пальца: увеличение и прокрутка (сдвиг) увеличенного экрана.
+    expect(await screen.evaluate((el) => (el as HTMLElement).style.transform)).toBe('');
+    await touch('touchStart', [{ x: cx - 30, y: cy, id: 10 }, { x: cx + 30, y: cy, id: 11 }]);
+    await touch('touchMove', [{ x: cx - 70, y: cy, id: 10 }, { x: cx + 70, y: cy, id: 11 }]);
+    await expect.poll(() => screen.evaluate((el) => (el as HTMLElement).style.transform)).toContain('scale(');
+    const zoomed = await screen.evaluate((el) => (el as HTMLElement).style.transform);
+    expect(zoomed).not.toContain('scale(1)');
+    await touch('touchMove', [{ x: cx - 50, y: cy + 30, id: 10 }, { x: cx + 90, y: cy + 30, id: 11 }]);
+    await touch('touchEnd', []);
+    await expect.poll(() => screen.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(zoomed);
+
+    // Экранная клавиатура: текст уходит клавишами, Shift поднимается для заглавных.
+    await session.getByTestId('remote-keyboard').click();
+    const keys = session.getByTestId('remote-keyboard-input');
+    await expect(keys).toBeVisible();
+    await keys.fill('Hi!');
+    await expect.poll(() => input()).toContain('"scan":35');
+    expect(input()).toContain('"scan":23');
+    expect(input()).toContain('"scan":2');
+    await session.getByTestId('remote-enter').click();
+    await expect.poll(() => input()).toContain('"scan":28');
+    await session.getByTestId('remote-esc').click();
+    await expect.poll(() => input()).toContain('"scan":1');
+    await session.getByTestId('remote-tab').click();
+    await expect.poll(() => input()).toContain('"scan":15');
+
+    // Ctrl залипает по нажатию и отпускается при сворачивании (blur), а не остаётся зажатым.
+    await session.getByTestId('remote-ctrl').click();
+    await expect(session.getByTestId('remote-ctrl')).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => input()).toContain('"scan":29');
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(session.getByTestId('remote-ctrl')).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(() => input().split('\n').filter((l) => l.includes('"scan":29')).pop() || '')
+      .toContain('"down":false');
+
+    // «Отключиться» видно всегда (шапка на месте при прокрутке и без неё).
+    await page.evaluate(() => window.scrollTo(0, 500));
+    await expect(session.getByTestId('remote-disconnect')).toBeVisible();
+    const off = await session.getByTestId('remote-disconnect').boundingBox();
+    expect(off && off.y >= 0 && off.y + off.height <= 844).toBeTruthy();
+    await session.getByTestId('remote-disconnect').click();
+    await expect(session).toHaveCount(0);
+  } finally {
+    if (context) await context.close();
     stop(mine);
     stop(home);
   }

@@ -2480,97 +2480,160 @@ async fn media_delete(
 
 // Local media library: video/audio files indexed from the disk, streamed with Range support.
 
+struct LocalMediaRow {
+    id: String,
+    title: String,
+    kind: String,
+    size: i64,
+    created_at: String,
+    path: String,
+    tag_title: String,
+    artist: String,
+    album: String,
+    year: Option<i64>,
+    track: Option<i64>,
+    duration: f64,
+    has_cover: bool,
+    mtime: i64,
+    position: f64,
+    folder: String,
+}
+
+impl LocalMediaRow {
+    fn folder(&self) -> String {
+        if self.path.starts_with("content:") {
+            self.folder.clone()
+        } else {
+            std::path::Path::new(&self.path)
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        }
+    }
+
+    fn into_json(self) -> Value {
+        let folder = self.folder();
+        let android = self.path.starts_with("content:");
+        let video = self.kind == "video";
+        let id = self.id;
+        json!({
+            "folder": folder,
+            "title": self.title,
+            "kind": self.kind,
+            "size": self.size,
+            "created_at": self.created_at,
+            "stream_url": format!("/api/media/local/{id}/stream"),
+            "download_url": format!("/api/media/local/{id}/download"),
+            "tag_title": self.tag_title,
+            "artist": self.artist,
+            "album": self.album,
+            "year": self.year,
+            "track": self.track,
+            "duration": self.duration,
+            "cover_url": if self.has_cover || (video && android) { Some(format!("/api/media/local/{id}/cover")) } else { None },
+            "mtime": self.mtime,
+            "position": self.position,
+            "id": id,
+        })
+    }
+}
+
+fn local_media_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<LocalMediaRow> {
+    Ok(LocalMediaRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        kind: r.get(2)?,
+        size: r.get(3)?,
+        created_at: r.get(4)?,
+        path: r.get(5)?,
+        tag_title: r.get(6)?,
+        artist: r.get(7)?,
+        album: r.get(8)?,
+        year: r.get(9)?,
+        track: r.get(10)?,
+        duration: r.get(11)?,
+        has_cover: r.get::<_, i64>(12)? != 0,
+        mtime: r.get(13)?,
+        position: r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
+        folder: r.get(15)?,
+    })
+}
+
 async fn local_media_list(
     State(node): State<Arc<Node>>,
     axum::extract::Query(page): axum::extract::Query<crate::photos::Page>,
 ) -> AppResult<Json<Value>> {
-    let conn = conn_lock(&node);
-    // Полный путь файла наружу не отдаём: он остаётся только в базе узла.
-    let mut stmt = conn.prepare("SELECT id, title, kind, size, created_at, path, tag_title, artist, album, year, track, duration, has_cover, mtime, (SELECT position FROM media_positions WHERE media_id=local_media.id), folder FROM local_media ORDER BY kind, title")?;
-    let rows = stmt.query_map([], |r| {
-        let id: String = r.get(0)?;
-        // Папка нужна для показа и открытия в проводнике; имя файла уже есть в названии.
-        let path: String = r.get(5)?;
-        let android = path.starts_with("content:");
-        let video = r.get::<_, String>(2)? == "video";
-        let folder = if android {
-            r.get::<_, String>(15)?
-        } else {
-            std::path::Path::new(&path).parent().map(|p| p.display().to_string()).unwrap_or_default()
-        };
-        Ok(json!({
-            "folder": folder,
-            "id": id,
-            "title": r.get::<_, String>(1)?,
-            "kind": r.get::<_, String>(2)?,
-            "size": r.get::<_, i64>(3)?,
-            "created_at": r.get::<_, String>(4)?,
-            "stream_url": format!("/api/media/local/{id}/stream"),
-            "download_url": format!("/api/media/local/{id}/download"),
-            "tag_title": r.get::<_, String>(6)?,
-            "artist": r.get::<_, String>(7)?,
-            "album": r.get::<_, String>(8)?,
-            "year": r.get::<_, Option<i64>>(9)?,
-            "track": r.get::<_, Option<i64>>(10)?,
-            "duration": r.get::<_, f64>(11)?,
-            "cover_url": if r.get::<_, i64>(12)? != 0 || (video && android) { Some(format!("/api/media/local/{id}/cover")) } else { None },
-            "mtime": r.get::<_, i64>(13)?,
-            "position": r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
-        }))
-    })?;
-    let items = rows.collect::<Result<Vec<_>, _>>()?;
-    drop(stmt);
-    drop(conn);
     // Детский профиль не видит файлы из запрещённых родителем папок (полный путь — только в базе).
-    let items = match crate::child_mode::child_policy(&node) {
-        None => items,
-        Some(policy) => {
-            let blocked = crate::roles::BlockedPaths::from_policy(&policy);
+    let policy = crate::child_mode::child_policy(&node);
+    let blocked = policy.map(|p| crate::roles::BlockedPaths::from_policy(&p));
+    let limit = match page.limit {
+        Some(l) => l.min(i64::MAX as usize) as i64,
+        None => -1,
+    };
+    let offset = page.offset.min(i64::MAX as usize) as i64;
+    // Полный путь файла наружу не отдаём: он остаётся только в базе узла.
+    const SELECT: &str = "SELECT id, title, kind, size, created_at, path, tag_title, artist, album, year, track, duration, has_cover, mtime, (SELECT position FROM media_positions WHERE media_id=local_media.id), folder FROM local_media";
+    // Страница режется по каждому виду отдельно: иначе первую целиком заняла бы музыка, и видео ждало бы остатка.
+    let (items, total): (Vec<Value>, usize) = if let Some(blocked) =
+        blocked.filter(|b| !b.is_empty())
+    {
+        let rows: Vec<LocalMediaRow> = {
             let conn = conn_lock(&node);
-            items
-                .into_iter()
-                .filter(|item| {
-                    if blocked.is_empty() {
-                        return true;
-                    }
-                    let path: Option<String> = conn
-                        .query_row(
-                            "SELECT path FROM local_media WHERE id=?1",
-                            params![item["id"].as_str().unwrap_or_default()],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .ok()
-                        .flatten();
-                    path.is_some_and(|p| {
-                        if p.starts_with("content:") {
-                            blocked.allows_store_folder(item["folder"].as_str().unwrap_or_default())
-                        } else {
-                            blocked.allows(&p)
-                        }
-                    })
-                })
-                .collect()
+            let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY kind, title"))?;
+            let rows = stmt.query_map([], local_media_row)?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let rows: Vec<LocalMediaRow> = rows
+            .into_iter()
+            .filter(|row| {
+                if row.path.starts_with("content:") {
+                    blocked.allows_store_folder(&row.folder())
+                } else {
+                    blocked.allows(&row.path)
+                }
+            })
+            .collect();
+        let total = rows.len();
+        let mut by_kind: std::collections::BTreeMap<String, Vec<LocalMediaRow>> =
+            Default::default();
+        for row in rows {
+            by_kind.entry(row.kind.clone()).or_default().push(row);
         }
+        let items = by_kind
+            .into_values()
+            .flat_map(|rows| {
+                rows.into_iter()
+                    .skip(page.offset)
+                    .take(page.limit.unwrap_or(usize::MAX))
+            })
+            .map(LocalMediaRow::into_json)
+            .collect();
+        (items, total)
+    } else {
+        let conn = conn_lock(&node);
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM local_media", [], |r| r.get(0))?;
+        let kinds: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT DISTINCT kind FROM local_media ORDER BY kind")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut items = Vec::new();
+        let mut stmt = conn.prepare(&format!(
+            "{SELECT} WHERE kind=?1 ORDER BY title LIMIT ?2 OFFSET ?3"
+        ))?;
+        for kind in kinds {
+            let rows = stmt.query_map(params![kind, limit, offset], local_media_row)?;
+            for row in rows {
+                items.push(row?.into_json());
+            }
+        }
+        (items, total.max(0) as usize)
     };
     // Теги новых файлов разбираются в фоне; клиент обновляет список, пока `tags_pending` > 0.
     let pending = crate::media_tags::pending(&node);
     if pending > 0 {
         crate::media_tags::spawn_backfill(Arc::clone(&node));
     }
-    let total = items.len();
-    // Страница режется по каждому виду отдельно: иначе первую целиком заняла бы музыка, и видео ждало бы остатка.
-    let mut seen: std::collections::HashMap<String, usize> = Default::default();
-    let items: Vec<Value> = items
-        .into_iter()
-        .filter(|item| {
-            let n = seen
-                .entry(item["kind"].as_str().unwrap_or_default().to_string())
-                .or_default();
-            *n += 1;
-            *n > page.offset && *n - page.offset <= page.limit.unwrap_or(usize::MAX)
-        })
-        .collect();
     Ok(Json(
         json!({ "items": items, "total": total, "tags_pending": pending }),
     ))

@@ -97,7 +97,7 @@ test('встроенные шрифты отдаются узлом (woff2 и т
   expect(await licenses.text()).toContain('SIL OPEN FONT LICENSE');
 
   await page.locator('aside').getByRole('button', { name: 'Настройки' }).click();
-  await page.getByRole('button', { name: 'Шрифты и масштаб' }).click();
+  await page.locator('main [data-scroll-tabs]').getByRole('button', { name: 'Шрифты' }).click();
   for (const [id, family] of FONTS) {
     await page.getByTestId(`font-option-${id}`).click();
     await expect(page.locator('html')).toHaveAttribute('data-font', id);
@@ -131,7 +131,7 @@ test('мелкие подписи в px и значки растут вмест�
   const before = await sizes();
   expect(before[0]).toBe(11);
   await page.locator('aside').getByRole('button', { name: 'Настройки' }).click();
-  await page.getByRole('button', { name: 'Шрифты и масштаб' }).click();
+  await page.locator('main [data-scroll-tabs]').getByRole('button', { name: 'Шрифты' }).click();
   await page.getByTestId('ui-scale-175').click();
   const after = await sizes();
   expect(after[0]).toBeGreaterThan(18);
@@ -157,6 +157,14 @@ for (const [scale, simple] of [
           await tabs.nth(i).click();
           await page.waitForTimeout(150);
           await check(`настройки, вкладка ${i + 1}`);
+          // свёрнутые блоки тоже должны помещаться по ширине
+          const heads = page.locator('main section > button[aria-expanded]');
+          for (let j = 0; j < (await heads.count()); j++) {
+            if ((await heads.nth(j).getAttribute('aria-expanded')) === 'true') continue;
+            await heads.nth(j).click();
+            await page.waitForTimeout(150);
+            await check(`настройки, вкладка ${i + 1}, блок ${j + 1}`);
+          }
         }
       }
     });
@@ -192,7 +200,7 @@ test('простой вид на телефоне: шапка собрана в 
   await page.getByTestId('header-more-btn').click();
   await page.getByTestId('header-more-menu').getByRole('button', { name: 'Настройки' }).click();
   await expect(page.getByTestId('header-more-menu')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Шрифты и масштаб' }).click();
+  await page.locator('main [data-scroll-tabs]').getByRole('button', { name: 'Шрифты' }).click();
   await page.getByTestId('simple-view-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-simple-view', 'false');
   await expect(page.getByTestId('header-more-btn')).toHaveCount(0);

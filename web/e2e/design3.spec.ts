@@ -19,7 +19,7 @@ const noSideScroll = (page: Page) => page.evaluate(() => document.documentElemen
 test('компоновка: плотность, ширина и свёрнутое меню применяются и переживают перезагрузку', async ({ page }) => {
   await open(page);
   await nav(page, 'Настройки').click();
-  await page.locator('main [data-scroll-tabs] button', { hasText: /Оформление|Внешний вид/ }).first().click();
+  await page.locator('main [data-scroll-tabs] button', { hasText: 'Вид и темы' }).first().click();
   const box = page.getByTestId('layout-settings');
   await expect(box).toBeVisible();
   const html = page.locator('html');
@@ -150,7 +150,7 @@ test('кинотеатр: пустой список, свои источники
   } finally {
     await page.setViewportSize(DESK);
     await nav(page, 'Настройки').click();
-    await page.locator('main [data-scroll-tabs] button', { hasText: 'Источники видео' }).click();
+    await page.locator('main [data-scroll-tabs] button', { hasText: 'Видео' }).click();
     for (const name of ['Свой ролик', 'Мой плейлист']) {
       await panel.getByRole('button', { name: `Удалить ${name}` }).click();
       await panel.getByRole('button', { name: 'Точно удалить' }).click();

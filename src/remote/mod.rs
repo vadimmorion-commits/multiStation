@@ -36,6 +36,8 @@ const END_AFTER_MS: u64 = 15_000;
 /// Состояние удалённого управления узла.
 pub struct RemoteState {
     backend: RwLock<Arc<dyn Backend>>,
+    /// Умею подключаться к чужому экрану: Windows и Android (показывать свой — только Windows).
+    control_allowed: AtomicBool,
     loopback_allowed: AtomicBool,
     release_after_ms: AtomicU64,
     end_after_ms: AtomicU64,
@@ -83,6 +85,7 @@ impl Default for RemoteState {
         let loopback = fake.is_some();
         RemoteState {
             backend: RwLock::new(fake.unwrap_or_else(system_backend)),
+            control_allowed: AtomicBool::new(cfg!(any(windows, target_os = "android"))),
             loopback_allowed: AtomicBool::new(loopback),
             release_after_ms: AtomicU64::new(RELEASE_AFTER_MS),
             end_after_ms: AtomicU64::new(END_AFTER_MS),
@@ -96,6 +99,26 @@ impl Default for RemoteState {
 impl RemoteState {
     pub fn backend(&self) -> Arc<dyn Backend> {
         Arc::clone(&self.backend.read().expect("remote backend lock"))
+    }
+
+    /// Умею показывать свой экран и принимать управление (только Windows).
+    pub fn can_host(&self) -> bool {
+        self.backend().supported()
+    }
+
+    /// Умею подключаться к чужому экрану и управлять им (Windows и Android).
+    pub fn can_control(&self) -> bool {
+        self.control_allowed.load(Ordering::SeqCst)
+    }
+
+    /// Только для тестов: проверить узел, который не умеет управлять чужим экраном (или наоборот).
+    pub fn set_control_for_tests(&self, allowed: bool) {
+        self.control_allowed.store(allowed, Ordering::SeqCst);
+    }
+
+    /// Запоминать пароль доступа можно только там, где есть защищённое хранилище (Windows).
+    pub fn can_remember(&self) -> bool {
+        cfg!(windows)
     }
 
     /// Только для тестов: подмена экрана и ввода и работа двух узлов на одном компьютере. Настоящий узел этого не

@@ -5,7 +5,7 @@ import { test, expect, Page } from '@playwright/test';
 
 const KEY = 'multistation_dpp_settings_v1';
 const THEMES = ['tech', 'botanical', 'slavic', 'celtic', 'runes', 'winter', 'march8', 'autumn', 'halloween', 'sea', 'christmas'];
-const STYLES = ['engraving', 'ornament', 'atmosphere'];
+const STYLES = ['engraving', 'ornament', 'atmosphere', 'masterpiece'];
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -26,7 +26,9 @@ const garland = (page: Page) => page.locator('[data-garland-mode]').first();
 
 async function openAppearance(page: Page) {
   await page.getByRole('button', { name: 'Настройки' }).first().click();
-  await page.getByRole('button', { name: 'Внешний вид и темы' }).click();
+  await page.getByRole('button', { name: 'Вид и темы' }).click();
+  // блок декора по умолчанию свёрнут
+  await page.getByTestId('decor-accordion').locator('button[aria-expanded="false"]').click();
   return page.getByTestId('ambient-settings');
 }
 
@@ -79,6 +81,8 @@ test('все темы во всех стилях: рисуются без оши
       await box.locator(`[data-ambient-style-option="${style}"]`).click();
       const layer = page.locator(`[data-ambient-theme="${theme}"][data-ambient-style="${style}"]`);
       await expect(layer, name).toHaveCount(1);
+      // сцена «Шедевр» подгружается отдельно
+      if (style === 'masterpiece') await expect(page.getByTestId('ambient-masterpiece'), name).toHaveAttribute('data-scene', theme);
       const found = await decor(page).evaluate((root) => {
         const all = Array.from(root.querySelectorAll('*'));
         const hits: string[] = [];

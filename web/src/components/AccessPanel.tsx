@@ -12,9 +12,11 @@ interface Props {
   lang: Lang;
   onNotify: (msg: string, kind?: 'success' | 'warn' | 'info') => void;
   onState: (state: { passwordEnabled: boolean; twoFactorEnabled: boolean }) => void;
+  /** Настройки кладут каждую часть в свой свёрнутый блок; состояние у них общее. */
+  frame: (part: 'password' | 'totp', on: boolean, body: React.ReactNode) => React.ReactNode;
 }
 
-export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState }) => {
+export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState, frame }) => {
   const ru = lang === 'ru';
   const [status, setStatus] = useState<NodeSecurityStatus | null>(null);
   const [newPassword, setNewPassword] = useState('');
@@ -110,8 +112,7 @@ export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState }) => {
   const pwOn = !!status?.password_enabled;
   const totpOn = !!status?.totp_enabled;
 
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+  const passwordPart = (
       <section className="ms-card p-6 space-y-4" data-testid="access-password">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Вход на этом устройстве' : 'Local Device Password'}</h2>
@@ -168,7 +169,8 @@ export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState }) => {
           </label>
         )}
       </section>
-
+  );
+  const totpPart = (
       <section className="ms-card p-6 space-y-4" data-testid="access-totp">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Двухфакторное подтверждение (2FA)' : 'Two-Factor Auth (TOTP)'}</h2>
@@ -241,6 +243,11 @@ export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState }) => {
           </div>
         )}
       </section>
-    </div>
+  );
+  return (
+    <>
+      {frame('password', pwOn, passwordPart)}
+      {frame('totp', totpOn, totpPart)}
+    </>
   );
 };

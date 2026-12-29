@@ -723,6 +723,9 @@ pub fn pending(node: &Node) -> i64 {
     .unwrap_or(0)
 }
 
+/// Теги одного файла для записи в базу: название, исполнитель, альбом, год, номер, длительность, обложка.
+type TagRow = (String, String, String, Option<i64>, Option<i64>, f64, bool);
+
 /// Разбирает теги новых и изменившихся файлов в фоне. Повторный запуск при работающем разборе ничего не делает.
 pub fn spawn_backfill(node: Arc<Node>) {
     if BACKFILL_RUNNING.swap(true, Ordering::SeqCst) {
@@ -746,34 +749,51 @@ pub fn spawn_backfill(node: Arc<Node>) {
             if batch.is_empty() {
                 break;
             }
-            for (id, path, kind) in batch {
-                // Файлы читаются без блокировки базы.
-                let tags = read(Path::new(&path), false);
-                let conn = node.db.lock().expect("db lock");
-                let has_cover = kind == "audio" && has_cover_quick(Path::new(&path));
+            // Файлы читаются без блокировки базы; обложка не хранится в памяти дольше одного файла.
+            let parsed: Vec<(String, Option<TagRow>)> = batch
+                .into_iter()
+                .map(|(id, path, kind)| {
+                    let audio = kind == "audio";
+                    let tags = read(Path::new(&path), audio);
+                    let has_cover = audio && tags.as_ref().is_some_and(|t| t.cover.is_some());
+                    let row = tags.map(|t| {
+                        (
+                            t.title,
+                            t.artist,
+                            t.album,
+                            t.year.map(|v| v as i64),
+                            t.track.map(|v| v as i64),
+                            t.duration_sec.unwrap_or(0.0),
+                            has_cover,
+                        )
+                    });
+                    (id, row)
+                })
+                .collect();
+            let mut conn = node.db.lock().expect("db lock");
+            let Ok(tx) = conn.transaction() else {
+                break;
+            };
+            for (id, tags) in &parsed {
                 match tags {
-                    Some(t) => {
-                        let _ = conn.execute(
+                    Some((title, artist, album, year, track, duration, has_cover)) => {
+                        let _ = tx.execute(
                             "UPDATE local_media SET tag_title=?2, artist=?3, album=?4, year=?5, track=?6, duration=?7, has_cover=?8, tags_done=1 WHERE id=?1",
-                            params![id, t.title, t.artist, t.album, t.year.map(|v| v as i64), t.track.map(|v| v as i64), t.duration_sec.unwrap_or(0.0), has_cover as i64],
+                            params![id, title, artist, album, year, track, duration, *has_cover as i64],
                         );
                     }
                     None => {
-                        let _ = conn.execute(
+                        let _ = tx.execute(
                             "UPDATE local_media SET tags_done=1 WHERE id=?1",
                             params![id],
                         );
                     }
                 }
             }
+            let _ = tx.commit();
         }
         BACKFILL_RUNNING.store(false, Ordering::SeqCst);
     });
-}
-
-/// Есть ли в файле обложка (картинка читается и сразу отбрасывается).
-fn has_cover_quick(path: &Path) -> bool {
-    read(path, true).map(|t| t.cover.is_some()).unwrap_or(false)
 }
 
 #[cfg(test)]

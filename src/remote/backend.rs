@@ -57,6 +57,7 @@ pub trait Banner: Send {
 }
 
 pub trait Backend: Send + Sync {
+    /// Умею показывать свой экран и принимать управление (управляющая сторона от этого не зависит).
     fn supported(&self) -> bool;
     /// Мониторы, основной первым.
     fn monitors(&self) -> Vec<Monitor>;
@@ -147,6 +148,8 @@ pub struct Fake {
     /// Сколько раз просили плашку и сколько миллисекунд она «создаётся».
     pub banner_calls: AtomicUsize,
     pub banner_delay_ms: AtomicU64,
+    /// Умеет ли эта подмена показывать свой экран (для проверки отказа управляемого узла).
+    pub supports_host: AtomicBool,
 }
 
 struct FakeBanner(Arc<AtomicBool>);
@@ -186,6 +189,7 @@ impl Fake {
             fail_banner: AtomicBool::new(false),
             banner_calls: AtomicUsize::new(0),
             banner_delay_ms: AtomicU64::new(0),
+            supports_host: AtomicBool::new(true),
         }
     }
 
@@ -234,7 +238,7 @@ impl Fake {
 
 impl Backend for Fake {
     fn supported(&self) -> bool {
-        true
+        self.supports_host.load(Ordering::SeqCst)
     }
 
     fn monitors(&self) -> Vec<Monitor> {

@@ -27,6 +27,8 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
   const [shares, setShares] = useState<Draft[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Весь компьютер открывается только после отдельного «да»: одной галочки для этого мало.
+  const [asking, setAsking] = useState('');
 
   useEffect(() => {
     ex.fetchAccess()
@@ -94,35 +96,11 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
         {devices && (
           <>
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Мои устройства', 'My devices')}</h4>
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Только выбранные папки', 'Selected folders only')}</h4>
               <p className="text-[11px] text-[var(--text-muted)]">
                 {t(
-                  'Отмеченное устройство видит все диски этого устройства, кроме системных папок (на телефоне — только «Фото», «Камера», «Документы», «Загрузки»), и может добавлять, заменять и удалять в корзину. Отмечайте только свои.',
-                  'A checked device sees all drives of this device except system folders (on a phone only Photos, Camera, Documents, Downloads) and can add, replace and move to the recycle bin. Check only your own devices.',
-                )}
-              </p>
-              {devices.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Других устройств в семье пока нет.', 'No other devices in the family yet.')}</p>}
-              {devices.map((d) => (
-                <label key={d.device_id} className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
-                  <input
-                    type="checkbox"
-                    data-testid={`explorer-own-${d.device_id}`}
-                    checked={d.own}
-                    disabled={d.child}
-                    onChange={(e) => setDevices(devices.map((x) => (x.device_id === d.device_id ? { ...x, own: e.target.checked } : x)))}
-                  />
-                  <span className="min-w-0 break-words">{d.name}</span>
-                  {d.child && <span className="text-[11px] text-[var(--text-muted)]">{t('детское — доступа нет', 'child device — no access')}</span>}
-                </label>
-              ))}
-            </section>
-
-            <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Открытые папки для семьи', 'Folders opened to the family')}</h4>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {t(
-                  'Остальные устройства семьи видят только эти папки. Заменять и удалять в них они не могут.',
-                  'Other family devices see only these folders. They cannot replace or delete there.',
+                  'Устройства без полного доступа видят только эти папки. Заменять и удалять в них они не могут.',
+                  'Devices without full access see only these folders. They cannot replace or delete there.',
                 )}
               </p>
               {shares.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Ничего не открыто.', 'Nothing is opened.')}</p>}
@@ -171,9 +149,52 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
               </button>
               {!folder && (
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  {t('Чтобы открыть папку, зайдите в неё в панели этого устройства и вернитесь сюда.', 'To open a folder, enter it in a panel of this device and come back.')}
+                  {t('Чтобы открыть папку, отметьте её галочкой в панели этого устройства и вернитесь сюда.', 'To open a folder, tick it in a panel of this device and come back.')}
                 </p>
               )}
+            </section>
+
+            <section className="space-y-2">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Весь компьютер — только своим устройствам', 'The whole computer — your own devices only')}</h4>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {t(
+                  'Отмеченное устройство видит все диски этого устройства, кроме системных папок (на телефоне — только «Фото», «Камера», «Документы», «Загрузки»), и может добавлять, заменять и удалять в корзину. Отмечайте только свои.',
+                  'A checked device sees all drives of this device except system folders (on a phone only Photos, Camera, Documents, Downloads) and can add, replace and move to the recycle bin. Check only your own devices.',
+                )}
+              </p>
+              {devices.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Других устройств в семье пока нет.', 'No other devices in the family yet.')}</p>}
+              {devices.map((d) => (
+                <React.Fragment key={d.device_id}>
+                <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    data-testid={`explorer-own-${d.device_id}`}
+                    checked={d.own || asking === d.device_id}
+                    disabled={d.child}
+                    onChange={(e) => {
+                      setAsking(e.target.checked ? d.device_id : '');
+                      if (!e.target.checked) setDevices(devices.map((x) => (x.device_id === d.device_id ? { ...x, own: false } : x)));
+                    }}
+                  />
+                  <span className="min-w-0 break-words">{d.name}</span>
+                  {d.own && <span className="text-[11px] text-[var(--status-warn)]">{t('увидит все диски', 'will see all drives')}</span>}
+                  {d.child && <span className="text-[11px] text-[var(--text-muted)]">{t('детское — доступа нет', 'child device — no access')}</span>}
+                </label>
+                {asking === d.device_id && (
+                  <div data-testid="explorer-own-ask" className="rounded-[var(--radius-sm)] border border-[var(--status-warn)] p-2.5 space-y-2 text-xs">
+                    <p>{t(`«${d.name}» получит весь этот компьютер: все диски, с правом добавлять, заменять и удалять в корзину. Нужна только одна папка — нажмите «Нет» и откройте её в разделе выше.`, `“${d.name}” will get this whole computer: all drives, with adding, replacing and deleting. If you need one folder only, choose “No” and open it above.`)}</p>
+                    <div className="flex gap-2">
+                      <button type="button" data-testid="explorer-own-confirm" className="ms-btn-secondary text-xs" onClick={() => { setDevices(devices.map((x) => (x.device_id === d.device_id ? { ...x, own: true } : x))); setAsking(''); }}>
+                        {t('Да, весь компьютер', 'Yes, the whole computer')}
+                      </button>
+                      <button type="button" className="ms-btn-primary text-xs" onClick={() => setAsking('')}>
+                        {t('Нет', 'No')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                </React.Fragment>
+              ))}
             </section>
           </>
         )}

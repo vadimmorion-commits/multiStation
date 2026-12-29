@@ -1,7 +1,8 @@
 import React from 'react';
 import { AppSettings } from '../../types';
 import { Icon } from '../Icons';
-import { AMBIENT_THEMES, GARLAND_MODES, ambientConfig, isWeakDevice } from './meta';
+import { AccordionCard } from '../settings/AccordionCard';
+import { AMBIENT_STYLES, AMBIENT_THEMES, GARLAND_MODES, ambientConfig, isWeakDevice } from './meta';
 import { DecorLoadHint } from './DecorLoadHint';
 import { AmbientPatch, FpsButtons, MotionButtons, StyleButtons, ambientSliders } from './AmbientControls';
 
@@ -9,15 +10,25 @@ const CHOSEN = 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-pr
 const IDLE =
   'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]';
 
-/** Блок «Декор фона» в «Настройки → Внешний вид». */
+/** Свёрнутый блок «Декор фона» в «Настройки → Вид и темы»: в заголовке тема, стиль и яркость. */
 export const AmbientSettings: React.FC<{
   settings: AppSettings;
   onUpdate: (patch: AmbientPatch) => void;
-}> = ({ settings, onUpdate }) => {
+  open: boolean;
+  onToggle: () => void;
+}> = ({ settings, onUpdate, open, onToggle }) => {
   const ru = settings.lang === 'ru';
   const cfg = ambientConfig(settings);
   const isOff = cfg.style === 'off';
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const theme = AMBIENT_THEMES.find((t) => t.id === cfg.theme);
+  const style = AMBIENT_STYLES.find((s) => s.id === cfg.style);
+  // «3. Атмосфера» → «Атмосфера»
+  const styleName = ((ru ? style?.ru : style?.en) ?? '').replace(/^\d\. /, '');
+  const status = isOff
+    ? ru ? 'Выключен' : 'Off'
+    : `${(ru ? theme?.labelRu : theme?.labelEn) ?? cfg.theme} · ${styleName} · ${cfg.opacity}%`;
 
   const check = (key: 'ambientPanelEnabled' | 'accentFromDecor' | 'garlandEdgeClicks' | 'ambientHolidayHints', label: string) => (
     <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
@@ -32,20 +43,26 @@ export const AmbientSettings: React.FC<{
   );
 
   return (
-    <section className="ms-card p-5 space-y-4" data-testid="ambient-settings">
-      <div>
-        <h2 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-          <Icon name="sparkles" size={15} className="text-[var(--accent)]" />
-          <span>{ru ? 'Декор фона и праздничные темы' : 'Ambient decor & festive themes'}</span>
-        </h2>
-        <p className="text-xs text-[var(--text-muted)]">
+    <AccordionCard
+      testId="decor-accordion"
+      icon="sparkles"
+      title={ru ? 'Декор фона' : 'Ambient decor'}
+      status={status}
+      statusColor={isOff ? 'var(--text-muted)' : 'var(--accent)'}
+      open={open}
+      onToggle={onToggle}
+    >
+    <div className="space-y-4" data-testid="ambient-settings">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-[var(--text-muted)] max-w-2xl">
           {ru
-            ? '11 тем: 5 повседневных и 6 сезонных, включая Новый год с гирляндой. Во время видео, звонка и показа фото движение останавливается.'
-            : '11 themes: 5 everyday and 6 seasonal, including Christmas with a garland. Motion stops during videos, calls and photo slideshows.'}
+            ? '11 тем: 5 повседневных и 6 сезонных. У каждой есть уровень «4. Шедевр» с живой сценой. Во время видео, звонка и показа фото движение останавливается.'
+            : '11 themes: 5 everyday and 6 seasonal. Each has a “4. Masterpiece” living scene. Motion stops during videos, calls and photo slideshows.'}
         </p>
+        {check('ambientPanelEnabled', ru ? 'Кнопка быстрого выбора на экране' : 'Quick panel button on screen')}
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="group" aria-label={ru ? 'Стиль декора' : 'Decor style'}>
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="group" aria-label={ru ? 'Стиль декора' : 'Decor style'}>
         <StyleButtons
           cfg={cfg}
           ru={ru}
@@ -110,7 +127,7 @@ export const AmbientSettings: React.FC<{
 
       {!isOff && cfg.theme === 'christmas' && (
         <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
-          <div className="text-xs font-medium text-[var(--text-secondary)]">{ru ? 'Режим гирлянды' : 'Garland mode'}</div>
+          <div className="text-xs font-medium text-[var(--text-secondary)]">{ru ? 'Режим деликатной гирлянды сверху:' : 'Top fairy-light mode:'}</div>
           <div className="flex flex-wrap gap-2">
             {GARLAND_MODES.map((m) => (
               <button
@@ -177,9 +194,9 @@ export const AmbientSettings: React.FC<{
 
       <div className="flex flex-wrap gap-x-5 gap-y-2 pt-3 border-t border-[var(--border-hairline)]">
         {check('accentFromDecor', ru ? 'Акцент кнопок в тон декора' : 'Match button accent to decor')}
-        {check('ambientPanelEnabled', ru ? 'Кнопка быстрого выбора на экране' : 'Quick panel button on screen')}
         {check('ambientHolidayHints', ru ? 'Подсказывать перед праздниками' : 'Suggest a theme before holidays')}
       </div>
-    </section>
+    </div>
+    </AccordionCard>
   );
 };

@@ -75,6 +75,46 @@ pub async fn running_url(data_dir: &Path) -> Option<String> {
     alive.then(|| format!("http://127.0.0.1:{port}/?t={token}"))
 }
 
+/// Где записано, какая копия программы с окном работает у этого пользователя.
+fn running_pointer(local_app_data: &str) -> PathBuf {
+    Path::new(local_app_data)
+        .join(crate::install_mode::APP_DIR)
+        .join("running-ui.txt")
+}
+
+pub fn remember_running_ui(data_dir: &Path) {
+    let Ok(lad) = std::env::var("LOCALAPPDATA") else {
+        return;
+    };
+    let path = running_pointer(&lad);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, data_dir.to_string_lossy().as_bytes());
+}
+
+/// Программа у пользователя одна: если уже работает копия с другой папкой данных (установленная рядом с собранной),
+/// открывается её окно, а вторая не запускается и второго значка в трее не появляется.
+pub async fn reuse_other_running(own: &Path) -> bool {
+    let Ok(lad) = std::env::var("LOCALAPPDATA") else {
+        return false;
+    };
+    let remembered = std::fs::read_to_string(running_pointer(&lad))
+        .ok()
+        .map(PathBuf::from);
+    let installed = crate::install_mode::installed_data_dir_in(&lad);
+    for dir in remembered.into_iter().chain([installed]) {
+        if dir != own && running_url(&dir).await.is_some() {
+            println!(
+                "Программа уже запущена (папка данных {}): открываю её окно. Чтобы запустить другую копию, сначала выключите эту.",
+                dir.display()
+            );
+            return reuse_running(&dir).await;
+        }
+    }
+    false
+}
+
 /// Разрешённые разделы для ярлыков и `dpp ui --open`: только этот список, остальное игнорируется.
 pub fn clean_open_section(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {

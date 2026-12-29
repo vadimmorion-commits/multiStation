@@ -1,0 +1,846 @@
+/* Движения сцен «Шедевр» (из макета). Загружается только вместе с ними; классы ставятся, только когда движение разрешено.
+   Только transform и opacity. */
+
+/* Декор не принимает нажатий: ни сцены, ни их «горячие точки». */
+.ms-masterpiece, .ms-masterpiece * {
+  pointer-events: none !important;
+}
+
+/* Tier 4 («Шедевр») — Halloween Samhain Nocturne animations */
+@keyframes ms-hw-moon-breathe {
+  0%, 100% { opacity: 0.78; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.05); }
+}
+
+@keyframes ms-hw-cloud-drift {
+  0%, 100% { transform: translateX(-10px); }
+  50% { transform: translateX(14px); }
+}
+
+@keyframes ms-hw-lantern-sway {
+  0%, 100% { transform: rotate(-3.4deg); }
+  50% { transform: rotate(3.4deg); }
+}
+
+@keyframes ms-hw-candle {
+  0%, 100% { opacity: 0.86; transform: scaleY(0.96); }
+  28% { opacity: 1; transform: scaleY(1.05); }
+  62% { opacity: 0.78; transform: scaleY(0.92); }
+  84% { opacity: 0.96; transform: scaleY(1.03); }
+}
+
+@keyframes ms-hw-bell-wave {
+  0% { opacity: 0.95; transform: scale(0.5); }
+  100% { opacity: 0; transform: scale(3.8); }
+}
+
+@keyframes ms-hw-steam {
+  0%, 100% { opacity: 0.25; transform: translateY(4px) scaleX(0.95); }
+  50% { opacity: 0.72; transform: translateY(-6px) scaleX(1.08); }
+}
+
+@keyframes ms-hw-bubble-rise {
+  0% { opacity: 0.95; transform: translateY(8px) scale(0.6); }
+  75% { opacity: 0.85; transform: translateY(-18px) scale(1.08); }
+  100% { opacity: 0; transform: translateY(-28px) scale(0.4); }
+}
+
+.ms-hw-moon-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-hw-moon-breathe 7.2s ease-in-out infinite;
+}
+
+.ms-hw-cloud-drift {
+  animation: ms-hw-cloud-drift 28s ease-in-out infinite;
+}
+
+.ms-hw-lantern-sway {
+  transform-origin: top center;
+  animation: ms-hw-lantern-sway 6.8s ease-in-out infinite;
+}
+
+.ms-hw-candle {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-hw-candle 2.6s ease-in-out infinite;
+}
+
+.ms-hw-bell-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-hw-bell-wave 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.ms-hw-steam {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-hw-steam 4.2s ease-in-out infinite;
+}
+
+.ms-hw-bubble-rise {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-hw-bubble-rise 2.6s ease-out infinite;
+}
+
+/* Tier 4 («Шедевр») — New Year / Christmas Winter Solstice animations */
+@keyframes ms-xm-aurora {
+  0%, 100% { opacity: 0.72; transform: translateX(-2%) scaleY(0.94); }
+  50% { opacity: 1; transform: translateX(2.5%) scaleY(1.08); }
+}
+
+@keyframes ms-xm-star-breathe {
+  0%, 100% { opacity: 0.65; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.16); }
+}
+
+@keyframes ms-xm-smoke {
+  0%, 100% { opacity: 0.28; transform: translateY(3px) translateX(-2px); }
+  50% { opacity: 0.72; transform: translateY(-7px) translateX(4px); }
+}
+
+@keyframes ms-xm-bauble-kick {
+  0% { transform: rotate(0deg); }
+  18% { transform: rotate(22deg); }
+  40% { transform: rotate(-16deg); }
+  62% { transform: rotate(9deg); }
+  82% { transform: rotate(-4deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes ms-xm-lid-pop {
+  0% { transform: translateY(0) rotate(0deg); }
+  32% { transform: translateY(-16px) rotate(-14deg); }
+  58% { transform: translateY(-8px) rotate(6deg); }
+  82% { transform: translateY(-2px) rotate(-2deg); }
+  100% { transform: translateY(0) rotate(0deg); }
+}
+
+@keyframes ms-xm-hop {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  25% { transform: translateY(2px) scaleY(0.92); }
+  55% { transform: translateY(-12px) scaleY(1.04); }
+  82% { transform: translateY(-2px) scaleY(0.98); }
+}
+
+.ms-xm-aurora {
+  transform-origin: top center;
+  animation: ms-xm-aurora 18s ease-in-out infinite;
+}
+
+.ms-xm-star-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-xm-star-breathe 4.8s ease-in-out infinite;
+}
+
+.ms-xm-smoke {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-xm-smoke 5.8s ease-in-out infinite;
+}
+
+.ms-xm-bauble-kick {
+  transform-origin: top center;
+  animation: ms-xm-bauble-kick 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-xm-lid-pop {
+  animation: ms-xm-lid-pop 920ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-xm-hop {
+  transform-origin: bottom center;
+  animation: ms-xm-hop 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Tier 4 («Шедевр») — Winter Frost Cathedral animations */
+@keyframes ms-wt-halo-breathe {
+  0%, 100% { opacity: 0.72; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes ms-wt-veil-drift {
+  0%, 100% { transform: translateX(-10px); }
+  50% { transform: translateX(14px); }
+}
+
+@keyframes ms-wt-icicle-shimmer {
+  0% { transform: rotate(0deg); opacity: 1; }
+  20% { transform: rotate(9deg); opacity: 0.85; }
+  45% { transform: rotate(-7deg); opacity: 1; }
+  70% { transform: rotate(4deg); opacity: 0.92; }
+  100% { transform: rotate(0deg); opacity: 1; }
+}
+
+@keyframes ms-wt-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes ms-wt-crystal-pulse {
+  0% { transform: scale(1); opacity: 0.92; }
+  35% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(1); opacity: 0.92; }
+}
+
+@keyframes ms-wt-chirp {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  28% { transform: translateY(-10px) rotate(-8deg); }
+  56% { transform: translateY(-4px) rotate(6deg); }
+  80% { transform: translateY(-7px) rotate(-3deg); }
+}
+
+@keyframes ms-wt-lake-ripple {
+  0% { opacity: 0.9; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(3.4); }
+}
+
+.ms-wt-halo-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-wt-halo-breathe 6.4s ease-in-out infinite;
+}
+
+.ms-wt-veil-drift {
+  animation: ms-wt-veil-drift 24s ease-in-out infinite;
+}
+
+.ms-wt-icicle-shimmer {
+  transform-origin: top center;
+  animation: ms-wt-icicle-shimmer 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-wt-float {
+  animation: ms-wt-float 5.4s ease-in-out infinite;
+}
+
+.ms-wt-crystal-pulse {
+  transform-origin: bottom center;
+  animation: ms-wt-crystal-pulse 720ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-wt-chirp {
+  transform-origin: bottom center;
+  animation: ms-wt-chirp 640ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-wt-lake-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-wt-lake-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Tier 4 («Шедевр») — Autumn Amber Equinox animations */
+@keyframes ms-au-sun-breathe {
+  0%, 100% { opacity: 0.78; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.05); }
+}
+
+@keyframes ms-au-cloud-drift {
+  0%, 100% { transform: translateX(-10px); }
+  50% { transform: translateX(14px); }
+}
+
+@keyframes ms-au-canopy-sway {
+  0%, 100% { transform: rotate(-1.2deg); }
+  50% { transform: rotate(1.4deg); }
+}
+
+@keyframes ms-au-leaf-swing {
+  0% { transform: rotate(0deg); }
+  18% { transform: rotate(24deg); }
+  40% { transform: rotate(-18deg); }
+  62% { transform: rotate(11deg); }
+  82% { transform: rotate(-5deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes ms-au-bouquet-sway {
+  0%, 100% { transform: rotate(-1.6deg); }
+  50% { transform: rotate(1.8deg); }
+}
+
+@keyframes ms-au-steam {
+  0%, 100% { opacity: 0.35; transform: translateY(4px) scaleX(0.96); }
+  50% { opacity: 0.85; transform: translateY(-7px) scaleX(1.08); }
+}
+
+@keyframes ms-au-hop {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(-9px) rotate(-7deg); }
+  55% { transform: translateY(-2px) rotate(6deg); }
+  80% { transform: translateY(-5px) rotate(-3deg); }
+}
+
+@keyframes ms-au-pond-ripple {
+  0% { opacity: 0.9; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(3.4); }
+}
+
+.ms-au-sun-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-au-sun-breathe 7.4s ease-in-out infinite;
+}
+
+.ms-au-cloud-drift {
+  animation: ms-au-cloud-drift 26s ease-in-out infinite;
+}
+
+.ms-au-canopy-sway {
+  transform-box: fill-box;
+  transform-origin: bottom left;
+  animation: ms-au-canopy-sway 8.6s ease-in-out infinite;
+}
+
+.ms-au-leaf-swing {
+  transform-origin: top center;
+  animation: ms-au-leaf-swing 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-au-bouquet-sway {
+  transform-origin: bottom center;
+  animation: ms-au-bouquet-sway 6.8s ease-in-out infinite;
+}
+
+.ms-au-steam {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-au-steam 3.8s ease-in-out infinite;
+}
+
+.ms-au-hop {
+  transform-origin: bottom center;
+  animation: ms-au-hop 660ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-au-pond-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-au-pond-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Tier 4 March 8 («Весенний сад» / Spring Reverie) — compositor-only */
+@keyframes ms-m8-sun-breathe {
+  0%, 100% { opacity: 0.76; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes ms-m8-cloud-drift {
+  0%, 100% { transform: translateX(-10px); }
+  50% { transform: translateX(14px); }
+}
+
+@keyframes ms-m8-canopy-sway {
+  0%, 100% { transform: rotate(-1.3deg); }
+  50% { transform: rotate(1.5deg); }
+}
+
+@keyframes ms-m8-charm-swing {
+  0% { transform: rotate(0deg); }
+  18% { transform: rotate(22deg); }
+  40% { transform: rotate(-16deg); }
+  62% { transform: rotate(10deg); }
+  82% { transform: rotate(-4deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes ms-m8-bouquet-sway {
+  0%, 100% { transform: rotate(-1.5deg); }
+  50% { transform: rotate(1.7deg); }
+}
+
+@keyframes ms-m8-steam {
+  0%, 100% { opacity: 0.34; transform: translateY(4px) scaleX(0.96); }
+  50% { opacity: 0.86; transform: translateY(-7px) scaleX(1.08); }
+}
+
+@keyframes ms-m8-wing-flutter {
+  0%, 100% { transform: scaleX(1); }
+  50% { transform: scaleX(0.36); }
+}
+
+@keyframes ms-m8-flutter-burst {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  24% { transform: translateY(-13px) rotate(-10deg) scale(1.08); }
+  54% { transform: translateY(-6px) rotate(8deg) scale(1.04); }
+  80% { transform: translateY(-10px) rotate(-4deg); }
+}
+
+@keyframes ms-m8-pond-ripple {
+  0% { opacity: 0.92; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(3.5); }
+}
+
+.ms-m8-sun-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-m8-sun-breathe 7.2s ease-in-out infinite;
+}
+
+.ms-m8-cloud-drift {
+  animation: ms-m8-cloud-drift 24s ease-in-out infinite;
+}
+
+.ms-m8-canopy-sway {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-m8-canopy-sway 8.2s ease-in-out infinite;
+}
+
+.ms-m8-charm-swing {
+  transform-origin: top center;
+  animation: ms-m8-charm-swing 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-m8-bouquet-sway {
+  transform-origin: bottom center;
+  animation: ms-m8-bouquet-sway 6.2s ease-in-out infinite;
+}
+
+.ms-m8-steam {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-m8-steam 3.6s ease-in-out infinite;
+}
+
+.ms-m8-wing-flutter {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-m8-wing-flutter 2.8s ease-in-out infinite;
+}
+
+.ms-m8-flutter-burst {
+  transform-origin: bottom center;
+  animation: ms-m8-flutter-burst 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-m8-pond-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-m8-pond-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Tier 4 Sea («Лазурный горизонт» / Azure Horizon) — compositor-only */
+@keyframes ms-sea-orb-breathe {
+  0%, 100% { opacity: 0.78; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes ms-sea-cloud-drift {
+  0%, 100% { transform: translateX(-10px); }
+  50% { transform: translateX(14px); }
+}
+
+@keyframes ms-sea-beam-sweep {
+  0%, 100% { opacity: 0.42; transform: rotate(-11deg); }
+  50% { opacity: 0.96; transform: rotate(9deg); }
+}
+
+@keyframes ms-sea-beacon-pulse {
+  0%, 100% { opacity: 0.56; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes ms-sea-boat-bob {
+  0%, 100% { transform: translateY(0px) rotate(-2deg); }
+  50% { transform: translateY(-5px) rotate(2.4deg); }
+}
+
+@keyframes ms-sea-glitter {
+  0%, 100% { opacity: 0.36; transform: scaleX(0.94); }
+  50% { opacity: 0.78; transform: scaleX(1.06); }
+}
+
+@keyframes ms-sea-charm-swing {
+  0% { transform: rotate(0deg); }
+  18% { transform: rotate(22deg); }
+  40% { transform: rotate(-16deg); }
+  62% { transform: rotate(10deg); }
+  82% { transform: rotate(-4deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes ms-sea-hop {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(-10px) rotate(-7deg); }
+  55% { transform: translateY(-3px) rotate(5deg); }
+  80% { transform: translateY(-6px) rotate(-3deg); }
+}
+
+@keyframes ms-sea-ripple {
+  0% { opacity: 0.92; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(3.5); }
+}
+
+.ms-sea-orb-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sea-orb-breathe 7.0s ease-in-out infinite;
+}
+
+.ms-sea-cloud-drift {
+  animation: ms-sea-cloud-drift 25s ease-in-out infinite;
+}
+
+.ms-sea-beam-sweep {
+  transform-box: fill-box;
+  animation: ms-sea-beam-sweep 9.5s ease-in-out infinite;
+}
+
+.ms-sea-beacon-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sea-beacon-pulse 3.8s ease-in-out infinite;
+}
+
+.ms-sea-boat-bob {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: ms-sea-boat-bob 5.8s ease-in-out infinite;
+}
+
+.ms-sea-glitter {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sea-glitter 4.6s ease-in-out infinite;
+}
+
+.ms-sea-charm-swing {
+  transform-origin: top center;
+  animation: ms-sea-charm-swing 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-sea-hop {
+  transform-origin: bottom center;
+  animation: ms-sea-hop 660ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-sea-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sea-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ── Tech Tier 4 («Серверная и Starlink» / NetLab & Starlink) — compositor-only animations ── */
+@keyframes ms-tech-orb-tick {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ms-tech-led-blink {
+  0%, 100% { opacity: 0.32; }
+  45%, 65% { opacity: 1; }
+}
+
+@keyframes ms-tech-led-fast {
+  0%, 18%, 42%, 100% { opacity: 0.25; }
+  22%, 38%, 70%, 84% { opacity: 1; }
+}
+
+@keyframes ms-tech-dish-track {
+  0%, 100% { transform: rotate(-2.5deg); }
+  50% { transform: rotate(3.2deg); }
+}
+
+@keyframes ms-tech-uplink-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.92; }
+}
+
+@keyframes ms-tech-wifi-arc {
+  0%, 100% { opacity: 0.22; }
+  45% { opacity: 0.95; }
+}
+
+@keyframes ms-tech-rack-pulse {
+  0% { transform: translate3d(0, 0, 0); }
+  28% { transform: translate3d(0, -3px, 0) scale(1.02); }
+  60% { transform: translate3d(0, 1px, 0) scale(0.99); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes ms-tech-ping {
+  0% { opacity: 0.92; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(3.6); }
+}
+
+.ms-tech-orb-tick {
+  animation: ms-tech-orb-tick 26s linear infinite;
+}
+
+.ms-tech-led-blink {
+  animation: ms-tech-led-blink 2.4s ease-in-out infinite;
+}
+
+.ms-tech-led-fast {
+  animation: ms-tech-led-fast 1.7s steps(2, end) infinite;
+}
+
+.ms-tech-dish-track {
+  animation: ms-tech-dish-track 9.5s ease-in-out infinite;
+}
+
+.ms-tech-uplink-pulse {
+  animation: ms-tech-uplink-pulse 4.2s ease-in-out infinite;
+}
+
+.ms-tech-wifi-arc {
+  animation: ms-tech-wifi-arc 2.6s ease-in-out infinite;
+}
+
+.ms-tech-rack-pulse {
+  transform-origin: bottom center;
+  animation: ms-tech-rack-pulse 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-tech-ping {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-tech-ping 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ── Botanical Tier 4 («Оранжерея» / Glasshouse Conservatory) — compositor-only animations ── */
+@keyframes ms-bot-sun-breathe {
+  0%, 100% { opacity: 0.78; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes ms-bot-vine-sway {
+  0%, 100% { transform: rotate(-1.2deg); }
+  50% { transform: rotate(1.4deg); }
+}
+
+@keyframes ms-bot-frond-sway {
+  0%, 100% { transform: rotate(-1.8deg); }
+  50% { transform: rotate(2.1deg); }
+}
+
+@keyframes ms-bot-pour {
+  0% { transform: rotate(0deg) translate3d(0, 0, 0); }
+  30% { transform: rotate(22deg) translate3d(4px, -6px, 0); }
+  65% { transform: rotate(16deg) translate3d(2px, -4px, 0); }
+  100% { transform: rotate(0deg) translate3d(0, 0, 0); }
+}
+
+@keyframes ms-bot-hop {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  30% { transform: translate3d(0, -8px, 0) scale(1.05); }
+  65% { transform: translate3d(0, -2px, 0) scale(0.98); }
+}
+
+@keyframes ms-bot-ripple {
+  0% { opacity: 0.9; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(3.5); }
+}
+
+.ms-bot-sun-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-bot-sun-breathe 7.2s ease-in-out infinite;
+}
+
+.ms-bot-vine-sway {
+  animation: ms-bot-vine-sway 9.2s ease-in-out infinite;
+}
+
+.ms-bot-frond-sway {
+  animation: ms-bot-frond-sway 6.4s ease-in-out infinite;
+}
+
+.ms-bot-pour {
+  transform-origin: bottom right;
+  animation: ms-bot-pour 780ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-bot-hop {
+  transform-origin: bottom center;
+  animation: ms-bot-hop 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-bot-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-bot-ripple 1.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ── Tier 4 Runes ("Elder Futhark Sanctuary" / «Каменный круг») ── */
+@keyframes ms-rn-ring-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ms-rn-glyph-breathe {
+  0%, 100% { opacity: 0.68; transform: scale(0.985); }
+  50% { opacity: 1; transform: scale(1.02); }
+}
+
+@keyframes ms-rn-flame {
+  0%, 100% { transform: scale(1, 0.96) rotate(-1.5deg); opacity: 0.90; }
+  35% { transform: scale(0.94, 1.08) rotate(2deg); opacity: 1; }
+  70% { transform: scale(1.05, 0.93) rotate(-1deg); opacity: 0.85; }
+}
+
+@keyframes ms-rn-hop {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  30% { transform: translate3d(0, -7px, 0) scale(1.04); }
+  65% { transform: translate3d(0, -1.5px, 0) scale(0.99); }
+}
+
+@keyframes ms-rn-ripple {
+  0% { opacity: 0.9; transform: scale(0.42); }
+  100% { opacity: 0; transform: scale(3.6); }
+}
+
+.ms-rn-ring-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-rn-ring-spin 48s linear infinite;
+}
+
+.ms-rn-glyph-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-rn-glyph-breathe 4.8s ease-in-out infinite;
+}
+
+.ms-rn-flame {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-rn-flame 1.8s ease-in-out infinite;
+}
+
+.ms-rn-hop {
+  transform-origin: bottom center;
+  animation: ms-rn-hop 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-rn-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-rn-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ── Tier 4 Slavic ("Slavic Solstice" / «Купальская ночь») ── */
+@keyframes ms-sl-wheel-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ms-sl-breathe {
+  0%, 100% { opacity: 0.72; transform: scale(0.97); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+
+@keyframes ms-sl-sway {
+  0%, 100% { transform: rotate(-2.2deg); }
+  50% { transform: rotate(2.4deg); }
+}
+
+@keyframes ms-sl-flame {
+  0%, 100% { transform: scale(1, 0.96) rotate(-1.5deg); opacity: 0.90; }
+  38% { transform: scale(0.94, 1.09) rotate(2deg); opacity: 1; }
+  72% { transform: scale(1.04, 0.93) rotate(-1deg); opacity: 0.85; }
+}
+
+@keyframes ms-sl-hop {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  30% { transform: translate3d(0, -7px, 0) scale(1.04); }
+  65% { transform: translate3d(0, -1.5px, 0) scale(0.99); }
+}
+
+@keyframes ms-sl-ripple {
+  0% { opacity: 0.9; transform: scale(0.42); }
+  100% { opacity: 0; transform: scale(3.6); }
+}
+
+.ms-sl-wheel-spin {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: ms-sl-wheel-spin 42s linear infinite;
+}
+
+.ms-sl-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sl-breathe 4.4s ease-in-out infinite;
+}
+
+.ms-sl-sway {
+  animation: ms-sl-sway 5.6s ease-in-out infinite;
+}
+
+.ms-sl-flame {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: ms-sl-flame 1.9s ease-in-out infinite;
+}
+
+.ms-sl-hop {
+  transform-origin: bottom center;
+  animation: ms-sl-hop 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-sl-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-sl-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ── Tier 4 Celtic ("Celtic Grove" / «Роща Друидов») ── */
+@keyframes ms-ce-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ms-ce-breathe {
+  0%, 100% { opacity: 0.72; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.05); }
+}
+
+@keyframes ms-ce-sway {
+  0%, 100% { transform: rotate(-2.4deg); }
+  50% { transform: rotate(2.6deg); }
+}
+
+@keyframes ms-ce-hop {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  30% { transform: translate3d(0, -7px, 0) scale(1.04); }
+  65% { transform: translate3d(0, -1.5px, 0) scale(0.99); }
+}
+
+@keyframes ms-ce-ripple {
+  0% { opacity: 0.9; transform: scale(0.42); }
+  100% { opacity: 0; transform: scale(3.6); }
+}
+
+.ms-ce-spin {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: ms-ce-spin 44s linear infinite;
+}
+
+.ms-ce-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-ce-breathe 4.4s ease-in-out infinite;
+}
+
+.ms-ce-sway {
+  transform-box: view-box;
+  transform-origin: 24px 46px;
+  animation: ms-ce-sway 5.8s ease-in-out infinite;
+}
+
+.ms-ce-hop {
+  transform-origin: bottom center;
+  animation: ms-ce-hop 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ms-ce-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-ce-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

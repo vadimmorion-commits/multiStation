@@ -111,7 +111,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   const [remoteSupported, setRemoteSupported] = useState(false);
   useEffect(() => {
     fetchRemoteStatus()
-      .then((s) => setRemoteSupported(s.supported))
+      .then((s) => setRemoteSupported(s.control))
       .catch(() => {});
   }, []);
   const mayAddDevices = role.restrictions.allowNewDevices;

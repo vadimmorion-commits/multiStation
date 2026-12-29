@@ -411,8 +411,8 @@ export const LanSetupAssistant: React.FC<LanSetupAssistantProps> = ({
         <>
           <p data-testid="lan-external-off" className="text-xs text-[var(--text-secondary)] leading-relaxed px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
             {lang === 'ru'
-              ? 'Сейчас «Доступ снаружи» выключен, поэтому эта команда не нужна. Чтобы подключать родственников из интернета, включите его: Настройки → Безопасность и прокси → «Доступ снаружи без посредников». После включения здесь появится команда.'
-              : 'Outside access is off now, so this command is not needed. To let relatives connect from the internet, turn it on: Settings → Security & Proxy → "Reachable from outside without intermediaries". The command will appear here afterwards.'}
+              ? 'Сейчас «Доступ снаружи» выключен, поэтому эта команда не нужна. Чтобы подключать родственников из интернета, включите его: Настройки → Безопасность → «Сеть и безопасность» → «Доступ снаружи без посредников». После включения здесь появится команда.'
+              : 'Outside access is off now, so this command is not needed. To let relatives connect from the internet, turn it on: Settings → Security → "Network & security" → "Reachable from outside without intermediaries". The command will appear here afterwards.'}
           </p>
           {removeExternalCmd && (
             <div className="flex flex-col sm:flex-row flex-wrap gap-2">

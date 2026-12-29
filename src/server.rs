@@ -515,10 +515,13 @@ pub async fn run_serve(
         if let Some(section) = open_section.as_deref() {
             crate::desktop::notify_running_section(&data_dir, section).await;
         }
-        if crate::desktop::reuse_running(&data_dir).await {
+        if crate::desktop::reuse_running(&data_dir).await
+            || crate::desktop::reuse_other_running(&data_dir).await
+        {
             return Ok(());
         }
     }
+    let window_dir = open_window.then(|| data_dir.clone());
     let running = start(ServeOptions {
         data_dir,
         port,
@@ -528,6 +531,9 @@ pub async fn run_serve(
         open_window,
     })
     .await?;
+    if let Some(dir) = window_dir.as_deref() {
+        crate::desktop::remember_running_ui(dir);
+    }
     // «Открыть раздел» для уже запущенного окна: страница сама спросит его при следующем опросе.
     if let Some(section) = open_section.as_deref() {
         let _ = running.node.set_setting("ui_open_section", section);

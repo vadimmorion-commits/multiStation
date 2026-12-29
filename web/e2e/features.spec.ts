@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
+import { openBlock } from './settings-blocks';
 
 // Тестовые записи крошечные, а мелкие звуковые файлы по умолчанию скрыты (галочка «Звуки»).
 test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem('multistation_show_sounds_v1', '1')));
@@ -49,6 +50,7 @@ test('аналитика в настройках: переключатель м�
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: /Безопасность|Security/ }).first().click();
+  await openBlock(page, 'sec-analytics-accordion');
   const box = page.getByLabel('Отправлять статистику раз в месяц');
   await box.click();
   await expect.poll(async () => (await api(page, '/api/analytics/telemetry')).json.enabled).toBe(true);
@@ -85,6 +87,7 @@ test('безопасность связи: чёрный список добав�
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  await openBlock(page, 'sec-net-accordion');
   const panel = page.getByTestId('network-security');
   await expect(panel).toBeVisible();
   await panel.getByPlaceholder('IP-адрес или идентификатор').fill('203.0.113.77');
@@ -98,6 +101,7 @@ test('родительский режим: пароль, роль «ребёно
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  await openBlock(page, 'sec-parent-accordion');
   const panel = page.getByTestId('parent-panel');
   await panel.getByPlaceholder(/Новый пароль родителя/).fill('parent-pass');
   await panel.getByRole('button', { name: 'Задать пароль' }).click();
@@ -152,6 +156,7 @@ test('журнал приложения: есть запись о запуске
   await page.getByPlaceholder(/./).first().fill('Настройки');
   await page.keyboard.press('Enter');
   await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  await openBlock(page, 'sec-logs-accordion');
   const panel = page.getByTestId('app-log');
   await expect(panel).toBeVisible();
   await expect(panel.getByText('Запуск узла')).toBeVisible();

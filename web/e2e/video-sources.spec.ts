@@ -11,7 +11,7 @@ async function open(page: Page, width = 1280) {
   await page.waitForLoadState('networkidle');
   if (width < 1024) await page.locator('header button[aria-label="Menu"]').click();
   await page.getByRole('navigation', { name: 'Primary' }).last().getByRole('button', { name: 'Настройки' }).click();
-  await page.getByRole('button', { name: 'Источники видео', exact: true }).click();
+  await page.locator('main [data-scroll-tabs]').getByRole('button', { name: 'Видео', exact: true }).click();
 }
 
 const panel = (page: Page) => page.getByTestId('video-sources');

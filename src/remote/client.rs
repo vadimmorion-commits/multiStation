@@ -196,7 +196,7 @@ pub struct Connect {
 /// Открыть сеанс. Отказ по паролю возвращается как `ok: false` с причиной и паузой.
 pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
     crate::child_mode::require_adult(node, "remote control")?;
-    if !node.remote.backend().supported() {
+    if !node.remote.can_control() {
         return Err(refused("remote_unsupported_here"));
     }
     prune(node);

@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { openBlock } from './settings-blocks';
 
 // Третья волна: автозавершение присоединения к семье, перенос избранного медиа на узел, переключатели «Общие»,
 // заглушка чата и подпись «Только на этом устройстве». Ответы узла подменяются через page.route,
@@ -255,7 +256,7 @@ test('чат без названия: «Чат» меняется вместе �
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.getByTestId('chat-list-item').first()).toContainText('Чат');
   await page.getByRole('button', { name: 'Настройки' }).first().click();
-  await page.getByRole('button', { name: 'Внешний вид и темы' }).first().click();
+  await page.getByRole('button', { name: 'Вид и темы' }).first().click();
   await page.getByRole('button', { name: 'English' }).click();
   await page.getByRole('button', { name: 'Chats' }).first().click();
   await expect(page.getByTestId('chat-list-item').first()).toContainText('Chat');
@@ -471,6 +472,7 @@ for (const width of [390, 1280]) {
     await go('Настройки');
     await expect(page.getByTestId('child-notice-settings')).toBeVisible();
     await page.getByRole('button', { name: /Безопасность/ }).first().click();
+    await openBlock(page, 'sec-password-accordion');
     await page.getByPlaceholder('Новый пароль (мин. 8 символов)').fill('correct-horse-battery');
     await page.getByRole('button', { name: 'Сохранить пароль' }).click();
     await expect(page.locator('#toast')).toContainText('В детском профиле это недоступно');

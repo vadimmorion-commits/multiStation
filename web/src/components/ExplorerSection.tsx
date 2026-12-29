@@ -217,6 +217,19 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
   const canDelete = source.selected.length > 0 && !!source.root?.trash;
   const canMkdir = !!source.root?.write && !!source.listing;
 
+  // Неактивная кнопка молчит, поэтому причину пишем рядом.
+  const targetName = deviceName(target.place.device);
+  const whyNoCopy = canCopy
+    ? ''
+    : !target.root || !target.listing
+      ? t(
+          `Копировать пока некуда: на «${targetName}» не открыта ни одна папка. Откройте проводник на том устройстве и в «Доступ к этому устройству» отметьте этот компьютер.`,
+          `Nowhere to copy yet: no folder is open on “${targetName}”. Open the explorer on that device and allow this computer in “Access to this device”.`,
+        )
+      : !target.root.write
+        ? t(`В эту папку на «${targetName}» можно только смотреть, добавлять файлы нельзя.`, `This folder on “${targetName}” is read only.`)
+        : t('Отметьте галочкой файлы или папки для копирования.', 'Tick the files or folders to copy.');
+
   const fail = (e: unknown) => onNotify(ex.errorText(e, ru));
 
   const begin = async (transfer: ex.Transfer) => {
@@ -350,7 +363,12 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
     }
   };
 
-  const ownFolder = [source, target].find((p) => p.place.device === 'local' && p.root && p.listing && (p.place.parts.length > 0 || !['drive', 'home'].includes(p.root.kind)));
+  // Что предложить открыть: отмеченную галочкой папку этого компьютера, иначе ту, в которую зашли.
+  const local = [source, target].filter((p) => p.place.device === 'local' && p.root && p.listing);
+  const ticked = local.find((p) => p.selected.length === 1 && p.listing!.entries.some((e) => e.dir && e.name === p.selected[0]));
+  const entered = local.find((p) => p.place.parts.length > 0 || !['drive', 'home'].includes(p.root!.kind));
+  const ownPanel = ticked ?? entered;
+  const ownParts = ownPanel ? (ownPanel === ticked ? [...ownPanel.place.parts, ownPanel.selected[0]] : ownPanel.place.parts) : [];
   const arrow = (label: string) => (active === 'left' ? `${label} →` : `← ${label}`);
 
   return (
@@ -372,6 +390,12 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
           <Icon name="shield" size={14} /> {t('Доступ к этому устройству', 'Access to this device')}
         </button>
       </div>
+
+      {/* Место под строку занято всегда: иначе щелчок по файлу сдвигал бы список, и второй щелчок двойного
+          открывал бы соседнюю папку. */}
+      <p data-testid="explorer-why" role="status" className="min-h-8 text-xs text-[var(--text-secondary)]">
+        {whyNoCopy}
+      </p>
 
       <div className="grid grid-cols-2 gap-2 @3xl:hidden" role="tablist" aria-label={t('Панели', 'Panels')}>
         {(['left', 'right'] as Side[]).map((side, i) => (
@@ -419,7 +443,7 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
       {showAccess && (
         <ExplorerAccessDialog
           ru={ru}
-          folder={ownFolder ? { root: ownFolder.place.root, parts: ownFolder.place.parts, label: whereText(ownFolder) } : null}
+          folder={ownPanel ? { root: ownPanel.place.root, parts: ownParts, label: [whereText(ownPanel), ...(ownPanel === ticked ? [ownPanel.selected[0]] : [])].join(' / ') } : null}
           onClose={() => {
             setShowAccess(false);
             left.reload();
@@ -431,6 +455,8 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
     </div>
   );
 };
+
+const ONE_TAP_KEY = 'dpp_explorer_one_tap';
 
 const PanelView: React.FC<{
   ru: boolean;
@@ -448,6 +474,26 @@ const PanelView: React.FC<{
   const chosen = entries.filter((e) => selected.includes(e.name));
   const size = chosen.reduce((sum, e) => sum + e.size, 0);
   const toggle = (name: string) => panel.setSelected(selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
+  // Мышью — как в проводнике Windows: щелчок отмечает, двойной открывает. На сенсорном экране по умолчанию
+  // открывает одно нажатие; это меняется галочкой и запоминается на устройстве.
+  const [oneTap, setOneTap] = useState(() => {
+    const saved = localStorage.getItem(ONE_TAP_KEY);
+    return saved ? saved === '1' : window.matchMedia('(pointer: coarse)').matches;
+  });
+  const anchor = useRef('');
+  const enter = (name: string) => panel.go({ parts: [...place.parts, name] });
+  const pick = (name: string, dir: boolean, event: React.MouseEvent) => {
+    // detail 0 — это Enter с клавиатуры: он открывает, как и в проводнике.
+    if (dir && (oneTap || event.detail === 0)) return enter(name);
+    if (event.shiftKey && anchor.current) {
+      const names = entries.map((e) => e.name);
+      const [a, b] = [names.indexOf(anchor.current), names.indexOf(name)].sort((x, y) => x - y);
+      if (a >= 0) return panel.setSelected(names.slice(a, b + 1));
+    }
+    anchor.current = name;
+    if (event.ctrlKey || event.metaKey || oneTap) return toggle(name);
+    panel.setSelected([name]);
+  };
   const all = entries.length > 0 && selected.length === entries.length;
 
   return (
@@ -548,6 +594,18 @@ const PanelView: React.FC<{
         <p className="p-4 text-xs text-[var(--text-muted)]">{t('Загрузка…', 'Loading…')}</p>
       ) : (
         <div className="overflow-auto h-[26rem] max-h-[55dvh] min-h-[14rem]">
+          <label className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              data-testid={`explorer-one-tap-${side}`}
+              checked={oneTap}
+              onChange={(event) => {
+                localStorage.setItem(ONE_TAP_KEY, event.target.checked ? '1' : '0');
+                setOneTap(event.target.checked);
+              }}
+            />
+            {t('Открывать папку одним нажатием', 'Open a folder with one tap')}
+          </label>
           <table className="w-full text-xs table-fixed">
             <thead className="sticky top-0 bg-[var(--bg-surface)] text-[10px] text-[var(--text-muted)]">
               <tr>
@@ -583,7 +641,8 @@ const PanelView: React.FC<{
                         data-testid="explorer-name"
                         title={e.name}
                         className="flex w-full items-center gap-1.5 py-1.5 text-left min-w-0"
-                        onClick={() => (e.dir ? panel.go({ parts: [...place.parts, e.name] }) : toggle(e.name))}
+                        onClick={(event) => pick(e.name, e.dir, event)}
+                        onDoubleClick={() => e.dir && !oneTap && enter(e.name)}
                         onKeyDown={(event) => {
                           if (event.key === ' ') {
                             event.preventDefault();

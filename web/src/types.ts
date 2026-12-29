@@ -51,7 +51,7 @@ export type AmbientThemeId =
   | 'halloween'
   | 'sea'
   | 'christmas';
-export type AmbientStyleMode = 'off' | 'engraving' | 'ornament' | 'atmosphere';
+export type AmbientStyleMode = 'off' | 'engraving' | 'ornament' | 'atmosphere' | 'masterpiece';
 export type AmbientMotionMode = 'static' | 'gentle' | 'interactive';
 export type ChristmasGarlandMode = 'twinkle' | 'chase' | 'alternate' | 'pulse' | 'warm' | 'steady';
 

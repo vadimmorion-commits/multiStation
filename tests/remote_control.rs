@@ -393,7 +393,11 @@ async fn guessing_the_password_is_slowed_down_and_locked() {
     let reply = connect_with(&a, &b, Some("wrong password"), false).await;
     assert_eq!(reply["error"], "remote_password_wrong", "{reply}");
     assert_eq!(reply["retry_after"], 2);
-    // Сразу же даже верный пароль не проверяется.
+    // Сразу же даже верный пароль не проверяется. Окно после первой ошибки — всего 2 секунды, а проверка
+    // пароля (Argon2) в отладочной сборке под нагрузкой может занять больше — поэтому окно нарочно делаем
+    // длиннее: проверяется запрет, а не гонка с таймером. Окно — не больше 16 секунд, иначе ответ
+    // уже «закрыто на 15 минут» (remote_locked), а не «подождите».
+    store::set_attempts(&b.node, 1, dpp::crypto::now_unix() + 10).unwrap();
     let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
     assert_eq!(reply["error"], "remote_wait", "{reply}");
     // Четыре ошибки уже были, пятая закрывает вход на 15 минут.
@@ -772,4 +776,43 @@ async fn an_abandoned_open_request_does_not_leave_an_unwatched_session() {
     .await;
     assert_eq!(journal(&b)[0]["reason"], "lost");
     assert!(b.screen.banner().is_none());
+}
+
+/// Показывать свой экран и управлять чужим — разные умения: управлять можно и без своего экрана,
+/// а узел без экрана не принимает подключения.
+#[tokio::test]
+async fn showing_a_screen_and_controlling_another_are_separate() {
+    use std::sync::atomic::Ordering;
+    let (a, b) = pair().await;
+    assert!(a.node.remote.can_host() && a.node.remote.can_control());
+    assert!(a.node.remote.can_remember() == cfg!(windows));
+
+    // Управляющий узел не умеет показывать свой экран, но подключиться к другому может.
+    a.screen.supports_host.store(false, Ordering::SeqCst);
+    assert!(!a.node.remote.can_host() && a.node.remote.can_control());
+    let view = connect(&a, &b).await;
+    client::close(&a.node, &view).await;
+    wait_until("сеанс закончен", || {
+        host::current(&b.node).is_none()
+    })
+    .await;
+
+    // А там, где управлять нельзя (не Windows и не Android), отказ на узле.
+    a.node.remote.set_control_for_tests(false);
+    let set = |enabled: bool, password: Option<&str>| {
+        host::configure(&a.node, Change { enabled, password }, &Proof::default())
+            .map_err(|e| e.code.unwrap_or_default())
+    };
+    assert_eq!(set(true, Some(PASSWORD)), Err("remote_unsupported"));
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["error"], "remote_unsupported_here", "{reply}");
+    assert!(host::current(&b.node).is_none());
+    a.node.remote.set_control_for_tests(true);
+
+    // Управляемый без своего экрана отказывает и в настройке, и на hello.
+    b.screen.supports_host.store(false, Ordering::SeqCst);
+    assert!(!b.node.remote.can_host());
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["error"], "remote_unsupported", "{reply}");
+    assert!(host::current(&b.node).is_none());
 }

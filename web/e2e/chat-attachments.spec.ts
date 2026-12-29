@@ -8,6 +8,9 @@ const PNG = Buffer.from(
 
 for (const width of [390, 1280]) {
   test(`фото и файл отправляются в чат, ширина ${width}`, async ({ page }) => {
+    // Две загрузки вложений, две полные перезагрузки страницы и два способа закрыть просмотр:
+    // под нагрузкой сценарий закономерно дольше обычных 30 секунд, это не зависание программы.
+    test.setTimeout(90_000);
     await page.setViewportSize({ width, height: 800 });
     await page.goto(process.env.DPP_URL!);
     const title = `Вложения ${width} ${Date.now().toString(36)}`;

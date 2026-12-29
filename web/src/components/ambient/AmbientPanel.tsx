@@ -3,6 +3,7 @@ import { AppSettings } from '../../types';
 import { Icon } from '../Icons';
 import { AMBIENT_THEMES, GARLAND_MODES, ambientConfig } from './meta';
 import { AmbientPatch, FpsButtons, MotionButtons, StyleButtons, ambientSliders } from './AmbientControls';
+import { useSceneControls } from './masterpiece/store';
 
 const CHIP = 'px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors truncate border';
 const CHIP_ON = 'bg-[var(--bg-active)] text-[var(--accent)] border-[var(--accent)]/40';
@@ -25,6 +26,8 @@ const AmbientPanel: React.FC<{
   const ru = settings.lang === 'ru';
   const cfg = ambientConfig(settings);
   const isOff = cfg.style === 'off';
+  // Настроения и действия есть только у открытой сцены «Шедевр».
+  const scene = useSceneControls();
 
   useEffect(() => {
     if (open) closeRef.current?.focus();
@@ -70,9 +73,11 @@ const AmbientPanel: React.FC<{
         data-testid="ambient-panel"
         className={`fixed inset-x-0 bottom-0 sm:inset-x-auto sm:left-3 ${
           hasBottomBar ? 'sm:bottom-[calc(7.75rem+var(--safe-bottom))]' : 'sm:bottom-[calc(4rem+var(--safe-bottom))]'
-        } ${desktopPlace} ${phone} z-[38] ms-card rounded-b-none rounded-t-2xl sm:rounded-xl px-4 pt-2.5 pb-[calc(0.9rem+var(--safe-bottom))] sm:px-3.5 sm:py-2.5 shadow-2xl border-[var(--accent)]/35 sm:w-[400px] max-h-[76dvh] overflow-y-auto overscroll-contain space-y-2`}
+        } ${desktopPlace} ${phone} z-[38] ms-card rounded-b-none rounded-t-2xl sm:rounded-xl px-4 pt-2.5 pb-[calc(0.9rem+var(--safe-bottom))] sm:px-3.5 sm:py-2.5 shadow-2xl border-[var(--accent)]/35 sm:w-[456px] max-h-[76dvh] overflow-y-auto overscroll-contain space-y-2`}
       >
-        <div className="sm:hidden w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto mb-0.5" aria-hidden="true" />
+        {/* На телефоне заголовок прилипает: «Закрыть» остаётся под пальцем при прокрутке списка */}
+        <div className="sticky -top-2.5 z-10 -mx-4 -mt-2.5 px-4 pt-2.5 pb-2 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] sm:static sm:mx-0 sm:mt-0 sm:px-0 sm:pt-0 sm:pb-0 sm:border-0 sm:bg-transparent space-y-1.5">
+        <div className="sm:hidden w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto" aria-hidden="true" />
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
             <Icon name="sparkles" size={13} className="text-[var(--accent)]" />
@@ -84,7 +89,7 @@ const AmbientPanel: React.FC<{
               onClick={() => onUpdate({ ambientPanelEnabled: false })}
               title={
                 ru
-                  ? 'Убрать кнопку с экрана (вернуть: Настройки → Внешний вид)'
+                  ? 'Убрать кнопку с экрана (вернуть: Настройки → Вид и темы)'
                   : 'Remove the button (restore it in Settings → Appearance)'
               }
               className="text-[10px] font-medium px-1.5 py-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors"
@@ -95,12 +100,13 @@ const AmbientPanel: React.FC<{
               ref={closeRef}
               type="button"
               onClick={() => setOpen(false)}
-              className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 p-1.5 sm:p-1 flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
               aria-label={ru ? 'Свернуть панель декора' : 'Collapse decor panel'}
             >
-              <Icon name="x" size={13} />
+              <Icon name="x" size={14} />
             </button>
           </div>
+        </div>
         </div>
 
         {(['everyday', 'seasonal'] as const).map((group) => (
@@ -127,7 +133,7 @@ const AmbientPanel: React.FC<{
           </div>
         ))}
 
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
           <StyleButtons
             cfg={cfg}
             ru={ru}
@@ -140,6 +146,26 @@ const AmbientPanel: React.FC<{
         <p className="text-[10px] leading-snug text-[var(--text-muted)]">
           {ru ? 'Движение нагружает компьютер: на слабом лучше выключить.' : 'Motion puts load on the computer: turn it off on a slow one.'}
         </p>
+
+        {cfg.style === 'masterpiece' && scene && (
+          <div className="space-y-1.5 pt-0.5 border-t border-[var(--border-hairline)]" data-testid="ambient-scene-controls">
+            <div className={CAPTION}>{ru ? scene.titleRu : scene.titleEn}</div>
+            <div className="grid grid-cols-3 gap-1">
+              {scene.moods.map((m) => (
+                <button key={m.id} type="button" aria-pressed={m.active} onClick={m.run} className={`${CHIP} ${m.active ? CHIP_ON : CHIP_OFF}`}>
+                  {ru ? m.labelRu : m.labelEn}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {scene.actions.map((a) => (
+                <button key={a.labelEn} type="button" onClick={a.run} disabled={cfg.motion === 'static'} className={`${CHIP} ${CHIP_OFF} disabled:opacity-50`}>
+                  {ru ? a.labelRu : a.labelEn}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {!isOff && (
           <div className="space-y-1.5 pt-0.5">

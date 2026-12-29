@@ -23,13 +23,13 @@ interface Props {
 
 export const RemoteControlButton: React.FC<Props> = ({ lang, deviceId, deviceName }) => {
   const ru = lang === 'ru';
-  const [asking, setAsking] = useState<null | { saved: boolean }>(null);
+  const [asking, setAsking] = useState<null | { saved: boolean; canRemember: boolean }>(null);
   const [session, setSession] = useState<RemoteView | null>(null);
 
   const open = () => {
     fetchRemoteStatus()
-      .then((s) => setAsking({ saved: s.saved.includes(deviceId) }))
-      .catch(() => setAsking({ saved: false }));
+      .then((s) => setAsking({ saved: s.saved.includes(deviceId), canRemember: s.remember }))
+      .catch(() => setAsking({ saved: false, canRemember: false }));
   };
 
   return (
@@ -44,6 +44,7 @@ export const RemoteControlButton: React.FC<Props> = ({ lang, deviceId, deviceNam
             deviceId={deviceId}
             deviceName={deviceName}
             saved={asking.saved}
+            canRemember={asking.canRemember}
             onClose={() => setAsking(null)}
             onConnected={(view) => {
               setAsking(null);
@@ -58,8 +59,8 @@ export const RemoteControlButton: React.FC<Props> = ({ lang, deviceId, deviceNam
 };
 
 const ConnectDialog: React.FC<
-  Props & { saved: boolean; onClose: () => void; onConnected: (view: RemoteView) => void }
-> = ({ lang, deviceId, deviceName, saved: initiallySaved, onClose, onConnected }) => {
+  Props & { saved: boolean; canRemember: boolean; onClose: () => void; onConnected: (view: RemoteView) => void }
+> = ({ lang, deviceId, deviceName, saved: initiallySaved, canRemember, onClose, onConnected }) => {
   const ru = lang === 'ru';
   const title = ru ? `Управление экраном «${deviceName}»` : `Control the screen of "${deviceName}"`;
   const modal = useModal(onClose, title);
@@ -90,7 +91,7 @@ const ConnectDialog: React.FC<
       const reply: RemoteConnectReply = await nodeApi('/api/remote/connect', 'POST', {
         device_id: deviceId,
         password: password || undefined,
-        remember,
+        remember: canRemember && remember,
       });
       if (reply.ok === true) {
         // Окно уже закрыли, пока шло подключение: сеанс не оставляем.
@@ -143,7 +144,7 @@ const ConnectDialog: React.FC<
               {ru ? 'Забыть' : 'Forget'}
             </button>
           </div>
-        ) : (
+        ) : canRemember ? (
           <label className="flex items-start gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
             <input type="checkbox" className="mt-0.5" checked={remember} onChange={(e) => setRemember(e.target.checked)} data-testid="remote-remember" />
             <span>
@@ -152,7 +153,7 @@ const ConnectDialog: React.FC<
                 : 'Remember the password (on this computer only; not copied to backups or other devices)'}
             </span>
           </label>
-        )}
+        ) : null}
         {problem && (
           <SoftNotice kind="warn" testId="remote-connect-problem">
             {problem}
@@ -185,6 +186,77 @@ const INPUT_RETRY_MS = 300;
 
 const pause = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
+/** Символ (латиница, кириллица, цифры, знаки) → физическая клавиша и нужен ли Shift. */
+const CHAR_KEYS: Record<string, [string, boolean]> = (() => {
+  const map: Record<string, [string, boolean]> = {};
+  const add = (chars: string, code: string, shift = false) => {
+    for (const ch of chars) map[ch] = [code, shift];
+  };
+  'abcdefghijklmnopqrstuvwxyz'.split('').forEach((ch, i) => {
+    map[ch] = [`Key${ch.toUpperCase()}`, false];
+    map[ch.toUpperCase()] = [`Key${ch.toUpperCase()}`, true];
+    void i;
+  });
+  '0123456789'.split('').forEach((ch, i) => {
+    map[ch] = [`Digit${(i + 1) % 10}`, false];
+  });
+  add(' ', 'Space');
+  add('.', 'Period');
+  add(',', 'Comma');
+  add('-', 'Minus');
+  add('=', 'Equal');
+  add('/', 'Slash');
+  add(';', 'Semicolon');
+  add("'", 'Quote');
+  add('[', 'BracketLeft');
+  add(']', 'BracketRight');
+  add('\\', 'Backslash');
+  add('`', 'Backquote');
+  add('!', 'Digit1', true);
+  add('@', 'Digit2', true);
+  add('#', 'Digit3', true);
+  add('$', 'Digit4', true);
+  add('%', 'Digit5', true);
+  add('^', 'Digit6', true);
+  add('&', 'Digit7', true);
+  add('*', 'Digit8', true);
+  add('(', 'Digit9', true);
+  add(')', 'Digit0', true);
+  add('_', 'Minus', true);
+  add('+', 'Equal', true);
+  add(':', 'Semicolon', true);
+  add('"', 'Quote', true);
+  add('<', 'Comma', true);
+  add('>', 'Period', true);
+  add('?', 'Slash', true);
+  // Русская раскладка: буква → физическая клавиша ЙЦУКЕН.
+  const ru: Record<string, string> = {
+    й: 'KeyQ', ц: 'KeyW', у: 'KeyE', к: 'KeyR', е: 'KeyT', н: 'KeyY', г: 'KeyU', ш: 'KeyI', щ: 'KeyO', з: 'KeyP',
+    х: 'BracketLeft', ъ: 'BracketRight', ф: 'KeyA', ы: 'KeyS', в: 'KeyD', а: 'KeyF', п: 'KeyG', р: 'KeyH', о: 'KeyJ',
+    л: 'KeyK', д: 'KeyL', ж: 'Semicolon', э: 'Quote', я: 'KeyZ', ч: 'KeyX', с: 'KeyC', м: 'KeyV', и: 'KeyB',
+    т: 'KeyN', ь: 'KeyM', б: 'Comma', ю: 'Period', ё: 'Backquote',
+  };
+  for (const [ch, code] of Object.entries(ru)) {
+    map[ch] = [code, false];
+    map[ch.toUpperCase()] = [code, true];
+  }
+  return map;
+})();
+
+/** Нажатия и отпускания клавиш для набранного текста. */
+function textInputEvents(text: string): RemoteInput[] {
+  const out: RemoteInput[] = [];
+  for (const ch of text) {
+    const key = CHAR_KEYS[ch];
+    if (!key) continue;
+    const [code, shift] = key;
+    if (shift) out.push({ t: 'key', code: 'ShiftLeft', down: true });
+    out.push({ t: 'key', code, down: true }, { t: 'key', code, down: false });
+    if (shift) out.push({ t: 'key', code: 'ShiftLeft', down: false });
+  }
+  return out;
+}
+
 /** Точка указателя в долях показываемого экрана; `null` — мимо изображения (поля вокруг при подгонке). */
 function screenPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number, clamp: boolean) {
   const box = canvas.getBoundingClientRect();
@@ -216,11 +288,62 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const sentAt = useRef(0);
   const over = useRef(false);
   const base = `/api/remote/view/${session.view}`;
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
+  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const ctrlRef = useRef(false);
+  const altRef = useRef(false);
+  ctrlRef.current = ctrlHeld;
+  altRef.current = altHeld;
+  const touchInput = useRef<HTMLInputElement | null>(null);
+  const lastText = useRef('');
+  const taps = useRef<{ t: number; x: number; y: number } | null>(null);
+  interface TouchTrack {
+    id: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+    dragging: boolean;
+    longFired: boolean;
+    timer: number | null;
+  }
+  const touches = useRef(new Map<number, TouchTrack>());
+  const pinch = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    zoom: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const clearTouches = useCallback(() => {
+    for (const t of touches.current.values()) {
+      if (t.timer !== null) window.clearTimeout(t.timer);
+    }
+    touches.current.clear();
+    pinch.current = null;
+    taps.current = null;
+  }, []);
+
+  const resetModifiers = useCallback(() => {
+    ctrlRef.current = false;
+    altRef.current = false;
+    setCtrlHeld(false);
+    setAltHeld(false);
+  }, []);
 
   const finish = useCallback(
     (error: unknown) => {
       over.current = true;
       queue.current = [];
+      clearTouches();
+      resetModifiers();
       const code = error instanceof ApiError ? error.code : '';
       setEnded(
         code === 'remote_ended'
@@ -230,7 +353,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
             : `Connection lost. ${remoteFailure(error, lang)}`,
       );
     },
-    [lang, ru],
+    [clearTouches, lang, resetModifiers, ru],
   );
 
   // Ввод уходит по очереди: пока идёт одна посылка, новые события копятся, перемещения мыши склеиваются.
@@ -271,6 +394,15 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     },
     [flush],
   );
+
+  // Отпустить всё: зажатые клавиши и кнопки, модификаторы, жесты и таймеры долгого нажатия.
+  const releaseAll = useCallback(() => {
+    if (!over.current) send({ t: 'release' });
+    clearTouches();
+    resetModifiers();
+    lastText.current = '';
+    if (touchInput.current) touchInput.current.value = '';
+  }, [clearTouches, resetModifiers, send]);
 
   // Кадры: следующий запрашивается после того, как нарисован предыдущий.
   useEffect(() => {
@@ -333,6 +465,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   }, [base]);
 
   const disconnect = () => {
+    releaseAll();
     over.current = true;
     void nodeApi(`${base}/close`, 'POST').catch(() => {});
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -346,15 +479,19 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     mounted.current = true;
     return () => {
       mounted.current = false;
+      clearTouches();
+      resetModifiers();
       window.setTimeout(() => {
         if (!mounted.current && !over.current) void nodeApi(`${base}/close`, 'POST').catch(() => {});
       }, 0);
     };
-  }, [base]);
+  }, [base, clearTouches, resetModifiers]);
 
   // Клавиатура целиком уходит на управляемый компьютер: сочетания программы и браузера здесь не срабатывают.
   useEffect(() => {
     const key = (down: boolean) => (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.dataset?.remoteKeyboard !== undefined) return;
       if (over.current || !e.code) return;
       e.preventDefault();
       e.stopPropagation();
@@ -362,7 +499,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     };
     const onDown = key(true);
     const onUp = key(false);
-    const release = () => send({ t: 'release' });
+    const release = () => releaseAll();
     const visibility = () => {
       if (document.visibilityState !== 'visible') release();
     };
@@ -376,7 +513,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [send]);
+  }, [send, releaseAll]);
 
   // Колесо: обработчик не пассивный, чтобы страница не прокручивалась вместе с чужим экраном.
   useEffect(() => {
@@ -421,15 +558,238 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     send({ t: 'button', b, down, ...point });
   };
 
+  const sendButtonAt = (b: (typeof BUTTONS)[number], down: boolean, clientX: number, clientY: number) => {
+    const point = canvas.current && screenPoint(canvas.current, clientX, clientY, true);
+    if (point) send({ t: 'button', b, down, ...point });
+  };
+
+  const sendMoveAt = (clientX: number, clientY: number) => {
+    const point = canvas.current && screenPoint(canvas.current, clientX, clientY, true);
+    if (point) send({ t: 'move', ...point });
+  };
+
+  const LONG_PRESS_MS = 500;
+  const touchDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (over.current) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (touches.current.size >= 2) return;
+    const track: TouchTrack = {
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      moved: false,
+      dragging: false,
+      longFired: false,
+      timer: null,
+    };
+    if (touches.current.size === 0) {
+      track.timer = window.setTimeout(() => {
+        const cur = touches.current.get(e.pointerId);
+        if (!cur || cur.moved || cur.dragging || cur.longFired || touches.current.size !== 1 || over.current) return;
+        cur.timer = null;
+        cur.longFired = true;
+        sendButtonAt('right', true, cur.startX, cur.startY);
+        sendButtonAt('right', false, cur.startX, cur.startY);
+      }, LONG_PRESS_MS);
+    }
+    touches.current.set(e.pointerId, track);
+    if (touches.current.size === 2) {
+      const pair = Array.from(touches.current.values());
+      for (const one of pair) {
+        if (one.timer !== null) {
+          window.clearTimeout(one.timer);
+          one.timer = null;
+        }
+        if (one.dragging) {
+          one.dragging = false;
+          sendButtonAt('left', false, one.lastX, one.lastY);
+        }
+        one.moved = true;
+      }
+      const [a, b] = pair;
+      const v = viewRef.current;
+      pinch.current = {
+        dist: Math.max(1, Math.hypot(b.startX - a.startX, b.startY - a.startY)),
+        midX: (a.startX + b.startX) / 2,
+        midY: (a.startY + b.startY) / 2,
+        zoom: v.zoom,
+        x: v.x,
+        y: v.y,
+      };
+    }
+  };
+
+  const touchMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const track = touches.current.get(e.pointerId);
+    if (!track) return;
+    e.preventDefault();
+    const prevX = track.lastX;
+    const prevY = track.lastY;
+    track.lastX = e.clientX;
+    track.lastY = e.clientY;
+    if (touches.current.size >= 2) {
+      const pair = Array.from(touches.current.values()).slice(0, 2);
+      const [a, b] = pair;
+      let g = pinch.current;
+      if (!g) {
+        const v = viewRef.current;
+        g = {
+          dist: Math.max(1, Math.hypot(b.startX - a.startX, b.startY - a.startY)),
+          midX: (a.startX + b.startX) / 2,
+          midY: (a.startY + b.startY) / 2,
+          zoom: v.zoom,
+          x: v.x,
+          y: v.y,
+        };
+        pinch.current = g;
+      }
+      const dist = Math.max(1, Math.hypot(b.lastX - a.lastX, b.lastY - a.lastY));
+      const midX = (a.lastX + b.lastX) / 2;
+      const midY = (a.lastY + b.lastY) / 2;
+      const zoom = Math.min(4, Math.max(1, (g.zoom * dist) / g.dist));
+      const next =
+        zoom <= 1.001
+          ? { zoom: 1, x: 0, y: 0 }
+          : { zoom, x: g.x + (midX - g.midX), y: g.y + (midY - g.midY) };
+      viewRef.current = next;
+      setView(next);
+      return;
+    }
+    if (touches.current.size !== 1 || pinch.current) return;
+    if (!track.moved) {
+      if (Math.hypot(e.clientX - track.startX, e.clientY - track.startY) <= 8) return;
+      track.moved = true;
+      if (track.timer !== null) {
+        window.clearTimeout(track.timer);
+        track.timer = null;
+      }
+      if (viewRef.current.zoom > 1.01) {
+        const v = viewRef.current;
+        const next = { ...v, x: v.x + (e.clientX - prevX), y: v.y + (e.clientY - prevY) };
+        viewRef.current = next;
+        setView(next);
+      } else {
+        track.dragging = true;
+        sendButtonAt('left', true, track.startX, track.startY);
+        sendMoveAt(e.clientX, e.clientY);
+      }
+    } else if (track.dragging) {
+      sendMoveAt(e.clientX, e.clientY);
+    } else if (viewRef.current.zoom > 1.01) {
+      const v = viewRef.current;
+      const next = { ...v, x: v.x + (e.clientX - prevX), y: v.y + (e.clientY - prevY) };
+      viewRef.current = next;
+      setView(next);
+    }
+  };
+
+  const touchEnd = (e: React.PointerEvent<HTMLCanvasElement>, cancel: boolean) => {
+    const track = touches.current.get(e.pointerId);
+    if (!track) return;
+    e.preventDefault();
+    if (track.timer !== null) {
+      window.clearTimeout(track.timer);
+      track.timer = null;
+    }
+    touches.current.delete(e.pointerId);
+    if (!cancel) {
+      track.lastX = e.clientX;
+      track.lastY = e.clientY;
+    }
+    if (pinch.current) {
+      if (track.dragging) {
+        track.dragging = false;
+        sendButtonAt('left', false, track.lastX, track.lastY);
+      }
+      if (touches.current.size < 2) pinch.current = null;
+      for (const rest of touches.current.values()) {
+        rest.moved = true;
+        rest.longFired = true;
+        rest.dragging = false;
+        rest.startX = rest.lastX;
+        rest.startY = rest.lastY;
+        if (rest.timer !== null) {
+          window.clearTimeout(rest.timer);
+          rest.timer = null;
+        }
+      }
+      if (cancel) send({ t: 'release' });
+      return;
+    }
+    if (cancel) {
+      if (track.dragging) sendButtonAt('left', false, track.lastX, track.lastY);
+      send({ t: 'release' });
+      return;
+    }
+    if (track.dragging) {
+      sendButtonAt('left', false, track.lastX, track.lastY);
+      return;
+    }
+    if (track.longFired || track.moved) return;
+    const now = performance.now();
+    const last = taps.current;
+    const doubleTap = !!last && now - last.t < 350 && Math.hypot(track.startX - last.x, track.startY - last.y) < 30;
+    taps.current = doubleTap ? null : { t: now, x: track.startX, y: track.startY };
+    // Касание — левый щелчок; повторное быстрое касание даёт второй щелчок (двойной щелчок системы).
+    sendButtonAt('left', true, e.clientX, e.clientY);
+    sendButtonAt('left', false, e.clientX, e.clientY);
+  };
+
   const tap = (...codes: string[]) =>
     send(
       ...codes.map((code): RemoteInput => ({ t: 'key', code, down: true })),
       ...[...codes].reverse().map((code): RemoteInput => ({ t: 'key', code, down: false })),
     );
 
+  const toggleModifier = (which: 'ctrl' | 'alt') => {
+    const next = which === 'ctrl' ? !ctrlRef.current : !altRef.current;
+    if (which === 'ctrl') {
+      ctrlRef.current = next;
+      setCtrlHeld(next);
+    } else {
+      altRef.current = next;
+      setAltHeld(next);
+    }
+    send({ t: 'key', code: which === 'ctrl' ? 'ControlLeft' : 'AltLeft', down: next });
+  };
+
+  const onTouchKeyboardKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
+      e.preventDefault();
+      const code = e.key === 'Enter' ? 'Enter' : e.key === 'Tab' ? 'Tab' : 'Escape';
+      send({ t: 'key', code, down: true }, { t: 'key', code, down: false });
+    } else if (e.key === 'Backspace' && !e.currentTarget.value) {
+      e.preventDefault();
+      send({ t: 'key', code: 'Backspace', down: true }, { t: 'key', code: 'Backspace', down: false });
+    }
+  };
+
+  const onTouchKeyboardInput = (e: React.FormEvent<HTMLInputElement>) => {
+    const el = e.currentTarget;
+    const value = el.value;
+    const prev = lastText.current;
+    if (value.length > prev.length && value.startsWith(prev)) {
+      send(...textInputEvents(value.slice(prev.length)));
+    } else if (value.length < prev.length && prev.startsWith(value)) {
+      for (let i = 0; i < prev.length - value.length; i += 1) {
+        send({ t: 'key', code: 'Backspace', down: true }, { t: 'key', code: 'Backspace', down: false });
+      }
+    } else {
+      for (let i = 0; i < prev.length; i += 1) {
+        send({ t: 'key', code: 'Backspace', down: true }, { t: 'key', code: 'Backspace', down: false });
+      }
+      send(...textInputEvents(value));
+    }
+    lastText.current = value;
+  };
+
   const monitorName = (m: RemoteMonitor, i: number) =>
     `${ru ? 'Монитор' : 'Monitor'} ${i + 1} · ${m.w}×${m.h}`;
-  const tool = 'ms-btn-secondary text-xs py-1 px-2.5';
+  const tool = 'ms-btn-secondary text-[11px] sm:text-xs py-1 px-2';
+  const toolActive = 'ms-btn-primary text-[11px] sm:text-xs py-1 px-2';
 
   return (
     <div
@@ -440,47 +800,115 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       className="fixed inset-0 z-[90] flex flex-col bg-[var(--bg-canvas)]"
       data-testid="remote-session"
     >
-      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-        <span className="text-xs font-semibold text-[var(--text-primary)] mr-auto min-w-0 truncate">{session.device_name}</span>
-        {session.monitors.length > 1 && (
-          <select
-            value={monitor}
-            onChange={(e) => {
-              setMonitor(Number(e.target.value));
-              e.target.blur();
-            }}
-            className="ms-input text-xs py-1 w-auto"
-            aria-label={ru ? 'Монитор' : 'Monitor'}
-            data-testid="remote-monitor"
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+        <div className="flex items-center gap-2 px-2 sm:px-3 py-1.5">
+          <span className="text-xs font-semibold text-[var(--text-primary)] flex-1 min-w-0 truncate">{session.device_name}</span>
+          <button
+            type="button"
+            className="ms-btn-primary text-xs py-1 px-2.5 shrink-0"
+            style={{ backgroundColor: 'var(--status-danger)', color: 'var(--accent-ink)' }}
+            onClick={disconnect}
+            data-testid="remote-disconnect"
           >
-            {session.monitors.map((m, i) => (
-              <option key={i} value={i}>
-                {monitorName(m, i)}
-              </option>
-            ))}
-          </select>
+            {ru ? 'Отключиться' : 'Disconnect'}
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 px-2 sm:px-3 pb-1.5">
+          {session.monitors.length > 1 && (
+            <select
+              value={monitor}
+              onChange={(e) => {
+                setMonitor(Number(e.target.value));
+                e.target.blur();
+              }}
+              className="ms-input text-[11px] sm:text-xs py-1 w-auto max-w-[9rem]"
+              aria-label={ru ? 'Монитор' : 'Monitor'}
+              data-testid="remote-monitor"
+            >
+              {session.monitors.map((m, i) => (
+                <option key={i} value={i}>
+                  {monitorName(m, i)}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" className={tool} onClick={() => setActual(!actual)} data-testid="remote-scale">
+            {actual ? (ru ? 'По размеру окна' : 'Fit to window') : ru ? 'Настоящий размер' : 'Actual size'}
+          </button>
+          <button type="button" className={tool} onClick={toggleFullscreen}>
+            {fullscreen ? (ru ? 'Выйти из полного экрана' : 'Exit full screen') : ru ? 'Во весь экран' : 'Full screen'}
+          </button>
+          <button type="button" className={tool} onClick={() => tap('AltLeft', 'Tab')} data-testid="remote-alt-tab">
+            Alt+Tab
+          </button>
+          <button type="button" className={tool} onClick={() => tap('MetaLeft')} data-testid="remote-win">
+            Win
+          </button>
+          <button type="button" className={tool} onClick={() => tap('Escape')} data-testid="remote-esc">
+            Esc
+          </button>
+          <button type="button" className={tool} onClick={() => tap('Tab')} data-testid="remote-tab">
+            Tab
+          </button>
+          <button type="button" className={tool} onClick={() => tap('Enter')} data-testid="remote-enter">
+            Enter
+          </button>
+          <button
+            type="button"
+            className={ctrlHeld ? toolActive : tool}
+            aria-pressed={ctrlHeld}
+            onClick={() => toggleModifier('ctrl')}
+            data-testid="remote-ctrl"
+          >
+            Ctrl
+          </button>
+          <button
+            type="button"
+            className={altHeld ? toolActive : tool}
+            aria-pressed={altHeld}
+            onClick={() => toggleModifier('alt')}
+            data-testid="remote-alt"
+          >
+            Alt
+          </button>
+          <button
+            type="button"
+            className={keyboardOpen ? toolActive : tool}
+            aria-pressed={keyboardOpen}
+            onClick={() => {
+              if (keyboardOpen) {
+                lastText.current = '';
+                if (touchInput.current) touchInput.current.value = '';
+                setKeyboardOpen(false);
+              } else {
+                setKeyboardOpen(true);
+              }
+            }}
+            data-testid="remote-keyboard"
+          >
+            {ru ? 'Клавиатура' : 'Keyboard'}
+          </button>
+        </div>
+        {keyboardOpen && (
+          <div className="flex items-center gap-2 px-2 sm:px-3 pb-1.5">
+            <input
+              ref={touchInput}
+              type="text"
+              autoFocus
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              data-remote-keyboard="1"
+              data-testid="remote-keyboard-input"
+              onKeyDown={onTouchKeyboardKey}
+              onInput={onTouchKeyboardInput}
+              placeholder={ru ? 'Введите текст для компьютера' : 'Type text for the computer'}
+              aria-label={ru ? 'Текст для компьютера' : 'Text for the computer'}
+              className="ms-input text-sm w-full min-w-0"
+            />
+          </div>
         )}
-        <button type="button" className={tool} onClick={() => setActual(!actual)} data-testid="remote-scale">
-          {actual ? (ru ? 'По размеру окна' : 'Fit to window') : ru ? 'Настоящий размер' : 'Actual size'}
-        </button>
-        <button type="button" className={tool} onClick={toggleFullscreen}>
-          {fullscreen ? (ru ? 'Выйти из полного экрана' : 'Exit full screen') : ru ? 'Во весь экран' : 'Full screen'}
-        </button>
-        <button type="button" className={tool} onClick={() => tap('AltLeft', 'Tab')} data-testid="remote-alt-tab">
-          Alt+Tab
-        </button>
-        <button type="button" className={tool} onClick={() => tap('MetaLeft')} data-testid="remote-win">
-          Win
-        </button>
-        <button
-          type="button"
-          className="ms-btn-primary text-xs py-1 px-3"
-          style={{ backgroundColor: 'var(--status-danger)', color: 'var(--accent-ink)' }}
-          onClick={disconnect}
-          data-testid="remote-disconnect"
-        >
-          {ru ? 'Отключиться' : 'Disconnect'}
-        </button>
       </div>
 
       {!ended && !available && (
@@ -492,22 +920,38 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       )}
 
       <div className="relative flex-1 min-h-0">
-        <div className={`absolute inset-0 overflow-auto ${actual ? '' : 'flex'}`}>
+        <div className={`absolute inset-0 ${actual ? 'overflow-auto' : 'overflow-hidden flex items-center justify-center'}`}>
           <canvas
             ref={canvas}
             width={0}
             height={0}
             tabIndex={0}
             className={`touch-none outline-none ${actual ? 'block max-w-none' : 'w-full h-full object-contain'}`}
+            style={
+              view.zoom !== 1 || view.x !== 0 || view.y !== 0
+                ? { transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }
+                : undefined
+            }
             data-testid="remote-screen"
             onPointerDown={(e) => {
               // Фокус уходит с кнопок панели на экран.
               e.currentTarget.focus({ preventScroll: true });
-              button(e, true);
+              if (e.pointerType === 'touch') touchDown(e);
+              else button(e, true);
             }}
-            onPointerUp={(e) => button(e, false)}
-            onPointerCancel={() => send({ t: 'release' })}
+            onPointerUp={(e) => {
+              if (e.pointerType === 'touch') touchEnd(e, false);
+              else button(e, false);
+            }}
+            onPointerCancel={(e) => {
+              if (e.pointerType === 'touch') touchEnd(e, true);
+              else send({ t: 'release' });
+            }}
             onPointerMove={(e) => {
+              if (e.pointerType === 'touch') {
+                touchMove(e);
+                return;
+              }
               const point = canvas.current && screenPoint(canvas.current, e.clientX, e.clientY, e.buttons !== 0);
               if (point) send({ t: 'move', ...point });
             }}

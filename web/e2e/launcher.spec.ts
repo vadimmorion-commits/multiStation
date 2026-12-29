@@ -118,7 +118,7 @@ test('широкий экран по умолчанию — боковое ме�
 test('оболочка меняется в Настройках сразу и переживает перезагрузку; ссылка возвращает классический вид', async ({ page }) => {
   await open(page, DESK);
   await page.getByRole('button', { name: 'Настройки' }).first().click();
-  await page.getByRole('button', { name: 'Внешний вид' }).first().click();
+  await page.getByRole('button', { name: 'Вид и темы' }).first().click();
   await page.getByTestId('shell-card-launcher').click();
   await expect(page.locator('aside')).toHaveCount(0);
   await page.getByTestId('nav-home').click();

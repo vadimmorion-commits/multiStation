@@ -51,8 +51,8 @@ export function useChatActions(p: Params) {
   const opChatRef = useRef<Set<string>>(new Set());
   const removingChatRef = useRef<Set<string>>(new Set());
   const readingRef = useRef<Set<string>>(new Set());
-  /** Локальное сообщение, которое узел уже принял (ответ POST): локальный id -> серверный message_id. */
-  const promotedRef = useRef<Map<string, { serverId: string; at: number }>>(new Map());
+  /** Уже отправленные сообщения, которых может ещё не быть в ответе опроса, начатого до отправки: id -> время. */
+  const optimisticServerRef = useRef<Map<string, number>>(new Map());
   const epochRef = useRef(0);
 
   const t = (key: string) => tr(lang, key);
@@ -117,16 +117,17 @@ export function useChatActions(p: Params) {
             // Локальные неотправленные сообщения (в пути или с ошибкой) не теряем, но и не дублируем,
             // если опрос успел принести то же сообщение раньше, чем пришёл ответ на POST.
             const keep = c.messages.filter((m) => {
-              if (!isLocalMessage(m.id)) return false;
-              const promo = promotedRef.current.get(m.id);
-              if (promo) {
-                if (serverIds.has(promo.serverId)) {
-                  promotedRef.current.delete(m.id);
+              if (!isLocalMessage(m.id)) {
+                const promotedAt = optimisticServerRef.current.get(m.id);
+                if (promotedAt === undefined) return false;
+                if (serverIds.has(m.id)) {
+                  optimisticServerRef.current.delete(m.id);
                   return false;
                 }
-                // Узел принял сообщение, но в этом (возможно, более раннем) ответе его ещё нет: не мигаем.
-                if (now - promo.at < 30000) return true;
-                promotedRef.current.delete(m.id);
+                // Узел уже принял сообщение, но в этом (возможно, более раннем) ответе его ещё нет: не мигаем.
+                if (now - promotedAt < 30000) return true;
+                optimisticServerRef.current.delete(m.id);
+                return false;
               }
               if (!(m.status === 'failed' || pendingMsgIdsRef.current.has(m.id))) return false;
               if (m.status === 'failed') return true;
@@ -274,8 +275,22 @@ export function useChatActions(p: Params) {
     api
       .sendMessage(chatId, text, opts)
       .then((res) => {
-        // Ответ узла содержит message_id: по нему локальное сообщение сопоставляется с серверным без мигания.
-        if (res && res.message_id) promotedRef.current.set(msgId, { serverId: String(res.message_id), at: Date.now() });
+        // Ответ узла содержит message_id: сразу заменяем им локальный черновик, не дожидаясь следующего опроса,
+        // чтобы с только что отправленным сообщением можно было работать даже при медленной сети.
+        const serverId = res && res.message_id ? String(res.message_id) : '';
+        if (serverId) {
+          const hadLocal = chatsRef.current.some((c) => c.id === chatId && c.messages.some((m) => m.id === msgId));
+          if (hadLocal) {
+            optimisticServerRef.current.set(serverId, Date.now());
+            setChats((prev) =>
+              prev.map((c) =>
+                c.id === chatId && c.messages.some((m) => m.id === msgId)
+                  ? { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, id: serverId } : m)) }
+                  : c
+              )
+            );
+          }
+        }
         pendingMsgIdsRef.current.delete(msgId);
         return refreshMessages(chatId).then(refreshChatList);
       })

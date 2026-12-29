@@ -119,7 +119,7 @@ test('проводник: доступ, копирование, занятые �
     await expect(right.getByTestId('explorer-nothing')).toContainText('ничего вам не открыло');
 
     // Открыть одну папку: видна только она.
-    await row(host, 'left', 'Открытое').getByTestId('explorer-name').click();
+    await row(host, 'left', 'Открытое').getByTestId('explorer-name').dblclick();
     await host.getByTestId('explorer-open-access').click();
     let access = host.getByTestId('explorer-access');
     await access.getByTestId('explorer-share-add').click();
@@ -135,11 +135,13 @@ test('проводник: доступ, копирование, занятые �
     // В открытую только для чтения папку копировать нечем.
     await row(page, 'left', 'отчёт.txt').getByRole('checkbox').check();
     await expect(page.getByTestId('explorer-copy')).toBeDisabled();
+    await expect(page.getByTestId('explorer-why')).toBeVisible();
 
     // Отметить ноутбук своим устройством: доступно всё.
     await host.getByTestId('explorer-open-access').click();
     access = host.getByTestId('explorer-access');
     await access.getByTestId(`explorer-own-${laptop}`).check();
+    await access.getByTestId('explorer-own-confirm').click();
     await access.getByTestId('explorer-access-save').click();
     await expect(access).toBeHidden();
     await right.getByRole('button', { name: 'Обновить' }).click();
@@ -177,7 +179,7 @@ test('проводник: доступ, копирование, занятые �
     await page.getByTestId('explorer-mkdir').click();
     await page.getByTestId('explorer-folder-name').fill('Архив');
     await page.getByTestId('explorer-folder-ok').click();
-    await row(page, 'right', 'Архив').getByTestId('explorer-name').click();
+    await row(page, 'right', 'Архив').getByTestId('explorer-name').dblclick();
     await expect(right).toContainText('Папка пуста');
     await row(page, 'left', 'отчёт.txt').getByRole('checkbox').check();
     await page.getByTestId('explorer-move').click();

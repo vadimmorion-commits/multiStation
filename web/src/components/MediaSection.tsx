@@ -172,6 +172,42 @@ function buildGalleryEntries<T extends { dateIso: string }>(items: T[], lang: La
   return out;
 }
 
+// Helper: group items into clean labeled buckets
+function groupItems<
+  T extends { folder: string; dateIso: string; artist?: string; album?: string },
+>(items: T[], mode: MediaGroupMode, lang: Lang): { key: string; label: string; items: T[] }[] {
+  if (mode === 'flat' || mode === 'tree') {
+    return [{ key: '__flat__', label: '', items }];
+  }
+  const map = new Map<string, T[]>();
+  items.forEach((it) => {
+    let label = it.folder || (lang === 'ru' ? 'Без папки' : 'Unfiled');
+    if (mode === 'date') {
+      label = it.dateIso.slice(0, 7); // YYYY-MM
+    } else if (mode === 'artist') {
+      label =
+        it.artist?.trim() ||
+        (it.folder
+          ? `${lang === 'ru' ? 'Без тега' : 'Untagged'} · ${it.folder}`
+          : lang === 'ru'
+            ? 'Без исполнителя'
+            : 'Unknown artist');
+    } else if (mode === 'album') {
+      label =
+        it.album?.trim() ||
+        it.folder ||
+        (lang === 'ru' ? 'Без альбома' : 'Unknown album');
+    }
+    if (!map.has(label)) map.set(label, []);
+    map.get(label)!.push(it);
+  });
+  return Array.from(map.entries()).map(([label, list]) => ({
+    key: label,
+    label,
+    items: list,
+  }));
+}
+
 interface MediaSectionProps {
   settings: AppSettings;
   audioDevices: AudioDeviceOption[];
@@ -322,6 +358,8 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   // Отметки, сделанные пользователем до ответа узла: true — поставил, false — снял. Они важнее и серверного списка, и старого списка браузера.
   const favoriteChoices = useRef<Map<string, boolean>>(new Map());
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const [confirmTrashOpen, setConfirmTrashOpen] = useState(false);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
   // Состояние сканирования приходит от узла: процент считается по уже разобранным файлам.
@@ -653,10 +691,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   const filteredPhotos = useMemo(() => {
     const list = photos.filter((p) => {
       if (!prefs.showDocScans && p.isDocument) return false;
-      const folderKey = buildFolderTreeKey(p.folder, p.fullPath);
       if (selectedFolderTree === NO_FOLDER_KEY) {
-        if (folderKey !== '') return false;
-      } else if (selectedFolderTree !== '__all__' && !matchesFolderPrefix(folderKey, selectedFolderTree)) {
+        if (buildFolderTreeKey(p.folder, p.fullPath) !== '') return false;
+      } else if (
+        selectedFolderTree !== '__all__' &&
+        !matchesFolderPrefix(buildFolderTreeKey(p.folder, p.fullPath), selectedFolderTree)
+      ) {
         return false;
       }
       if (!q) return true;
@@ -676,10 +716,12 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
   const filteredVideos = useMemo(() => {
     const list = videos.filter((v) => {
-      const folderKey = buildFolderTreeKey(v.folder, v.fullPath);
       if (selectedFolderTree === NO_FOLDER_KEY) {
-        if (folderKey !== '') return false;
-      } else if (selectedFolderTree !== '__all__' && !matchesFolderPrefix(folderKey, selectedFolderTree)) {
+        if (buildFolderTreeKey(v.folder, v.fullPath) !== '') return false;
+      } else if (
+        selectedFolderTree !== '__all__' &&
+        !matchesFolderPrefix(buildFolderTreeKey(v.folder, v.fullPath), selectedFolderTree)
+      ) {
         return false;
       }
       if (!q) return true;
@@ -725,46 +767,24 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
   // Hierarchical paths for FolderTreePanel (preserves nested structure + recursive counts)
   const treePaths = useMemo(() => {
+    if (currentGroup !== 'tree') return [];
     const source =
       libTab === 'photos' ? photos : libTab === 'video' ? videos : tracks;
     return source.map((it) => buildFolderTreeKey(it.folder, it.fullPath));
-  }, [libTab, photos, videos, tracks]);
+  }, [libTab, photos, videos, tracks, currentGroup]);
 
-  // Helper: group items into clean labeled buckets
-  function groupItems<
-    T extends { folder: string; dateIso: string; artist?: string; album?: string },
-  >(items: T[], mode: MediaGroupMode): { key: string; label: string; items: T[] }[] {
-    if (mode === 'flat' || mode === 'tree') {
-      return [{ key: '__flat__', label: '', items }];
-    }
-    const map = new Map<string, T[]>();
-    items.forEach((it) => {
-      let label = it.folder || (lang === 'ru' ? 'Без папки' : 'Unfiled');
-      if (mode === 'date') {
-        label = it.dateIso.slice(0, 7); // YYYY-MM
-      } else if (mode === 'artist') {
-        label =
-          it.artist?.trim() ||
-          (it.folder
-            ? `${lang === 'ru' ? 'Без тега' : 'Untagged'} · ${it.folder}`
-            : lang === 'ru'
-              ? 'Без исполнителя'
-              : 'Unknown artist');
-      } else if (mode === 'album') {
-        label =
-          it.album?.trim() ||
-          it.folder ||
-          (lang === 'ru' ? 'Без альбома' : 'Unknown album');
-      }
-      if (!map.has(label)) map.set(label, []);
-      map.get(label)!.push(it);
-    });
-    return Array.from(map.entries()).map(([label, list]) => ({
-      key: label,
-      label,
-      items: list,
-    }));
-  }
+  const groupedPhotos = useMemo(
+    () => groupItems(filteredPhotos, currentGroup, lang),
+    [filteredPhotos, currentGroup, lang],
+  );
+  const groupedVideos = useMemo(
+    () => groupItems(filteredVideos, currentGroup, lang),
+    [filteredVideos, currentGroup, lang],
+  );
+  const groupedTracks = useMemo(
+    () => groupItems(filteredTracks, currentGroup, lang),
+    [filteredTracks, currentGroup, lang],
+  );
 
   // Галерея: заголовки по дням строятся один раз на список, плитки папок — один проход.
   const galleryPhotoEntries = useMemo(
@@ -834,7 +854,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   ];
 
   // Просмотр листает то же и в том же порядке, что видно в сетке.
-  const openPhoto = (id: string) => onOpenPhoto(id, groupItems(filteredPhotos, currentGroup).flatMap((g) => g.items.map((p) => p.id)));
+  const openPhoto = (id: string) => onOpenPhoto(id, groupItems(filteredPhotos, currentGroup, lang).flatMap((g) => g.items.map((p) => p.id)));
 
   // Фото и видео телефона уходят в системную корзину (подтверждает система); на Android ниже 11 кнопки нет.
   const phoneBin = libTab === 'music' ? null : trashInfo();
@@ -1167,7 +1187,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         renderVideoGridTile,
       );
     }
-    const groups = groupItems(items, currentGroup);
+    const groups = groupItems(items, currentGroup, lang);
     return (
       <div className="space-y-4">
         {groups.map((grp) => {
@@ -1573,7 +1593,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
         renderPhotoGridTile,
       );
     }
-    const groups = groupItems(items, currentGroup);
+    const groups = groupItems(items, currentGroup, lang);
     return (
       <div className="space-y-4">
         {groups.map((grp) => {
@@ -1851,7 +1871,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
 
   // Music tracks renderer (list or clean 1:1 album grid)
   const renderMusicCollection = (items: MusicTrack[]) => {
-    const groups = groupItems(items, currentGroup);
+    const groups = groupItems(items, currentGroup, lang);
     return (
       <div className="space-y-4">
         {groups.map((grp) => {

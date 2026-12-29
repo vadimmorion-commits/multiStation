@@ -792,6 +792,14 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     ] {
         let _ = conn.execute(&format!("ALTER TABLE local_media ADD COLUMN {col}"), []);
     }
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_local_media_kind_title ON local_media(kind, title)",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_local_media_tags_done ON local_media(tags_done)",
+        [],
+    );
     // Исходящая очередь сообщений контактам: статус, повторы, причина последней ошибки.
     // Сообщения, которые не дошли в прежних версиях, помечаются «не удалось» (повторов у них не было).
     if conn

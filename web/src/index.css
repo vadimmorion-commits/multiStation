@@ -1249,3 +1249,26 @@ html[data-density="comfortable"] .ms-card.p-5 { padding: 1.55rem; }
     .lg\:left-\[17rem\] { left: calc(68px + 1rem); }
   }
 }
+
+/* Готовая панель внутри свёрнутого блока настроек: название и рамка уже есть у блока. */
+.ms-accordion-panel > .ms-card,
+.ms-accordion-panel > * > .ms-card {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  transform: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* Название внутри панели повторяет название блока: для чтения с экрана остаётся, на вид убрано. */
+.ms-accordion-untitled > .ms-card > h2:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -126,6 +126,7 @@ export const AMBIENT_STYLES: { id: AmbientStyleMode; ru: string; en: string }[] 
   { id: 'engraving', ru: '1. Гравюра', en: '1. Minimal' },
   { id: 'ornament', ru: '2. Узоры', en: '2. Pattern' },
   { id: 'atmosphere', ru: '3. Атмосфера', en: '3. Atmosphere' },
+  { id: 'masterpiece', ru: '4. Шедевр', en: '4. Masterpiece' },
 ];
 
 export const AMBIENT_MOTIONS: { id: AmbientMotionMode; ru: string; en: string }[] = [
@@ -176,6 +177,7 @@ export function ambientConfig(s: AppSettings): AmbientConfig {
 
 /** Есть ли в теме летящие предметы, количество которых можно менять. */
 export const hasFloatingObjects = (theme: AmbientThemeId, style: AmbientStyleMode): boolean =>
+  style === 'masterpiece' ||
   ['winter', 'christmas', 'botanical', 'march8', 'autumn', 'halloween'].includes(theme) ||
   (theme === 'sea' && style === 'atmosphere');
 

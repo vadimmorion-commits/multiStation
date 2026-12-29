@@ -246,7 +246,7 @@ for (const size of [DESK, SMALL, PHONE]) {
     await open(page, size, { uiShell: 'classic', mobileUiShell: 'same' });
     if (size !== DESK) await page.locator('header button[aria-label="Menu"]').click();
     await page.getByRole('navigation', { name: 'Primary' }).last().getByRole('button', { name: 'Настройки' }).click();
-    await page.getByRole('button', { name: 'Внешний вид' }).first().click();
+    await page.getByRole('button', { name: 'Вид и темы' }).first().click();
     const section = page.getByTestId('shell-settings');
     await expect(section.locator('[data-testid^="shell-card-"]')).toHaveCount(3);
     await expect(page.getByTestId('shell-card-classic')).toHaveAttribute('aria-pressed', 'true');
@@ -258,7 +258,8 @@ for (const size of [DESK, SMALL, PHONE]) {
     await expect(section).toBeVisible();
     await shellIs(page, 'launcher');
     expect(await overflow(page)).toBeLessThanOrEqual(1);
-    const phoneRow = page.getByRole('group', { name: 'Отдельный вид для телефона' });
+    await page.getByTestId('layout-extra-toggle').click();
+    const phoneRow = page.getByRole('group', { name: 'Оболочка для телефона' });
     await phoneRow.getByRole('button', { name: 'Классика' }).click();
     expect((await stored(page)).mobileUiShell).toBe('classic');
     await shellIs(page, size === DESK ? 'launcher' : 'classic');

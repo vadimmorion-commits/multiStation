@@ -14,8 +14,8 @@ const NETWORK_WITH_DEVICES = {
 
 const TEXT: Record<ChildNoticePlace, { ru: string; en: string }> = {
   settings: {
-    ru: 'Это детский профиль. Оформление и звук можно настраивать; вход и защиту, обновление программы и подключения меняет взрослый (для этого он переключает роль в «Безопасность и прокси» → «Родительский режим»).',
-    en: 'This is a child profile. You can change the look and sound; sign-in and protection, app updates and connections are changed by an adult (by switching the role in "Security & Proxy" → "Parent mode").',
+    ru: 'Это детский профиль. Оформление и звук можно настраивать; вход и защиту, обновление программы и подключения меняет взрослый (для этого он переключает роль в «Настройки» → «Безопасность» → «Родительский контроль»).',
+    en: 'This is a child profile. You can change the look and sound; sign-in and protection, app updates and connections are changed by an adult (by switching the role in "Settings" → "Security" → "Parental controls").',
   },
   network: {
     ru: 'Это детский профиль. Создать семью, войти в другую и подключать новые устройства может взрослый.',

@@ -39,7 +39,9 @@ pub fn peer_routes() -> Router<Arc<Node>> {
 async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let config = store::host(&node)?;
     Ok(Json(json!({
-        "supported": node.remote.backend().supported(),
+        "supported": node.remote.can_host(),
+        "control": node.remote.can_control(),
+        "remember": node.remote.can_remember(),
         "enabled": config.enabled,
         "has_password": config.password_hash.is_some(),
         "session": host::current(&node),

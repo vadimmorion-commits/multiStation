@@ -13,7 +13,12 @@ export interface RemoteJournalItem {
 }
 
 export interface RemoteStatus {
+  /** Умеет показывать свой экран (только Windows). */
   supported: boolean;
+  /** Умеет подключаться к чужому экрану (Windows и Android). */
+  control: boolean;
+  /** Можно запоминать пароль доступа (только Windows). */
+  remember: boolean;
   enabled: boolean;
   has_password: boolean;
   session: { device_id: string; device_name: string; started_at: number } | null;

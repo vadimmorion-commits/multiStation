@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { openBlock } from './settings-blocks';
 
 // Сбой запроса не должен показывать пользователю коды и сырые тексты: только спокойные фразы.
 // Сбои имитируются через page.route, настоящий узел при этом не меняется.
@@ -16,6 +17,7 @@ async function openSecurity(page: Page) {
   await page.waitForLoadState('networkidle');
   await page.getByRole('button', { name: 'Настройки' }).first().click();
   await page.getByRole('button', { name: /Безопасность/ }).first().click();
+  await openBlock(page, 'sec-password-accordion');
 }
 
 async function trySetPassword(page: Page) {

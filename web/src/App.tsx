@@ -2156,6 +2156,8 @@ export default function App() {
             raised={section === 'chats' ? 'chat' : bottomPlayerOpen ? 'player' : null}
             edgeClicks={settings.garlandEdgeClicks}
             onChangeGarlandMode={changeGarlandMode}
+            hasSidebar={sidebar}
+            sidebarCollapsed={Boolean(settings.sidebarCollapsed)}
           />
         </Suspense>
       )}

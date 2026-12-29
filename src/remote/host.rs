@@ -261,7 +261,7 @@ pub async fn hello(State(node): State<Arc<Node>>, req: Request) -> AppResult<Jso
     if hello.v != 1 || hello.to != identity.device_id {
         return Err(AppError::bad_request("unexpected hello"));
     }
-    if !node.remote.backend().supported() {
+    if !node.remote.can_host() {
         return Err(refused("remote_unsupported"));
     }
     if !store::enabled(&node) {
@@ -1020,7 +1020,7 @@ pub fn configure(
 ) -> AppResult<()> {
     crate::child_mode::require_adult(node, "remote control settings")?;
     let config = store::host(node)?;
-    if change.enabled && !node.remote.backend().supported() {
+    if change.enabled && !node.remote.can_host() {
         return Err(refused("remote_unsupported"));
     }
     if let Some(password) = change.password {

@@ -7,6 +7,8 @@ import {
   Lang,
 } from '../../types';
 import { GARLAND_MODES, hasFloatingObjects, isWeakDevice } from './meta';
+import MasterpieceLayer from './masterpiece/MasterpieceLayer';
+import { BUSY_TARGET } from './masterpiece/busy';
 import { onDecorFrame, onSmoothFrame } from './ticker';
 import './ambient.css';
 import { SnowLayers, softwareRendering } from './SnowLayers';
@@ -62,14 +64,13 @@ interface AmbientDecorLayerProps {
   /** Нажатие по самому краю экрана меняет режим гирлянды. */
   edgeClicks: boolean;
   onChangeGarlandMode: (m: ChristmasGarlandMode) => void;
+  /** Есть ли боковое меню слева и свёрнуто ли оно: сцены «Шедевр» отступают на его ширину. */
+  hasSidebar: boolean;
+  sidebarCollapsed: boolean;
 }
 
 /** Шаг движения внутри SVG-рисунков: их перерисовывает главный поток, поэтому реже, чем частицы на canvas. */
 const SVG_STEP_MS = 60;
-
-/** Под нажатием есть что-то своё (кнопка, карточка, окно): декор на него не отвечает. */
-const BUSY_TARGET =
-  'button, a, input, select, textarea, label, summary, audio, video, [role="button"], [role="dialog"], [contenteditable], .cursor-pointer, .fixed';
 
 /** Ширина полосы у края экрана, по которой проходит гирлянда. */
 const EDGE_PX = 18;
@@ -363,6 +364,8 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
   garlandMode,
   edgeClicks,
   onChangeGarlandMode,
+  hasSidebar,
+  sidebarCollapsed,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number; active: boolean }>({
@@ -421,13 +424,15 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
   const safeSpeed = Math.max(0.2, Math.min(2.5, speed || 1));
   const safeDensity = Math.max(0, Math.min(2.5, Number.isFinite(density) ? density : 1));
   const isOff = styleMode === 'off';
-  const activeStyle = (isOff ? 'ornament' : styleMode) as Exclude<AmbientStyleMode, 'off'>;
+  // «Шедевр» рисует свою сцену; гирлянда и неподвижные рисунки по краям остаются от «Атмосферы».
+  const isMasterpiece = styleMode === 'masterpiece';
+  const activeStyle = (isOff ? 'ornament' : isMasterpiece ? 'atmosphere' : styleMode) as 'engraving' | 'ornament' | 'atmosphere';
   const isStaticMode = motion === 'static';
   const effectiveStatic = isStaticMode || paused || prefersReducedMotion;
   const isAnimated = !effectiveStatic;
   const isInteractive = motion === 'interactive' && !paused && !prefersReducedMotion;
   const isAtmosphere = styleMode === 'atmosphere';
-  const usesCanvasParticles = hasFloatingObjects(theme, styleMode) || theme === 'sea';
+  const usesCanvasParticles = !isMasterpiece && (hasFloatingObjects(theme, styleMode) || theme === 'sea');
   const opacityScale = Math.max(0.05, Math.min(1, (opacity ?? 55) / 100));
   // Снег без отклика на курсор падает слоями CSS; canvas тогда нужен только для искр по нажатию.
   const narrow = window.innerWidth < 640;
@@ -437,7 +442,7 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
       (window.innerWidth < 400 ? 0.72 : 1) *
       (isWeakDevice ? 0.5 : 1),
   );
-  const layeredSnow = (theme === 'winter' || theme === 'christmas') && !isInteractive && !softwareRendering();
+  const layeredSnow = !isMasterpiece && (theme === 'winter' || theme === 'christmas') && !isInteractive && !softwareRendering();
   const palette = theme === 'christmas' ? CHRISTMAS_LED_COLORS : LIGHT_PALETTES[lightPaletteIdx % LIGHT_PALETTES.length];
 
   const launchWitch = () => {
@@ -517,6 +522,14 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
       triggerSparkBurst(rect);
       return;
     }
+    // «Горячие точки» сцены «Шедевр»: они прозрачны для нажатий, поэтому нажатие передаётся отсюда (верхняя первой).
+    const spots = Array.from(rootRef.current?.querySelectorAll('[data-hotspot]') ?? []).reverse();
+    for (const el of spots) {
+      const rect = el.getBoundingClientRect();
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return;
+    }
     const nearEdge = Math.min(x, y, window.innerWidth - x, window.innerHeight - y) <= EDGE_PX;
     if (edgeClicks && theme === 'christmas' && nearEdge) cycleGarlandMode();
   };
@@ -525,7 +538,8 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
     const all = isAnimated ? (rootRef.current?.getAnimations?.({ subtree: true }) ?? []) : [];
     svgAnimations.current = all.filter((a) => {
       const target = (a.effect as KeyframeEffect | null)?.target;
-      return target instanceof SVGElement && target.ownerSVGElement;
+      // сцена «Шедевр» двигает свои рисунки сама
+      return target instanceof SVGElement && target.ownerSVGElement && !target.closest('.ms-masterpiece');
     });
     svgAnimations.current.forEach((a) => a.pause());
   });
@@ -1826,8 +1840,27 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
         />
       )}
 
+      {isMasterpiece && (
+        <MasterpieceLayer
+          theme={theme}
+          motion={motion}
+          opacity={opacity}
+          speed={speed}
+          density={density}
+          fps={fps}
+          themeMode={themeMode}
+          lang={lang}
+          paused={paused}
+          raised={raised}
+          hasSidebar={hasSidebar}
+          sidebarCollapsed={sidebarCollapsed}
+          garlandMode={garlandMode}
+          prefersReducedMotion={prefersReducedMotion}
+        />
+      )}
+
       {/* ─── Bottom-right Signature Corner Scene (отклик на нажатие — в onEmptyClick) ─── */}
-      {!isOff && (
+      {!isOff && !isMasterpiece && (
         <div
           ref={heroRef}
           className={`fixed right-3 sm:right-5 ${bottomOffsetClass} z-[22] pointer-events-none select-none transition-opacity duration-200`}

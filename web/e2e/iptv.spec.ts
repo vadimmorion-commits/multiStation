@@ -58,7 +58,9 @@ test.afterAll(() => {
 
 async function cinema(page: Page) {
   await page.setViewportSize({ width: 1280, height: 850 });
-  await page.goto(process.env.DPP_URL!);
+  // После reload() страница уже открыта: повторный goto перезапускал приложение второй раз и зря съедал время.
+  const origin = new URL(process.env.DPP_URL!).origin;
+  if (new URL(page.url()).origin !== origin) await page.goto(process.env.DPP_URL!);
   await page.waitForLoadState('networkidle');
   await page.locator('nav[aria-label="Primary"]:visible').getByRole('button', { name: 'Кинотеатр' }).first().click();
 }

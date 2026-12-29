@@ -4,7 +4,7 @@ import { test, expect, type Page } from '@playwright/test';
 
 async function openAppearance(page: Page) {
   await page.getByRole('button', { name: 'Настройки', exact: true }).first().click();
-  await page.locator('main [data-scroll-tabs] button', { hasText: /Оформление|Внешний вид/ }).first().click();
+  await page.locator('main [data-scroll-tabs] button', { hasText: 'Вид и темы' }).first().click();
 }
 
 test('объём «приподнято», средний тон и без размытия по умолчанию; выбор применяется и сохраняется', async ({ page }) => {
