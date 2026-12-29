@@ -45,7 +45,7 @@ export const ChatConfirmDialog: React.FC<ChatConfirmDialogProps> = ({
       >
         <div className="space-y-1">
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
-          {text && <p className="text-xs text-[var(--text-secondary)]">{text}</p>}
+          {text && <p className="text-xs text-[var(--text-secondary)] whitespace-pre-line break-words">{text}</p>}
         </div>
         {/* Один выбор: две равные кнопки в ряд. Несколько: столбиком, «Отмена» того же размера. */}
         <div className={choices.length === 1 ? 'grid grid-cols-2 gap-3 items-start' : 'space-y-3'}>

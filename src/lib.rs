@@ -24,6 +24,7 @@ pub mod dos;
 pub mod e2ee;
 pub mod error;
 pub mod events;
+pub mod explorer;
 pub mod extras;
 pub mod family_keys;
 pub mod files;

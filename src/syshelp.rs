@@ -18,6 +18,8 @@
 pub mod cleanup;
 pub mod health;
 pub mod helper;
+pub mod passport;
+pub mod sets;
 pub mod startup;
 
 use crate::db::Node;
@@ -36,8 +38,8 @@ pub const MIN_DUP_SIZE: u64 = 1024;
 pub const MAX_SCAN_ENTRIES: usize = 20_000;
 
 pub const NEEDS_ADMIN_RU: &str =
-    "Для этого изменения нужно запустить MultiStation от имени администратора.";
-pub const NEEDS_ADMIN_EN: &str = "This change requires running MultiStation as administrator.";
+    "Для этого изменения нужны права администратора: нажмите «Разрешить изменения» в разделе «Мой ПК» или запустите MultiStation от имени администратора.";
+pub const NEEDS_ADMIN_EN: &str = "This change needs administrator rights: press “Allow changes” in the “My PC” section, or run MultiStation as administrator.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
@@ -317,8 +319,8 @@ const CATALOG: &[Tweak] = &[
         title_en: "Turn off telemetry (policy)",
         what: "Параметр AllowTelemetry = 0 в политике DataCollection.",
         what_en: "AllowTelemetry = 0 in the DataCollection policy.",
-        benefit: "Меньше служебного трафика и фоновой нагрузки.",
-        benefit_en: "Less diagnostic traffic and background load.",
+        benefit: "Меньше диагностических данных. На скорость почти не влияет.",
+        benefit_en: "Less diagnostic data. Makes almost no difference to speed.",
         risk: Risk::Medium,
         risk_note: "Канал обновлений остаётся рабочим; откат возвращает прежнее значение.",
         risk_note_en: "Windows Update keeps working; rollback restores the previous value.",
@@ -340,8 +342,8 @@ const CATALOG: &[Tweak] = &[
         title_en: "Telemetry (Connected User Experiences and Telemetry)",
         what: "Служба DiagTrack останавливается и переводится в отключённые.",
         what_en: "The DiagTrack service is stopped and set to disabled.",
-        benefit: "Освобождает память и процессор на слабом ПК.",
-        benefit_en: "Frees memory and CPU on a weak PC.",
+        benefit: "Меньше отправки диагностических данных. На скорость почти не влияет.",
+        benefit_en: "Less diagnostic data sent. Makes almost no difference to speed.",
         risk: Risk::High,
         risk_note: "Изменение системной службы; откат возвращает исходный тип запуска и запускает службу, если она работала.",
         risk_note_en: "Changes a system service; rollback restores the original start type and starts the service if it was running.",
@@ -408,8 +410,8 @@ const CATALOG: &[Tweak] = &[
         risk: Risk::Medium,
         risk_note: "Уведомления некоторых магазинных приложений могут перестать приходить; откат возвращает значение.",
         risk_note_en: "Notifications from some Store apps may stop; rollback restores the value.",
-        caveat: "",
-        caveat_en: "",
+        caveat: "В Windows 11 фоновая работа настраивается у каждого приложения отдельно: действует ли там этот общий выключатель, не подтверждено.",
+        caveat_en: "Windows 11 sets background activity per app: whether this global switch works there is not confirmed.",
         reversible: true,
         duration_secs: 5,
         kind: TweakKind::Registry {
@@ -445,17 +447,17 @@ const CATALOG: &[Tweak] = &[
     },
     Tweak {
         id: "disable_start_tips",
-        title: "Отключить подсказки и рекомендации в «Пуске»",
-        title_en: "Turn off tips and recommendations in Start",
+        title: "Отключить советы Windows",
+        title_en: "Turn off Windows tips",
         what: "SubscribedContent-338389Enabled = 0.",
         what_en: "SubscribedContent-338389Enabled = 0.",
-        benefit: "Меньше лишних карточек и фоновых загрузок.",
-        benefit_en: "Fewer extra cards and background downloads.",
+        benefit: "Меньше всплывающих советов. На скорость почти не влияет.",
+        benefit_en: "Fewer pop-up tips. Makes almost no difference to speed.",
         risk: Risk::Low,
         risk_note: "Только оформление; откат возвращает значение.",
         risk_note_en: "Cosmetic only; rollback restores the value.",
-        caveat: "",
-        caveat_en: "",
+        caveat: "Параметр отвечает за общие советы Windows. Что он убирает именно рекомендации в «Пуске», Microsoft не подтверждает.",
+        caveat_en: "This setting covers general Windows tips. Microsoft does not confirm that it removes recommendations in Start.",
         reversible: true,
         duration_secs: 5,
         kind: TweakKind::Registry {
@@ -468,17 +470,17 @@ const CATALOG: &[Tweak] = &[
     },
     Tweak {
         id: "disable_delivery_optimization",
-        title: "Отключить раздачу обновлений другим ПК",
-        title_en: "Stop sharing updates with other PCs",
-        what: "Политика DeliveryOptimization\\DODownloadMode = 0.",
-        what_en: "Policy DeliveryOptimization\\DODownloadMode = 0.",
-        benefit: "ПК не раздаёт и не скачивает обновления у соседних устройств.",
-        benefit_en: "The PC neither shares nor downloads updates from nearby devices.",
-        risk: Risk::Medium,
-        risk_note: "Обновления скачиваются только с серверов Microsoft; откат возвращает прежнее значение или удаляет политику.",
-        risk_note_en: "Updates are downloaded from Microsoft servers only; rollback restores the previous value or removes the policy.",
-        caveat: "",
-        caveat_en: "",
+        title: "Раздача обновлений только внутри дома",
+        title_en: "Share updates inside your home network only",
+        what: "Политика DeliveryOptimization\\DODownloadMode = 1.",
+        what_en: "Policy DeliveryOptimization\\DODownloadMode = 1.",
+        benefit: "Компьютер не раздаёт обновления в интернет, а домашние компьютеры по-прежнему делятся ими друг с другом.",
+        benefit_en: "The PC does not upload updates to the internet, while computers at home still share them.",
+        risk: Risk::Low,
+        risk_note: "Откат возвращает прежнее значение или удаляет политику.",
+        risk_note_en: "Rollback restores the previous value or removes the policy.",
+        caveat: "Windows обычно уже так настроена: пункт полезен, если разрешён обмен с компьютерами из интернета.",
+        caveat_en: "Windows is usually set this way already: this helps if sharing with internet PCs is allowed.",
         reversible: true,
         duration_secs: 5,
         kind: TweakKind::Registry {
@@ -486,7 +488,7 @@ const CATALOG: &[Tweak] = &[
             path: r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
             name: "DODownloadMode",
             kind: RegKind::Dword,
-            on: "0",
+            on: "1",
         },
     },
     Tweak {
@@ -500,8 +502,8 @@ const CATALOG: &[Tweak] = &[
         risk: Risk::Medium,
         risk_note: "Голосовой помощник перестанет отвечать; откат возвращает прежнее значение или удаляет политику.",
         risk_note_en: "The voice assistant stops responding; rollback restores the previous value or removes the policy.",
-        caveat: "На Windows 11 Cortana уже не встроена в поиск, поэтому политика мало что меняет.",
-        caveat_en: "On Windows 11 Cortana is no longer part of Search, so this policy changes little.",
+        caveat: "Только для Windows 10: на Windows 11 Cortana уже не встроена в поиск.",
+        caveat_en: "Windows 10 only: on Windows 11 Cortana is no longer part of Search.",
         reversible: true,
         duration_secs: 5,
         kind: TweakKind::Registry {
@@ -518,11 +520,11 @@ const CATALOG: &[Tweak] = &[
         title_en: "Turn off hibernation",
         what: "powercfg /h off освобождает hiberfil.sys.",
         what_en: "powercfg /h off frees hiberfil.sys.",
-        benefit: "Освобождает на диске объём, сравнимый с оперативной памятью.",
-        benefit_en: "Frees disk space comparable to the amount of RAM.",
+        benefit: "Освобождает на диске около 40 % объёма оперативной памяти (примерно 1,5 ГБ при 4 ГБ памяти).",
+        benefit_en: "Frees disk space of about 40% of the RAM size (roughly 1.5 GB with 4 GB of RAM).",
         risk: Risk::High,
-        risk_note: "Гибернация и быстрый запуск перестанут работать; откат возвращает прежнее состояние гибернации.",
-        risk_note_en: "Hibernation and Fast Startup stop working; rollback restores the previous hibernation state.",
+        risk_note: "Ноутбук без гибернации при севшей батарее потеряет несохранённую работу. Перестанет работать и быстрый запуск. Откат возвращает прежнее состояние гибернации.",
+        risk_note_en: "Without hibernation a laptop loses unsaved work when the battery runs out. Fast Startup stops working too. Rollback restores the previous hibernation state.",
         caveat: "",
         caveat_en: "",
         reversible: true,
@@ -572,10 +574,10 @@ pub(crate) fn register_test_tweak(t: Tweak) -> &'static Tweak {
     t
 }
 
-/// Пакет «слабый ПК»: набор безопасных пользовательских и политических твиков.
+/// Пакет «Меньше рекламы и сбора данных»: набор безопасных пользовательских и политических твиков.
 /// Сначала твики текущего пользователя (HKCU, права не нужны), затем те, что
 /// требуют администратора: без прав применится хотя бы первая часть.
-pub fn weak_pc_package() -> &'static [&'static str] {
+pub fn privacy_package() -> &'static [&'static str] {
     &[
         "disable_consumer_features",
         "disable_ads_id",
@@ -603,6 +605,8 @@ pub fn tweak_json(t: &Tweak) -> Value {
         "caveat": if t.caveat.is_empty() { Value::Null } else { json!(t.caveat) },
         "caveat_en": if t.caveat_en.is_empty() { Value::Null } else { json!(t.caveat_en) },
         "needs_admin": t.needs_admin(),
+        "helper_allowed": t.needs_admin() && helper::helper_allows(t),
+        "effect": sets::tweak_effect(t.id),
         "reversible": t.reversible,
         "duration_secs": t.duration_secs,
         "windows_only": true,
@@ -628,6 +632,10 @@ pub fn tweak_json(t: &Tweak) -> Value {
 // Не покрыто (теоретический риск): раздел-ссылка реестра (`REG_LINK`, `SymbolicLinkValue`). reg.exe открывает такие
 // разделы с переходом по ссылке, а признак ссылки виден только при открытии с `REG_OPTION_OPEN_LINK`, поэтому
 // чтением через `reg query` ссылку не распознать; создать новую ссылку reg.exe не умеет.
+
+/// Коды отказа по паспорту компьютера.
+pub const VIEW_ONLY_CODE: &str = "view_only";
+pub const NOT_SUITABLE_CODE: &str = "not_suitable";
 
 /// Машинный код ответа (`"code"` в теле ошибки) для интерфейса.
 pub const PROTECTED_TARGET_CODE: &str = "protected_target";
@@ -1690,7 +1698,8 @@ pub fn tweak_protected(tweak: &Tweak) -> bool {
     }
 }
 
-/// Скрипты PowerShell, которые запускает модуль: только чтение (батарея, устройства с ошибками). Других нет:
+/// Скрипты PowerShell, которые запускает модуль: только чтение (батарея, устройства с ошибками, здоровье,
+/// автозагрузка, паспорт компьютера). Других нет:
 /// `command_protected` пропускает PowerShell только с одним из них, слово в слово.
 const BATTERY_PS: &str = r#"$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1;
 $sd = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1;
@@ -1988,6 +1997,7 @@ pub fn command_protected(argv: &[&str]) -> bool {
             PROBLEM_DEVICES_PS,
             health::HEALTH_PS,
             startup::STARTUP_PS,
+            passport::PASSPORT_PS,
         ]
         .iter()
         .any(|s| {
@@ -2226,6 +2236,10 @@ pub trait SystemOps: Send + Sync {
     }
     fn battery(&self) -> PowerReading;
     fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String>;
+    /// Что это за компьютер. По умолчанию «ничего не известно»: такой паспорт ничего не запрещает.
+    fn passport(&self) -> passport::Passport {
+        passport::Passport::default()
+    }
 }
 
 pub struct WindowsOps;
@@ -2945,12 +2959,59 @@ impl SystemOps for WindowsOps {
     fn problem_devices(&self) -> Result<Vec<(String, String, String)>, String> {
         Self::problem_devices_impl()
     }
+
+    fn passport(&self) -> passport::Passport {
+        if !cfg!(windows) {
+            return passport::Passport::default();
+        }
+        // Замок держится на время чтения: скрипт идёт несколько секунд, и второй запрос ждёт его, а не запускает свой.
+        let mut cache = passport_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, ttl, p)) = cache.as_ref() {
+            if at.elapsed() < *ttl {
+                return p.clone();
+            }
+        }
+        let (p, ttl) = Self::passport_uncached();
+        *cache = Some((std::time::Instant::now(), ttl, p.clone()));
+        p
+    }
+}
+
+type PassportCache = Mutex<Option<(std::time::Instant, Duration, passport::Passport)>>;
+
+fn passport_cache() -> &'static PassportCache {
+    static CACHE: PassportCache = Mutex::new(None);
+    &CACHE
+}
+
+/// Забыть паспорт: следующий запрос прочитает компьютер заново.
+pub fn forget_passport() {
+    *passport_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Сколько живёт кэш замера батареи ([`WindowsOps`]).
 pub const POWER_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl WindowsOps {
+    /// Паспорт и срок, на который ему можно верить: неудачное чтение повторяется скоро.
+    fn passport_uncached() -> (passport::Passport, Duration) {
+        let read = Self::output(&powershell_argv(passport::PASSPORT_PS))
+            .ok()
+            .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok());
+        let ttl = Duration::from_secs(if read.is_some() { 600 } else { 30 });
+        let mut p = read.map(|v| passport::parse(&v)).unwrap_or_default();
+        // Запасной признак домена, когда скрипт не ответил (например, PowerShell ограничен правилами организации).
+        if p.domain.is_none() && std::env::var_os("USERDNSDOMAIN").is_some_and(|d| !d.is_empty()) {
+            p.domain = Some(true);
+        }
+        #[cfg(windows)]
+        if let Some((now, max)) = passport::refresh_rates() {
+            p.refresh_hz = Some(now);
+            p.refresh_max_hz = Some(max);
+        }
+        (p, ttl)
+    }
+
     fn battery_uncached() -> PowerReading {
         let Ok(out) = Self::output(&powershell_argv(BATTERY_PS)) else {
             return PowerReading {
@@ -3105,6 +3166,10 @@ enum StepFail {
     Protected,
     /// Помощник администратора отказал по своему allow-list (цель или данные не из его списка); текст — его, по-русски.
     NotAllowed(String),
+    /// Компьютер организации или Windows для организаций: только показ.
+    ViewOnly(passport::Reason),
+    /// Пункт не для этого компьютера.
+    NotSuitable(passport::Reason),
     /// Откат отказан: прежнее состояние неизвестно.
     Refused(String, String),
     Error(String),
@@ -3116,6 +3181,8 @@ impl StepFail {
             StepFail::NeedsAdmin => "needs_admin",
             StepFail::Protected => PROTECTED_TARGET_CODE,
             StepFail::NotAllowed(_) => helper::CODE_NOT_ALLOWED,
+            StepFail::ViewOnly(_) => VIEW_ONLY_CODE,
+            StepFail::NotSuitable(_) => NOT_SUITABLE_CODE,
             StepFail::Refused(..) => "refused",
             StepFail::Error(_) => "error",
         }
@@ -3129,6 +3196,9 @@ impl StepFail {
                 PROTECTED_TARGET_EN.to_string(),
             ),
             StepFail::NotAllowed(ru) => (ru.clone(), helper::NOT_ALLOWED_EN.to_string()),
+            StepFail::ViewOnly((ru, en)) | StepFail::NotSuitable((ru, en)) => {
+                (ru.to_string(), en.to_string())
+            }
             StepFail::Refused(ru, en) => (ru.clone(), en.clone()),
             StepFail::Error(e) => (
                 format!(
@@ -3160,6 +3230,11 @@ impl StepFail {
                     .with_code(helper::CODE_NOT_ALLOWED)
             }
             StepFail::Refused(ru, _) => AppError::conflict(ru),
+            StepFail::ViewOnly((ru, _)) => AppError::forbidden(ru).with_code(VIEW_ONLY_CODE),
+            StepFail::NotSuitable((ru, _)) => {
+                AppError::new(axum::http::StatusCode::UNPROCESSABLE_ENTITY, ru)
+                    .with_code(NOT_SUITABLE_CODE)
+            }
             other => AppError::internal(other.messages(action).0),
         }
     }
@@ -3482,23 +3557,85 @@ fn helper_can(tweak: &Tweak, helper_up: bool) -> bool {
     helper_up && helper::helper_allows(tweak)
 }
 
-/// Пункт автозагрузки или службу включили обратно вне программы: запись «применено» устарела, отключать нужно снова.
-/// Не прочиталось — считаем, что всё как было.
-fn turned_back_on(ops: &dyn SystemOps, tweak: &Tweak) -> bool {
-    if !startup::is_dynamic(tweak.id) {
-        return false;
+/// Что записано в журнале как «стало» у применённого пункта.
+fn recorded_after(node: &Arc<Node>, id: &str) -> Option<String> {
+    let conn = node.db.lock().expect("db lock");
+    conn.query_row(
+        "SELECT j.after_value FROM syshelp_tweaks_state s JOIN syshelp_journal j ON j.id = s.journal_id
+         WHERE s.tweak_id = ?1 AND s.enabled = 1",
+        rusqlite::params![id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+/// Применённое вернули обратно вне программы (Windows после обновления или человек): запись «применено» устарела,
+/// применять нужно снова. Не прочиталось — считаем, что всё как было.
+fn turned_back_on(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak) -> bool {
+    if startup::is_dynamic(tweak.id) {
+        return match &tweak.kind {
+            TweakKind::Registry {
+                hive, path, name, ..
+            } => ops
+                .read_registry(hive, path, name)
+                .is_ok_and(|v| !v.is_some_and(|v| startup::marked_disabled(&v.data))),
+            TweakKind::Service { name } => ops
+                .service_info(name)
+                .is_ok_and(|info| info.start != ServiceStart::Disabled),
+            TweakKind::Hibernation => false,
+        };
     }
+    // Сравнивается с тем, что записала программа тогда, а не с нынешним каталогом: значение пункта могло смениться.
+    let Some(after) = recorded_after(node, tweak.id) else {
+        return false;
+    };
     match &tweak.kind {
-        TweakKind::Registry {
-            hive, path, name, ..
-        } => ops
-            .read_registry(hive, path, name)
-            .is_ok_and(|v| !v.is_some_and(|v| startup::marked_disabled(&v.data))),
+        TweakKind::Registry { .. } => capture_before(ops, tweak).is_ok_and(|now| {
+            now.as_deref().and_then(|v| registry_before(tweak, v)) != registry_before(tweak, &after)
+        }),
+        // Только тип запуска: остановленную службу Windows могла снова запустить по требованию.
         TweakKind::Service { name } => ops
             .service_info(name)
             .is_ok_and(|info| info.start != ServiceStart::Disabled),
-        TweakKind::Hibernation => false,
+        TweakKind::Hibernation => ops.hibernate_enabled().is_ok_and(|on| on),
     }
+}
+
+/// Почему этот пункт на этом компьютере применять нельзя. Уже применённый (и не возвращённый обратно) не проверяется:
+/// повторное применение ничего не меняет. Откат не запрещается никогда.
+fn blocked(node: &Arc<Node>, ops: &dyn SystemOps, tweak: &Tweak) -> Option<StepFail> {
+    if tweak_enabled(node, tweak.id) && !turned_back_on(node, ops, tweak) {
+        return None;
+    }
+    let passport = ops.passport();
+    if let Some(reason) = passport.view_only() {
+        return Some(StepFail::ViewOnly(reason));
+    }
+    passport.unsuitable(tweak.id).map(StepFail::NotSuitable)
+}
+
+/// Отказ «только показ» для действий вне каталога (очистка).
+pub fn refuse_view_only(ops: &dyn SystemOps) -> AppResult<()> {
+    match ops.passport().view_only() {
+        Some(reason) => Err(StepFail::ViewOnly(reason).into_app_error("apply")),
+        None => Ok(()),
+    }
+}
+
+/// Применённые пункты каталога, которые Windows или человек вернули обратно. Только чтение; ничего не применяет.
+pub fn recheck(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
+    require_adult(node)?;
+    if !ops.is_windows() {
+        return Ok(json!({ "reverted": [] }));
+    }
+    let _serial = tweak_lock();
+    let reverted: Vec<Value> = catalog()
+        .iter()
+        .filter(|t| tweak_enabled(node, t.id) && turned_back_on(node, ops, t))
+        .map(|t| json!({ "tweak_id": t.id, "title": t.title, "title_en": t.title_en }))
+        .collect();
+    Ok(json!({ "reverted": reverted }))
 }
 
 /// Один шаг применения: права, чтение «до», запись «до» в журнал, изменение,
@@ -3514,7 +3651,7 @@ fn apply_step(
     if tweak_protected(tweak) {
         return Err(StepFail::Protected);
     }
-    if tweak_enabled(node, tweak.id) && !turned_back_on(ops, tweak) {
+    if tweak_enabled(node, tweak.id) && !turned_back_on(node, ops, tweak) {
         // Повторное применение безопасно: прежнее состояние в журнале не перезаписывается.
         let conn = node.db.lock().expect("db lock");
         let row: Option<(i64, String, Option<String>, Option<String>)> = conn
@@ -3537,6 +3674,9 @@ fn apply_step(
                 &after,
             ));
         }
+    }
+    if let Some(fail) = blocked(node, ops, tweak) {
+        return Err(fail);
     }
     // Без прав — через помощника, если он запущен: те же шаги, но запись идёт его операциями (со снимком).
     let hops =
@@ -3583,6 +3723,7 @@ fn apply_step(
                     StepFail::Refused(ru, _) | StepFail::NotAllowed(ru) => ru,
                     StepFail::NeedsAdmin => NEEDS_ADMIN_RU.to_string(),
                     StepFail::Protected => PROTECTED_TARGET_RU.to_string(),
+                    StepFail::ViewOnly((ru, _)) | StepFail::NotSuitable((ru, _)) => ru.to_string(),
                 };
                 Err(StepFail::Error(format!(
                     "{e}; вернуть прежнее состояние сразу не удалось ({detail}). Запись с прежним состоянием сохранена в журнале, откат можно повторить"
@@ -3701,6 +3842,10 @@ pub fn apply_tweak(
     startup::refuse_unlisted(id)?;
     require_windows_ops(ops)?;
     let _serial = tweak_lock();
+    // До вопроса про батарею: незачем подтверждать то, что всё равно не будет сделано.
+    if let Some(fail) = blocked(node, ops, tweak) {
+        return Err(fail.into_app_error("apply"));
+    }
     let reading = current_power(ops);
     let warn = match check_power(tweak.risk, tweak.duration_secs, &reading, confirm_battery) {
         PowerDecision::Allow => None,
@@ -3787,7 +3932,7 @@ fn package_summary(applied: &[Value], failed: &[Value]) -> &'static str {
     }
 }
 
-/// Пакет «слабый ПК»: применяет набор твиков одной сессией. Первыми идут
+/// Пакет «Меньше рекламы и сбора данных»: применяет набор твиков одной сессией. Первыми идут
 /// твики текущего пользователя. Сбой или нехватка прав на одном шаге не
 /// останавливают остальные; в ответе есть `session_id`, `applied` и `failed`,
 /// поэтому применённое всегда можно откатить.
@@ -3796,7 +3941,7 @@ pub fn apply_package(
     ops: &dyn SystemOps,
     confirm_battery: bool,
 ) -> AppResult<Value> {
-    apply_package_ids(node, ops, weak_pc_package(), confirm_battery)
+    apply_package_ids(node, ops, privacy_package(), confirm_battery)
 }
 
 /// Только отмеченные пользователем пункты пакета. Чужие идентификаторы и пустой выбор отвергаются целиком.
@@ -3807,7 +3952,29 @@ pub fn apply_package_selected(
     confirm_battery: bool,
 ) -> AppResult<Value> {
     require_adult(node)?;
-    let package = weak_pc_package();
+    apply_subset(node, ops, privacy_package(), wanted, confirm_battery)
+}
+
+/// Отмеченные пункты набора под этот компьютер ([`sets`]); список набора считает сервер, а не запрос.
+pub fn apply_set_selected(
+    node: &Arc<Node>,
+    ops: &dyn SystemOps,
+    wanted: &[String],
+    confirm_battery: bool,
+) -> AppResult<Value> {
+    require_adult(node)?;
+    refuse_view_only(ops)?;
+    let ids = sets::tweak_ids(node, ops);
+    apply_subset(node, ops, &ids, wanted, confirm_battery)
+}
+
+fn apply_subset(
+    node: &Arc<Node>,
+    ops: &dyn SystemOps,
+    package: &[&str],
+    wanted: &[String],
+    confirm_battery: bool,
+) -> AppResult<Value> {
     if wanted.is_empty() || wanted.iter().any(|w| !package.contains(&w.as_str())) {
         return Err(AppError::bad_request(
             "ids must be a non-empty subset of the package",
@@ -3835,7 +4002,26 @@ fn apply_package_ids(
     require_adult(node)?;
     refuse_protected_package(ids)?;
     require_windows_ops(ops)?;
+    refuse_view_only(ops)?;
     let _serial = tweak_lock();
+    // Пункты не для этого компьютера пропускаются и называются отдельно: это не сбой пакета.
+    let mut skipped = Vec::new();
+    let ids: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            let Some(tweak) = find_tweak(id) else {
+                return true;
+            };
+            match blocked(node, ops, tweak) {
+                Some(fail) => {
+                    skipped.push(fail_json(tweak, &fail, "apply", None));
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect();
     let reading = current_power(ops);
     let elevated = ops.is_elevated();
     let helper_up = !elevated && helper_running(node);
@@ -3853,7 +4039,7 @@ fn apply_package_ids(
     let session = new_session_id(now_secs());
     let mut applied = Vec::new();
     let mut failed = Vec::new();
-    for id in ids {
+    for id in &ids {
         let Some(tweak) = find_tweak(id) else {
             continue;
         };
@@ -3866,10 +4052,10 @@ fn apply_package_ids(
     let needs_admin = failed.iter().any(|f| f["reason"] == "needs_admin");
     Ok(json!({
         "session_id": session,
-        "package": "weak_pc",
         "status": status,
         "applied": applied,
         "failed": failed,
+        "skipped": skipped,
         "needs_admin": needs_admin,
         "elevated": elevated,
         "helper_running": helper_up,
@@ -3888,7 +4074,8 @@ fn preview_item(
     elevated: bool,
     helper: bool,
 ) -> Value {
-    let already = tweak_enabled(node, tweak.id);
+    let reverted = tweak_enabled(node, tweak.id) && turned_back_on(node, ops, tweak);
+    let already = tweak_enabled(node, tweak.id) && !reverted;
     let after = after_encoded(tweak);
     let needs_admin = tweak.needs_admin();
     let via_helper = needs_admin && !elevated && helper_can(tweak, helper);
@@ -3899,13 +4086,31 @@ fn preview_item(
     };
     let after_text = display_state(tweak, Some(&after));
     let would_change = read_error.is_none() && !already && (before_missing || before != after_text);
-    let can_apply = read_error.is_none() && (!needs_admin || admin);
+    let block = blocked(node, ops, tweak).map(|fail| (fail.reason(), fail.messages("apply")));
+    let can_apply = read_error.is_none() && block.is_none() && (!needs_admin || admin);
+    let status = if already {
+        "already_applied"
+    } else if let Some((reason, _)) = &block {
+        reason
+    } else if needs_admin && !admin {
+        "needs_admin"
+    } else if read_error.is_some() {
+        "unreadable"
+    } else {
+        "preview"
+    };
+    let (message, message_en) = match block {
+        Some((_, (ru, en))) => (json!(ru), json!(en)),
+        None if needs_admin && !admin => (json!(NEEDS_ADMIN_RU), json!(NEEDS_ADMIN_EN)),
+        None => (Value::Null, Value::Null),
+    };
     json!({
         "tweak_id": tweak.id,
         "title": tweak.title,
         "title_en": tweak.title_en,
         "dry_run": true,
-        "status": if already { "already_applied" } else if needs_admin && !admin { "needs_admin" } else if read_error.is_some() { "unreadable" } else { "preview" },
+        "status": status,
+        "reverted": reverted,
         "needs_admin": needs_admin,
         "elevated": elevated,
         "helper_running": helper,
@@ -3922,8 +4127,8 @@ fn preview_item(
         "before_missing": before_missing,
         "after": after_text,
         "read_error": read_error,
-        "message": if needs_admin && !admin { json!(NEEDS_ADMIN_RU) } else { Value::Null },
-        "message_en": if needs_admin && !admin { json!(NEEDS_ADMIN_EN) } else { Value::Null },
+        "message": message,
+        "message_en": message_en,
     })
 }
 
@@ -3944,9 +4149,16 @@ pub fn preview_tweak(node: &Arc<Node>, ops: &dyn SystemOps, id: &str) -> AppResu
     ))
 }
 
-/// `dry_run` для пакета «слабый ПК».
+/// `dry_run` для пакета «Меньше рекламы и сбора данных».
 pub fn preview_package(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
-    preview_package_ids(node, ops, weak_pc_package())
+    preview_package_ids(node, ops, privacy_package())
+}
+
+/// `dry_run` для набора под этот компьютер.
+pub fn preview_set(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value> {
+    require_adult(node)?;
+    let ids = sets::tweak_ids(node, ops);
+    preview_package_ids(node, ops, &ids)
 }
 
 fn preview_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str]) -> AppResult<Value> {
@@ -3963,10 +4175,10 @@ fn preview_package_ids(node: &Arc<Node>, ops: &dyn SystemOps, ids: &[&str]) -> A
     let blocked = items
         .iter()
         .filter(|i| i["needs_admin"] == true && !elevated && i["via_helper"] != true)
+        .filter(|i| i["status"] != VIEW_ONLY_CODE && i["status"] != NOT_SUITABLE_CODE)
         .count();
     Ok(json!({
         "dry_run": true,
-        "package": "weak_pc",
         "session_id": Value::Null,
         "elevated": elevated,
         "helper_running": helper,
@@ -4486,6 +4698,8 @@ pub fn computer_status(node: &Arc<Node>, ops: &dyn SystemOps) -> AppResult<Value
         "system_changes_available": windows,
         "elevated": ops.is_elevated(),
         "helper": helper::status_value(node, ops),
+        // Покажет ли нажатие «Разрешить изменения» окно Windows или сразу откажет. Само окна не показывает.
+        "helper_can_start": windows && helper::can_be_started(),
     }))
 }
 
@@ -4505,6 +4719,16 @@ fn open_target(target: &str, id: Option<&str>) -> AppResult<(&'static str, Strin
         "events" => fixed("mmc.exe", "eventvwr.msc"),
         "optional_updates" => fixed("explorer.exe", "ms-settings:windowsupdate-optionalupdates"),
         "devices" => fixed("mmc.exe", "devmgmt.msc"),
+        "defrag" => fixed("dfrgui.exe", ""),
+        "visual_effects" => fixed("explorer.exe", "ms-settings:easeofaccess-visualeffects"),
+        "visual_effects_10" => fixed("explorer.exe", "ms-settings:easeofaccess-display"),
+        "display_advanced" => fixed("explorer.exe", "ms-settings:display-advanced"),
+        "power" => fixed("explorer.exe", "ms-settings:powersleep"),
+        "game_mode" => fixed("explorer.exe", "ms-settings:gaming-gamemode"),
+        "graphics" => fixed("explorer.exe", "ms-settings:display-advancedgraphics"),
+        "search" => fixed("explorer.exe", "ms-settings:cortana-windowssearch"),
+        "taskbar" => fixed("explorer.exe", "ms-settings:taskbar"),
+        "privacy" => fixed("explorer.exe", "ms-settings:privacy"),
         "dump" => {
             let file = id.and_then(health::dump_of).ok_or_else(unknown)?;
             Ok(("explorer.exe", format!("/select,\"{}\"", file.display())))
@@ -4706,7 +4930,7 @@ mod tests {
             assert!(!t.risk_note.is_empty());
             assert!(t.duration_secs > 0);
         }
-        for id in weak_pc_package() {
+        for id in privacy_package() {
             let t = find_tweak(id).expect("package tweak exists");
             assert!(t.reversible);
         }
@@ -4951,7 +5175,7 @@ mod tests {
         ] {
             assert!(!find_tweak(id).unwrap().needs_admin(), "{id}");
         }
-        let flags: Vec<bool> = weak_pc_package()
+        let flags: Vec<bool> = privacy_package()
             .iter()
             .map(|id| find_tweak(id).unwrap().needs_admin())
             .collect();
@@ -5042,6 +5266,7 @@ mod protected_tests {
         not_windows: AtomicBool,
         /// Тип запуска, который возвращает `service_info` (по умолчанию auto).
         service_start: Mutex<Option<ServiceStart>>,
+        passport: Mutex<passport::Passport>,
     }
 
     impl MockOps {
@@ -5060,6 +5285,9 @@ mod protected_tests {
     }
 
     impl SystemOps for MockOps {
+        fn passport(&self) -> passport::Passport {
+            self.passport.lock().unwrap().clone()
+        }
         fn is_windows(&self) -> bool {
             !self.not_windows.load(Ordering::SeqCst)
         }
@@ -5842,7 +6070,7 @@ mod protected_tests {
         ] {
             assert!(!command_protected(&argv), "{argv:?}");
         }
-        assert!(refuse_protected_package(weak_pc_package()).is_ok());
+        assert!(refuse_protected_package(privacy_package()).is_ok());
         // Списки сами разбираются (иначе protected_index паникует) и не пусты.
         let idx = protected_index();
         assert_eq!(idx.keys.len(), PROTECTED_REG_PATHS.len());
@@ -6017,6 +6245,150 @@ mod protected_tests {
         );
     }
 
+    const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo";
+
+    fn desktop(build: u32) -> passport::Passport {
+        passport::Passport {
+            build: Some(build),
+            edition_id: Some("Core".to_string()),
+            domain: Some(false),
+            laptop: Some(false),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn organization_computer_is_view_only_but_own_changes_can_be_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        // Изменение сделано до присоединения к организации.
+        apply_tweak(&node, &ops, "disable_ads_id", false, None).unwrap();
+        *ops.passport.lock().unwrap() = passport::Passport {
+            domain: Some(true),
+            ..desktop(26200)
+        };
+        let writes = ops.writes.load(Ordering::SeqCst);
+
+        let preview = preview_tweak(&node, &ops, "disable_game_bar").unwrap();
+        assert_eq!(
+            (preview["status"].as_str(), preview["can_apply"].as_bool()),
+            (Some(VIEW_ONLY_CODE), Some(false))
+        );
+        for err in [
+            apply_tweak(&node, &ops, "disable_game_bar", true, None).unwrap_err(),
+            apply_package(&node, &ops, true).unwrap_err(),
+            apply_set_selected(&node, &ops, &["disable_ads_id".to_string()], true).unwrap_err(),
+            refuse_view_only(&ops).unwrap_err(),
+        ] {
+            assert_eq!(err.status, axum::http::StatusCode::FORBIDDEN);
+            assert_eq!(err.code, Some(VIEW_ONLY_CODE));
+        }
+        assert_eq!(ops.writes.load(Ordering::SeqCst), writes);
+        assert!(ops.cmds.lock().unwrap().is_empty());
+        assert!(sets::tweak_ids(&node, &ops).is_empty());
+        assert_eq!(
+            rollback_tweak(&node, &ops, "disable_ads_id", false).unwrap()["status"],
+            "rolled_back"
+        );
+    }
+
+    #[test]
+    fn items_not_for_this_computer_are_refused_and_skipped_by_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        *ops.passport.lock().unwrap() = passport::Passport {
+            laptop: Some(true),
+            ..desktop(26200)
+        };
+        for id in ["disable_cortana_policy", "disable_hibernation"] {
+            assert_eq!(
+                preview_tweak(&node, &ops, id).unwrap()["status"],
+                NOT_SUITABLE_CODE,
+                "{id}"
+            );
+            let err = apply_tweak(&node, &ops, id, true, None).unwrap_err();
+            assert_eq!(err.code, Some(NOT_SUITABLE_CODE), "{id}");
+        }
+        assert_eq!(ops.writes.load(Ordering::SeqCst), 0);
+        assert!(ops.cmds.lock().unwrap().is_empty());
+        let pkg = apply_package(&node, &ops, false).unwrap();
+        assert_eq!(pkg["status"], "applied", "{pkg}");
+        assert_eq!(pkg["skipped"][0]["tweak_id"], "disable_cortana_policy");
+        assert_eq!(
+            pkg["applied"].as_array().unwrap().len(),
+            privacy_package().len() - 1
+        );
+    }
+
+    #[test]
+    fn a_value_turned_back_is_noticed_and_can_be_applied_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        set_reg(&ops, "HKCU", CDM, "Enabled", Some(RegValue::dword(1)));
+        apply_tweak(&node, &ops, "disable_ads_id", false, None).unwrap();
+        assert_eq!(recheck(&node, &ops).unwrap()["reverted"], json!([]));
+
+        // Windows после обновления вернула своё значение.
+        set_reg(&ops, "HKCU", CDM, "Enabled", Some(RegValue::dword(1)));
+        let writes = ops.writes.load(Ordering::SeqCst);
+        assert_eq!(
+            recheck(&node, &ops).unwrap()["reverted"][0]["tweak_id"],
+            "disable_ads_id"
+        );
+        assert_eq!(
+            ops.writes.load(Ordering::SeqCst),
+            writes,
+            "само не применяется"
+        );
+        let preview = preview_tweak(&node, &ops, "disable_ads_id").unwrap();
+        assert_eq!(
+            (preview["status"].as_str(), preview["reverted"].as_bool()),
+            (Some("preview"), Some(true))
+        );
+        assert_eq!(
+            apply_tweak(&node, &ops, "disable_ads_id", false, None).unwrap()["status"],
+            "applied"
+        );
+        assert_eq!(recheck(&node, &ops).unwrap()["reverted"], json!([]));
+        rollback_tweak(&node, &ops, "disable_ads_id", false).unwrap();
+        assert_eq!(ops.reg("HKCU", CDM, "Enabled"), Some(RegValue::dword(1)));
+    }
+
+    #[test]
+    fn the_set_applies_only_its_own_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open_node(dir.path());
+        let ops = MockOps::default();
+        *ops.passport.lock().unwrap() = desktop(26200);
+        sets::set_purpose(&node, "home").unwrap();
+        assert!(sets::set_purpose(&node, "dev").is_err());
+        let preview = preview_set(&node, &ops).unwrap();
+        let ids: Vec<String> = preview["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["tweak_id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "disable_consumer_features",
+                "disable_ads_id",
+                "disable_start_tips"
+            ]
+        );
+        assert!(
+            apply_set_selected(&node, &ops, &["disable_diagtrack".to_string()], false).is_err()
+        );
+        assert_eq!(ops.writes.load(Ordering::SeqCst), 0);
+        let done = apply_set_selected(&node, &ops, &ids, false).unwrap();
+        assert_eq!(done["status"], "applied", "{done}");
+        assert_eq!(done["applied"].as_array().unwrap().len(), 3);
+    }
+
     #[test]
     fn existing_tweaks_still_preview_apply_and_roll_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -6025,13 +6397,13 @@ mod protected_tests {
         let preview = preview_package(&node, &ops).unwrap();
         assert_eq!(
             preview["items"].as_array().unwrap().len(),
-            weak_pc_package().len()
+            privacy_package().len()
         );
         let pkg = apply_package(&node, &ops, false).unwrap();
         assert_eq!(pkg["status"], "applied", "{pkg}");
         assert_eq!(
             pkg["applied"].as_array().unwrap().len(),
-            weak_pc_package().len()
+            privacy_package().len()
         );
         let session = pkg["session_id"].as_str().unwrap().to_string();
         let back = rollback_session(&node, &ops, &session, false).unwrap();

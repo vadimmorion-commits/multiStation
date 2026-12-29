@@ -62,6 +62,9 @@ test('«Да, удалить»: ход, крупный итог, он переж
   };
   await page.goto(url);
   await page.waitForLoadState('networkidle');
+  // Компьютер организации — только показ: удалять там программа отказывается, проверять нечего.
+  const viewOnly = await page.evaluate(async () => (await (await fetch('/api/syshelp/profile')).json()).view_only);
+  test.skip(!!viewOnly, 'компьютер организации: очистка здесь только показывается');
   await openMyPc();
 
   await page.getByTestId('pc-cleanup-scan').click();

@@ -3627,6 +3627,9 @@ impl SystemOps for HelperOps<'_> {
     fn is_windows(&self) -> bool {
         self.base.is_windows()
     }
+    fn passport(&self) -> super::passport::Passport {
+        self.base.passport()
+    }
     fn is_elevated(&self) -> bool {
         true
     }

@@ -6,7 +6,7 @@ const KEY = 'multistation_dpp_settings_v1';
 const PHONE = { width: 390, height: 844 };
 const DESK = { width: 1280, height: 800 };
 const SIZES = [PHONE, DESK];
-const TILES = ['overview', 'chats', 'media', 'cinema', 'files', 'workspace', 'network', 'backups', 'devices', 'settings', 'help'];
+const TILES = ['overview', 'chats', 'media', 'cinema', 'files', 'explorer', 'workspace', 'network', 'backups', 'devices', 'settings', 'help'];
 
 async function open(page: Page, size: { width: number; height: number }, settings?: Record<string, unknown>) {
   await page.setViewportSize(size);

@@ -1914,7 +1914,7 @@ fn catalog_admin_tweaks_go_through_the_helper_and_roll_back() {
     );
     assert_eq!(
         e.backend.get(Hive::Hklm, DO, "DODownloadMode"),
-        Some(dword(0))
+        Some(dword(1))
     );
     assert_eq!(
         e.backend.get(Hive::Hklm, SEARCH, "AllowCortana"),
@@ -4306,7 +4306,7 @@ fn deleted_snapshot_falls_back_to_the_signed_journal_within_the_allow_list() {
     apply_tweak(&e.node, &e.ops, id, true, None).unwrap();
     assert_eq!(
         e.backend.get(Hive::Hklm, DO, "DODownloadMode"),
-        Some(dword(0))
+        Some(dword(1))
     );
     e.store
         .remove(journal_row(&e.node, id)["snapshot_file"].as_str().unwrap());

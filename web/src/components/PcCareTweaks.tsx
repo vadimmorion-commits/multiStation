@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { nodeApi, ApiError } from '../api';
 import { techDetailsOn } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
@@ -6,6 +6,7 @@ import { tr } from '../i18n';
 import type { Lang } from '../types';
 import { SoftNotice } from './SoftNotice';
 import { dynamicTitle } from './PcCare';
+import { PcSets } from './PcSets';
 
 // Вкладка «Мой ПК»: твики Windows с обязательным предпросмотром, откатом отдельного твика и целой сессии.
 // Состояние по умолчанию: «только показать». Ничего не меняется, пока пользователь сам не нажал «Применить»
@@ -65,8 +66,26 @@ const Pill: React.FC<{ tone?: 'ok' | 'warn' | 'muted'; children: React.ReactNode
 
 // ------------------------------------------------------------ полоска прав
 
-/** Полоска в шапке вкладки: обычные права или права администратора. */
-export const ElevatedStrip: React.FC<{ elevated: boolean | undefined; lang: Lang }> = ({ elevated, lang }) => {
+/** Коды отказа по паспорту компьютера: сервер присылает готовую фразу. */
+const isPassportRefusal = (e: unknown): e is ApiError =>
+  e instanceof ApiError && (e.code === 'view_only' || e.code === 'not_suitable');
+
+/**
+ * Полоска в шапке вкладки: права администратора. Вместо совета перезапустить программу — кнопка, которая запускает
+ * помощника (окно Windows с вопросом о правах появляется только по нажатию).
+ */
+export const ElevatedStrip: React.FC<{
+  elevated: boolean | undefined;
+  /** `status.helper`. */
+  helper: Any;
+  /** `status.helper_can_start`: `false` — запуск откажет, кнопку не показываем. */
+  canStart: boolean | undefined;
+  viewOnly: boolean;
+  lang: Lang;
+  onChanged: () => void;
+}> = ({ elevated, helper, canStart, viewOnly, lang, onChanged }) => {
+  const [waiting, setWaiting] = useState(false);
+  const [message, setMessage] = useState('');
   if (elevated === undefined) return null;
   if (elevated)
     return (
@@ -74,17 +93,67 @@ export const ElevatedStrip: React.FC<{ elevated: boolean | undefined; lang: Lang
         {pick(lang, 'Права администратора: доступны все настройки.', 'Administrator rights: all settings are available.')}
       </div>
     );
+
+  const call = async (path: string) => {
+    setWaiting(true);
+    setMessage('');
+    try {
+      const r = await nodeApi(path, 'POST', {});
+      if (r && !['running', 'already_running', 'stopped', 'elevated'].includes(r.status)) setMessage(loc(r, 'message', lang));
+    } catch (e) {
+      notifyError(e, 'generic');
+    } finally {
+      setWaiting(false);
+      onChanged();
+    }
+  };
+
+  if (helper?.running)
+    return (
+      <SoftNotice kind="info" testId="pc-helper-running">
+        <b className="text-[var(--text-primary)]">{pick(lang, 'Изменения разрешены.', 'Changes are allowed.')}</b>{' '}
+        {pick(
+          lang,
+          'Разрешение закончится само: после 15 минут без действий или через час.',
+          'The permission ends by itself: after 15 idle minutes or in an hour.',
+        )}{' '}
+        <button type="button" data-testid="pc-helper-stop" className="ms-btn-secondary text-xs" disabled={waiting} onClick={() => call('/api/syshelp/helper/stop')}>
+          {pick(lang, 'Запретить сейчас', 'Revoke now')}
+        </button>
+      </SoftNotice>
+    );
+  // Компьютеру «только показ» разрешать нечего.
+  if (viewOnly) return null;
   return (
-    <SoftNotice kind="warn" testId="pc-elevated-strip">
-      <b className="text-[var(--text-primary)]">
-        {pick(lang, 'Обычные права: часть настроек недоступна.', 'Standard rights: some settings are unavailable.')}
-      </b>{' '}
-      {pick(
-        lang,
-        'Чтобы применить настройки системного уровня, сначала выключите MultiStation полностью (кнопка питания в шапке), затем запустите его правой кнопкой по ярлыку → «Запуск от имени администратора». Остальное работает как обычно.',
-        'To apply system-level settings, first shut MultiStation down completely (the power button in the header), then right-click its shortcut → Run as administrator. Everything else works as usual.',
+    <div className="space-y-2">
+      <SoftNotice kind="warn" testId="pc-elevated-strip">
+        <b className="text-[var(--text-primary)]">
+          {pick(lang, 'Обычные права: часть настроек недоступна.', 'Standard rights: some settings are unavailable.')}
+        </b>{' '}
+        {canStart === false
+          ? pick(
+              lang,
+              'Разрешить изменения отсюда нельзя: это работает, когда программа установлена для всех пользователей в Program Files. Остальное работает как обычно.',
+              'Changes cannot be allowed from here: that works when the program is installed for all users in Program Files. Everything else works as usual.',
+            )
+          : pick(
+              lang,
+              'Нажмите «Разрешить изменения»: Windows один раз спросит разрешение. Оно действует не дольше часа и только для настроек из списка ниже.',
+              'Press “Allow changes”: Windows asks once. The permission lasts an hour at most and covers only the settings listed below.',
+            )}{' '}
+        {canStart !== false && (
+          <button type="button" data-testid="pc-helper-start" className="ms-btn-primary text-xs" disabled={waiting} onClick={() => call('/api/syshelp/helper/start')}>
+            {pick(lang, 'Разрешить изменения', 'Allow changes')}
+          </button>
+        )}
+      </SoftNotice>
+      {waiting && (
+        <div role="status" className="text-xs text-[var(--text-primary)]">
+          {pick(lang, 'Ответьте в окне Windows…', 'Answer the Windows prompt…')}
+        </div>
       )}
-    </SoftNotice>
+      {message && <SoftNotice testId="pc-helper-message">{message}</SoftNotice>}
+    </div>
   );
 };
 
@@ -148,8 +217,8 @@ const NeedsAdminNote: React.FC<{ lang: Lang; testId?: string }> = ({ lang, testI
     </b>{' '}
     {pick(
       lang,
-      'Сейчас MultiStation запущен с обычными правами, поэтому это изменение пока недоступно, и в системе ничего не поменялось. Выключите MultiStation полностью (кнопка питания в шапке), запустите правой кнопкой по ярлыку → «Запуск от имени администратора» и откройте раздел снова.',
-      'MultiStation is running with standard rights, so this change is not available yet and nothing was changed. Shut it down completely (the power button in the header), right-click its shortcut → Run as administrator, and open this section again.',
+      'Это изменение пока недоступно, и в системе ничего не поменялось. Нажмите «Разрешить изменения» в начале раздела и повторите.',
+      'This change is not available yet and nothing was changed. Press “Allow changes” at the top of this section and try again.',
     )}
   </SoftNotice>
 );
@@ -191,6 +260,9 @@ const PreviewDetails: React.FC<{
           {techDetailsOn() && p.read_error ? ` (${p.read_error})` : ''}
         </SoftNotice>
       )}
+      {(p.status === 'view_only' || p.status === 'not_suitable') && (
+        <SoftNotice kind="warn">{loc(p, 'message', lang)}</SoftNotice>
+      )}
       {p.status !== 'already_applied' && <BeforeAfter p={p} lang={lang} />}
       {p.status === 'preview' && p.would_change === false && (
         <div className="text-xs text-[var(--text-secondary)]">
@@ -206,7 +278,7 @@ const PreviewDetails: React.FC<{
       {benefit && <div className="text-xs text-[var(--text-secondary)]">{benefit}</div>}
       {riskNote && <div className="text-xs text-[var(--text-secondary)]">{riskNote}</div>}
       {caveat && <SoftNotice kind="info">{caveat}</SoftNotice>}
-      {p.needs_admin && !p.elevated && <NeedsAdminNote lang={lang} testId={`pc-needs-admin-${p.tweak_id}`} />}
+      {p.needs_admin && !p.elevated && p.status === 'needs_admin' && <NeedsAdminNote lang={lang} testId={`pc-needs-admin-${p.tweak_id}`} />}
       {onBattery && canApplyPreview(p) && (
         <div className="text-xs text-[var(--text-secondary)]">
           {pick(
@@ -229,6 +301,11 @@ interface Props {
   journal: Any[];
   reload: () => void;
   onNotify: (m: string) => void;
+  /** `/api/syshelp/profile`: паспорт, набор и что здесь не подходит. `null` — ещё читается. */
+  profile: Any;
+  /** Применённое, что Windows или человек вернули обратно. */
+  reverted: Any[];
+  reloadProfile: (refresh?: boolean) => void;
 }
 
 interface Notice {
@@ -236,9 +313,12 @@ interface Notice {
   text: string;
 }
 
-export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, reload, onNotify }) => {
+export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, reload, onNotify, profile, reverted, reloadProfile }) => {
   const [previews, setPreviews] = useState<Record<string, Any>>({});
   const [pkgPreview, setPkgPreview] = useState<Any>(null);
+  /** Чей предпросмотр на экране: набора под компьютер или пакета. */
+  const [pkgIsSet, setPkgIsSet] = useState(false);
+  const pkgRef = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [pkgResult, setPkgResult] = useState<Any>(null);
   const [rbResult, setRbResult] = useState<Any>(null);
@@ -255,6 +335,15 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
     ) : null;
 
   const elevated: boolean = catalog?.elevated ?? status?.elevated ?? false;
+  const helperUp = !!status?.helper?.running;
+  const viewOnly = !!profile?.view_only;
+  const unsuitable: Record<string, Any> = profile?.unsuitable || {};
+  const revertedIds = new Set((reverted || []).map((r) => r.tweak_id as string));
+  // Права появились или сняты: прежние предпросмотры («нужны права») больше не верны.
+  useEffect(() => {
+    setPreviews({});
+    setPkgPreview(null);
+  }, [helperUp]);
   const onBattery = status?.power?.source === 'battery';
   const tweaks: Any[] = catalog?.tweaks || [];
   const byId = useMemo(() => {
@@ -278,7 +367,10 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
       await fn(confirmBattery);
       setBattery(null);
     } catch (e) {
-      if (isProtectedTarget(e)) {
+      if (isPassportRefusal(e)) {
+        setNotice({ kind: 'warn', text: e.serverText });
+        setBattery(null);
+      } else if (isProtectedTarget(e)) {
         setProtectedAt({ [key]: true });
         setBattery(null);
       } else if (!confirmBattery && isBatteryConflict(e)) {
@@ -355,8 +447,8 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
       reload();
     }, false, id);
 
-  // ---- пакет
-  const previewPackage = async () => {
+  // ---- пакет и набор
+  const previewPackage = async (set = false) => {
     setBusy(true);
     setNotice(null);
     setProtectedAt({});
@@ -364,7 +456,10 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
       setPkgResult(null);
       setRbResult(null);
       setPicked({});
-      setPkgPreview(await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', { dry_run: true }));
+      const r = await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', set ? { dry_run: true, set: true } : { dry_run: true });
+      setPkgIsSet(set);
+      setPkgPreview(r);
+      if (set) requestAnimationFrame(() => pkgRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
     } catch (e) {
       if (isProtectedTarget(e)) setProtectedAt({ package: true });
       else notifyError(e, 'load');
@@ -374,11 +469,11 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
   };
   const applyPackage = () =>
     guard(async (c) => {
-      const r = await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', withConfirm({ ids: chosen }, c));
+      const r = await nodeApi('/api/syshelp/tweaks/package/apply', 'POST', withConfirm(pkgIsSet ? { ids: chosen, set: true } : { ids: chosen }, c));
       setPkgResult(r);
       setRbResult(null);
       setPkgPreview(null);
-      if ((r.applied || []).length > 0) onNotify(pick(lang, 'Пакет применён', 'Package applied'));
+      if ((r.applied || []).length > 0) onNotify(pick(lang, 'Настройки применены', 'Settings applied'));
       reload();
     }, false, 'package');
 
@@ -436,12 +531,12 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
 
   const pkgHeadline = (s: string) =>
     s === 'applied'
-      ? pick(lang, 'Пакет применён', 'Package applied')
+      ? pick(lang, 'Настройки применены', 'Settings applied')
       : s === 'partial'
         ? pick(lang, 'Применено частично', 'Partly applied')
         : s === 'needs_admin'
           ? pick(lang, 'Пока ничего не изменено: нужны права администратора', 'Nothing changed yet: administrator rights are needed')
-          : pick(lang, 'Пакет не применился, система осталась как была', 'The package was not applied, the system is unchanged');
+          : pick(lang, 'Настройки не применились, система осталась как была', 'Nothing was applied, the system is unchanged');
 
   const rbHeadline = (s: string) =>
     s === 'rolled_back'
@@ -454,6 +549,8 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
 
   return (
     <>
+      <PcSets lang={lang} profile={profile} busy={busy} onReload={reloadProfile} onPreviewSet={() => void previewPackage(true)} />
+
       <section className="ms-card p-5 space-y-3" data-testid="pc-tweaks">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">{pick(lang, 'Оптимизация Windows', 'Windows tuning')}</h2>
@@ -462,9 +559,9 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
             data-testid="pc-package-preview"
             className="ms-btn-secondary"
             disabled={busy}
-            onClick={previewPackage}
+            onClick={() => void previewPackage()}
           >
-            {pick(lang, 'Пакет для слабого ПК', 'Package for a slow PC')}
+            {pick(lang, 'Меньше рекламы и сбора данных', 'Fewer ads and less data collection')}
           </button>
         </div>
         <div data-testid="pc-view-only">
@@ -487,6 +584,19 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
             {pick(lang, 'Выполняю… это может занять до минуты.', 'Working… this may take up to a minute.')}
           </div>
         )}
+        {(reverted || []).length > 0 && (
+          <SoftNotice kind="warn" testId="pc-reverted">
+            <b className="text-[var(--text-primary)]">
+              {pick(lang, 'Вернулось как было', 'Turned back')} ({reverted.length}).
+            </b>{' '}
+            {reverted.map((r) => loc(r, 'title', lang)).join(', ')}.{' '}
+            {pick(
+              lang,
+              'Windows после обновления или кто-то вручную вернул прежнее значение. Применить снова можно через «Предпросмотр»: само ничего не меняется.',
+              'Windows (after an update) or someone restored the old value. You can apply it again via Preview: nothing changes by itself.',
+            )}
+          </SoftNotice>
+        )}
         {protectedNote('package')}
         {protectedNote('session')}
         {notice && (
@@ -504,10 +614,12 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
         )}
 
         {pkgPreview && (
-          <div data-testid="pc-package-preview-card" className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2">
+          <div ref={pkgRef} data-testid="pc-package-preview-card" data-set={pkgIsSet} className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-[var(--text-primary)] font-medium">
-                {pick(lang, 'Предпросмотр пакета: пока ничего не изменено', 'Package preview: nothing has been changed yet')}
+                {pkgIsSet
+                  ? pick(lang, 'Предпросмотр набора: пока ничего не изменено', 'Set preview: nothing has been changed yet')
+                  : pick(lang, 'Предпросмотр пакета: пока ничего не изменено', 'Package preview: nothing has been changed yet')}
               </div>
               <button type="button" className="ms-btn-secondary" onClick={() => setPkgPreview(null)}>
                 {pick(lang, 'Скрыть', 'Hide')}
@@ -543,6 +655,10 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                       <Pill tone={tone}>
                         {it.already_applied
                           ? pick(lang, 'уже применено', 'already applied')
+                          : it.status === 'view_only'
+                            ? pick(lang, 'только показ', 'view only')
+                            : it.status === 'not_suitable'
+                              ? pick(lang, 'не для этого компьютера', 'not for this computer')
                           : it.status === 'needs_admin'
                             ? pick(lang, 'нужны права администратора', 'needs administrator')
                             : it.status === 'unreadable'
@@ -559,6 +675,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                       </div>
                     )}
                     {cav && <div className="text-[var(--text-secondary)]">{cav}</div>}
+                    {it.status === 'not_suitable' && <div className="text-[var(--text-secondary)]">{loc(it, 'message', lang)}</div>}
                   </li>
                 );
               })}
@@ -633,6 +750,17 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                 </ul>
               </div>
             )}
+            {(pkgResult.skipped || []).length > 0 && (
+              <ul className="space-y-0.5" data-testid="pc-package-unsuitable">
+                {pkgResult.skipped.map((f: Any) => (
+                  <li key={f.tweak_id} className="text-xs text-[var(--text-secondary)] break-words">
+                    <span className="text-[var(--text-primary)]">{loc(f, 'title', lang)}</span>
+                    {' — '}
+                    {loc(f, 'message', lang)}
+                  </li>
+                ))}
+              </ul>
+            )}
             {(pkgResult.failed || []).some((f: Any) => f.reason !== 'needs_admin') && (
               <div className="space-y-1" data-testid="pc-package-failed">
                 <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Не применилось', 'Not applied')}</div>
@@ -688,9 +816,11 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
           {tweaks.map((t) => {
             const pv = previews[t.id];
             const isApplied = applied.has(t.id);
-            const adminLocked = t.needs_admin && !elevated;
+            const turnedBack = isApplied && revertedIds.has(t.id);
+            const unfit = !isApplied ? unsuitable[t.id] : null;
+            const adminLocked = t.needs_admin && !elevated && !(helperUp && t.helper_allowed);
             return (
-              <li key={t.id} className="text-xs space-y-1" data-testid={`pc-tweak-${t.id}`}>
+              <li key={t.id} className={`text-xs space-y-1 ${unfit ? 'opacity-60' : ''}`} data-testid={`pc-tweak-${t.id}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[var(--text-primary)] font-medium min-w-0 break-words">
                     {loc(t, 'title', lang)}{' '}
@@ -699,9 +829,13 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {isApplied ? (
+                    {isApplied && (
                       <>
-                        <Pill tone="ok">{pick(lang, 'применено', 'applied')}</Pill>
+                        {turnedBack ? (
+                          <Pill tone="warn">{pick(lang, 'вернулось как было', 'turned back')}</Pill>
+                        ) : (
+                          <Pill tone="ok">{pick(lang, 'применено', 'applied')}</Pill>
+                        )}
                         <button
                           type="button"
                           data-testid={`pc-rollback-${t.id}`}
@@ -712,7 +846,8 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                           {pick(lang, 'Откатить', 'Roll back')}
                         </button>
                       </>
-                    ) : (
+                    )}
+                    {(!isApplied || turnedBack) && !unfit && (
                       <>
                         <button
                           type="button"
@@ -723,28 +858,35 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                         >
                           {pick(lang, 'Предпросмотр', 'Preview')}
                         </button>
-                        <button
-                          type="button"
-                          data-testid={`pc-apply-${t.id}`}
-                          className="ms-btn-primary"
-                          disabled={busy || !canApplyPreview(pv)}
-                          title={pv ? undefined : pick(lang, 'Сначала посмотрите предпросмотр', 'Look at the preview first')}
-                          onClick={() => applyOne(t.id)}
-                        >
-                          {pick(lang, 'Применить', 'Apply')}
-                        </button>
+                        {!viewOnly && (
+                          <button
+                            type="button"
+                            data-testid={`pc-apply-${t.id}`}
+                            className="ms-btn-primary"
+                            disabled={busy || !canApplyPreview(pv)}
+                            title={pv ? undefined : pick(lang, 'Сначала посмотрите предпросмотр', 'Look at the preview first')}
+                            onClick={() => applyOne(t.id)}
+                          >
+                            {pick(lang, 'Применить', 'Apply')}
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
                 </div>
                 <div className="text-[var(--text-secondary)]">{loc(t, 'description', lang)}</div>
-                {adminLocked && !isApplied && (
+                {unfit && (
+                  <div className="text-[var(--text-primary)]" data-testid={`pc-unfit-${t.id}`}>
+                    {loc(unfit, 'reason', lang)}
+                  </div>
+                )}
+                {adminLocked && !isApplied && !unfit && !viewOnly && (
                   <div className="text-[var(--text-secondary)]" data-testid={`pc-admin-tag-${t.id}`}>
                     {pick(lang, 'Нужны права администратора', 'Needs administrator rights')}
                   </div>
                 )}
                 {protectedNote(t.id)}
-                {pv && !isApplied && (
+                {pv && (!isApplied || turnedBack) && (
                   <PreviewDetails p={pv} tweak={t} lang={lang} onBattery={onBattery} onClose={() => closePreview(t.id)} />
                 )}
               </li>

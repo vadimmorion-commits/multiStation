@@ -14,7 +14,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query as QueryExtractor, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -632,6 +632,9 @@ pub fn local_router(node: Arc<Node>) -> Router {
             get(applog_settings_get).put(applog_settings_put),
         )
         .route("/api/syshelp/journal", get(syshelp_journal))
+        .route("/api/syshelp/profile", get(syshelp_profile))
+        .route("/api/syshelp/purpose", put(syshelp_purpose))
+        .route("/api/syshelp/recheck", get(syshelp_recheck))
         .route(
             "/api/syshelp/settings",
             get(syshelp_settings_get).put(syshelp_settings_put),
@@ -758,6 +761,8 @@ pub fn local_router(node: Arc<Node>) -> Router {
         )
         // Удалённое управление экраном (`remote/`).
         .merge(crate::remote::api::local_routes())
+        // Проводник по локальной сети (`explorer/`).
+        .merge(crate::explorer::api::local_routes())
         .fallback(web_static)
         // Детский профиль: закрытые маршруты и запрещённые папки (после проверки входа).
         .layer(axum::middleware::from_fn_with_state(
@@ -831,7 +836,10 @@ async fn dos_guard_impl(
         }
     }
     // Кадры и ввод идущего сеанса управления идут чаще общего предела: у сеанса свой ограничитель.
-    let in_session = peer && crate::remote::is_session_request(node, req.uri().path(), ip);
+    // Куски файла от проверенного устройства тоже идут чаще: у проводника свой предел.
+    let in_session = peer
+        && (crate::remote::is_session_request(node, req.uri().path(), ip)
+            || crate::explorer::is_trusted_request(node, req.uri().path(), ip));
     if !in_session && node.dos.allow(ip, peer).is_err() {
         let mut res = AppError::new(
             axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -1088,6 +1096,7 @@ pub fn peer_router(node: Arc<Node>) -> Router {
             get(peer_attachment_chunk),
         )
         .merge(crate::remote::api::peer_routes())
+        .merge(crate::explorer::host::peer_routes())
         .layer(guard)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&node),
@@ -1915,6 +1924,7 @@ fn sync_soon(node: &Arc<Node>) {
 /// Главное устройство назначает запасное; `device_id: null` снимает назначение.
 async fn family_backup(State(node): State<Arc<Node>>, body: Bytes) -> AppResult<Json<Value>> {
     let parsed = body_json(&body);
+    crate::child_mode::require_adult(&node, "family management")?;
     with_proof(&body, |p| security::confirm(&node, p))?;
     crate::ownership::designate(&node, parsed.get("device_id").and_then(Value::as_str))?;
     Ok(Json(json!({ "ok": true })))
@@ -1926,6 +1936,7 @@ async fn family_transfer(State(node): State<Arc<Node>>, body: Bytes) -> AppResul
         .get("device_id")
         .and_then(Value::as_str)
         .ok_or_else(|| AppError::bad_request("device_id is required"))?;
+    crate::child_mode::require_adult(&node, "family management")?;
     with_proof(&body, |p| security::confirm(&node, p))?;
     crate::ownership::transfer(&node, to)?;
     Ok(Json(json!({ "ok": true })))
@@ -1935,6 +1946,7 @@ async fn family_recovery_code(
     State(node): State<Arc<Node>>,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "family management")?;
     with_proof(&body, |p| security::confirm(&node, p))?;
     Ok(Json(
         json!({ "code": crate::ownership::new_recovery_code(&node)? }),
@@ -4194,7 +4206,7 @@ async fn syshelp_catalog(State(node): State<Arc<Node>>) -> AppResult<Json<Value>
         "system_changes_available": cfg!(windows),
         "elevated": elevated,
         "tweaks": tweaks,
-        "package_weak_pc": crate::syshelp::weak_pc_package(),
+        "package_privacy": crate::syshelp::privacy_package(),
         "note": "применяются только твики из этого каталога; произвольные команды не принимаются",
     })))
 }
@@ -4228,6 +4240,43 @@ async fn applog_settings_put(
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(crate::applog::set_settings(&node, &body)?))
+}
+
+/// Паспорт компьютера и набор под него. Первое чтение идёт несколько секунд; `?refresh=1` читает заново.
+async fn syshelp_profile(
+    State(node): State<Arc<Node>>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    let refresh = q.contains_key("refresh");
+    Ok(Json(
+        blocking(move || {
+            if refresh {
+                crate::syshelp::forget_passport();
+            }
+            crate::syshelp::sets::profile(&node, crate::syshelp::real_ops())
+        })
+        .await?,
+    ))
+}
+
+async fn syshelp_purpose(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<Value>,
+) -> AppResult<Json<Value>> {
+    let purpose = body
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("purpose is required"))?;
+    Ok(Json(crate::syshelp::sets::set_purpose(&node, purpose)?))
+}
+
+/// Что из применённого вернули обратно вне программы. Только чтение.
+async fn syshelp_recheck(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    syshelp_require_adult(&node)?;
+    Ok(Json(
+        blocking(move || crate::syshelp::recheck(&node, crate::syshelp::real_ops())).await?,
+    ))
 }
 
 async fn syshelp_journal(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
@@ -4316,21 +4365,31 @@ async fn syshelp_package_apply(
     State(node): State<Arc<Node>>,
     Json(body): Json<Value>,
 ) -> AppResult<Json<Value>> {
+    // `set` — набор под этот компьютер, а не пакет «Меньше рекламы и сбора данных». Состав считает сервер.
+    let set = body.get("set").and_then(|v| v.as_bool()).unwrap_or(false);
     if body
         .get("dry_run")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
         return Ok(Json(
-            blocking(move || crate::syshelp::preview_package(&node, crate::syshelp::real_ops()))
-                .await?,
+            blocking(move || {
+                let ops = crate::syshelp::real_ops();
+                if set {
+                    crate::syshelp::preview_set(&node, ops)
+                } else {
+                    crate::syshelp::preview_package(&node, ops)
+                }
+            })
+            .await?,
         ));
     }
     let confirm = body
         .get("confirm_battery")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    // Без `ids` применяется весь пакет (прежние клиенты); с `ids` — только отмеченное.
+    // Без `ids` применяется весь пакет (прежние клиенты); с `ids` — только отмеченное. Набор целиком «одной кнопкой»
+    // без списка не применяется.
     let ids: Option<Vec<String>> = match body.get("ids") {
         None => None,
         Some(v) => Some(
@@ -4340,6 +4399,10 @@ async fn syshelp_package_apply(
     };
     Ok(Json(
         blocking(move || match ids {
+            Some(ids) if set => {
+                crate::syshelp::apply_set_selected(&node, crate::syshelp::real_ops(), &ids, confirm)
+            }
+            None if set => Err(AppError::bad_request("ids are required for a set")),
             Some(ids) => crate::syshelp::apply_package_selected(
                 &node,
                 crate::syshelp::real_ops(),
@@ -5353,6 +5416,7 @@ async fn peer_tls_guard(
         || path.starts_with("/api/peer/files/")
         || path.starts_with("/api/peer/attachments/")
         || path.starts_with(crate::remote::PEER_PREFIX)
+        || path.starts_with(crate::explorer::PEER_PREFIX)
         || matches!(
             path.as_str(),
             "/api/peer/keys" | "/api/peer/tunnel/poll" | "/api/peer/tunnel/reply"

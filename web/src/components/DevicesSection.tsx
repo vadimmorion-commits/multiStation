@@ -245,6 +245,8 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
   const [status, setStatus] = useState<any>(null);
   const [catalog, setCatalog] = useState<any>(null);
   const [journal, setJournal] = useState<any[]>([]);
+  const [profile, setProfile] = useState<any>(null);
+  const [reverted, setReverted] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [adultOnly, setAdultOnly] = useState(false);
@@ -262,8 +264,18 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
       });
     nodeApi('/api/syshelp/catalog').then(setCatalog).catch(() => {});
     nodeApi('/api/syshelp/journal').then((j) => setJournal(j.items || [])).catch(() => {});
+    // Только чтение: не вернула ли Windows что-то из применённого.
+    nodeApi('/api/syshelp/recheck').then((r) => setReverted(r?.reverted || [])).catch(() => {});
   }, []);
   useEffect(load, [load]);
+  // Паспорт читается несколько секунд, поэтому отдельно от остального: экран его не ждёт.
+  const loadProfile = useCallback((refresh?: boolean) => {
+    if (refresh) setProfile(null);
+    nodeApi(refresh ? '/api/syshelp/profile?refresh=1' : '/api/syshelp/profile')
+      .then(setProfile)
+      .catch(() => setProfile({}));
+  }, []);
+  useEffect(() => loadProfile(), [loadProfile]);
 
   /** Снимок размеров; если компьютер на батарее, спрашиваем подтверждение внутри приложения. */
 
@@ -293,6 +305,7 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
 
   const p = status?.power;
   const showTweaks = catalog && catalog.system_changes_available;
+  const viewOnly: string = (ru ? profile?.view_only?.reason : profile?.view_only?.reason_en) || '';
   return (
     <div className="space-y-5">
       {error && status && (
@@ -303,7 +316,16 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
           </button>
         </div>
       )}
-      {showTweaks && <ElevatedStrip elevated={catalog?.elevated ?? status?.elevated} lang={lang} />}
+      {showTweaks && (
+        <ElevatedStrip
+          elevated={catalog?.elevated ?? status?.elevated}
+          helper={status?.helper}
+          canStart={status?.helper_can_start}
+          viewOnly={!!profile?.view_only}
+          lang={lang}
+          onChanged={load}
+        />
+      )}
       {status && (
         <section className="ms-card p-5 space-y-1 text-xs text-[var(--text-secondary)]">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Состояние компьютера' : 'Computer status'}</h2>
@@ -328,7 +350,17 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
       )}
 
       {showTweaks && (
-        <PcCareTweaks lang={lang} catalog={catalog} status={status} journal={journal} reload={load} onNotify={onNotify} />
+        <PcCareTweaks
+          lang={lang}
+          catalog={catalog}
+          status={status}
+          journal={journal}
+          reload={load}
+          onNotify={onNotify}
+          profile={profile}
+          reverted={reverted}
+          reloadProfile={loadProfile}
+        />
       )}
 
       {advisor ? (
@@ -346,7 +378,7 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
       ) : (
         <>
           <PcHealth lang={lang} />
-          <PcStartup lang={lang} journal={journal} reload={load} />
+          <PcStartup lang={lang} journal={journal} reload={load} viewOnly={viewOnly} />
           <PcCleanup lang={lang} />
           <PcDisk ru={ru} onError={(e) => notifyError(e as any, 'scan')} />
           <PcDrivers ru={ru} onError={(e) => notifyError(e as any, 'load')} />

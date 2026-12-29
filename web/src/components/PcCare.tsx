@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { nodeApi } from '../api';
+import { ApiError, nodeApi } from '../api';
 import { notifyError } from '../lib/notify';
 import { composeText, humanizeError } from '../lib/humanError';
 import type { Lang } from '../types';
@@ -32,6 +32,10 @@ export const dynamicTitle = (id: string, lang: Lang): string => {
   const startup = /^startup\.[a-z0-9_]+\.(.+)$/.exec(id);
   return startup ? `${lang === 'en' ? 'Startup' : 'Автозагрузка'}: ${startup[1]}` : '';
 };
+
+/** Отказ «только показ»: сервер присылает готовую фразу, общая про 403 здесь не подошла бы. */
+const failureText = (e: unknown): string =>
+  e instanceof ApiError && e.code === 'view_only' ? e.serverText : composeText(humanizeError(e, 'generic'));
 
 const open = (target: string, id?: string) =>
   nodeApi('/api/syshelp/open', 'POST', { target, id }).catch((e) => notifyError(e, 'generic'));
@@ -184,7 +188,7 @@ export const PcHealth: React.FC<{ lang: Lang }> = ({ lang }) => {
 
 // ------------------------------------------------------------ очистка
 
-export const PcCleanup: React.FC<{ lang: Lang }> = ({ lang }) => {
+export const PcCleanup: React.FC<{ lang: Lang; viewOnly?: string }> = ({ lang, viewOnly }) => {
   const t = translator(lang);
   const { data, busy, setBusy, load } = useLoad('/api/syshelp/cleanup');
   const [picked, setPicked] = useState<Record<string, boolean>>({});
@@ -252,7 +256,7 @@ export const PcCleanup: React.FC<{ lang: Lang }> = ({ lang }) => {
       await load();
     } catch (e) {
       setRunning(false);
-      setFailure(composeText(humanizeError(e, 'generic')));
+      setFailure(failureText(e));
       setBusy(false);
     }
   };
@@ -274,6 +278,7 @@ export const PcCleanup: React.FC<{ lang: Lang }> = ({ lang }) => {
         {busy && !running ? t('Считаю…', 'Counting…') : t('Посмотреть, что можно освободить', 'See what can be freed')}
       </button>
       {data?.supported === false && windowsOnly(t)}
+      {viewOnly && <SoftNotice testId="pc-cleanup-view-only">{viewOnly}</SoftNotice>}
       {items.map((i) => (
         <div key={i.id} data-testid={`pc-cleanup-item-${i.id}`} className="space-y-0.5 text-[var(--text-secondary)]">
           <label className="flex items-start gap-2 cursor-pointer">
@@ -312,7 +317,7 @@ export const PcCleanup: React.FC<{ lang: Lang }> = ({ lang }) => {
         </div>
       ))}
       {items.length > 0 && !confirming && !running && (
-        <button type="button" data-testid="pc-cleanup-delete" className="ms-btn-primary" disabled={busy || !chosen.length} onClick={() => setConfirming(true)}>
+        <button type="button" data-testid="pc-cleanup-delete" className="ms-btn-primary" disabled={busy || !chosen.length || !!viewOnly} onClick={() => setConfirming(true)}>
           {t('Удалить отмеченное', 'Delete ticked')} ({size(total, lang)})
         </button>
       )}
@@ -399,7 +404,7 @@ const REASON: Record<string, [string, string]> = {
   unsupported: ['Отсюда отключить нельзя.', 'Cannot be disabled from here.'],
 };
 
-export const PcStartup: React.FC<{ lang: Lang; journal: Any[]; reload: () => void }> = ({ lang, journal, reload }) => {
+export const PcStartup: React.FC<{ lang: Lang; journal: Any[]; reload: () => void; viewOnly?: string }> = ({ lang, journal, reload, viewOnly }) => {
   const t = translator(lang);
   const { data, busy, setBusy, load } = useLoad('/api/syshelp/startup');
   const [picked, setPicked] = useState<Record<string, boolean>>({});
@@ -416,7 +421,7 @@ export const PcStartup: React.FC<{ lang: Lang; journal: Any[]; reload: () => voi
   const items: Any[] = data?.items || [];
   // «Отключено здесь» — только пока пункт и правда выключен: включённый обратно вне программы отключается снова.
   const offHere = (i: Any) => applied.has(i.id) && !i.enabled;
-  const can = (i: Any) => !!i.id && i.enabled && !i.needs_admin;
+  const can = (i: Any) => !viewOnly && !!i.id && i.enabled && !i.needs_admin;
   const chosen = items.filter((i) => can(i) && picked[i.id]);
 
   const disable = async (queue: Any[], session: string | undefined, confirmed: boolean) => {
@@ -448,7 +453,7 @@ export const PcStartup: React.FC<{ lang: Lang; journal: Any[]; reload: () => voi
         const rest = queue.slice(done);
         setBattery(() => () => disable(rest, session, true));
       } else {
-        setFailure(`${t('Отключено', 'Disabled')} ${done} ${t('из', 'of')} ${queue.length}. ${composeText(humanizeError(e, 'generic'))}`);
+        setFailure(`${t('Отключено', 'Disabled')} ${done} ${t('из', 'of')} ${queue.length}. ${failureText(e)}`);
         setConfirming(false);
       }
     }
@@ -521,7 +526,12 @@ export const PcStartup: React.FC<{ lang: Lang; journal: Any[]; reload: () => voi
               <div className="break-all text-[var(--text-muted)]">{i.command}</div>
               {i.reason && <div>{REASON[i.reason]?.[lang === 'en' ? 1 : 0]}</div>}
               {i.id && i.needs_admin && (
-                <div>{t('Для этого пункта нужны права администратора.', 'This item needs administrator rights.')}</div>
+                <div>
+                  {t(
+                    'Отсюда без прав администратора не отключить: выключите в окне Windows (кнопка выше).',
+                    'Cannot be disabled from here without administrator rights: turn it off in the Windows window (button above).',
+                  )}
+                </div>
               )}
               <div className="flex flex-wrap gap-2">
                 {offHere(i) && rollbackButton(i.id)}
@@ -564,6 +574,7 @@ export const PcStartup: React.FC<{ lang: Lang; journal: Any[]; reload: () => voi
         {busy ? t('Читаю…', 'Reading…') : t('Показать список', 'Show the list')}
       </button>
       {data?.supported === false && windowsOnly(t)}
+      {viewOnly && <SoftNotice testId="pc-startup-view-only">{viewOnly}</SoftNotice>}
       {data?.failed && <SoftNotice>{t('Список прочитать не удалось.', 'The list could not be read.')}</SoftNotice>}
       {data?.incomplete && <SoftNotice>{t('Часть списка прочитать не удалось.', 'Part of the list could not be read.')}</SoftNotice>}
       {note && <SoftNotice testId="pc-startup-note">{note}</SoftNotice>}

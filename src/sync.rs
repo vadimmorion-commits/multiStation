@@ -371,7 +371,16 @@ pub async fn signed_post_tls(
     url: &str,
     body: Value,
 ) -> AppResult<Option<reqwest::Response>> {
-    let build = signed_request(node, "POST", url, serde_json::to_vec(&body)?)?;
+    signed_post_tls_bytes(node, url, serde_json::to_vec(&body)?).await
+}
+
+/// То же с готовым телом (JSON или кусок файла: подпись покрывает тело целиком).
+pub async fn signed_post_tls_bytes(
+    node: &Node,
+    url: &str,
+    body: Vec<u8>,
+) -> AppResult<Option<reqwest::Response>> {
+    let build = signed_request(node, "POST", url, body)?;
     Ok(crate::peer_link::send(node, url, None, true, build)
         .await?
         .filter(|s| s.tls)

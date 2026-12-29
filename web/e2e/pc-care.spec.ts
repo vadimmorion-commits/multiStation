@@ -97,7 +97,7 @@ async function mockSyshelp(page: Page, opts: Partial<Mock> = {}): Promise<Mock> 
         power: { source: 'ac' },
       });
     if (path.endsWith('/catalog'))
-      return json(route, { is_windows: true, system_changes_available: true, elevated: m.elevated, tweaks: TWEAKS, package_weak_pc: TWEAKS.map((t) => t.id) });
+      return json(route, { is_windows: true, system_changes_available: true, elevated: m.elevated, tweaks: TWEAKS, package_privacy: TWEAKS.map((t) => t.id) });
     if (path.endsWith('/journal')) return json(route, { items: m.journal, applied: [] });
 
     if (/\/tweaks\/(apply|rollback|package\/apply|session\/rollback)$/.test(path) && (body?.dry_run ? m.protect.dry : m.protect.real))
@@ -235,7 +235,7 @@ test('обычные права: полоска, подсказка про ад�
 
   // твик с правами администратора: предпросмотр объясняет, кнопка «Применить» недоступна
   await page.getByTestId('pc-preview-btn-disable_telemetry_policy').click();
-  await expect(page.getByTestId('pc-needs-admin-disable_telemetry_policy')).toContainText('«Запуск от имени администратора»');
+  await expect(page.getByTestId('pc-needs-admin-disable_telemetry_policy')).toContainText('«Разрешить изменения»');
   await expect(page.getByTestId('pc-apply-disable_telemetry_policy')).toBeDisabled();
 
   // пакет: сначала предпросмотр, потом применение того, что доступно

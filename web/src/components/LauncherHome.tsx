@@ -25,6 +25,7 @@ const TILE_COLOR: Partial<Record<SectionId, string>> = {
   media: '#fb7185',
   cinema: '#a78bfa',
   files: '#f59e0b',
+  explorer: '#eab308',
   workspace: '#10b981',
   network: '#818cf8',
   backups: '#14b8a6',
@@ -125,6 +126,7 @@ export const LauncherHome: React.FC<LauncherHomeProps> = (p) => {
     if (id === 'settings') return p.themeName;
     if (id === 'help') return t('Как всё устроено', 'How it works');
     if (id === 'overview') return t('Сводка по узлу', 'Node summary');
+    if (id === 'explorer') return t('Файлы на ваших устройствах', 'Files on your devices');
     if (!p.loaded) return '';
     switch (id) {
       case 'chats':

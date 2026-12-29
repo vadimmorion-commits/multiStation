@@ -331,6 +331,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     node.advertise_auto
         .store(advertise_auto, std::sync::atomic::Ordering::Relaxed);
     crate::applog::log_startup(&node);
+    crate::explorer::startup(&node);
     record_peer_bind(&node, peer_dual_stack, fallback_reason.as_deref());
     crate::desktop::write_session(&data_dir, local_addr.port(), &node.local_token);
     crate::autostart::refresh_on_start(&node);

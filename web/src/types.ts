@@ -64,6 +64,7 @@ export type SectionId =
   | 'media'
   | 'cinema'
   | 'files'
+  | 'explorer'
   | 'workspace'
   | 'network'
   | 'devices'

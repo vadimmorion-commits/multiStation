@@ -3468,7 +3468,7 @@ async fn syshelp_tweaks_power_journal_rollback_and_disk() {
     assert!(tweaks
         .iter()
         .all(|t| t["reversible"] == true && t["risk_note"].as_str().unwrap().len() > 5));
-    assert!(!catalog["package_weak_pc"].as_array().unwrap().is_empty());
+    assert!(!catalog["package_privacy"].as_array().unwrap().is_empty());
 
     // Произвольная команда вместо id каталога отклоняется.
     let (code, _) = a
@@ -3593,12 +3593,12 @@ async fn syshelp_tweaks_power_journal_rollback_and_disk() {
     let session = pkg["session_id"].as_str().unwrap().to_string();
     assert_eq!(
         pkg["applied"].as_array().unwrap().len(),
-        syshelp::weak_pc_package().len()
+        syshelp::privacy_package().len()
     );
     let back = syshelp::rollback_session(&a.node, &ops, &session, false).unwrap();
     assert_eq!(
         back["rolled_back"].as_array().unwrap().len(),
-        syshelp::weak_pc_package().len()
+        syshelp::privacy_package().len()
     );
     assert_eq!(
         ops.reg(
@@ -3866,7 +3866,7 @@ async fn syshelp_without_admin_applies_only_user_tweaks_and_reports_needs_admin(
     assert_eq!(r["status"], "needs_admin");
     assert_eq!(
         ops.reg("HKLM", SYSHELP_DO, "DODownloadMode").as_deref(),
-        Some("0")
+        Some("1")
     );
     ops.set_elevated(true);
     syshelp::rollback_tweak(&a.node, &ops, "disable_delivery_optimization", false).unwrap();
@@ -4112,7 +4112,7 @@ async fn syshelp_dry_run_writes_nothing_and_child_is_forbidden() {
     assert_eq!(pkg["dry_run"], true);
     assert_eq!(
         pkg["items"].as_array().unwrap().len(),
-        syshelp::weak_pc_package().len()
+        syshelp::privacy_package().len()
     );
     assert_eq!(pkg["needs_admin_count"], 3);
     assert!(pkg["session_id"].is_null());

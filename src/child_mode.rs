@@ -145,6 +145,18 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("POST", "/api/remote/view/*/frame", Gate::Adult),
     ("POST", "/api/remote/view/*/input", Gate::Adult),
     ("DELETE", "/api/remote/saved/*", Gate::Adult),
+    // Проводник по сети: детский профиль не видит файлы этого и других устройств и не меняет доступ.
+    ("GET", "/api/explorer/devices", Gate::Adult),
+    ("POST", "/api/explorer/roots", Gate::Adult),
+    ("POST", "/api/explorer/list", Gate::Adult),
+    ("POST", "/api/explorer/mkdir", Gate::Adult),
+    ("POST", "/api/explorer/plan", Gate::Adult),
+    ("POST", "/api/explorer/copy", Gate::Adult),
+    ("GET", "/api/explorer/jobs", Gate::Adult),
+    ("POST", "/api/explorer/jobs/*/cancel", Gate::Adult),
+    ("POST", "/api/explorer/trash", Gate::Adult),
+    ("GET", "/api/explorer/access", Gate::Adult),
+    ("PUT", "/api/explorer/access", Gate::Adult),
 ];
 
 /// Маршруты с путём файла на диске, который проверяется по запрещённым папкам.

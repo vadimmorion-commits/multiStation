@@ -1,0 +1,192 @@
+// Кому что открыто на этом устройстве: свои устройства получают всё, остальные — только открытые папки.
+import React, { useEffect, useState } from 'react';
+import * as ex from '../lib/explorer';
+import { useModal } from '../lib/useModal';
+import { askProof } from './ProofDialog';
+
+interface Props {
+  ru: boolean;
+  /** Папка из панели этого компьютера, которую можно открыть. */
+  folder: { root: string; parts: string[]; label: string } | null;
+  onClose: () => void;
+  onNotify: (message: string) => void;
+}
+
+interface Draft extends ex.ShareChange {
+  key: string;
+  label: string;
+  path: string;
+  available: boolean;
+}
+
+export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onNotify }) => {
+  const t = (r: string, e: string) => (ru ? r : e);
+  const title = t('Доступ к этому устройству по сети', 'Network access to this device');
+  const modal = useModal(onClose, title);
+  const [devices, setDevices] = useState<ex.AccessDevice[] | null>(null);
+  const [shares, setShares] = useState<Draft[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    ex.fetchAccess()
+      .then((a) => {
+        setDevices(a.devices);
+        setShares(a.shares.map((s) => ({ ...s, key: s.id, label: s.name })));
+      })
+      .catch((e) => setError(ex.errorText(e, ru)));
+  }, [ru]);
+
+  const change = (key: string, patch: Partial<Draft>) =>
+    setShares((list) => list.map((s) => (s.key === key ? { ...s, ...patch } : s)));
+
+  const add = () => {
+    if (!folder) return;
+    setShares((list) => [
+      ...list,
+      {
+        key: `new-${list.length}-${folder.label}`,
+        label: folder.parts[folder.parts.length - 1] ?? folder.label,
+        path: folder.label,
+        place: { root: folder.root, parts: folder.parts },
+        everyone: false,
+        devices: [],
+        write: false,
+        available: true,
+      },
+    ]);
+  };
+
+  const save = async () => {
+    if (!devices) return;
+    setError('');
+    const proof = await askProof();
+    if (!proof) return;
+    setBusy(true);
+    try {
+      await ex.saveAccess({
+        own: devices.filter((d) => d.own).map((d) => d.device_id),
+        shares: shares.map((s) => ({
+          id: s.id,
+          place: s.id ? undefined : s.place,
+          everyone: s.everyone,
+          devices: s.devices,
+          write: s.write,
+        })),
+        ...proof,
+      });
+      onNotify(t('Доступ сохранён', 'Access saved'));
+      onClose();
+    } catch (e) {
+      setError(ex.errorText(e, ru));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const others = devices?.filter((d) => !d.child) ?? [];
+
+  return (
+    <div {...modal} data-testid="explorer-access" className="fixed inset-0 z-50 bg-black/65 flex items-end sm:items-center justify-center p-2 sm:p-4 outline-none">
+      <div className="ms-card w-full max-w-xl max-h-[92dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
+        {!devices && !error && <p className="text-xs text-[var(--text-muted)]">{t('Загрузка…', 'Loading…')}</p>}
+        {devices && (
+          <>
+            <section className="space-y-2">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Мои устройства', 'My devices')}</h4>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {t(
+                  'Отмеченное устройство видит все диски этого устройства, кроме системных папок (на телефоне — только «Фото», «Камера», «Документы», «Загрузки»), и может добавлять, заменять и удалять в корзину. Отмечайте только свои.',
+                  'A checked device sees all drives of this device except system folders (on a phone only Photos, Camera, Documents, Downloads) and can add, replace and move to the recycle bin. Check only your own devices.',
+                )}
+              </p>
+              {devices.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Других устройств в семье пока нет.', 'No other devices in the family yet.')}</p>}
+              {devices.map((d) => (
+                <label key={d.device_id} className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    data-testid={`explorer-own-${d.device_id}`}
+                    checked={d.own}
+                    disabled={d.child}
+                    onChange={(e) => setDevices(devices.map((x) => (x.device_id === d.device_id ? { ...x, own: e.target.checked } : x)))}
+                  />
+                  <span className="min-w-0 break-words">{d.name}</span>
+                  {d.child && <span className="text-[11px] text-[var(--text-muted)]">{t('детское — доступа нет', 'child device — no access')}</span>}
+                </label>
+              ))}
+            </section>
+
+            <section className="space-y-2">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Открытые папки для семьи', 'Folders opened to the family')}</h4>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {t(
+                  'Остальные устройства семьи видят только эти папки. Заменять и удалять в них они не могут.',
+                  'Other family devices see only these folders. They cannot replace or delete there.',
+                )}
+              </p>
+              {shares.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Ничего не открыто.', 'Nothing is opened.')}</p>}
+              {shares.map((s) => (
+                <div key={s.key} data-testid="explorer-share" className="rounded-[var(--radius-sm)] border border-[var(--border-hairline)] p-2.5 space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text-primary)] break-words">{s.label}</div>
+                      <div className="text-[11px] text-[var(--text-muted)] break-all">{s.path}</div>
+                      {!s.available && <div className="text-[11px] text-[var(--status-warn)]">{t('Папки больше нет или она закрыта', 'The folder is gone or closed')}</div>}
+                    </div>
+                    <button type="button" className="ms-btn-secondary text-[11px] shrink-0" onClick={() => setShares((list) => list.filter((x) => x.key !== s.key))}>
+                      {t('Закрыть', 'Close')}
+                    </button>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" data-testid="explorer-share-everyone" checked={s.everyone} onChange={(e) => change(s.key, { everyone: e.target.checked })} />
+                    {t('Всем взрослым устройствам семьи', 'All adult family devices')}
+                  </label>
+                  {!s.everyone && (
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {others.map((d) => (
+                        <label key={d.device_id} className="flex items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={s.devices.includes(d.device_id)}
+                            onChange={(e) =>
+                              change(s.key, {
+                                devices: e.target.checked ? [...s.devices, d.device_id] : s.devices.filter((id) => id !== d.device_id),
+                              })
+                            }
+                          />
+                          {d.name}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" data-testid="explorer-share-write" checked={s.write} onChange={(e) => change(s.key, { write: e.target.checked })} />
+                    {t('Можно добавлять сюда файлы', 'They may add files here')}
+                  </label>
+                </div>
+              ))}
+              <button type="button" data-testid="explorer-share-add" className="ms-btn-secondary text-xs" disabled={!folder || shares.some((s) => !s.id && s.path === folder.label)} onClick={add}>
+                {folder ? t(`Открыть папку «${folder.parts[folder.parts.length - 1] ?? folder.label}»`, `Open folder “${folder.parts[folder.parts.length - 1] ?? folder.label}”`) : t('Открыть папку', 'Open a folder')}
+              </button>
+              {!folder && (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {t('Чтобы открыть папку, зайдите в неё в панели этого устройства и вернитесь сюда.', 'To open a folder, enter it in a panel of this device and come back.')}
+                </p>
+              )}
+            </section>
+          </>
+        )}
+        {error && <p role="alert" className="text-xs text-[var(--status-danger)]">{error}</p>}
+        <div className="flex gap-2 justify-end">
+          <button type="button" data-autofocus className="ms-btn-secondary text-xs" onClick={onClose}>
+            {t('Отмена', 'Cancel')}
+          </button>
+          <button type="button" data-testid="explorer-access-save" className="ms-btn-primary text-xs" disabled={!devices || busy} onClick={() => void save()}>
+            {t('Сохранить', 'Save')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

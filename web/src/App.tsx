@@ -52,6 +52,7 @@ import { PhotoLightbox } from './components/PhotoLightbox';
 import { PhotoFrame } from './components/PhotoFrame';
 import { isPhone, prepareScan } from './lib/nativeAccess';
 import { FilesSection } from './components/FilesSection';
+import { ExplorerSection } from './components/ExplorerSection';
 import { WorkspaceSection } from './components/WorkspaceSection';
 import { NetworkSection } from './components/NetworkSection';
 import { BackupsSection } from './components/BackupsSection';
@@ -1841,6 +1842,7 @@ export default function App() {
         { id: 'media', icon: 'media' },
         { id: 'cinema', icon: 'tv' },
         { id: 'files', icon: 'files', badge: pendingApprovalsCount },
+        { id: 'explorer', icon: 'folder-tree' },
       ],
     },
     {
@@ -1881,6 +1883,7 @@ export default function App() {
       { id: 'nav-media-music', label: `${tr(settings.lang, 'nav_media')} · ${tr(settings.lang, 'tabMusic')}`, sub: tr(settings.lang, 'navGroupMedia'), icon: 'music', action: () => navigate('media', 'music') },
       { id: 'nav-cinema', label: tr(settings.lang, 'nav_cinema'), sub: tr(settings.lang, 'navGroupMedia'), icon: 'tv', action: () => navigate('cinema') },
       { id: 'nav-files', label: tr(settings.lang, 'nav_files'), sub: tr(settings.lang, 'navGroupMedia'), icon: 'files', action: () => navigate('files') },
+      { id: 'nav-explorer', label: tr(settings.lang, 'nav_explorer'), sub: tr(settings.lang, 'navGroupMedia'), icon: 'folder-tree', action: () => navigate('explorer') },
       { id: 'nav-workspace', label: tr(settings.lang, 'nav_workspace'), sub: tr(settings.lang, 'navGroupPersonal'), icon: 'workspace', action: () => navigate('workspace') },
       { id: 'nav-network', label: tr(settings.lang, 'nav_network'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'network', action: () => navigate('network') },
       { id: 'nav-backups', label: tr(settings.lang, 'nav_backups'), sub: tr(settings.lang, 'navGroupSystem'), icon: 'backup', action: () => navigate('backups') },
@@ -2803,6 +2806,8 @@ export default function App() {
                 onNotify={showToast}
               />
             )}
+
+            {section === 'explorer' && <ExplorerSection lang={settings.lang} onNotify={showToast} />}
 
             {section === 'files' && (
               <FilesSection

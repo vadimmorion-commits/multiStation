@@ -75,7 +75,7 @@ type SettingsTab =
   | 'advanced'
   | 'about';
 
-const HIDEABLE_SECTIONS: SectionId[] = ['media', 'cinema', 'files', 'workspace', 'backups', 'help'];
+const HIDEABLE_SECTIONS: SectionId[] = ['media', 'cinema', 'files', 'explorer', 'workspace', 'backups', 'help'];
 
 export const SettingsSection: React.FC<SettingsSectionProps> = ({
   settings,
