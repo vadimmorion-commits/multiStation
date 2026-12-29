@@ -330,7 +330,8 @@ const CarouselToggle: React.FC<{ lang: Lang; on: boolean; onChange: (on: boolean
 
 /** Объёмная карусель обложек: выбранная посередине, соседние повёрнуты. */
 const Carousel: React.FC<{ lang: Lang; title: string; videos: VideoItem[]; onOpen: (v: VideoItem) => void; toggle: React.ReactNode }> = ({ lang, title, videos, onOpen, toggle }) => {
-  const [index, setIndex] = useState(0);
+  // Начинаем с середины: обложки видны с обеих сторон.
+  const [index, setIndex] = useState(() => Math.floor((videos.length - 1) / 2));
   const current = Math.min(index, videos.length - 1);
   const step = (dir: number) => setIndex(Math.max(0, Math.min(videos.length - 1, current + dir)));
   const ru = lang === 'ru';
@@ -362,10 +363,11 @@ const Carousel: React.FC<{ lang: Lang; title: string; videos: VideoItem[]; onOpe
               style={{
                 transform: `translateX(calc(-50% + ${offset * 42}%)) rotateY(${offset ? (offset < 0 ? 38 : -38) : 0}deg) scale(${offset ? 0.78 : 1})`,
                 zIndex: 10 - Math.abs(offset),
-                opacity: 1 - Math.abs(offset) * 0.22,
               }}
             >
               <Poster video={v} />
+              {/* Дальние темнее, а не прозрачнее: сквозь обложку не должна просвечивать следующая. */}
+              <span className="absolute inset-0 bg-black transition-opacity duration-300" style={{ opacity: Math.abs(offset) * 0.25 }} />
             </button>
           );
         })}

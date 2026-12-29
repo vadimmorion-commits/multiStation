@@ -26,7 +26,8 @@ interface Session {
 /** Сколько раз переспрашиваем список файлов, пока движок ищет раздающих (раз в 2 секунды). */
 const POLLS = 45;
 
-const sizeText = (bytes: number) => (bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} ГБ` : bytes >= 1 << 20 ? `${Math.round(bytes / (1 << 20))} МБ` : '');
+const sizeText = (bytes: number, ru: boolean) =>
+  bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(1)} ${ru ? 'ГБ' : 'GB'}` : bytes >= 2 ** 20 ? `${Math.round(bytes / 2 ** 20)} ${ru ? 'МБ' : 'MB'}` : '';
 
 export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
   const ru = lang === 'ru';
@@ -162,7 +163,7 @@ export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm text-[var(--text-primary)] break-words">{f.name}</span>
                       <span className="block text-[11px] text-[var(--text-muted)]">
-                        {[sizeText(f.size), /\.(mkv|avi|wmv|flv|mov|mpe?g)$/i.test(f.name) ? t('здесь может не заиграть: есть «В другой программе»', 'may not play here: use “Another app”') : '']
+                        {[sizeText(f.size, ru), /\.(mkv|avi|wmv|flv|mov|mpe?g)$/i.test(f.name) ? t('здесь может не заиграть: есть «В другой программе»', 'may not play here: use “Another app”') : '']
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
