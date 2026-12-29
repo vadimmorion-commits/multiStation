@@ -66,16 +66,20 @@ impl Held {
                 .map(|(x, y)| vec![Action::Move { x, y }])
                 .unwrap_or_default(),
             InputEvent::Button { b, down, x, y } => {
-                let Some((x, y)) = point(monitor, *x, *y) else {
+                let at = point(monitor, *x, *y);
+                // Нажать непонятно где нельзя, а отпустить надо и так: иначе кнопка осталась бы зажатой до конца
+                // сеанса.
+                if at.is_none() && *down {
                     return Vec::new();
-                };
+                }
                 let known = if *down {
                     self.buttons.insert(*b);
                     true
                 } else {
                     self.buttons.remove(b)
                 };
-                let mut out = vec![Action::Move { x, y }];
+                let mut out: Vec<Action> =
+                    at.map(|(x, y)| Action::Move { x, y }).into_iter().collect();
                 if known {
                     out.push(Action::Button {
                         button: *b,
@@ -90,6 +94,11 @@ impl Held {
             }],
             InputEvent::Key { code, down } => {
                 let Some((scan, extended)) = scan_code(code) else {
+                    // Отпустили клавишу, которую браузер не назвал: неизвестно, какую, — отпускаются все. Отпускание
+                    // названной, но незнакомой клавиши ничего не значит: её и не нажимали.
+                    if !*down && matches!(code.as_str(), "" | "Unidentified") {
+                        return self.release_keys();
+                    }
                     return Vec::new();
                 };
                 if *down {
@@ -116,9 +125,20 @@ impl Held {
         }
     }
 
+    fn release_keys(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.keys)
+            .into_iter()
+            .map(|(scan, extended)| Action::Key {
+                scan,
+                extended,
+                down: false,
+            })
+            .collect()
+    }
+
     /// Отпускает всё зажатое. Перед кнопками мыши — [`Action::Cancel`]: это не щелчок и не конец перетаскивания.
     pub fn release(&mut self) -> Vec<Action> {
-        let keys = std::mem::take(&mut self.keys);
+        let keys = self.release_keys();
         let buttons = std::mem::take(&mut self.buttons);
         (!buttons.is_empty())
             .then_some(Action::Cancel)
@@ -127,11 +147,7 @@ impl Held {
                 button,
                 down: false,
             }))
-            .chain(keys.into_iter().map(|(scan, extended)| Action::Key {
-                scan,
-                extended,
-                down: false,
-            }))
+            .chain(keys)
             .collect()
     }
 }
@@ -310,6 +326,32 @@ mod tests {
                 .map(|unit| Action::Text { unit })
                 .collect::<Vec<_>>()
         );
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_release_with_a_bad_point_or_an_unnamed_key_is_not_lost() {
+        let mut held = Held::default();
+        let button = |down, x| InputEvent::Button {
+            b: Button::Left,
+            down,
+            x,
+            y: 0.5,
+        };
+        assert!(held.apply(&button(true, f64::NAN), &MONITOR).is_empty());
+        held.apply(&button(true, 0.5), &MONITOR);
+        assert_eq!(
+            held.apply(&button(false, f64::INFINITY), &MONITOR),
+            vec![Action::Button {
+                button: Button::Left,
+                down: false
+            }]
+        );
+        held.apply(&key("ShiftLeft", true), &MONITOR);
+        assert!(held
+            .apply(&key("AudioVolumeUp", false), &MONITOR)
+            .is_empty());
+        assert_eq!(held.apply(&key("Unidentified", false), &MONITOR).len(), 1);
         assert!(held.is_empty());
     }
 

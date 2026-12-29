@@ -92,7 +92,10 @@ async fn settings(
 
 /// «Отключить» из интерфейса этого компьютера (то же, что кнопка на плашке).
 async fn disconnect(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
-    let ended = host::end(&node, None, "local");
+    // Конец сеанса пишет в базу и отпускает ввод: не в цикле запросов.
+    let ended = tokio::task::spawn_blocking(move || host::end(&node, None, "local"))
+        .await
+        .map_err(|_| AppError::internal("disconnect failed"))?;
     Ok(Json(json!({ "ended": ended })))
 }
 

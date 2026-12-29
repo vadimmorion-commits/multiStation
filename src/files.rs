@@ -310,7 +310,7 @@ pub async fn pull_file(
     let start = next_chunk;
     for idx in start..start + limit {
         let url = format!("{peer_address}/api/peer/files/{file_id}/chunks/{idx}");
-        let response = crate::sync::signed_get(node, &url).await?;
+        let response = crate::sync::signed_get_to(node, &url, peer_device_id).await?;
         let status = response.status();
         if !status.is_success() {
             let message = if status == reqwest::StatusCode::NOT_FOUND {
@@ -581,7 +581,8 @@ pub async fn swarm_pull_file(
     }
     let local_id = node.identity().device_id;
     let wanted = peers.unwrap_or_default();
-    let mut candidates: Vec<String> = Vec::new();
+    // Адрес и устройство, которому он принадлежит: запрос куска называет получателя.
+    let mut candidates: Vec<(String, String)> = Vec::new();
     let rows: Vec<(String, String)> = {
         let conn = node.db.lock().expect("db lock");
         let collected = {
@@ -599,9 +600,8 @@ pub async fn swarm_pull_file(
         if !wanted.is_empty() && !wanted.iter().any(|w| w == &id) {
             continue;
         }
-        if !candidates.iter().any(|c| c == &addr) {
-            candidates.push(addr);
-        }
+        // Один адрес у двух устройств (у одного он устарел) — пробуем оба: чужой получатель откажет.
+        candidates.push((id, addr));
     }
     if candidates.is_empty() {
         return Err(AppError::bad_request(
@@ -630,9 +630,9 @@ pub async fn swarm_pull_file(
     loop {
         while set.len() < window {
             let Some(idx) = queue.pop_front() else { break };
-            let addrs: Vec<String> = {
+            let addrs: Vec<(String, String)> = {
                 let rot = (idx as usize) % candidates.len();
-                let mut v: Vec<String> = candidates[rot..].to_vec();
+                let mut v = candidates[rot..].to_vec();
                 v.extend_from_slice(&candidates[..rot]);
                 v
             };
@@ -640,9 +640,9 @@ pub async fn swarm_pull_file(
             let fid = file_id.to_string();
             set.spawn(async move {
                 let mut last = "нет источников".to_string();
-                for addr in addrs {
+                for (id, addr) in addrs {
                     let url = format!("{addr}/api/peer/files/{fid}/chunks/{idx}");
-                    match crate::sync::signed_get(&node2, &url).await {
+                    match crate::sync::signed_get_to(&node2, &url, &id).await {
                         Ok(resp) if resp.status().is_success() => match resp.bytes().await {
                             Ok(bytes) => {
                                 return (idx, Some(addr), Ok(bytes.to_vec()));

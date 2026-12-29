@@ -553,7 +553,9 @@ CREATE TABLE IF NOT EXISTS role_blocks (
 -- события устройства с номером seq — последняя запись этого устройства с меньшим seq.
 CREATE TABLE IF NOT EXISTS device_role_confirmed (
     device_id TEXT PRIMARY KEY,
-    upto      INTEGER NOT NULL
+    upto      INTEGER NOT NULL,
+    by_device TEXT,
+    by_seq    INTEGER
 );
 CREATE TABLE IF NOT EXISTS device_role_history (
     device_id  TEXT NOT NULL,
@@ -760,6 +762,15 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
         [],
     );
     let _ = conn.execute("ALTER TABLE devices ADD COLUMN lan_ip TEXT", []);
+    // Каким событием главного подтверждено, что устройством снова пользуется взрослый.
+    let _ = conn.execute(
+        "ALTER TABLE device_role_confirmed ADD COLUMN by_device TEXT",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE device_role_confirmed ADD COLUMN by_seq INTEGER",
+        [],
+    );
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN attachment_kind TEXT", []);
     // Приоритет задачи у существующих баз: у старых задач он обычный.
     let _ = conn.execute(
