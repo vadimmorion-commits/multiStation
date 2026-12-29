@@ -77,6 +77,14 @@ pub trait Backend: Send + Sync {
         controller: &str,
         on_disconnect: Box<dyn Fn() + Send + Sync>,
     ) -> Option<Box<dyn Banner>>;
+    /// Плашка демонстрации экрана «Ваш экран видит …» с кнопкой «Остановить». Подмене хватает обычной.
+    fn share_banner(
+        &self,
+        viewer: &str,
+        on_stop: Box<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<dyn Banner>> {
+        self.banner(viewer, on_stop)
+    }
 }
 
 /// Система, где управление не поддерживается (и любые тестовые процессы без подмены).

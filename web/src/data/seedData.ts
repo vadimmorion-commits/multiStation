@@ -1037,6 +1037,25 @@ export const HELP_CHAPTERS = [
     ],
   },
   {
+    id: 'screen-share',
+    titleRu: 'Показать свой экран',
+    titleEn: 'Showing your screen',
+    bodyRu: [
+      'Компьютер с Windows может показать свой экран другому устройству семьи — только смотреть, без управления. Только внутри домашней сети.',
+      'У нужного устройства семьи нажмите «Показать мой экран», выберите монитор и «Начать показ». Согласие спрашивается каждый раз.',
+      'На том устройстве появится приглашение «Смотреть» или «Не сейчас». Программа там должна быть открыта.',
+      'Пока идёт показ, на экране висит предупреждение с кнопкой «Остановить». Зритель видит всё, что на выбранном мониторе, включая уведомления.',
+      'Из детского профиля свой экран показать нельзя. Звук не передаётся.',
+    ],
+    bodyEn: [
+      'A Windows computer can show its screen to another family device: view only, no control. Home network only.',
+      'Next to that family device press “Show my screen”, pick a monitor and “Start showing”. Consent is asked every time.',
+      'That device gets an invitation: “Watch” or “Not now”. The app must be open there.',
+      'While the screen is shown, a warning with a Stop button stays on screen. The viewer sees everything on the chosen monitor, including notifications.',
+      'A child profile cannot show its screen. Sound is not sent.',
+    ],
+  },
+  {
     id: 'security',
     titleRu: 'Безопасность и резервные копии',
     titleEn: 'Security & Backups',

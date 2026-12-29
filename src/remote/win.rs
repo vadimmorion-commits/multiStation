@@ -394,20 +394,43 @@ impl Backend for Windows {
         controller: &str,
         on_disconnect: Box<dyn Fn() + Send + Sync>,
     ) -> Option<Box<dyn Banner>> {
-        let name = controller.to_string();
-        let alive = Arc::new(AtomicBool::new(false));
-        let thread_alive = Arc::clone(&alive);
-        let (ready, shown) = std::sync::mpsc::channel::<Option<u32>>();
-        std::thread::Builder::new()
-            .name("remote-banner".into())
-            .spawn(move || banner_thread(name, Arc::from(on_disconnect), thread_alive, ready))
-            .ok()?;
-        let thread = shown
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .ok()
-            .flatten()?;
-        Some(Box::new(BannerHandle { thread, alive }))
+        open_banner(BannerKind::Control, controller, on_disconnect)
     }
+
+    fn share_banner(
+        &self,
+        viewer: &str,
+        on_stop: Box<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<dyn Banner>> {
+        open_banner(BannerKind::Share, viewer, on_stop)
+    }
+}
+
+/// Управляют этим экраном или только смотрят.
+#[derive(Clone, Copy)]
+enum BannerKind {
+    Control,
+    Share,
+}
+
+fn open_banner(
+    kind: BannerKind,
+    other: &str,
+    on_disconnect: Box<dyn Fn() + Send + Sync>,
+) -> Option<Box<dyn Banner>> {
+    let name = other.to_string();
+    let alive = Arc::new(AtomicBool::new(false));
+    let thread_alive = Arc::clone(&alive);
+    let (ready, shown) = std::sync::mpsc::channel::<Option<u32>>();
+    std::thread::Builder::new()
+        .name("remote-banner".into())
+        .spawn(move || banner_thread(kind, name, Arc::from(on_disconnect), thread_alive, ready))
+        .ok()?;
+    let thread = shown
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .ok()
+        .flatten()?;
+    Some(Box::new(BannerHandle { thread, alive }))
 }
 
 struct BannerHandle {
@@ -442,6 +465,8 @@ struct BannerState {
     text: Vec<u16>,
     button: Vec<u16>,
     on_disconnect: Arc<dyn Fn() + Send + Sync>,
+    /// Который ряд сверху: плашка показа стоит под плашкой управления и не закрывает её.
+    row: i32,
     /// Мониторы, под которые построены окна.
     monitors: Vec<Monitor>,
     windows: Vec<BannerWindow>,
@@ -517,7 +542,7 @@ fn banner_areas() -> Vec<Monitor> {
 }
 
 /// Окно вверху по центру монитора, в масштабе этого монитора.
-fn build_window(text: &[u16], button: &[u16], monitor: &Monitor) -> Option<BannerWindow> {
+fn build_window(text: &[u16], button: &[u16], row: i32, monitor: &Monitor) -> Option<BannerWindow> {
     let (class, caption, button_class) = (wide(BANNER_CLASS), wide("MultiStation"), wide("BUTTON"));
     let face = wide("Segoe UI");
     // SAFETY: вызовы WinAPI со своими строками и структурами; окно принадлежит этому потоку.
@@ -571,7 +596,7 @@ fn build_window(text: &[u16], button: &[u16], monitor: &Monitor) -> Option<Banne
             hwnd,
             HWND_TOPMOST,
             monitor.x + (monitor.w - width) / 2,
-            monitor.y,
+            monitor.y + row * height,
             width,
             height,
             SWP_NOACTIVATE,
@@ -614,7 +639,7 @@ fn destroy_windows(windows: Vec<BannerWindow>) {
 /// Приводит плашки в соответствие с мониторами. `false` — хотя бы на одном показать не удалось.
 fn refresh_banner() -> bool {
     let monitors = banner_areas();
-    let Some((stale, text, button)) = BANNER.with(|b| {
+    let Some((stale, text, button, row)) = BANNER.with(|b| {
         b.borrow().as_ref().map(|s| {
             let scales: Vec<(u32, u32)> = s
                 .windows
@@ -626,6 +651,7 @@ fn refresh_banner() -> bool {
                 outdated(&s.monitors, &monitors, &scales),
                 s.text.clone(),
                 s.button.clone(),
+                s.row,
             )
         })
     }) else {
@@ -634,7 +660,7 @@ fn refresh_banner() -> bool {
     if stale {
         let mut fresh = Vec::new();
         for monitor in &monitors {
-            match build_window(&text, &button, monitor) {
+            match build_window(&text, &button, row, monitor) {
                 Some(window) => fresh.push(window),
                 None => {
                     destroy_windows(fresh);
@@ -723,6 +749,7 @@ unsafe extern "system" fn banner_proc(
 /// Поток плашки: по окну на каждом мониторе вверху по центру, пока идёт сеанс. Мониторы, разрешение и масштаб могут
 /// смениться — окна строятся заново; не получилось — поток заканчивается, а с ним и сеанс.
 fn banner_thread(
+    kind: BannerKind,
     controller: String,
     on_disconnect: Arc<dyn Fn() + Send + Sync>,
     alive: Arc<AtomicBool>,
@@ -737,22 +764,34 @@ fn banner_thread(
     // SAFETY: вызовы WinAPI со своими строками и структурами; окна живут только в этом потоке.
     unsafe {
         let ru = GetUserDefaultUILanguage() & 0x3ff == 0x19;
-        let (text, button) = if ru {
-            (
+        let (text, button, row) = match (kind, ru) {
+            (BannerKind::Control, true) => (
                 format!("Вашим экраном управляет «{controller}»"),
                 "Отключить",
-            )
-        } else {
-            (
+                0,
+            ),
+            (BannerKind::Control, false) => (
                 format!("\"{controller}\" is controlling your screen"),
                 "Disconnect",
-            )
+                0,
+            ),
+            (BannerKind::Share, true) => (
+                format!("Вы показываете экран: «{controller}»"),
+                "Остановить",
+                1,
+            ),
+            (BannerKind::Share, false) => (
+                format!("You are showing your screen to \"{controller}\""),
+                "Stop",
+                1,
+            ),
         };
         BANNER.with(|b| {
             *b.borrow_mut() = Some(BannerState {
                 text: wide(&text),
                 button: wide(button),
                 on_disconnect,
+                row,
                 monitors: Vec::new(),
                 windows: Vec::new(),
             })
