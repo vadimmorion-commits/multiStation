@@ -445,6 +445,10 @@ async fn paths_cannot_leave_the_root_or_reach_program_data() {
         vec!["ok", "a.txt."],
     ] {
         for op in ["list", "read", "mkdir", "trash"] {
+            // `PROGRA~1` на Linux — обычное имя: «создать» создало бы настоящую папку, поэтому не просим.
+            if bad == ["PROGRA~1"] && op == "mkdir" {
+                continue;
+            }
             let (status, reply) = raw(
                 &a,
                 &b,
@@ -452,10 +456,6 @@ async fn paths_cannot_leave_the_root_or_reach_program_data() {
                 json!({ "root": "t0", "parts": bad, "offset": 0 }),
             )
             .await;
-            // `PROGRA~1` — обычное имя, если такой папки нет: его можно только «не найти» (или создать).
-            if bad == ["PROGRA~1"] && op == "mkdir" {
-                continue;
-            }
             assert!(
                 matches!(status, 400 | 404 | 409),
                 "{op} {bad:?}: {status} {reply}"
