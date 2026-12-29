@@ -358,7 +358,8 @@ async fn it_works_through_the_real_relays() {
     let started = std::time::Instant::now();
     let view = session(&a, &b).await;
     println!("посредник {relay}, подключились за {:?}", started.elapsed());
-    for _ in 0..5 {
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let started = std::time::Instant::now();
         let request = FrameRequest {
             full: true,
