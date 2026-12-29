@@ -335,3 +335,40 @@ async fn a_slow_frame_does_not_end_the_session() {
     };
     assert!(!b.screen.actions().contains(&released));
 }
+
+/// Настоящий путь: общие посредники iroh, имена через систему, адрес собеседника не известен. Нужен интернет, поэтому
+/// запускается только вручную: `cargo test --test remote_internet -- --ignored`.
+#[tokio::test]
+#[ignore = "нужен интернет и общие серверы iroh"]
+async fn it_works_through_the_real_relays() {
+    let (a, b, _book) = pair().await;
+    for peer in [&a, &b] {
+        peer.node.remote.internet.use_real_net_for_tests();
+        peer.internet(true).await;
+    }
+    let mut relay = Value::Null;
+    for _ in 0..80 {
+        relay = internet::status(&b.node).unwrap()["connected_relay"].clone();
+        if !relay.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(!relay.is_null(), "нет связи с посредником");
+    let started = std::time::Instant::now();
+    let view = session(&a, &b).await;
+    println!("посредник {relay}, подключились за {:?}", started.elapsed());
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let request = FrameRequest {
+            full: true,
+            ..Default::default()
+        };
+        client::frame(&a.node, &view, request).await.unwrap();
+        println!(
+            "кадр за {:?}, путь {}",
+            started.elapsed(),
+            client::path(&a.node, &view).unwrap()
+        );
+    }
+}

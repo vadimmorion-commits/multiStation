@@ -111,6 +111,11 @@ impl InternetState {
         *self.test.write().expect("internet test lock") = Some(net);
     }
 
+    /// Только для ручного теста: настоящая сеть и посредники.
+    pub fn use_real_net_for_tests(&self) {
+        *self.test.write().expect("internet test lock") = None;
+    }
+
     fn test_net(&self) -> Option<TestNet> {
         self.test.read().expect("internet test lock").clone()
     }

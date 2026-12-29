@@ -659,6 +659,10 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
         if cancelled.load(Ordering::SeqCst) {
             return failed("remote_refused");
         }
+        // Связь через интернет выключили, пока проверялся пароль.
+        if remote && !internet::accepting(node) {
+            return failed("remote_refused");
+        }
         if slot.is_some() {
             return failed("remote_busy");
         }
