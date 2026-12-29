@@ -36,7 +36,7 @@ pub fn economy(image: &Image) -> Image {
             for dy in 0..factor.min(image.height - y * factor) {
                 let from = (y * factor + dy) as usize * stride + (x * factor) as usize * 4;
                 let len = factor.min(image.width - x * factor) as usize * 4;
-                for p in image.pixels[from..from + len].chunks_exact(4) {
+                for p in image.pixels[from..from + len].as_chunks::<4>().0 {
                     // BGRX.
                     sum +=
                         (u32::from(p[0]) * 29 + u32::from(p[1]) * 150 + u32::from(p[2]) * 77) >> 8;
