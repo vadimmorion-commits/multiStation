@@ -1930,8 +1930,8 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                 </div>
 
                 {/* Desktop / Tablet Composer (sm+) */}
-                <div className="hidden sm:flex gap-2.5">
-                  <div className="flex-1 flex flex-col gap-1.5">
+                <div className="hidden sm:flex flex-col gap-1.5">
+                  <div className="flex items-center gap-2.5">
                     <textarea
                       rows={2}
                       value={currentDraft}
@@ -1946,29 +1946,25 @@ export const ChatsSection: React.FC<ChatsSectionProps> = ({
                       }}
                       placeholder={tr(lang, 'messagePlaceholder')}
                       maxLength={MAX_LEN}
-                      className="ms-textarea w-full resize-none"
+                      className="ms-textarea flex-1 min-w-0 resize-none"
                     />
-                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setShowComposerEmoji((v) => !v)}
-                          className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <span>😊</span>
-                          <span>{lang === 'ru' ? 'Эмодзи' : 'Emoji'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-col justify-end gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={handleSend}
-                      className="ms-btn-primary text-xs py-2 px-4"
+                      className="ms-btn-primary text-xs py-2.5 px-4"
                     >
                       <Icon name="send" size={15} />
                       <span>{tr(lang, 'send')}</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+                    <button
+                      type="button"
+                      onClick={() => setShowComposerEmoji((v) => !v)}
+                      className="hover:text-[var(--text-primary)] cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <span>😊</span>
+                      <span>{lang === 'ru' ? 'Эмодзи' : 'Emoji'}</span>
                     </button>
                   </div>
                 </div>

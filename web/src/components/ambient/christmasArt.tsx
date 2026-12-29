@@ -634,102 +634,70 @@ export const ChristmasCornerHero: React.FC<{
   );
 };
 
-/* ───────── 6. Full-Perimeter Interactive LED Garland ───────── */
+/* ───────── 6. Деликатная гирлянда у верхнего края ───────── */
 
-function buildPerimeterGarland(width: number, height: number): {
-  topPath: string;
-  rightPath: string;
-  bottomPath: string;
-  leftPath: string;
+const FAIRY_LIGHT_COLORS = [
+  '#f7da92', // шампань
+  '#fff1cc', // тёплая слоновая кость
+  '#f0a6b4', // приглушённая роза
+  '#b8dcf5', // бледно-голубой
+  '#a6e0c4', // шалфей
+  '#f5c378', // тёплый янтарь
+];
+
+const FAIRY_WARM_COLORS = ['#fff3d4', '#f8dea3', '#ffedc7', '#f0cf88'];
+
+/** Нить и огоньки только сверху. На телефоне провода нет, лишь несколько точек у самой кромки. */
+function buildTopFairyTrim(width: number): {
+  isCompact: boolean;
+  wirePath: string;
+  drops: { x: number; y: number; to: number }[];
   bulbs: GarlandBulb[];
 } {
   const bulbs: GarlandBulb[] = [];
+  const drops: { x: number; y: number; to: number }[] = [];
+
+  if (width < 640) {
+    const count = Math.max(5, Math.min(9, Math.round(width / 46)));
+    const padX = Math.max(18, width * 0.06);
+    const span = Math.max(1, width - padX * 2);
+    for (let i = 0; i < count; i += 1) {
+      const t = count === 1 ? 0.5 : i / (count - 1);
+      bulbs.push({
+        x: padX + t * span,
+        y: 3.2 + Math.sin(t * Math.PI * 2 + 0.5) * 1.4,
+        idx: i,
+        r: i % 2 === 0 ? 1.55 : 1.2,
+      });
+    }
+    return { isCompact: true, wirePath: '', drops, bulbs };
+  }
+
+  const swags = Math.max(4, Math.min(10, Math.round(width / 210)));
+  const swagW = width / swags;
+  const sag = width < 1024 ? 5.5 : 7.5;
+  const perSwag = width < 1024 ? 3 : 4;
+  let wirePath = 'M0,1.5';
   let seq = 0;
 
-  // Responsive swag & bulb spacing so phone & desktop both look lush and clean
-  const isCompact = width < 640;
-  const topSwags = Math.max(3, Math.round(width / (isCompact ? 115 : 185)));
-  const topSwagW = width / topSwags;
-  const topSag = isCompact ? 14 : 20;
-  const topPts: { x: number; y: number }[] = [];
-  let topPath = `M0,4`;
-  for (let s = 0; s < topSwags; s += 1) {
-    const x0 = s * topSwagW;
-    const xm = x0 + topSwagW * 0.5;
-    const x1 = x0 + topSwagW;
-    topPath += ` Q${xm.toFixed(1)},${(topSag * 1.45).toFixed(1)} ${x1.toFixed(1)},4`;
-    const perSwag = isCompact ? 4 : 5;
+  for (let s = 0; s < swags; s += 1) {
+    const x0 = s * swagW;
+    const xm = x0 + swagW * 0.5;
+    const x1 = x0 + swagW;
+    wirePath += ` Q${xm.toFixed(1)},${(1.5 + sag * 1.65).toFixed(1)} ${x1.toFixed(1)},1.5`;
     for (let k = 1; k <= perSwag; k += 1) {
       const t = k / (perSwag + 1);
       const mt = 1 - t;
       const px = mt * mt * x0 + 2 * mt * t * xm + t * t * x1;
-      const py = mt * mt * 4 + 2 * mt * t * (topSag * 1.45) + t * t * 4;
-      topPts.push({ x: px, y: py });
-      bulbs.push({ id: `t-${s}-${k}`, x: px, y: py, rot: 0, idx: seq++, side: 'top' });
+      const py = mt * mt * 1.5 + 2 * mt * t * (1.5 + sag * 1.65) + t * t * 1.5;
+      const idx = seq++;
+      const drop = seq % 3 === 0 ? 2.6 : 1.4;
+      drops.push({ x: px, y: py, to: py + drop });
+      bulbs.push({ x: px, y: py + drop, idx, r: k === 2 || k === 3 ? 1.85 : 1.45 });
     }
   }
 
-  // Right vertical drape (gently undulating down the right edge)
-  const sideSwags = Math.max(3, Math.round(height / (isCompact ? 155 : 210)));
-  const sideSwagH = height / sideSwags;
-  const sideSag = isCompact ? 11 : 17;
-  let rightPath = `M${width - 4},4`;
-  for (let s = 0; s < sideSwags; s += 1) {
-    const y0 = s * sideSwagH;
-    const ym = y0 + sideSwagH * 0.5;
-    const y1 = y0 + sideSwagH;
-    const cx = width - sideSag * 1.3;
-    rightPath += ` Q${cx.toFixed(1)},${ym.toFixed(1)} ${(width - 4).toFixed(1)},${y1.toFixed(1)}`;
-    const perSwag = isCompact ? 3 : 4;
-    for (let k = 1; k <= perSwag; k += 1) {
-      const t = k / (perSwag + 1);
-      const mt = 1 - t;
-      const px = mt * mt * (width - 4) + 2 * mt * t * cx + t * t * (width - 4);
-      const py = mt * mt * y0 + 2 * mt * t * ym + t * t * y1;
-      bulbs.push({ id: `r-${s}-${k}`, x: px, y: py, rot: 90, idx: seq++, side: 'right' });
-    }
-  }
-
-  // Bottom edge (right to left so chase flows continuously clockwise!)
-  const botSwags = topSwags;
-  const botSwagW = width / botSwags;
-  const botSag = isCompact ? 10 : 14;
-  let bottomPath = `M${width},${height - 3}`;
-  for (let s = 0; s < botSwags; s += 1) {
-    const x0 = width - s * botSwagW;
-    const xm = x0 - botSwagW * 0.5;
-    const x1 = x0 - botSwagW;
-    const cy = height - botSag * 1.35;
-    bottomPath += ` Q${xm.toFixed(1)},${cy.toFixed(1)} ${x1.toFixed(1)},${height - 3}`;
-    const perSwag = isCompact ? 4 : 5;
-    for (let k = 1; k <= perSwag; k += 1) {
-      const t = k / (perSwag + 1);
-      const mt = 1 - t;
-      const px = mt * mt * x0 + 2 * mt * t * xm + t * t * x1;
-      const py = mt * mt * (height - 3) + 2 * mt * t * cy + t * t * (height - 3);
-      bulbs.push({ id: `b-${s}-${k}`, x: px, y: py, rot: 180, idx: seq++, side: 'bottom' });
-    }
-  }
-
-  // Left vertical drape (bottom to top so chase completes full loop!)
-  let leftPath = `M4,${height}`;
-  for (let s = 0; s < sideSwags; s += 1) {
-    const y0 = height - s * sideSwagH;
-    const ym = y0 - sideSwagH * 0.5;
-    const y1 = y0 - sideSwagH;
-    const cx = sideSag * 1.3;
-    leftPath += ` Q${cx.toFixed(1)},${ym.toFixed(1)} 4,${y1.toFixed(1)}`;
-    const perSwag = isCompact ? 3 : 4;
-    for (let k = 1; k <= perSwag; k += 1) {
-      const t = k / (perSwag + 1);
-      const mt = 1 - t;
-      const px = mt * mt * 4 + 2 * mt * t * cx + t * t * 4;
-      const py = mt * mt * y0 + 2 * mt * t * ym + t * t * y1;
-      bulbs.push({ id: `l-${s}-${k}`, x: px, y: py, rot: -90, idx: seq++, side: 'left' });
-    }
-  }
-
-  return { topPath, rightPath, bottomPath, leftPath, bulbs };
+  return { isCompact: false, wirePath, drops, bulbs };
 }
 
 export const ChristmasPerimeterGarland: React.FC<{
@@ -743,18 +711,23 @@ export const ChristmasPerimeterGarland: React.FC<{
   /** Увеличивается, когда режим сменили нажатием: показываем название режима. */
   flash: number;
 }> = ({ mode, styleMode, isAnimated, safeSpeed, opacityScale, themeMode, lang, flash }) => {
-  const [dims, setDims] = useState<{ w: number; h: number }>(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
-    h: typeof window !== 'undefined' ? window.innerHeight : 720,
-  }));
+  const [width, setWidth] = useState<number>(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
   const [bannerFor, setBannerFor] = useState(0);
   const showBanner = flash > 0 && bannerFor !== flash;
+  // Гравюра рисуется акцентом темы: холст перерисовывается, когда тема или тон сменились.
+  const [themeKey, setThemeKey] = useState(0);
 
   useEffect(() => {
-    const update = () => setDims({ w: window.innerWidth, h: window.innerHeight });
+    const update = () => setWidth(window.innerWidth);
     update();
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
+  }, []);
+
+  useEffect(() => {
+    const watch = new MutationObserver(() => setThemeKey((k) => k + 1));
+    watch.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-tone', 'data-decor-accent'] });
+    return () => watch.disconnect();
   }, []);
 
   useEffect(() => {
@@ -763,31 +736,32 @@ export const ChristmasPerimeterGarland: React.FC<{
     return () => window.clearTimeout(t);
   }, [flash, mode]);
 
-  const garland = useMemo(() => buildPerimeterGarland(dims.w, dims.h), [dims.w, dims.h]);
+  const trim = useMemo(() => buildTopFairyTrim(width), [width]);
   const engraved = styleMode === 'engraving';
   const isAtmo = styleMode === 'atmosphere';
+  const dark = themeMode === 'dark';
 
-  // Ensure LEDs always pop cheerfully even at lower opacity slider settings
-  const garlandOpacity = Math.max(0.45, Math.min(1, opacityScale * 1.15));
-  const wireColor = engraved
-    ? 'var(--accent)'
-    : themeMode === 'dark'
-      ? '#1d4030'
-      : '#234a38';
+  const trimOpacity = trim.isCompact
+    ? Math.max(0.28, Math.min(0.68, opacityScale * 0.78))
+    : Math.max(0.36, Math.min(0.88, opacityScale * 0.95));
+  const wireColor = engraved ? 'var(--accent)' : dark ? 'rgba(246, 218, 152, 0.34)' : 'rgba(176, 134, 68, 0.30)';
+  const svgH = trim.isCompact ? 18 : 30;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    if (!canvasRef.current) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     const paint = createGarlandPainter(
-      canvasRef.current,
-      garland.bulbs,
-      dims,
-      mode === 'warm' ? WARM_WHITE_COLORS : CHRISTMAS_LED_COLORS,
+      canvas,
+      trim.bulbs,
+      { w: width, h: svgH + 14 },
+      engraved ? [getComputedStyle(canvas).color] : mode === 'warm' ? FAIRY_WARM_COLORS : FAIRY_LIGHT_COLORS,
       {
-        haloR: isAtmo ? 13 : engraved ? 6.5 : 9.5,
-        coreR: engraved ? 2.4 : isAtmo ? 3.5 : 3.1,
-        haloAlpha: themeMode === 'dark' ? (isAtmo ? 0.34 : 0.24) : isAtmo ? 0.26 : 0.18,
-        bodyAlpha: engraved ? 0.9 : 1,
+        glowR: trim.isCompact ? (isAtmo ? 7.5 : 6) : engraved ? 5.5 : isAtmo ? 13 : 10,
+        glow: dark ? [0.62, 0.22] : [0.44, 0.14],
+        flatGlow: engraved ? 0.18 : null,
+        bodyAlpha: engraved ? 0.78 : dark ? 0.92 : 0.82,
+        coreAlpha: dark ? 0.9 : 0.8,
       },
       mode,
     );
@@ -798,85 +772,57 @@ export const ChristmasPerimeterGarland: React.FC<{
     const start = performance.now();
     paint(0, safeSpeed);
     return onDecorFrame((now) => paint(Math.max(0, now - start) / 1000, safeSpeed));
-  }, [garland, dims, mode, isAtmo, engraved, themeMode, isAnimated, safeSpeed]);
+  }, [trim, width, svgH, mode, isAtmo, engraved, dark, isAnimated, safeSpeed, themeKey]);
+
+  const wash = engraved
+    ? 'linear-gradient(to bottom, color-mix(in srgb, var(--accent) 10%, transparent), transparent)'
+    : mode === 'warm'
+      ? dark
+        ? 'linear-gradient(to bottom, rgba(255, 224, 150, 0.14), transparent)'
+        : 'linear-gradient(to bottom, rgba(212, 166, 78, 0.11), transparent)'
+      : dark
+        ? 'linear-gradient(to bottom, rgba(246, 214, 150, 0.11), rgba(184, 220, 245, 0.04) 48%, transparent)'
+        : 'linear-gradient(to bottom, rgba(212, 162, 84, 0.09), rgba(154, 198, 228, 0.04) 48%, transparent)';
 
   return (
-    <div
-      className="fixed inset-0 pointer-events-none z-[32] select-none transition-opacity duration-300"
-      style={{ opacity: garlandOpacity }}
-      data-garland-mode={mode}
-    >
-      {/* Visual SVG wire + multicolored LED diodes */}
-      <svg
-        width={dims.w}
-        height={dims.h}
-        viewBox={`0 0 ${dims.w} ${dims.h}`}
-        fill="none"
-        className="w-full h-full"
+    <>
+      <div
+        className="fixed inset-x-0 top-0 pointer-events-none z-[31] select-none transition-opacity duration-300 overflow-hidden"
+        style={{ opacity: trimOpacity, height: `${svgH + 14}px` }}
+        data-garland-mode={mode}
+        data-garland-variant={trim.isCompact ? 'micro-phone' : 'fairy-top'}
         aria-hidden="true"
       >
-        {/* Subtle braided insulated green wire along all 4 perimeter edges */}
-        <g
-          stroke={wireColor}
-          strokeWidth={engraved ? 1.15 : 2}
-          strokeLinecap="round"
-          opacity={engraved ? 0.58 : 0.9}
+        <div className="w-full" style={{ height: trim.isCompact ? '10px' : '22px', background: wash }} />
+        <svg
+          width={width}
+          height={svgH}
+          viewBox={`0 0 ${width} ${svgH}`}
+          fill="none"
+          className="w-full absolute top-0 inset-x-0"
         >
-          <path d={garland.topPath} />
-          <path d={garland.rightPath} />
-          <path d={garland.bottomPath} />
-          <path d={garland.leftPath} />
-        </g>
+          <line x1="0" y1="0.75" x2={width} y2="0.75" stroke={wireColor} strokeWidth={trim.isCompact ? 0.75 : 0.9} opacity={engraved ? 0.45 : 0.7} />
+          {trim.wirePath && (
+            <path d={trim.wirePath} stroke={wireColor} strokeWidth={engraved ? 0.7 : 0.85} strokeLinecap="round" opacity={engraved ? 0.45 : 0.85} />
+          )}
+          {trim.drops.map((d) => (
+            <line key={d.x} x1={d.x} y1={d.y} x2={d.x} y2={d.to} stroke={wireColor} strokeWidth="0.6" opacity="0.75" />
+          ))}
+        </svg>
+        <canvas ref={canvasRef} className="absolute top-0 left-0 w-full text-[var(--accent)]" style={{ height: `${svgH + 14}px` }} />
+      </div>
 
-        {/* Secondary fine metallic accent wire wrap for richness */}
-        {!engraved && (
-          <g
-            stroke={themeMode === 'dark' ? '#3a6f52' : '#4a8564'}
-            strokeWidth="0.7"
-            strokeDasharray="3 5"
-            opacity="0.55"
-          >
-            <path d={garland.topPath} />
-            <path d={garland.rightPath} />
-            <path d={garland.bottomPath} />
-            <path d={garland.leftPath} />
-          </g>
-        )}
-
-        {/* Small dark socket collars where the bulbs join the wire */}
-        {garland.bulbs.map((b) => (
-          <rect
-            key={b.id}
-            transform={`translate(${b.x.toFixed(1)} ${b.y.toFixed(1)}) rotate(${b.rot})`}
-            x="-1.6"
-            y="0"
-            width="3.2"
-            height="3.2"
-            rx="0.8"
-            fill={engraved ? 'currentColor' : '#142a1f'}
-            opacity={engraved ? 0.55 : 0.92}
-          />
-        ))}
-      </svg>
-
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
-
-      {/* Fleeting minimal mode toast near top-center when the mode is switched by a click */}
+      {/* Название режима, когда его сменили нажатием */}
       {showBanner && (
         <div
           key={flash}
-          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-[11px] font-medium shadow-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)] backdrop-blur-md ms-page-enter flex items-center gap-2 whitespace-nowrap"
+          className="pointer-events-none fixed z-[32] top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-[11px] font-medium shadow-lg border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)] backdrop-blur-md ms-page-enter flex items-center gap-2 whitespace-nowrap"
           role="status"
           aria-live="polite"
         >
           <span
             className="w-2 h-2 rounded-full shrink-0"
-            style={{
-              background:
-                mode === 'warm'
-                  ? '#ffd372'
-                  : 'conic-gradient(#ff4d5a, #ffd15c, #2ee58a, #4da6ff, #f472c8, #ff4d5a)',
-            }}
+            style={{ background: mode === 'warm' ? '#f8dea3' : 'conic-gradient(#f7da92, #f0a6b4, #b8dcf5, #a6e0c4, #f7da92)' }}
             aria-hidden="true"
           />
           <span>
@@ -885,6 +831,6 @@ export const ChristmasPerimeterGarland: React.FC<{
           </span>
         </div>
       )}
-    </div>
+    </>
   );
 };

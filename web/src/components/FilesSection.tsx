@@ -538,8 +538,8 @@ export const FilesSection: React.FC<FilesSectionProps> = ({
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          className={`ms-card p-5 transition-colors ${
-            isDragging ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : ''
+          className={`ms-card p-5 transition-all ${
+            isDragging ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-lg scale-[1.005]' : ''
           }`}
         >
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

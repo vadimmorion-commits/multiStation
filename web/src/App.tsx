@@ -624,6 +624,9 @@ export default function App() {
     html.setAttribute('data-ui-scale', String(uiScale));
     html.setAttribute('data-simple-view', String(simpleView));
     html.setAttribute('data-density', settings.uiDensity ?? 'normal');
+    html.setAttribute('data-depth', settings.uiDepth ?? 'elevated');
+    html.setAttribute('data-tone', settings.themeTone ?? 'balanced');
+    html.setAttribute('data-card-blur', String(Boolean(settings.cardBlur)));
     const decor = ambientConfig(settings);
     html.setAttribute('data-ambient-active', String(decor.style !== 'off'));
     if (decor.style !== 'off' && settings.accentFromDecor) html.setAttribute('data-decor-accent', decor.theme);
@@ -638,6 +641,15 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [settings, uiScale, simpleView]);
+
+  // Тень под шапкой появляется, когда страница прокручена.
+  const [headerScrolled, setHeaderScrolled] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setHeaderScrolled(window.scrollY > 10);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   // Global Ctrl+K shortcut
   useEffect(() => {
@@ -2193,7 +2205,7 @@ export default function App() {
         aria-hidden={mobileMenuOpen || undefined}
       >
         {/* Clean Top Header Bar */}
-        <header hidden={galleryActive} style={galleryActive ? { display: 'none' } : undefined} className="sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-4">
+        <header hidden={galleryActive} style={galleryActive ? { display: 'none' } : undefined} data-scrolled={headerScrolled ? 'true' : undefined} className="ms-app-header sticky top-0 z-30 h-14 px-3 sm:px-6 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Mobile menu button + Section breadcrumb */}
           <div className="flex items-center gap-1 sm:gap-3 min-w-0 lg:shrink-0">
             <button

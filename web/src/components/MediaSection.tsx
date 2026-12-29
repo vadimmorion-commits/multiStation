@@ -1056,11 +1056,11 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             id: v.id,
           });
         }}
-        className={`ms-card overflow-hidden flex flex-col group transition-colors ${
+        className={`ms-card ms-interactive-card overflow-hidden flex flex-col group transition-colors ${
           isSelected ? 'border-[var(--accent)]' : ''
         }`}
       >
-        <div className="relative aspect-[16/9] bg-black overflow-hidden">
+        <div className="relative aspect-[16/9] bg-black overflow-hidden ms-poster-sheen">
           <button
             type="button"
             onClick={() => onOpenVideo(v.id)}
@@ -1475,7 +1475,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             id: photo.id,
           });
         }}
-        className={`group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border transition-colors ${
+        className={`group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border ms-interactive-card ms-poster-sheen transition-colors ${
           isSelected
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
             : 'border-[var(--border-hairline)]'
@@ -1916,7 +1916,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                       return (
                         <article
                           key={track.id}
-                          className={`ms-card p-2.5 flex flex-col gap-2.5 group ${
+                          className={`ms-card ms-interactive-card p-2.5 flex flex-col gap-2.5 group ${
                             isCurrent || isSelected ? 'border-[var(--accent)]' : ''
                           }`}
                         >
@@ -2314,7 +2314,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
                   key={v.id}
                   type="button"
                   onClick={() => onOpenVideo(v.id)}
-                  className="ms-card p-2 flex items-center gap-3 w-[280px] sm:w-[320px] shrink-0 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                  className="ms-card ms-interactive-card p-2 flex items-center gap-3 w-[280px] sm:w-[320px] shrink-0 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer"
                 >
                   <div className="relative w-24 aspect-[16/9] rounded-lg overflow-hidden bg-black shrink-0">
                     {(v.poster && !badPosters[v.id]) || !v.videoUrl ? (

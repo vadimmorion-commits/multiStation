@@ -101,8 +101,8 @@ export const AMBIENT_THEMES: {
     group: 'seasonal',
     labelRu: 'Новый год',
     labelEn: 'Christmas',
-    descRu: 'Еловые ветки, шишки, игрушки и гирлянда с огоньками по краю экрана',
-    descEn: 'Spruce boughs, pinecones, baubles & LED garland around the screen',
+    descRu: 'Еловые ветки, шишки, игрушки и гирлянда с огоньками сверху',
+    descEn: 'Spruce boughs, pinecones, baubles & fairy-light garland along the top',
   },
 ];
 

@@ -25,7 +25,7 @@ interface PresenceMenuProps {
 export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
   const map: Record<
     PresenceMode,
-    { labelRu: string; labelEn: string; descRu: string; descEn: string; dotColor: string }
+    { labelRu: string; labelEn: string; descRu: string; descEn: string; badgeBg: string; badgeRing: string; badgeHalo: string }
   > = {
     notify_only: {
       labelRu: 'Уведомления',
@@ -34,7 +34,9 @@ export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
         'Звонок показан пока идёт вызов, сообщение — 5 сек. Музыка и видео не прерываются.',
       descEn:
         'Call alert lasts while ringing, message alert 5s. Music & video keep playing.',
-      dotColor: 'var(--accent)',
+      badgeBg: '#2563eb',
+      badgeRing: 'rgba(37, 99, 235, 0.26)',
+      badgeHalo: 'rgba(37, 99, 235, 0.14)',
     },
     active_interrupt: {
       labelRu: 'Приоритет связи',
@@ -43,7 +45,9 @@ export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
         'При входящем звонке или сообщении музыка и видео сразу ставятся на паузу.',
       descEn:
         'Incoming calls or messages immediately pause active music and video playback.',
-      dotColor: 'var(--status-ok)',
+      badgeBg: '#15803d',
+      badgeRing: 'rgba(21, 128, 61, 0.26)',
+      badgeHalo: 'rgba(21, 128, 61, 0.14)',
     },
     dnd: {
       labelRu: 'Не беспокоить',
@@ -52,7 +56,9 @@ export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
         'Без звонков, звука и всплывающих окон. Всё тихо копится в чатах, медиа не прерывается.',
       descEn:
         'Zero rings or popups. Everything silently collects in Chats without interrupting media.',
-      dotColor: 'var(--status-danger)',
+      badgeBg: '#dc2626',
+      badgeRing: 'rgba(220, 38, 38, 0.26)',
+      badgeHalo: 'rgba(220, 38, 38, 0.14)',
     },
     in_call: {
       labelRu: 'В звонке (занят)',
@@ -61,7 +67,9 @@ export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
         'Другие видят, что вы разговариваете; второй входящий звонок вежливо отклоняется.',
       descEn:
         'Peers see you are on a call; incoming calls receive an automatic busy notice.',
-      dotColor: 'var(--status-warn)',
+      badgeBg: '#7c3aed',
+      badgeRing: 'rgba(124, 58, 237, 0.26)',
+      badgeHalo: 'rgba(124, 58, 237, 0.14)',
     },
     away: {
       labelRu: 'Отошёл',
@@ -70,7 +78,9 @@ export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
         'Включается автоматически, когда устройство свободно, либо вручную.',
       descEn:
         'Activates automatically during inactivity or when toggled manually.',
-      dotColor: 'var(--text-muted)',
+      badgeBg: '#b45309',
+      badgeRing: 'rgba(180, 83, 9, 0.26)',
+      badgeHalo: 'rgba(180, 83, 9, 0.14)',
     },
   };
   return {
@@ -79,6 +89,85 @@ export function getPresenceMeta(mode: PresenceMode, lang: Lang) {
     desc: lang === 'ru' ? map[mode].descRu : map[mode].descEn,
   };
 }
+
+/** Distinct, high-contrast status emblem readable by both silhouette and hue. */
+export const PresenceBadge: React.FC<{
+  mode: PresenceMode;
+  size?: number;
+  pulse?: boolean;
+  halo?: boolean;
+}> = ({ mode, size = 18, pulse = false, halo = false }) => {
+  const { badgeBg: bg, badgeRing: ring } = getPresenceMeta(mode, 'ru');
+
+  return (
+    <span
+      data-presence-badge={mode}
+      className="relative inline-flex items-center justify-center rounded-full shrink-0"
+      style={{
+        width: size,
+        height: size,
+        boxShadow: halo ? `0 0 0 3px ${ring}` : '0 1px 2px rgba(15, 23, 42, 0.18)',
+      }}
+      aria-hidden="true"
+    >
+      {pulse && (
+        <span
+          className="absolute inset-0 rounded-full opacity-55 animate-ping motion-reduce:animate-none"
+          style={{ backgroundColor: bg }}
+        />
+      )}
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        className="relative block"
+      >
+        <circle cx="12" cy="12" r="11" fill={bg} stroke="rgba(255,255,255,0.85)" strokeWidth="1.2" />
+        {mode === 'notify_only' && (
+          <>
+            <path
+              d="M12 6a4 4 0 0 0-4 4v2.6c0 .5-.2 1-.6 1.4l-.8.9c-.3.3-.1.9.4.9h10c.5 0 .7-.6.4-.9l-.8-.9a2 2 0 0 1-.6-1.4V10a4 4 0 0 0-4-4Z"
+              fill="#ffffff"
+            />
+            <path d="M10.4 17.2a1.7 1.7 0 0 0 3.2 0" stroke="#ffffff" strokeWidth="1.5" strokeLinecap="round" />
+            <circle cx="16.5" cy="7.5" r="2.2" fill="#93c5fd" stroke={bg} strokeWidth="1" />
+          </>
+        )}
+        {mode === 'active_interrupt' && (
+          <path
+            d="M7.3 12.3 10.4 15.4 16.9 8.7"
+            stroke="#ffffff"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {mode === 'dnd' && (
+          <rect x="6.5" y="10.2" width="11" height="3.6" rx="1.8" fill="#ffffff" />
+        )}
+        {mode === 'in_call' && (
+          <path
+            d="M9.6 6.8c.4 0 .8.2 1 .6l.9 1.9c.2.4.1.9-.2 1.2l-1 1a8.5 8.5 0 0 0 2.2 2.2l1-1c.3-.3.8-.4 1.2-.2l1.9.9c.4.2.6.6.6 1v1.7c0 .8-.7 1.4-1.5 1.3-5.2-.6-9.3-4.7-9.9-9.9-.1-.8.5-1.5 1.3-1.5h2.5Z"
+            fill="#ffffff"
+          />
+        )}
+        {mode === 'away' && (
+          <>
+            <circle cx="12" cy="12" r="5.6" stroke="#ffffff" strokeWidth="2.1" />
+            <path
+              d="M12 8.7v3.6l2.4 1.5"
+              stroke="#ffffff"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+};
 
 export const PresenceMenu: React.FC<PresenceMenuProps> = ({
   lang,
@@ -152,10 +241,7 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
             : 'Activity & notification mode'
         }
       >
-        <span
-          className="w-2 h-2 rounded-full shrink-0"
-          style={{ backgroundColor: current.dotColor }}
-        />
+        <PresenceBadge mode={effectiveMode} size={compact ? 20 : 18} pulse={effectiveMode === 'in_call' && isInLiveCall} />
         {!compact && <span className="hidden md:inline max-w-[130px] truncate">{current.label}</span>}
         <Icon name="chevron-down" size={13} className="text-[var(--text-muted)]" />
       </button>
@@ -222,21 +308,23 @@ export const PresenceMenu: React.FC<PresenceMenuProps> = ({
                       }}
                       className={`w-full text-left p-2.5 rounded-lg border transition-colors cursor-pointer flex items-start gap-2.5 ${
                         selected
-                          ? 'bg-[var(--bg-active)] border-[var(--accent)]/50'
+                          ? 'border-[var(--accent)]/50'
                           : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
                       }`}
+                      style={selected ? { borderColor: meta.badgeBg, backgroundColor: meta.badgeHalo } : undefined}
                     >
-                      <span
-                        className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
-                        style={{ backgroundColor: meta.dotColor }}
-                      />
+                      <span className="pt-0.5 shrink-0">
+                        <PresenceBadge mode={m} size={28} halo={selected} pulse={m === 'in_call' && isInLiveCall} />
+                      </span>
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-[var(--text-primary)]">
                             {meta.label}
                           </span>
                           {selected && (
-                            <Icon name="check" size={13} className="text-[var(--accent)] shrink-0" />
+                            <span className="shrink-0 text-[var(--text-primary)]">
+                              <Icon name="check" size={14} />
+                            </span>
                           )}
                           {isBase && (
                             <span className="text-[10px] text-[var(--text-muted)] shrink-0">

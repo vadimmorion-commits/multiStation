@@ -26,6 +26,8 @@ import {
   UiDensityMode,
   WorkspaceWidthMode,
   ThemeId,
+  ThemeTone,
+  UiDepthMode,
   UiShell,
 } from '../types';
 import { THEMES, tr } from '../i18n';
@@ -472,6 +474,94 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </button>
             </section>
           )}
+
+          <section className="ms-card p-5 space-y-4" data-testid="depth-settings">
+            <div>
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
+                {lang === 'ru' ? 'Объём и тон' : 'Depth & tone'}
+              </div>
+              <div className="text-xs text-[var(--text-muted)]">
+                {lang === 'ru'
+                  ? 'Тени карточек, сочность и контраст темы. Сохраняется на этом устройстве.'
+                  : 'Card shadows, theme richness and contrast. Stored on this device.'}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <div className="text-xs text-[var(--text-secondary)]">{lang === 'ru' ? 'Объём' : 'Depth'}</div>
+                <div role="group" aria-label={lang === 'ru' ? 'Объём' : 'Depth'} className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'flat', ru: 'Плоско', en: 'Flat' },
+                      { id: 'elevated', ru: 'Приподнято', en: 'Elevated' },
+                      { id: 'expressive', ru: 'Выразительно', en: 'Expressive' },
+                    ] as { id: UiDepthMode; ru: string; en: string }[]
+                  ).map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      data-depth-option={d.id}
+                      onClick={() => onUpdate({ uiDepth: d.id })}
+                      aria-pressed={(settings.uiDepth ?? 'elevated') === d.id}
+                      className={`min-h-[44px] sm:min-h-0 py-1.5 px-2 rounded-lg text-[11px] font-medium border cursor-pointer ${
+                        (settings.uiDepth ?? 'elevated') === d.id
+                          ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {lang === 'ru' ? d.ru : d.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-xs text-[var(--text-secondary)]">{lang === 'ru' ? 'Тон и контраст гаммы' : 'Palette tone & contrast'}</div>
+                <div role="group" aria-label={lang === 'ru' ? 'Тон и контраст гаммы' : 'Palette tone & contrast'} className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'soft', light: ['Мягкий', 'Soft'], dark: ['Светлее', 'Lighter'] },
+                      { id: 'balanced', light: ['Средний', 'Medium'], dark: ['Средний', 'Medium'] },
+                      { id: 'rich', light: ['Насыщенный', 'Rich'], dark: ['Глубокий', 'Deep'] },
+                    ] as { id: ThemeTone; light: string[]; dark: string[] }[]
+                  ).map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      data-tone-option={o.id}
+                      onClick={() => onUpdate({ themeTone: o.id })}
+                      aria-pressed={(settings.themeTone ?? 'balanced') === o.id}
+                      className={`min-h-[44px] sm:min-h-0 py-1.5 px-2 rounded-lg text-[11px] font-medium border cursor-pointer ${
+                        (settings.themeTone ?? 'balanced') === o.id
+                          ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {(darkThemes.some((th) => th.id === settings.theme) ? o.dark : o.light)[lang === 'ru' ? 0 : 1]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] cursor-pointer">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  {lang === 'ru' ? 'Матовое стекло карточек' : 'Frosted glass cards'}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {lang === 'ru'
+                    ? 'Размытие декора под карточками. Видно на широком экране при включённом декоре; на слабом компьютере может тормозить.'
+                    : 'Blurs the decor behind cards. Visible on wide screens with decor on; may slow down a weak computer.'}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="card-blur"
+                checked={Boolean(settings.cardBlur)}
+                onChange={(e) => onUpdate({ cardBlur: e.target.checked })}
+                className="accent-[var(--accent)] w-4 h-4 shrink-0"
+              />
+            </label>
+          </section>
 
           <AmbientSettings settings={settings} onUpdate={onUpdate} />
 

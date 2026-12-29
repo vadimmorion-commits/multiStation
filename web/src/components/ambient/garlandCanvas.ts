@@ -1,38 +1,38 @@
 import type { ChristmasGarlandMode } from '../../types';
 
 /**
- * Лампочки гирлянды на canvas. Их полторы сотни, и мигание отдельных элементов SVG занимало больше половины
- * времени главного потока; те же фигуры, нарисованные заранее и выведенные на canvas, почти ничего не стоят.
+ * Огоньки верхней гирлянды на canvas: мигание отдельных элементов SVG занимает заметную часть главного потока,
+ * а те же фигуры, нарисованные заранее и выведенные на canvas, почти ничего не стоят.
  */
 
 export interface GarlandBulb {
-  id: string;
   x: number;
   y: number;
-  rot: number; // angle of bulb socket pointing inward toward screen center
   idx: number;
-  side: 'top' | 'right' | 'bottom' | 'left';
+  /** Радиус самой лампочки. */
+  r: number;
 }
 
 export interface BulbLook {
-  haloR: number;
-  coreR: number;
-  haloAlpha: number;
+  glowR: number;
+  /** Прозрачность ореола в центре и на 38 % радиуса; `null` в `flatGlow` — ореол с переходом. */
+  glow: [center: number, middle: number];
+  /** Гравюра: ореол ровным кругом этой прозрачности вместо перехода. */
+  flatGlow: number | null;
   bodyAlpha: number;
+  coreAlpha: number;
 }
 
-/** Расстояние от провода до центра лампочки. */
-const BULB_Y = 6.2;
-/** Самая крупная лампочка в кадре (режим «Бегущие огни»). */
-const MAX_SCALE = 1.22;
+/** Самая крупная лампочка в кадре. */
+const MAX_SCALE = 1.08;
 
 type Key = [at: number, opacity: number, scale: number];
 
-const TWINKLE: Key[] = [[0, 0.32, 0.84], [0.5, 1, 1.16], [1, 0.32, 0.84]];
-const CHASE: Key[] = [[0, 1, 1.22], [0.18, 1, 1.22], [0.36, 0.22, 0.8], [1, 0.22, 0.8]];
-const ALT_A: Key[] = [[0, 1, 1.14], [0.46, 1, 1.14], [0.54, 0.18, 0.78], [0.96, 0.18, 0.78], [1, 1, 1.14]];
-const ALT_B: Key[] = [[0, 0.18, 0.78], [0.46, 0.18, 0.78], [0.54, 1, 1.14], [0.96, 1, 1.14], [1, 0.18, 0.78]];
-const PULSE: Key[] = [[0, 0.36, 0.88], [0.5, 1, 1.12], [1, 0.36, 0.88]];
+const TWINKLE: Key[] = [[0, 0.48, 0.92], [0.5, 1, 1.06], [1, 0.48, 0.92]];
+const CHASE: Key[] = [[0, 1, 1.08], [0.2, 1, 1.08], [0.45, 0.36, 0.9], [1, 0.36, 0.9]];
+const ALT_A: Key[] = [[0, 1, 1.05], [0.44, 1, 1.05], [0.56, 0.34, 0.9], [0.94, 0.34, 0.9], [1, 1, 1.05]];
+const ALT_B: Key[] = [[0, 0.34, 0.9], [0.44, 0.34, 0.9], [0.56, 1, 1.05], [0.94, 1, 1.05], [1, 0.34, 0.9]];
+const PULSE: Key[] = [[0, 0.45, 0.94], [0.5, 0.96, 1.05], [1, 0.45, 0.94]];
 
 /** cubic-bezier(.42, 0, .58, 1), то есть ease-in-out из CSS. */
 const EASE = Array.from({ length: 65 }, (_, i) => {
@@ -64,48 +64,50 @@ function bulbState(mode: ChristmasGarlandMode, idx: number, time: number, speed:
     case 'steady':
       return [1, 1];
     case 'chase':
-      return sample(CHASE, false, at(2.1 / speed, ((idx % 6) * 0.35) / speed));
+      return sample(CHASE, false, at(3.4 / speed, ((idx % 8) * 0.42) / speed));
     case 'alternate':
-      return sample(idx % 2 === 0 ? ALT_A : ALT_B, true, at(1.7 / speed, 0));
+      return sample(idx % 2 === 0 ? ALT_A : ALT_B, true, at(2.8 / speed, 0));
     case 'pulse':
-      return sample(PULSE, true, at(3.2 / speed, 0));
+      return sample(PULSE, true, at(4.8 / speed, 0));
     case 'warm':
-      return sample(TWINKLE, true, at((2.4 + (idx % 4) * 0.42) / speed, (idx * 0.55) % 2.8));
+      return sample(TWINKLE, true, at((3.4 + (idx % 4) * 0.6) / speed, (idx * 0.72) % 3.8));
     default:
-      return sample(TWINKLE, true, at((1.6 + (idx % 5) * 0.34) / speed, (idx * 0.43) % 2.4));
+      return sample(TWINKLE, true, at((2.8 + (idx % 5) * 0.55) / speed, (idx * 0.67) % 3.4));
   }
 }
 
-function drawSprite(color: string, look: BulbLook, half: number, resolution: number): HTMLCanvasElement {
+function drawSprite(color: string, r: number, look: BulbLook, half: number, resolution: number): HTMLCanvasElement {
   const sprite = document.createElement('canvas');
   sprite.width = Math.ceil(half * 2 * resolution);
   sprite.height = sprite.width;
   const ctx = sprite.getContext('2d');
   if (!ctx) return sprite;
   ctx.scale(resolution, resolution);
-  ctx.translate(half, half - BULB_Y);
-  const circle = (y: number, r: number, fill: string, alpha: number) => {
+  ctx.translate(half, half);
+  const circle = (radius: number, fill: string | CanvasGradient, alpha: number) => {
     ctx.globalAlpha = alpha;
     ctx.fillStyle = fill;
     ctx.beginPath();
-    ctx.arc(0, y, r, 0, Math.PI * 2);
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.fill();
   };
-  circle(BULB_Y, look.haloR, color, look.haloAlpha);
-  // Teardrop LED diode
-  const r = look.coreR;
-  ctx.globalAlpha = look.bodyAlpha;
-  ctx.beginPath();
-  ctx.moveTo(0, 2.8);
-  ctx.bezierCurveTo(r * 1.1, 3.8, r, 7.6, 0, BULB_Y + r * 1.25);
-  ctx.bezierCurveTo(-r, 7.6, -r * 1.1, 3.8, 0, 2.8);
-  ctx.fill();
-  // Specular white diode filament core
-  circle(6, Math.max(1, r * 0.44), '#ffffff', 0.9);
+  if (look.flatGlow !== null) {
+    circle(look.glowR, color, look.flatGlow);
+  } else {
+    // цвета палитры заданы как #rrggbb, прозрачность дописывается двумя знаками
+    const stop = (alpha: number) => color + Math.round(alpha * 255).toString(16).padStart(2, '0');
+    const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, look.glowR);
+    gradient.addColorStop(0, stop(look.glow[0]));
+    gradient.addColorStop(0.38, stop(look.glow[1]));
+    gradient.addColorStop(1, stop(0));
+    circle(look.glowR, gradient, 1);
+  }
+  circle(r, color, look.bodyAlpha);
+  circle(Math.max(0.65, r * 0.46), '#ffffff', look.coreAlpha);
   return sprite;
 }
 
-/** Готовит холст под размер окна и возвращает рисование кадра: `time` в секундах, `null` — все лампочки горят ровно. */
+/** Готовит холст и возвращает рисование кадра: `time` в секундах, `null` — все лампочки горят ровно. */
 export function createGarlandPainter(
   canvas: HTMLCanvasElement,
   bulbs: GarlandBulb[],
@@ -119,19 +121,23 @@ export function createGarlandPainter(
   canvas.height = Math.floor(size.h * dpr);
   const ctx = canvas.getContext('2d');
   if (!ctx) return () => {};
-  const half = look.haloR + 1;
-  const sprites = colors.map((c) => drawSprite(c, look, half, dpr * MAX_SCALE));
+  const half = look.glowR + 1;
+  const sprites = new Map<string, HTMLCanvasElement>();
+  const spriteFor = (b: GarlandBulb) => {
+    const color = colors[b.idx % colors.length];
+    const key = `${color}/${b.r}`;
+    let sprite = sprites.get(key);
+    if (!sprite) sprites.set(key, (sprite = drawSprite(color, b.r, look, half, dpr * MAX_SCALE)));
+    return sprite;
+  };
   return (time, speed) => {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     for (const b of bulbs) {
       const [opacity, scale] = time === null ? [1, 1] : bulbState(mode, b.idx, time, speed);
-      const rad = (b.rot * Math.PI) / 180;
-      const cos = Math.cos(rad) * dpr;
-      const sin = Math.sin(rad) * dpr;
-      ctx.setTransform(cos, sin, -sin, cos, b.x * dpr, b.y * dpr);
       ctx.globalAlpha = opacity;
-      ctx.drawImage(sprites[b.idx % sprites.length], -half * scale, BULB_Y - half * scale, half * 2 * scale, half * 2 * scale);
+      ctx.drawImage(spriteFor(b), b.x - half * scale, b.y - half * scale, half * 2 * scale, half * 2 * scale);
     }
   };
 }

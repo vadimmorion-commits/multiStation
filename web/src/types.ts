@@ -108,6 +108,11 @@ export interface AudioDeviceOption {
   isSystemDetected?: boolean;
 }
 
+/** Тени и подъём карточек. */
+export type UiDepthMode = 'flat' | 'elevated' | 'expressive';
+/** Тон и контраст гаммы темы. */
+export type ThemeTone = 'soft' | 'balanced' | 'rich';
+
 export interface AppSettings {
   lang: Lang;
   theme: ThemeId;
@@ -120,6 +125,12 @@ export interface AppSettings {
   simpleViewOverride?: SimpleViewOverride;
   /** Компоновка (хранится на этом устройстве). */
   uiDensity?: UiDensityMode;
+  /** Объём; не задано — «приподнято». */
+  uiDepth?: UiDepthMode;
+  /** Тон гаммы; не задано — «средний». */
+  themeTone?: ThemeTone;
+  /** Матовое стекло карточек поверх декора; не задано — выключено. */
+  cardBlur?: boolean;
   workspaceWidth?: WorkspaceWidthMode;
   /** Боковое меню свёрнуто в полосу значков (оболочка «Классика»). */
   sidebarCollapsed?: boolean;

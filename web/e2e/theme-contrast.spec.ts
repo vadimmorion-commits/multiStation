@@ -43,8 +43,11 @@ test('контраст токенов: статусы и text-muted во все�
     const html = document.documentElement;
     const out: { theme: string; what: string; bg: string; ratio: number }[] = [];
     const cards = ['--bg-canvas', '--bg-surface', '--bg-elevated', '--bg-subtle', '--bg-input'];
-    for (const theme of ids) {
+    // и каждый «тон гаммы»: мягкий, средний, насыщенный
+    for (const [theme, tone] of [...ids].flatMap((t) => ['soft', 'balanced', 'rich'].map((n) => [t, n]))) {
       html.setAttribute('data-theme', theme);
+      html.setAttribute('data-mode', theme.startsWith('light') ? 'light' : 'dark');
+      html.setAttribute('data-tone', tone);
       const cs = getComputedStyle(html);
       const tok = (n: string) => {
         const v = cs.getPropertyValue(n);
@@ -54,14 +57,15 @@ test('контраст токенов: статусы и text-muted во все�
       for (const s of ['ok', 'warn', 'danger']) {
         const fg = tok(`--status-${s}`);
         const soft = tok(`--status-${s}-soft`);
-        for (const c of cards) out.push({ theme, what: `status-${s} на плашке`, bg: c, ratio: ratio(fg, over(soft, tok(c))) });
-        for (const c of ['--bg-surface', '--bg-elevated', '--bg-subtle']) out.push({ theme, what: `status-${s} без плашки`, bg: c, ratio: ratio(fg, tok(c)) });
+        for (const c of cards) out.push({ theme: `${theme}/${tone}`, what: `status-${s} на плашке`, bg: c, ratio: ratio(fg, over(soft, tok(c))) });
+        for (const c of ['--bg-surface', '--bg-elevated', '--bg-subtle']) out.push({ theme: `${theme}/${tone}`, what: `status-${s} без плашки`, bg: c, ratio: ratio(fg, tok(c)) });
       }
       const mu = tok('--text-muted');
       const act = tok('--bg-active');
-      for (const c of [...cards, '--bg-sidebar']) out.push({ theme, what: 'text-muted', bg: c, ratio: ratio(mu, tok(c)) });
-      for (const c of ['--bg-surface', '--bg-elevated', '--bg-subtle']) out.push({ theme, what: 'text-muted', bg: `--bg-active на ${c}`, ratio: ratio(mu, over(act, tok(c))) });
+      for (const c of [...cards, '--bg-sidebar']) out.push({ theme: `${theme}/${tone}`, what: 'text-muted', bg: c, ratio: ratio(mu, tok(c)) });
+      for (const c of ['--bg-surface', '--bg-elevated', '--bg-subtle']) out.push({ theme: `${theme}/${tone}`, what: 'text-muted', bg: `--bg-active на ${c}`, ratio: ratio(mu, over(act, tok(c))) });
     }
+    html.setAttribute('data-tone', 'balanced');
     // Акцент «в тон декора»: надпись на главной кнопке, обычной и под указателем.
     const decors = ['tech', 'botanical', 'slavic', 'celtic', 'runes', 'winter', 'march8', 'autumn', 'halloween', 'sea', 'christmas'];
     for (const mode of ['dark', 'light']) {

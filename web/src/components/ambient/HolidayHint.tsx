@@ -6,8 +6,8 @@ import { AmbientPatch } from './AmbientControls';
 
 const TEXT: Partial<Record<AmbientThemeId, { ru: [string, string]; en: [string, string] }>> = {
   christmas: {
-    ru: ['Украсить к Новому году?', 'Еловые ветки, игрушки и гирлянда по краю экрана.'],
-    en: ['Decorate for the holidays?', 'Spruce boughs, baubles and a garland around the screen.'],
+    ru: ['Украсить к Новому году?', 'Еловые ветки, игрушки и гирлянда сверху.'],
+    en: ['Decorate for the holidays?', 'Spruce boughs, baubles and a garland along the top.'],
   },
   march8: {
     ru: ['Украсить к 8 Марта?', 'Тюльпаны, мимоза и лепестки.'],

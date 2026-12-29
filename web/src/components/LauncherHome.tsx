@@ -343,7 +343,14 @@ export const LauncherHome: React.FC<LauncherHomeProps> = (p) => {
             <li
               key={tile.id}
               data-testid={`tile-${tile.id}`}
-              className="ms-card relative overflow-hidden min-h-[132px] md:min-h-[184px] flex hover:border-[var(--accent)]/55 has-[>button:focus-visible]:outline-2 has-[>button:focus-visible]:outline-[var(--accent)]"
+              data-tile-id={tile.id}
+              onPointerMove={(e) => {
+                if (e.pointerType !== 'mouse') return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                e.currentTarget.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
+                e.currentTarget.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+              }}
+              className="ms-card ms-launcher-tile relative overflow-hidden min-h-[132px] md:min-h-[184px] flex hover:border-[var(--accent)]/55 has-[>button:focus-visible]:outline-2 has-[>button:focus-visible]:outline-[var(--accent)]"
               style={{ backgroundImage: `radial-gradient(110% 100% at 100% 0%, color-mix(in srgb, ${color} 20%, transparent) 0%, transparent 68%)` }}
             >
               {/* Вся плитка нажимается этой кнопкой; кнопки внутри подробностей лежат поверх неё. */}
@@ -362,20 +369,14 @@ export const LauncherHome: React.FC<LauncherHomeProps> = (p) => {
               )}
               <div className="relative pointer-events-none flex-1 min-w-0 flex flex-col justify-between gap-2 p-3.5 sm:p-4">
                 <div className="flex items-start justify-between gap-2">
-                  <span
-                    className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)`,
-                      color: `color-mix(in srgb, ${color} 65%, var(--text-primary))`,
-                    }}
-                  >
+                  <span className="ms-tile-icon w-11 h-11 rounded-2xl flex items-center justify-center shrink-0">
                     <Icon name={tile.icon} size={21} />
                   </span>
                   {tile.badge ? (
                     <span
                       aria-hidden="true"
                       data-testid="tile-badge"
-                      className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-ink)] text-[11px] font-bold flex items-center justify-center tabular-nums"
+                      className="ms-tile-badge min-w-[22px] h-[22px] px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums"
                     >
                       {tile.badge}
                     </span>

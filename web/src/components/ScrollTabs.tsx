@@ -39,6 +39,20 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
   const [canRight, setCanRight] = useState(false);
   const [thumb, setThumb] = useState({ left: 0, width: 100 });
   const [dragging, setDragging] = useState(false);
+  // Подсветка выбранной вкладки переезжает от пункта к пункту.
+  const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  const measurePill = useCallback(() => {
+    const active = scrollerRef.current?.querySelector<HTMLElement>('[data-active="true"], [aria-selected="true"]');
+    const next = active
+      ? { left: active.offsetLeft, top: active.offsetTop, width: active.offsetWidth, height: active.offsetHeight }
+      : null;
+    setPill((prev) =>
+      prev && next && prev.left === next.left && prev.top === next.top && prev.width === next.width && prev.height === next.height
+        ? prev
+        : next,
+    );
+  }, []);
 
   const update = useCallback(() => {
     const el = scrollerRef.current;
@@ -69,6 +83,7 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
     const active = scrollerRef.current?.querySelector('[data-active="true"], [aria-selected="true"]') ?? null;
     if (active !== shownActive.current) revealActive();
     update();
+    measurePill();
   });
 
   useEffect(() => {
@@ -77,6 +92,7 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
     const ro = new ResizeObserver(() => {
       revealActive();
       update();
+      measurePill();
     });
     ro.observe(el);
     // Колесо двигает полосу, пока есть куда; у края прокручивается страница. Обработчик не пассивный, поэтому не через React.
@@ -94,7 +110,7 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
       el.removeEventListener('scroll', update);
       el.removeEventListener('wheel', onWheel);
     };
-  }, [revealActive, update]);
+  }, [measurePill, revealActive, update]);
 
   const step = (dir: -1 | 1) => {
     const el = scrollerRef.current;
@@ -159,6 +175,7 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
   return (
     <div
       data-scroll-tabs
+      data-has-pill={pill ? 'true' : undefined}
       className={`relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] w-fit max-w-full min-w-0 ${className}`}
     >
       {canLeft && arrow(-1)}
@@ -172,10 +189,17 @@ export const ScrollTabs: React.FC<ScrollTabsProps> = ({ lang, children, classNam
         onPointerLeave={stopDrag}
         onClickCapture={swallowDragClick}
         style={{ maskImage, WebkitMaskImage: maskImage }}
-        className={`ms-scroll-wrap flex items-center gap-1 p-1 overflow-x-auto no-scrollbar scroll-px-11 select-none ${
+        className={`ms-scroll-wrap relative flex items-center gap-1 p-1 overflow-x-auto no-scrollbar scroll-px-11 select-none ${
           dragging ? 'cursor-grabbing' : overflowing ? 'cursor-grab' : ''
         } ${wrapFrom ? WRAP_CLASSES[wrapFrom] : ''}`}
       >
+        {pill && (
+          <span
+            aria-hidden="true"
+            className="ms-tab-pill pointer-events-none absolute left-0 top-0 rounded-lg bg-[var(--bg-surface)] shadow-sm border border-[var(--border-hairline)]"
+            style={{ width: pill.width, height: pill.height, transform: `translate(${pill.left}px, ${pill.top}px)` }}
+          />
+        )}
         {children}
       </div>
       {canRight && arrow(1)}
