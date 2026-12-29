@@ -2,8 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { nodeApi } from '../api';
 import { useDeviceRole } from '../lib/deviceRole';
 import { errorText } from '../lib/humanError';
-import { Lang } from '../types';
+import { Lang, VideoItem } from '../types';
 import { ChildModeNotice } from './ChildModeNotice';
+import { CinemaShowcase } from './cinema/CinemaShowcase';
+import { useRemoteNav } from './cinema/remoteNav';
+import { TorrentPanel } from './cinema/TorrentPanel';
+import { TvSlot } from './cinema/tvPlayer';
 import { Icon } from './Icons';
 import { IptvPanel } from './IptvPanel';
 import { SoftNotice } from './SoftNotice';
@@ -60,10 +64,14 @@ interface CinemaSectionProps {
   lang: Lang;
   onOpenSources: () => void;
   onNotify: (msg: string) => void;
+  /** Видео медиатеки этого устройства — для витрины. */
+  videos: VideoItem[];
+  videoPosition: (video: VideoItem) => number;
+  onPlayVideo: (id: string, fromStart?: boolean) => void;
 }
 
 /** «Кинотеатр»: свои источники видео этого устройства. Ни каналов, ни готовых адресов программа не добавляет. */
-export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSources, onNotify }) => {
+export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSources, onNotify, videos, videoPosition, onPlayVideo }) => {
   const child = useDeviceRole().child;
   const ru = lang === 'ru';
   const t = (r: string, e: string) => (ru ? r : e);
@@ -75,6 +83,11 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
   const [failed, setFailed] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const playerRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useRemoteNav(rootRef);
+  /** Растёт, когда каналы или отметки изменились: витрина перечитывает полки. */
+  const [marks, setMarks] = useState(0);
+  const changed = () => setMarks((v) => v + 1);
   const [launchingId, setLaunchingId] = useState<number | null>(null);
   const [portal, setPortal] = useState<{ id: number; url?: string; error?: string } | null>(null);
 
@@ -103,11 +116,25 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
     </div>
   );
 
+  const showcase = (
+    <CinemaShowcase
+      lang={lang}
+      child={child}
+      videos={videos}
+      position={videoPosition}
+      onPlayVideo={onPlayVideo}
+      version={marks}
+      onCleared={changed}
+    />
+  );
+
   if (child) {
     // Ребёнок видит только каналы, отмеченные взрослым; нет ни одного — раздел закрыт.
     return (
-      <div className="space-y-5" data-testid="cinema">
+      <div ref={rootRef} className="space-y-5" data-testid="cinema">
         {header}
+        <TvSlot />
+        {showcase}
         <IptvPanel key="child" lang={lang} child onNotify={onNotify} emptyForChild={<ChildModeNotice lang={lang} place="cinema" />} />
       </div>
     );
@@ -169,7 +196,7 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
     .sort((a, b) => Number(b.id === data?.active_id) - Number(a.id === data?.active_id));
 
   return (
-    <div className="space-y-5" data-testid="cinema">
+    <div ref={rootRef} className="space-y-5" data-testid="cinema">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         {header}
         <button type="button" onClick={onOpenSources} className="ms-btn-secondary text-xs self-start" data-testid="cinema-manage">
@@ -178,7 +205,10 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
         </button>
       </div>
 
-      <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} />
+      <TvSlot />
+      {showcase}
+      <TorrentPanel lang={lang} />
+      <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} onChanged={changed} />
 
       {playing && (
         <div ref={playerRef} className="ms-card overflow-hidden" data-testid="cinema-player">

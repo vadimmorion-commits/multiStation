@@ -739,7 +739,24 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/iptv/playlists/{id}/refresh",
             post(crate::iptv::playlist_refresh),
         )
+        // Необязательный модуль внешнего торрент-движка (`engine.rs`), по умолчанию выключен.
+        .route(
+            "/api/engine",
+            get(crate::engine::config_get).put(crate::engine::config_set),
+        )
+        .route("/api/engine/check", post(crate::engine::check))
+        .route("/api/engine/open", post(crate::engine::open))
+        .route(
+            "/api/engine/session/{id}",
+            get(crate::engine::session_get).delete(crate::engine::session_close),
+        )
+        .route(
+            "/api/engine/session/{id}/address",
+            get(crate::engine::address),
+        )
+        .route("/api/engine/stream/{id}", get(crate::engine::stream))
         .route("/api/iptv/channels", get(crate::iptv::channels))
+        .route("/api/iptv/history", delete(crate::iptv::history_clear))
         .route(
             "/api/iptv/channels/{id}",
             axum::routing::put(crate::iptv::channel_mark),

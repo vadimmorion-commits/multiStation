@@ -57,6 +57,7 @@ import { WorkspaceSection } from './components/WorkspaceSection';
 import { NetworkSection } from './components/NetworkSection';
 import { BackupsSection } from './components/BackupsSection';
 import { CinemaSection } from './components/CinemaSection';
+import { TvDock, TvProvider } from './components/cinema/tvPlayer';
 import { TipsList } from './components/Tips';
 import { SettingsSection } from './components/SettingsSection';
 import { DevicesSection } from './components/DevicesSection';
@@ -871,6 +872,18 @@ export default function App() {
     setVideoPipOpen(false);
     setVideoTrashAsk(false);
   };
+
+  const playFromCinema = (id: string, fromStart?: boolean) => {
+    handleOpenVideoModal(id);
+    if (fromStart) setVideoPositions((prev) => ({ ...prev, [id]: 0 }));
+  };
+
+  // Телеканал заиграл: музыка и видео приложения уступают ему.
+  const onTvStart = () => {
+    setIsMusicPlaying(false);
+    if (videoModalOpen || videoPipOpen || videoPlaying) closeVideo();
+  };
+  const [tvPlaying, setTvPlaying] = useState(false);
 
   const setVideoDuration = (id: string, sec: number) => {
     if (!Number.isFinite(sec) || sec <= 0) return;
@@ -2140,6 +2153,16 @@ export default function App() {
   );
 
   return (
+    <TvProvider
+      lang={settings.lang}
+      child={deviceRole.child}
+      onNotify={showToast}
+      onOpenCinema={() => navigate('cinema')}
+      onStart={onTvStart}
+      onPlayingChange={setTvPlaying}
+      otherPlaying={isMusicPlaying || callState.active || Boolean(incomingCall)}
+      videoOpen={videoModalOpen || videoPipOpen}
+    >
     <div data-shell={shell} data-rail={sidebar && settings.sidebarCollapsed ? 'true' : undefined} className="ms-app-root min-h-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {ambient.style !== 'off' && !galleryActive && (
         <Suspense fallback={null}>
@@ -2154,7 +2177,7 @@ export default function App() {
             garlandMode={ambient.garland}
             themeMode={currentTheme.mode}
             lang={settings.lang}
-            paused={callState.active || Boolean(incomingCall) || videoModalOpen || (videoPipOpen && videoPlaying) || photoFrameOpen || lightboxIdx !== null}
+            paused={callState.active || Boolean(incomingCall) || videoModalOpen || (videoPipOpen && videoPlaying) || tvPlaying || photoFrameOpen || lightboxIdx !== null}
             raised={section === 'chats' ? 'chat' : bottomPlayerOpen ? 'player' : null}
             edgeClicks={settings.garlandEdgeClicks}
             onChangeGarlandMode={changeGarlandMode}
@@ -2673,6 +2696,9 @@ export default function App() {
               <CinemaSection
                 lang={settings.lang}
                 onNotify={showToast}
+                videos={videos}
+                videoPosition={(v) => videoPositions[v.id] ?? v.progressSec}
+                onPlayVideo={playFromCinema}
                 onOpenSources={() => {
                   setSettingsStartTab('video');
                   navigate('settings');
@@ -3339,6 +3365,9 @@ export default function App() {
           />
         )}
 
+        {/* Телеканал в углу, пока открыт не «Кинотеатр» */}
+        <TvDock raised={musicBarOpen || Boolean(resumePrompt && resumePrompt.kind === 'music')} />
+
         {/* Видео в углу: появляется при уходе со страницы видео или во время звонка */}
         {videoPipOpen && activeVideo && !videoModalOpen && (
           <VideoPipWindow
@@ -3660,5 +3689,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </TvProvider>
   );
 }

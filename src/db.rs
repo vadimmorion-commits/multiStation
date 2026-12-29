@@ -712,7 +712,8 @@ CREATE TABLE IF NOT EXISTS iptv_channels (
     name_key      TEXT NOT NULL,
     grp           TEXT NOT NULL DEFAULT '',
     favorite      INTEGER NOT NULL DEFAULT 0,
-    child_allowed INTEGER NOT NULL DEFAULT 0
+    child_allowed INTEGER NOT NULL DEFAULT 0,
+    watched_at    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS iptv_channels_playlist ON iptv_channels(playlist_id, grp);
 CREATE TABLE IF NOT EXISTS iptv_urls (
@@ -732,6 +733,11 @@ pub fn migrate_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(SCHEMA)?;
     conn.execute_batch(crate::doc_scan::SCHEMA)?;
     conn.execute_batch(IPTV_SCHEMA)?;
+    // Когда канал смотрели последний раз: для «Недавних».
+    let _ = conn.execute(
+        "ALTER TABLE iptv_channels ADD COLUMN watched_at INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     // Журнал: колонки вычистки (payload_hash, sig2, redacted) и индекс по сущности.
     crate::events::migrate(conn)?;
     // Таблицы организатора медиатеки и серверное избранное (`org_*`, `media_favorites`).
