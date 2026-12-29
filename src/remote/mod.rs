@@ -85,7 +85,7 @@ impl Default for RemoteState {
         let loopback = fake.is_some();
         RemoteState {
             backend: RwLock::new(fake.unwrap_or_else(system_backend)),
-            control_allowed: AtomicBool::new(cfg!(any(windows, target_os = "android"))),
+            control_allowed: AtomicBool::new(loopback || cfg!(any(windows, target_os = "android"))),
             loopback_allowed: AtomicBool::new(loopback),
             release_after_ms: AtomicU64::new(RELEASE_AFTER_MS),
             end_after_ms: AtomicU64::new(END_AFTER_MS),
@@ -124,6 +124,8 @@ impl RemoteState {
     /// Только для тестов: подмена экрана и ввода и работа двух узлов на одном компьютере. Настоящий узел этого не
     /// вызывает.
     pub fn use_fake_for_tests(&self, fake: Arc<dyn Backend>) {
+        // Подмена заменяет и настоящую систему: тесты проходят и там, где управлять экраном нельзя (Linux).
+        self.control_allowed.store(true, Ordering::SeqCst);
         *self.backend.write().expect("remote backend lock") = fake;
         self.loopback_allowed.store(true, Ordering::SeqCst);
     }
