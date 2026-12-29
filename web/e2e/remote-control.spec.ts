@@ -347,6 +347,30 @@ test('телефон 390 px: касания, долгое нажатие, пер
     await touch('touchEnd', []);
     await expect(screen).not.toHaveAttribute('style', before!);
     expect(count('"left"')).toBe(pressed);
+
+    // Долгое нажатие и движение тащит левой кнопкой даже на увеличенной картинке, без правого щелчка.
+    const zoomedStyle = await screen.getAttribute('style');
+    const rights = count('"right"');
+    await touch('touchStart', [{ x: cx, y: cy, id: 12 }]);
+    await expect(session.getByTestId('remote-held')).toBeVisible();
+    await touch('touchMove', [{ x: cx + 60, y: cy + 10, id: 12 }]);
+    await touch('touchEnd', []);
+    await expect.poll(() => count('"left"')).toBeGreaterThanOrEqual(pressed + 2);
+    await expect(session.getByTestId('remote-held')).toHaveCount(0);
+    expect(count('"right"')).toBe(rights);
+    expect(await screen.getAttribute('style')).toBe(zoomedStyle);
+
+    // «Назад» телефона (приложение шлёт искусственный Escape, браузер — возврат по истории) переспрашивает.
+    await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    await expect(session.getByTestId('remote-leave')).toBeVisible();
+    await page.evaluate(() => window.history.back());
+    await expect(session.getByTestId('remote-leave')).toHaveCount(0);
+    // Приложение вернуло историю на прежнее место: сеанс и раздел остались.
+    await expect.poll(() => page.evaluate(() => window.history.state?.ms?.depth)).toBe(1);
+    await page.evaluate(() => window.history.back());
+    await expect(session.getByTestId('remote-leave')).toBeVisible();
+    await session.getByTestId('remote-stay').click();
+
     await scale.click();
     await expect(scale).toHaveText('Настоящий размер');
     await scale.click();

@@ -1628,7 +1628,9 @@ export default function App() {
 
   /** «Назад» при открытом окне закрывает окно и оставляет на месте. */
   const closeTopOverlay = (): boolean => {
-    if (lightboxIdx !== null) setLightboxIdx(null);
+    // Сеанс управления чужим экраном «Назад» не бросает: он переспрашивает сам.
+    if (document.querySelector('[data-testid="remote-session"]')) window.dispatchEvent(new Event('dpp:remote-back'));
+    else if (lightboxIdx !== null) setLightboxIdx(null);
     else if (photoFrameOpen) setPhotoFrameOpen(false);
     else if (shareFiles) setShareFiles(null);
     else if (organizerOpen) setOrganizerOpen(false);

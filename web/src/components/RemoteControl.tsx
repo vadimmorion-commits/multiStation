@@ -292,6 +292,8 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const [ended, setEnded] = useState('');
   // Переспрашиваем: кнопку легко задеть пальцем.
   const [leaving, setLeaving] = useState(false);
+  // Палец держат на месте дольше полсекунды: отпустят — правая кнопка, поведут — перетаскивание.
+  const [held, setHeld] = useState(false);
   // Экономный режим для слабой сети; выбор помнится на этом устройстве.
   const [eco, setEco] = useState(() => localStorage.getItem(ECO_KEY) === '1');
   const ecoRef = useRef(eco);
@@ -348,6 +350,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     touches.current.clear();
     pinch.current = null;
     taps.current = null;
+    setHeld(false);
   }, []);
 
   const resetModifiers = useCallback(() => {
@@ -519,6 +522,30 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     };
   }, [base, clearTouches, resetModifiers]);
 
+  /** «Назад» телефона: сеанс сам не закрывается, а переспрашивает (повторное «Назад» убирает вопрос). */
+  const backRef = useRef(() => {});
+  backRef.current = () => {
+    if (ended) return disconnect();
+    releaseAll();
+    setLeaving((v) => !v);
+  };
+  useEffect(() => {
+    // Приложение Android на «Назад» шлёт странице искусственный Escape, браузер — возвращает по истории (App.tsx).
+    const onBack = () => backRef.current();
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.isTrusted || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      backRef.current();
+    };
+    window.addEventListener('dpp:remote-back', onBack);
+    window.addEventListener('keydown', onEscape, true);
+    return () => {
+      window.removeEventListener('dpp:remote-back', onBack);
+      window.removeEventListener('keydown', onEscape, true);
+    };
+  }, []);
+
   // Клавиатура целиком уходит на управляемый компьютер: сочетания программы и браузера здесь не срабатывают.
   useEffect(() => {
     const key = (down: boolean) => (e: KeyboardEvent) => {
@@ -666,13 +693,15 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
         const cur = touches.current.get(e.pointerId);
         if (!cur || cur.moved || cur.dragging || cur.longFired || touches.current.size !== 1 || over.current) return;
         cur.timer = null;
+        // Что это было, станет ясно дальше: отпустят на месте — правый щелчок, поведут — перетаскивание.
         cur.longFired = true;
-        sendButtonAt('right', true, cur.startX, cur.startY);
-        sendButtonAt('right', false, cur.startX, cur.startY);
+        setHeld(true);
+        (navigator as any).vibrate?.(30);
       }, LONG_PRESS_MS);
     }
     touches.current.set(e.pointerId, track);
     if (touches.current.size === 2) {
+      setHeld(false);
       const pair = Array.from(touches.current.values());
       for (const one of pair) {
         if (one.timer !== null) {
@@ -768,7 +797,9 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
         window.clearTimeout(track.timer);
         track.timer = null;
       }
-      if (viewRef.current.zoom > 1.01) {
+      setHeld(false);
+      // Увеличенную картинку палец двигает; после долгого нажатия он и на ней тащит левой кнопкой.
+      if (viewRef.current.zoom > 1.01 && !track.longFired) {
         const v = viewRef.current;
         const next = { ...v, x: v.x + (e.clientX - prevX), y: v.y + (e.clientY - prevY) };
         moveView(next);
@@ -820,6 +851,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       return;
     }
     if (cancel) {
+      setHeld(false);
       if (track.dragging) sendButtonAt('left', false, track.lastX, track.lastY);
       send({ t: 'release' });
       return;
@@ -828,7 +860,13 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       sendButtonAt('left', false, track.lastX, track.lastY);
       return;
     }
-    if (track.longFired || track.moved) return;
+    setHeld(false);
+    if (track.moved) return;
+    if (track.longFired) {
+      sendButtonAt('right', true, track.startX, track.startY);
+      sendButtonAt('right', false, track.startX, track.startY);
+      return;
+    }
     const now = performance.now();
     const last = taps.current;
     const doubleTap = !!last && now - last.t < 350 && Math.hypot(track.startX - last.x, track.startY - last.y) < 30;
@@ -1130,6 +1168,11 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
             data-testid="remote-screen"
           />
         </div>
+        {held && !ended && (
+          <p className="ms-card absolute left-1/2 top-2 -translate-x-1/2 px-3 py-1.5 text-[11px] whitespace-nowrap pointer-events-none" role="status" data-testid="remote-held">
+            {ru ? 'Отпустите — правая кнопка, ведите — перетаскивание' : 'Lift for right click, move to drag'}
+          </p>
+        )}
         {!picture && !ended && !waiting && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-xs text-[var(--text-muted)]">
             {ru ? 'Ждём изображение…' : 'Waiting for the picture…'}

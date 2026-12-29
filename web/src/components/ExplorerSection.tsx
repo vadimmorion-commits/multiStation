@@ -496,7 +496,11 @@ const PanelView: React.FC<{
     if (event.ctrlKey || event.metaKey || oneTap) return toggle(name);
     panel.setSelected([name]);
   };
-  const all = entries.length > 0 && selected.length === entries.length;
+  // «Выбрать всё» отмечает только то, что показано: дальше первой порции файлов не видно, и молча брать их с собой
+  // нельзя. Все — отдельной кнопкой, с числом.
+  const shown = entries.slice(0, panel.limit);
+  const all = shown.length > 0 && shown.every((e) => selected.includes(e.name));
+  const unseen = entries.length - shown.length;
 
   return (
     <section
@@ -611,14 +615,24 @@ const PanelView: React.FC<{
             </label>
             <ViewSwitch ru={ru} side={side} view={view} onChange={setView} />
           </div>
+          {unseen > 0 && all && chosen.length < entries.length && (
+            <div className="flex flex-wrap items-center gap-2 px-2 py-1 text-[11px] text-[var(--status-warn)]" data-testid={`explorer-only-shown-${side}`}>
+              <span>
+                {t(`Отмечены только показанные: ${chosen.length} из ${entries.length}.`, `Only the shown ones are selected: ${chosen.length} of ${entries.length}.`)}
+              </span>
+              <button type="button" className="ms-btn-secondary text-[11px] py-0.5 px-2" onClick={() => panel.setSelected(entries.map((e) => e.name))}>
+                {t(`Отметить все ${entries.length}`, `Select all ${entries.length}`)}
+              </button>
+            </div>
+          )}
           <EntriesView
             ru={ru}
             view={view}
             place={place}
-            entries={entries.slice(0, panel.limit)}
+            entries={shown}
             selected={selected}
             all={all}
-            onAll={() => panel.setSelected(all ? [] : entries.map((e) => e.name))}
+            onAll={() => panel.setSelected(all ? [] : shown.map((e) => e.name))}
             onUp={place.parts.length > 0 ? () => panel.go({ parts: place.parts.slice(0, -1) }) : undefined}
             onToggle={toggle}
             onPick={pick}
@@ -637,7 +651,10 @@ const PanelView: React.FC<{
       <footer className="flex flex-wrap justify-between gap-x-3 px-2.5 py-1.5 border-t border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)]">
         <span>
           {chosen.length
-            ? t(`Выбрано: ${chosen.length}${size ? `, ${ex.sizeText(size, ru)}` : ''}`, `Selected: ${chosen.length}${size ? `, ${ex.sizeText(size, ru)}` : ''}`)
+            ? t(
+                `Выбрано: ${chosen.length}${unseen > 0 ? ` из ${entries.length}` : ''}${size ? `, ${ex.sizeText(size, ru)}` : ''}`,
+                `Selected: ${chosen.length}${unseen > 0 ? ` of ${entries.length}` : ''}${size ? `, ${ex.sizeText(size, ru)}` : ''}`,
+              )
             : listing
               ? t(`Всего: ${entries.length}`, `Items: ${entries.length}`)
               : ''}
