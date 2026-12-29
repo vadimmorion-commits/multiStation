@@ -320,6 +320,7 @@ test('телефон 390 px: касания, долгое нажатие, пер
     expect(input()).toContain('"unit":33');
     await session.getByTestId('remote-enter').click();
     await expect.poll(() => input()).toContain('"scan":28');
+    await expect(keys).toHaveValue('');
     await session.getByTestId('remote-esc').click();
     await expect.poll(() => input()).toContain('"scan":1');
     await session.getByTestId('remote-tab').click();

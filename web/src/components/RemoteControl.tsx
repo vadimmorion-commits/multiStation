@@ -758,11 +758,18 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     send({ t: 'key', code: which === 'ctrl' ? 'ControlLeft' : 'AltLeft', down: next });
   };
 
+  // Отправили Enter — строка на телефоне пустая, как в чате; набранное уже на компьютере.
+  const clearTyped = () => {
+    lastText.current = '';
+    if (touchInput.current) touchInput.current.value = '';
+  };
+
   const onTouchKeyboardKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
       e.preventDefault();
       const code = e.key === 'Enter' ? 'Enter' : e.key === 'Tab' ? 'Tab' : 'Escape';
       send({ t: 'key', code, down: true }, { t: 'key', code, down: false });
+      if (code === 'Enter') clearTyped();
     } else if (e.key === 'Backspace' && !e.currentTarget.value) {
       e.preventDefault();
       send({ t: 'key', code: 'Backspace', down: true }, { t: 'key', code: 'Backspace', down: false });
@@ -858,7 +865,10 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
           <button type="button" className={tool} onClick={() => tap('Tab')} data-testid="remote-tab">
             Tab
           </button>
-          <button type="button" className={tool} onClick={() => tap('Enter')} data-testid="remote-enter">
+          <button type="button" className={tool} onClick={() => {
+              tap('Enter');
+              clearTyped();
+            }} data-testid="remote-enter">
             Enter
           </button>
           <button
