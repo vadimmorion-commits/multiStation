@@ -23,12 +23,16 @@ const MAX_BODY: usize = 16 * 1024;
 pub(crate) const INVITE_EVERY: Duration = Duration::from_secs(5);
 /// Свой ограничитель показа.
 const SESSION_RPS: u32 = 100;
+/// Сколько окно напоминает, чем закончился показ.
+const LAST_KEPT: Duration = Duration::from_secs(120);
+/// Сколько начало показа ждёт ответа на приглашение; дальше оно доходит в фоне.
+const INVITE_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct State {
     current: Mutex<Option<Share>>,
     /// Последний закончившийся показ: окно объясняет, почему он прекратился.
-    last: Mutex<Option<Value>>,
+    last: Mutex<Option<(Instant, Value)>>,
     /// Начинается по одному: пока создаётся плашка, второй запрос ждёт.
     starting: tokio::sync::Mutex<()>,
 }
@@ -102,7 +106,9 @@ pub fn last(node: &Node) -> Option<Value> {
         .last
         .lock()
         .expect("screen share lock")
-        .clone()
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < LAST_KEPT)
+        .map(|(_, v)| v.clone())
 }
 
 /// Начать показ монитора `monitor` устройству `device_id`. Сначала плашка: без неё показа нет.
@@ -181,7 +187,13 @@ pub async fn start(node: &Arc<Node>, device_id: &str, monitor: usize) -> AppResu
     );
     let _ =
         crate::notifications::emit(node, "security", "Вы показываете экран", &target.name, None);
-    invite(node, &id).await;
+    // Зритель может быть выключен: показывающий не ждёт, пока истечёт соединение.
+    let sending = {
+        let node = Arc::clone(node);
+        let id = id.clone();
+        tokio::spawn(async move { invite(&node, &id).await })
+    };
+    let _ = tokio::time::timeout(INVITE_WAIT, sending).await;
     spawn_watchdog(Arc::clone(node), id);
     Ok(current(node).map_or_else(
         || json!({ "ok": false, "error": last(node).map(|l| l["reason"].clone()) }),
@@ -265,8 +277,10 @@ pub fn end(node: &Arc<Node>, id: Option<&str>, reason: &str) -> bool {
         .sharer
         .last
         .lock()
-        .expect("screen share lock") =
-        Some(json!({ "id": id, "device_name": device_name, "reason": reason }));
+        .expect("screen share lock") = Some((
+        Instant::now(),
+        json!({ "id": id, "device_name": device_name, "reason": reason }),
+    ));
     crate::applog::important(
         node,
         "info",

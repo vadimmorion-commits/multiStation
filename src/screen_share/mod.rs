@@ -53,6 +53,11 @@ impl ScreenShare {
         self.silence_ms.store(silence_ms, Ordering::SeqCst);
     }
 
+    /// Только для тестов: как после перезапуска программы у зрителя.
+    pub fn forget_invites_for_tests(&self) {
+        self.viewer.forget_invites();
+    }
+
     fn join_wait(&self) -> Duration {
         Duration::from_millis(self.join_wait_ms.load(Ordering::SeqCst))
     }

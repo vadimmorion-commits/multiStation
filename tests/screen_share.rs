@@ -392,3 +392,45 @@ async fn invites_and_viewers_from_outside_are_rejected() {
         }
     }
 }
+
+/// Программа у зрителя закрыта: показ ждёт, приглашение повторяется и доходит, когда она открылась.
+#[tokio::test]
+async fn invitation_is_repeated_until_the_viewer_is_reachable() {
+    let (a, b) = pair().await;
+    let address = |url: &str| {
+        a.node
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE devices SET address=?1 WHERE device_id=?2",
+                [url.to_string(), b.id()],
+            )
+            .unwrap();
+    };
+    // Свободный порт, на котором никто не слушает.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    address(&closed);
+    let reply = start(&a, &b).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["sharing"]["delivered"], false);
+    assert!(viewer::invites(&b.node).is_empty());
+    assert_eq!(a.screen.banner().as_deref(), Some("Ноутбук"));
+
+    // Показывающий запоминает адрес на момент начала: новый действует со следующего показа.
+    assert!(sharer::end(&a.node, None, "local"));
+    address(&b.url);
+    assert_eq!(start(&a, &b).await["sharing"]["delivered"], true);
+    let first = viewer::invites(&b.node)[0]["id"].clone();
+    // Зритель перезапустил программу и забыл приглашение: оно приходит снова.
+    b.node.screen_share.forget_invites_for_tests();
+    assert!(viewer::invites(&b.node).is_empty());
+    wait_until("повторное приглашение", || {
+        !viewer::invites(&b.node).is_empty()
+    })
+    .await;
+    assert_eq!(viewer::invites(&b.node)[0]["id"], first);
+}

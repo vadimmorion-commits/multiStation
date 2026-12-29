@@ -53,6 +53,10 @@ impl State {
         invites
     }
 
+    pub(crate) fn forget_invites(&self) {
+        self.invites.lock().expect("invites lock").clear();
+    }
+
     fn handle(&self, id: &str) {
         let mut handled = self.handled.lock().expect("handled lock");
         handled.push_back(id.to_string());
