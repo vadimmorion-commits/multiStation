@@ -31,7 +31,11 @@ const MAX_PENDING: usize = 16;
 /// Тело запроса сеанса не больше.
 const MAX_BODY: usize = 64 * 1024;
 /// Не чаще 15 кадров в секунду; без изменений ответ ждёт не дольше [`FRAME_WAIT`].
-const FRAME_INTERVAL: Duration = Duration::from_millis(66);
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// Экономный режим для слабой сети: реже, меньше и грубее.
+const ECONOMY_INTERVAL: Duration = Duration::from_millis(150);
+const QUALITY: i32 = 60;
+const ECONOMY_QUALITY: i32 = 35;
 const FRAME_WAIT: Duration = Duration::from_millis(800);
 /// Свой ограничитель сеанса (общий peer-ограничитель его запросы не считает).
 const SESSION_RPS: u32 = 150;
@@ -81,6 +85,7 @@ struct Session {
 #[derive(Default)]
 struct Capture {
     monitor: usize,
+    eco: bool,
     previous: Option<Image>,
     taken: Option<Instant>,
 }
@@ -806,6 +811,9 @@ pub struct FrameRequest {
     pub full: bool,
     #[serde(default)]
     pub monitor: usize,
+    /// Экономный режим.
+    #[serde(default)]
+    pub eco: bool,
 }
 
 fn alive(node: &Node, sid: &str) -> bool {
@@ -830,16 +838,23 @@ fn shoot(
     backend: &dyn Backend,
     monitor: &Monitor,
     previous: Option<Image>,
+    eco: bool,
 ) -> (Option<Image>, Option<Shot>) {
-    let Some(image) = backend.capture(monitor) else {
+    let Some(mut image) = backend.capture(monitor) else {
         return (None, None);
+    };
+    let quality = if eco {
+        image = frame::economy(&image);
+        ECONOMY_QUALITY
+    } else {
+        QUALITY
     };
     let full = previous
         .as_ref()
         .is_none_or(|p| p.width != image.width || p.height != image.height);
     let mut tiles = Vec::new();
     for rect in frame::changed(previous.as_ref(), &image) {
-        match backend.encode_jpeg(&image, rect) {
+        match backend.encode_jpeg(&image, rect, quality) {
             Some(jpeg) => tiles.push((rect, jpeg)),
             None => return (None, None),
         }
@@ -884,10 +899,17 @@ pub async fn frame(
     }
     let index = request.monitor.min(monitors.len() - 1);
     let monitor = monitors[index];
-    if request.full || index != capture.monitor {
+    if request.full || index != capture.monitor || request.eco != capture.eco {
         capture.previous = None;
         capture.monitor = index;
+        capture.eco = request.eco;
     }
+    let eco = request.eco;
+    let interval = if eco {
+        ECONOMY_INTERVAL
+    } else {
+        FRAME_INTERVAL
+    };
     if let Some(s) = node
         .remote
         .host
@@ -902,7 +924,7 @@ pub async fn frame(
     let deadline = Instant::now() + FRAME_WAIT;
     let packet = loop {
         if let Some(taken) = capture.taken {
-            tokio::time::sleep_until((taken + FRAME_INTERVAL).into()).await;
+            tokio::time::sleep_until((taken + interval).into()).await;
         }
         if !alive(&node, &sid) {
             return Err(ended());
@@ -911,7 +933,7 @@ pub async fn frame(
         let previous = capture.previous.take();
         let shooter = Arc::clone(&backend);
         let (image, shot) =
-            tokio::task::spawn_blocking(move || shoot(shooter.as_ref(), &monitor, previous))
+            tokio::task::spawn_blocking(move || shoot(shooter.as_ref(), &monitor, previous, eco))
                 .await
                 .map_err(|_| AppError::internal("capture failed"))?;
         capture.previous = image;

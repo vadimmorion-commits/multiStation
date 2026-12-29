@@ -77,14 +77,14 @@ export function parseFrame(buffer: ArrayBuffer): RemoteFrame {
   return { w: json.w, h: json.h, monitor: json.monitor, full: !!json.full, available: !!json.available, tiles };
 }
 
-export async function fetchFrame(view: string, full: boolean, monitor: number, signal: AbortSignal): Promise<RemoteFrame> {
+export async function fetchFrame(view: string, full: boolean, monitor: number, eco: boolean, signal: AbortSignal): Promise<RemoteFrame> {
   const path = `/api/remote/view/${view}/frame`;
   let res: Response;
   try {
     res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ full, monitor }),
+      body: JSON.stringify({ full, monitor, eco }),
       signal,
     });
   } catch (e: any) {

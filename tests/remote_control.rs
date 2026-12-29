@@ -175,6 +175,7 @@ async fn session_shows_the_screen_takes_input_and_releases_keys_on_close() {
         &a.node,
         &view,
         FrameRequest {
+            eco: false,
             full: false,
             monitor: 1,
         },

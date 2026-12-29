@@ -260,6 +260,10 @@ function textInputEvents(text: string): RemoteInput[] {
 /** Больше этого картинка пальцами не увеличивается (широкий экран на узком телефоне — примерно пятикратно). */
 const MAX_ZOOM = 8;
 
+/** Единиц колеса на точку движения пальцев (120 — один щелчок колеса). */
+const SCROLL_SPEED = 2.5;
+const ECO_KEY = 'dpp_remote_eco';
+
 /** Точка указателя в долях показываемого экрана; `null` — мимо изображения (поля вокруг при подгонке). */
 function screenPoint(canvas: HTMLCanvasElement, clientX: number, clientY: number, clamp: boolean) {
   const box = canvas.getBoundingClientRect();
@@ -284,6 +288,10 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const [ended, setEnded] = useState('');
   // Переспрашиваем: кнопку легко задеть пальцем.
   const [leaving, setLeaving] = useState(false);
+  // Экономный режим для слабой сети; выбор помнится на этом устройстве.
+  const [eco, setEco] = useState(() => localStorage.getItem(ECO_KEY) === '1');
+  const ecoRef = useRef(eco);
+  ecoRef.current = eco;
   const root = useRef<HTMLDivElement | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const monitorRef = useRef(monitor);
@@ -319,6 +327,8 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   }
   const touches = useRef(new Map<number, TouchTrack>());
   const pinch = useRef<{
+    // Что делают два пальца: пока неясно, увеличивают или прокручивают. Решается один раз за жест.
+    kind?: 'zoom' | 'scroll';
     dist: number;
     midX: number;
     midY: number;
@@ -393,6 +403,8 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
       for (const event of events) {
         const last = queue.current[queue.current.length - 1];
         if (event.t === 'move' && last?.t === 'move') queue.current[queue.current.length - 1] = event;
+        else if (event.t === 'wheel' && last?.t === 'wheel')
+          queue.current[queue.current.length - 1] = { t: 'wheel', dx: last.dx + event.dx, dy: last.dy + event.dy };
         else queue.current.push(event);
       }
       void flush();
@@ -416,11 +428,21 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     let full = true;
     let failures = 0;
     let stopped = false;
+    const ask = () => {
+      const reply = fetchFrame(session.view, full, monitorRef.current, ecoRef.current, abort.signal);
+      // Заранее запрошенный кадр могут так и не взять (окно закрыли) — отказ не должен всплывать сам.
+      reply.catch(() => {});
+      return reply;
+    };
     void (async () => {
+      let next: ReturnType<typeof ask> | null = null;
       while (!stopped && !over.current) {
         try {
-          const frame = await fetchFrame(session.view, full, monitorRef.current, abort.signal);
+          const frame = await (next ?? ask());
           failures = 0;
+          full = false;
+          // Следующий кадр снимается и идёт по сети, пока этот разбирается и рисуется.
+          next = ask();
           const images = await Promise.all(
             frame.tiles.map((t) => createImageBitmap(new Blob([t.data], { type: 'image/jpeg' }))),
           );
@@ -439,9 +461,10 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
             if (images.length > 0) setPicture(true);
           }
           setAvailable(frame.available);
-          full = false;
         } catch (e) {
           if (stopped) return;
+          // Упреждающий кадр отбрасываем: после сбоя нужен весь экран.
+          next = null;
           full = true;
           failures += 1;
           if ((e instanceof ApiError && e.code === 'remote_ended') || failures > 5) {
@@ -690,9 +713,36 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
         };
         pinch.current = g;
       }
-      const dist = Math.max(1, Math.hypot(b.lastX - a.lastX, b.lastY - a.lastY));
       const midX = (a.lastX + b.lastX) / 2;
       const midY = (a.lastY + b.lastY) / 2;
+      if (!g.kind) {
+        const [ax, ay, bx, by] = [a.lastX - a.startX, a.lastY - a.startY, b.lastX - b.startX, b.lastY - b.startY];
+        const la = Math.hypot(ax, ay);
+        const lb = Math.hypot(bx, by);
+        if (la > 8 && lb > 8) {
+          // В одну сторону — прокрутка, навстречу или врозь — увеличение.
+          g.kind = (ax * bx + ay * by) / (la * lb) > 0.5 ? 'scroll' : 'zoom';
+          if (g.kind === 'scroll') {
+            // Колесо крутит то окно, над которым указатель.
+            sendMoveAt(g.midX, g.midY);
+            g.midX = midX;
+            g.midY = midY;
+          }
+        } else if (Math.max(la, lb) > 40) g.kind = 'zoom';
+        if (!g.kind) return;
+      }
+      if (g.kind === 'scroll') {
+        // Содержимое идёт за пальцами, как на телефоне.
+        const dx = Math.round((g.midX - midX) * SCROLL_SPEED);
+        const dy = Math.round((midY - g.midY) * SCROLL_SPEED);
+        if (dx || dy) {
+          send({ t: 'wheel', dx, dy });
+          g.midX = midX;
+          g.midY = midY;
+        }
+        return;
+      }
+      const dist = Math.max(1, Math.hypot(b.lastX - a.lastX, b.lastY - a.lastY));
       const zoom = Math.min(MAX_ZOOM, Math.max(1, (g.zoom * dist) / g.dist));
       const next =
         zoom <= 1.001
@@ -894,6 +944,19 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
               {ru ? 'Повернуть' : 'Rotate'}
             </button>
           )}
+          <button
+            type="button"
+            className={eco ? toolActive : tool}
+            aria-pressed={eco}
+            title={ru ? 'Для слабой сети: чёрно-белое, грубее и реже' : 'For a slow network: black and white, coarser and less often'}
+            onClick={() => {
+              localStorage.setItem(ECO_KEY, eco ? '0' : '1');
+              setEco(!eco);
+            }}
+            data-testid="remote-eco"
+          >
+            {ru ? 'Экономный' : 'Economy'}
+          </button>
           <button type="button" className={tool} onClick={toggleFullscreen}>
             {fullscreen ? (ru ? 'Выйти из полного экрана' : 'Exit full screen') : ru ? 'Во весь экран' : 'Full screen'}
           </button>

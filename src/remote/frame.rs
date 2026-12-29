@@ -20,6 +20,40 @@ pub struct Rect {
     pub h: u32,
 }
 
+/// Для слабой сети: картинка уменьшается в целое число раз (не шире ~1000 точек) и становится чёрно-белой.
+pub fn economy(image: &Image) -> Image {
+    let factor = image.width.div_ceil(1000).max(1);
+    let (width, height) = (
+        (image.width / factor).max(1),
+        (image.height / factor).max(1),
+    );
+    let stride = image.width as usize * 4;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            // Среднее по квадрату, чтобы мелкий текст не пропадал.
+            let (mut sum, mut count) = (0u32, 0u32);
+            for dy in 0..factor.min(image.height - y * factor) {
+                let from = (y * factor + dy) as usize * stride + (x * factor) as usize * 4;
+                let len = factor.min(image.width - x * factor) as usize * 4;
+                for p in image.pixels[from..from + len].chunks_exact(4) {
+                    // BGRX.
+                    sum +=
+                        (u32::from(p[0]) * 29 + u32::from(p[1]) * 150 + u32::from(p[2]) * 77) >> 8;
+                    count += 1;
+                }
+            }
+            let gray = (sum / count.max(1)) as u8;
+            pixels.extend_from_slice(&[gray, gray, gray, 255]);
+        }
+    }
+    Image {
+        width,
+        height,
+        pixels,
+    }
+}
+
 fn tile_changed(a: &Image, b: &Image, r: Rect) -> bool {
     let stride = a.width as usize * 4;
     (r.y..r.y + r.h).any(|y| {
@@ -111,6 +145,23 @@ pub fn header(packet: &[u8]) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn economy_frame_is_smaller_and_gray() {
+        let mut pixels = vec![0u8; 1921 * 4 * 4];
+        // Левый верхний квадрат 2×2: чистый красный (BGRX).
+        for at in [0, 4, 1921 * 4, 1921 * 4 + 4] {
+            pixels[at + 2] = 255;
+        }
+        let small = economy(&Image {
+            width: 1921,
+            height: 4,
+            pixels,
+        });
+        assert_eq!((small.width, small.height), (960, 2));
+        assert_eq!(small.pixels.len(), 960 * 2 * 4);
+        assert_eq!(&small.pixels[..4], &[76, 76, 76, 255]);
+    }
 
     fn image(width: u32, height: u32) -> Image {
         Image {

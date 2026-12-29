@@ -309,6 +309,24 @@ test('телефон 390 px: касания, долгое нажатие, пер
     await touch('touchEnd', []);
     await expect.poll(() => screen.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(zoomed);
 
+    // Два пальца в одну сторону — прокрутка колесом, картинка не увеличивается.
+    await session.getByTestId('remote-scale').click();
+    await expect.poll(() => screen.evaluate((el) => (el as HTMLElement).style.transform)).toBe('');
+    const wheels = count('Wheel');
+    await touch('touchStart', [{ x: cx - 30, y: cy, id: 20 }, { x: cx + 30, y: cy, id: 21 }]);
+    await touch('touchMove', [{ x: cx - 30, y: cy - 20, id: 20 }, { x: cx + 30, y: cy - 20, id: 21 }]);
+    await touch('touchMove', [{ x: cx - 30, y: cy - 60, id: 20 }, { x: cx + 30, y: cy - 60, id: 21 }]);
+    await touch('touchEnd', []);
+    await expect.poll(() => count('Wheel')).toBeGreaterThan(wheels);
+    expect(await screen.evaluate((el) => (el as HTMLElement).style.transform)).toBe('');
+
+    // Экономный режим: картинка приходит уменьшенной и возвращается обратно.
+    const full = await screen.getAttribute('width');
+    await session.getByTestId('remote-eco').click();
+    await expect(session.getByTestId('remote-eco')).toHaveAttribute('aria-pressed', 'true');
+    await session.getByTestId('remote-eco').click();
+    await expect(screen).toHaveAttribute('width', full!);
+
     // «Настоящий размер» на телефоне — увеличение: картинку можно двигать пальцем, мышь не тащится.
     const scale = session.getByTestId('remote-scale');
     // Картинка уже увеличена двумя пальцами: сначала вернуть по размеру окна.

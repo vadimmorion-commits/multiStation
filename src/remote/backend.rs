@@ -67,7 +67,8 @@ pub trait Backend: Send + Sync {
     fn monitors(&self) -> Vec<Monitor>;
     /// Снимок монитора с курсором. `None` — экран сейчас не снять (экран входа, окно запроса прав).
     fn capture(&self, monitor: &Monitor) -> Option<Image>;
-    fn encode_jpeg(&self, image: &Image, rect: Rect) -> Option<Vec<u8>>;
+    /// `quality` — качество JPEG, 1–100.
+    fn encode_jpeg(&self, image: &Image, rect: Rect, quality: i32) -> Option<Vec<u8>>;
     fn input(&self, actions: &[Action]);
     /// Показывает плашку поверх всех окон; `on_disconnect` — нажата «Отключить» (или плашку закрыли).
     /// `None` — плашку показать не удалось: тогда сеанс не начинается.
@@ -91,7 +92,7 @@ impl Backend for Unsupported {
     fn capture(&self, _: &Monitor) -> Option<Image> {
         None
     }
-    fn encode_jpeg(&self, _: &Image, _: Rect) -> Option<Vec<u8>> {
+    fn encode_jpeg(&self, _: &Image, _: Rect, _: i32) -> Option<Vec<u8>> {
         None
     }
     fn input(&self, _: &[Action]) {}
@@ -261,7 +262,7 @@ impl Backend for Fake {
         })
     }
 
-    fn encode_jpeg(&self, _: &Image, _: Rect) -> Option<Vec<u8>> {
+    fn encode_jpeg(&self, _: &Image, _: Rect, _: i32) -> Option<Vec<u8>> {
         Some(FAKE_JPEG.to_vec())
     }
 

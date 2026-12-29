@@ -27,9 +27,6 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// Качество JPEG плиток.
-const QUALITY: i32 = 60;
-
 /// Поток видит настоящие физические точки, пока значение живо.
 struct Dpi(DPI_AWARENESS_CONTEXT);
 
@@ -269,7 +266,7 @@ impl Backend for Windows {
         }
     }
 
-    fn encode_jpeg(&self, image: &Image, rect: Rect) -> Option<Vec<u8>> {
+    fn encode_jpeg(&self, image: &Image, rect: Rect, quality: i32) -> Option<Vec<u8>> {
         const JPEG_ENCODER: GUID = GUID::from_u128(0x557cf401_1a04_11d3_9a73_0000f81ef32e);
         const ENCODER_QUALITY: GUID = GUID::from_u128(0x1d5be4b5_fa4a_452d_9cdd_5db35105e7eb);
         const PIXEL_FORMAT_32BPP_RGB: i32 = 0x0002_2009;
@@ -303,7 +300,7 @@ impl Backend for Windows {
             let mut stream: *mut c_void = null_mut();
             let mut out = None;
             if CreateStreamOnHGlobal(null_mut(), 1, &mut stream) >= 0 && !stream.is_null() {
-                let mut quality = QUALITY;
+                let mut quality = quality;
                 let params = gp::EncoderParameters {
                     Count: 1,
                     Parameter: [gp::EncoderParameter {
