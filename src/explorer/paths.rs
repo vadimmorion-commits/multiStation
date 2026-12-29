@@ -213,13 +213,21 @@ impl Policy {
         &k[skip.min(k.len())..]
     }
 
+    /// Часть ниже корня диска в нижнем регистре: правила Windows не различают регистр на любой системе.
+    fn windows_rest(&self, k: &[String]) -> Vec<String> {
+        self.below_drive(k)
+            .iter()
+            .map(|s| s.to_lowercase())
+            .collect()
+    }
+
     /// Раскрытый путь в закрытом месте.
     pub fn is_denied(&self, path: &Path) -> bool {
         let Some(k) = key(path) else {
             return true;
         };
         self.deny.iter().any(|d| k.starts_with(d))
-            || (self.windows_rules && windows_system(self.below_drive(&k)))
+            || (self.windows_rules && windows_system(&self.windows_rest(&k)))
     }
 
     /// Внутри этой папки есть закрытое место: такую папку нельзя переносить и отправлять в корзину целиком.
@@ -234,7 +242,7 @@ impl Policy {
             return false;
         }
         // Диск целиком, `Users` и сам профиль содержат системные места и `AppData`.
-        let rest = self.below_drive(&k);
+        let rest = self.windows_rest(&k);
         rest.is_empty() || (rest[0] == "users" && rest.len() <= 2)
     }
 }
