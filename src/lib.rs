@@ -3,6 +3,8 @@ pub mod admin;
 pub mod analytics;
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "android")]
+mod android_remote;
 pub mod api;
 pub mod applog;
 pub mod attachments;

@@ -116,16 +116,17 @@ impl Held {
         }
     }
 
-    /// Отпускает всё зажатое.
+    /// Отпускает всё зажатое. Перед кнопками мыши — [`Action::Cancel`]: это не щелчок и не конец перетаскивания.
     pub fn release(&mut self) -> Vec<Action> {
         let keys = std::mem::take(&mut self.keys);
         let buttons = std::mem::take(&mut self.buttons);
-        buttons
+        (!buttons.is_empty())
+            .then_some(Action::Cancel)
             .into_iter()
-            .map(|button| Action::Button {
+            .chain(buttons.into_iter().map(|button| Action::Button {
                 button,
                 down: false,
-            })
+            }))
             .chain(keys.into_iter().map(|(scan, extended)| Action::Key {
                 scan,
                 extended,
@@ -330,8 +331,9 @@ mod tests {
         assert!(held.apply(&key("KeyA", false), &MONITOR).is_empty());
         assert!(held.apply(&key("NoSuchKey", true), &MONITOR).is_empty());
         let up = held.release();
-        assert_eq!(up.len(), 3, "{up:?}");
-        assert!(up.iter().all(|a| matches!(
+        assert_eq!(up.len(), 4, "{up:?}");
+        assert_eq!(up[0], Action::Cancel);
+        assert!(up[1..].iter().all(|a| matches!(
             a,
             Action::Key { down: false, .. } | Action::Button { down: false, .. }
         )));

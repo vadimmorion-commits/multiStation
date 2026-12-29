@@ -107,7 +107,7 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
   // Детский профиль: создать, вступить и отключить может только взрослый; приглашать и подтверждать — с разрешения.
   const role = useDeviceRole();
   const childProfile = role.child;
-  // Управление экраном пока только с компьютера Windows.
+  // Управлять чужим экраном умеют Windows и Android (это решает узел).
   const [remoteSupported, setRemoteSupported] = useState(false);
   useEffect(() => {
     fetchRemoteStatus()

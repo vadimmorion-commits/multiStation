@@ -65,6 +65,7 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
         "remote_screen",
         "remote_busy",
         "remote_ended",
+        "remote_declined",
         "remote_handshake",
         "remote_replay",
     ];
@@ -85,6 +86,11 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
     }
 }
 
+/// Сеанса на той стороне больше нет.
+fn is_over(code: Option<&str>) -> bool {
+    matches!(code, Some("remote_ended" | "remote_declined"))
+}
+
 async fn post(node: &Node, url: &str, body: Value) -> AppResult<Vec<u8>> {
     let unreachable = || error(StatusCode::BAD_GATEWAY, "remote_unreachable");
     let response = crate::sync::signed_post_json(node, url, body)
@@ -96,7 +102,7 @@ async fn post(node: &Node, url: &str, body: Value) -> AppResult<Vec<u8>> {
         return Ok(bytes.to_vec());
     }
     let code = remote_code(status, &bytes);
-    let status = if code == "remote_ended" {
+    let status = if is_over(Some(code)) {
         StatusCode::GONE
     } else {
         StatusCode::CONFLICT
@@ -300,6 +306,8 @@ pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
         "device_name": target.name,
         "monitors": monitors,
         "monitor": reply.monitor,
+        "phone": reply.phone,
+        "confirm": reply.confirm,
         "remembered": remembered,
     }))
 }
@@ -360,7 +368,7 @@ async fn exchange(
     let url = format!("{}/api/peer/remote/s/{}/{name}", view.base, view.sid);
     let body = json!({ "seq": seq, "box": crypto::b64_encode(&sealed) });
     let answer = post(node, &url, body).await.inspect_err(|e| {
-        if e.code == Some("remote_ended") {
+        if is_over(e.code) {
             forget(node, view_id);
         }
     })?;

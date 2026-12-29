@@ -45,6 +45,7 @@ async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
         "enabled": config.enabled,
         "has_password": config.password_hash.is_some(),
         "session": host::current(&node),
+        "phone": node.remote.backend().phone().then(|| json!({ "missing": node.remote.backend().missing() })),
         "journal": store::journal(&node, 30)?,
         "saved": store::saved_devices(&node)?,
     })))

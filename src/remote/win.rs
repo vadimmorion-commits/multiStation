@@ -380,6 +380,8 @@ impl Backend for Windows {
                         }
                         send(key_input(scan, flags));
                     }
+                    // Отпускания идут следом: Windows отдельного «отменить» не нужно.
+                    Action::Cancel => {}
                     Action::Text { unit } => {
                         send(key_input(unit, KEYEVENTF_UNICODE));
                         send(key_input(unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));

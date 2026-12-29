@@ -1,6 +1,7 @@
-//! Управляемый компьютер: кого принять, проверка пароля, единственный сеанс, кадры, ввод и конец сеанса.
+//! Управляемое устройство: кого принять, проверка пароля, единственный сеанс, кадры, ввод и конец сеанса. Телефон
+//! сверх пароля спрашивает согласие на месте: пока его нет, сеанс «ждёт» — ни кадров, ни ввода.
 
-use super::backend::{Backend, Banner, Monitor};
+use super::backend::{Backend, Banner, Consent, Monitor};
 use super::frame::{self, Image};
 use super::input::{Held, InputEvent, MAX_EVENTS};
 use super::{source_allowed, store, wire};
@@ -40,6 +41,8 @@ const FRAME_WAIT: Duration = Duration::from_millis(800);
 /// Свой ограничитель сеанса (общий peer-ограничитель его запросы не считает).
 const SESSION_RPS: u32 = 150;
 const HASH_PREFIX: &str = "argon2id";
+/// Отказов подряд до паузы на новые запросы.
+const DECLINES_BEFORE_PAUSE: u32 = 2;
 
 #[derive(Default)]
 pub struct HostState {
@@ -51,6 +54,10 @@ pub struct HostState {
     generation: AtomicU64,
     /// Запись настройки и чтение её вместе со счётчиком попыток не перемежаются.
     settings: Mutex<()>,
+    /// Отказы на телефоне подряд и до какого времени новые запросы не принимаются.
+    declines: Mutex<(u32, Option<Instant>)>,
+    /// Последний неподтверждённый запрос (номер и устройство): управляющему отвечают «отклонено», а не «завершён».
+    declined: Mutex<Option<(String, String)>>,
 }
 
 struct Pending {
@@ -77,8 +84,10 @@ struct Session {
     /// Показываемый монитор: в его координатах приходит мышь.
     monitor: Monitor,
     capture: Arc<tokio::sync::Mutex<Capture>>,
-    /// Плашка на экране; снимается вместе с сеансом.
+    /// Плашка на экране (на телефоне — вопрос, захват и знак); снимается вместе с сеансом.
     banner: Box<dyn Banner>,
+    /// Ещё не объявлен начавшимся: ждём согласия на телефоне.
+    waiting: bool,
     window: (Instant, u32),
 }
 
@@ -113,6 +122,7 @@ pub fn current(node: &Node) -> Option<Value> {
                 "device_id": s.device_id,
                 "device_name": s.device_name,
                 "started_at": s.started_at,
+                "waiting": s.banner.consent() != Consent::Granted,
             })
         })
 }
@@ -135,6 +145,16 @@ pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
         let Some(mut session) = slot.take() else {
             return false;
         };
+        // Неподтверждённому запросу отвечают «отклонено»: запоминаем до того, как сеанс исчезнет из виду.
+        if never_confirmed(&session)
+            && matches!(
+                reason,
+                "declined" | "unanswered" | "local" | "controller" | "lost" | "replaced"
+            )
+        {
+            *node.remote.host.declined.lock().expect("declined lock") =
+                Some((session.sid.clone(), session.device_id.clone()));
+        }
         // Под замком: после этого ввод этого сеанса уже не подаётся, а следующий сеанс ещё не начался.
         let up = session.held.release();
         if !up.is_empty() {
@@ -142,15 +162,22 @@ pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
         }
         session
     };
+    let never = never_confirmed(&session);
     let Session {
         banner,
         journal,
         device_name,
         device_id,
         started,
+        started_at,
         ..
     } = session;
     drop(banner);
+    if never {
+        refused_on_the_device(node, journal, &device_name, &device_id, started_at, reason);
+        return true;
+    }
+    node.remote.host.declines.lock().expect("declines lock").0 = 0;
     let seconds = started.elapsed().as_secs();
     if let Some(id) = journal {
         let _ = store::session_ended(node, id, crypto::now_unix(), reason);
@@ -170,6 +197,78 @@ pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
         None,
     );
     true
+}
+
+fn never_confirmed(session: &Session) -> bool {
+    session.waiting && session.banner.consent() != Consent::Granted
+}
+
+/// Запрос закончился, так и не подтверждённый: отклонили, промолчали или управляющий не дождался. Всё это —
+/// отказ: после двух подряд новые запросы ждут паузу.
+fn refused_on_the_device(
+    node: &Arc<Node>,
+    journal: Option<i64>,
+    device_name: &str,
+    device_id: &str,
+    started_at: i64,
+    reason: &str,
+) {
+    let reason = match reason {
+        "declined" | "local" => "declined",
+        "controller" | "lost" | "replaced" | "unanswered" => "unanswered",
+        // Выключили управление, сменили пароль, заблокировали: это не ответ на вопрос.
+        other => other,
+    };
+    if matches!(reason, "declined" | "unanswered") {
+        let mut declines = node.remote.host.declines.lock().expect("declines lock");
+        declines.0 = declines.0.saturating_add(1);
+        if declines.0 >= DECLINES_BEFORE_PAUSE {
+            declines.1 = Some(Instant::now() + node.remote.decline_pause());
+        }
+    }
+    if let Some(id) = journal {
+        let _ = store::session_ended(node, id, started_at, reason);
+    }
+    crate::applog::important(
+        node,
+        "warn",
+        "security",
+        "Управление экраном не подтверждено",
+        &format!("{device_name} ({device_id}), причина: {reason}"),
+    );
+    let _ = crate::notifications::emit(
+        node,
+        "security",
+        "Управление экраном не подтверждено",
+        device_name,
+        None,
+    );
+}
+
+/// Сколько секунд ещё не принимаются новые запросы после отказов.
+fn pause_left(node: &Node) -> Option<i64> {
+    let until = node.remote.host.declines.lock().expect("declines lock").1?;
+    let left = until.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then(|| left.as_secs_f64().ceil() as i64)
+}
+
+/// Сеанс начался на самом деле: запись в журнале программы и уведомление.
+fn announce_start(node: &Arc<Node>, device_name: &str, device_id: &str) {
+    node.remote.host.declines.lock().expect("declines lock").0 = 0;
+    crate::applog::important(
+        node,
+        "warn",
+        "security",
+        "Начат сеанс управления экраном",
+        &format!("{device_name} ({device_id})"),
+    );
+    let _ = crate::notifications::emit(
+        node,
+        "security",
+        "Вашим экраном управляют",
+        device_name,
+        None,
+    );
 }
 
 /// Почему этому устройству семьи нельзя управлять (кроме подписи: она проверяется на каждом запросе).
@@ -216,6 +315,23 @@ fn refused(code: &'static str) -> AppError {
 
 fn ended() -> AppError {
     error(StatusCode::GONE, "remote_ended")
+}
+
+/// Почему сеанса нет: запрос не подтвердили на телефоне или он просто закончился.
+fn gone(node: &Node, sid: &str, device_id: &str) -> AppError {
+    let declined = node
+        .remote
+        .host
+        .declined
+        .lock()
+        .expect("declined lock")
+        .as_ref()
+        .is_some_and(|(s, d)| s == sid && d == device_id);
+    if declined {
+        error(StatusCode::GONE, "remote_declined")
+    } else {
+        ended()
+    }
 }
 
 /// Общие проверки каждого запроса: домашняя сеть, подпись устройства семьи, не своё, не заблокированное, не детское.
@@ -330,6 +446,12 @@ pub struct OpenReply {
     pub monitors: Vec<Monitor>,
     #[serde(default)]
     pub monitor: usize,
+    /// Управляемый — телефон: касания и текст вместо мыши и клавиш.
+    #[serde(default)]
+    pub phone: bool,
+    /// На телефоне ещё должны подтвердить.
+    #[serde(default)]
+    pub confirm: bool,
 }
 
 /// Второй шаг: пароль. На одну пару ключей — одна попытка.
@@ -584,6 +706,15 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
     if let Some(sid) = previous {
         end(node, Some(&sid), "replaced");
     }
+    if let Some(code) = backend.missing() {
+        return failed(code);
+    }
+    if let Some(left) = pause_left(node) {
+        return OpenReply {
+            retry_after: left,
+            ..failed("remote_declined_wait")
+        };
+    }
     let cancelled = Arc::new(AtomicBool::new(false));
     let on_disconnect = {
         let node = Arc::downgrade(node);
@@ -598,6 +729,11 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
     };
     let Some(banner) = backend.banner(&start.device.name, on_disconnect) else {
         return failed("remote_banner");
+    };
+    let waiting = match banner.consent() {
+        Consent::Granted => false,
+        Consent::Waiting => true,
+        Consent::Declined => return failed("remote_banner"),
     };
     let started_at = crypto::now_unix();
     {
@@ -644,27 +780,27 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
                 ..Default::default()
             })),
             banner,
+            waiting,
             window: (now, 0),
         });
     }
-    crate::applog::important(
-        node,
-        "warn",
-        "security",
-        "Начат сеанс управления экраном",
-        &format!("{} ({})", start.device.name, start.device.device_id),
-    );
-    let _ = crate::notifications::emit(
-        node,
-        "security",
-        "Вашим экраном управляют",
-        &start.device.name,
-        None,
-    );
+    if waiting {
+        crate::applog::important(
+            node,
+            "info",
+            "security",
+            "Запрошено управление экраном, ждём подтверждения",
+            &format!("{} ({})", start.device.name, start.device.device_id),
+        );
+    } else {
+        announce_start(node, &start.device.name, &start.device.device_id);
+    }
     OpenReply {
         ok: true,
         monitors,
         monitor: index,
+        phone: backend.phone(),
+        confirm: waiting,
         ..Default::default()
     }
 }
@@ -683,7 +819,7 @@ fn spawn_watchdog(node: Arc<Node>, sid: String) {
 
 /// `false` — этого сеанса больше нет.
 fn watch(node: &Arc<Node>, sid: &str) -> bool {
-    let (device_id, ip, idle, banner) = {
+    let (device_id, ip, idle, banner, consent, waiting_for) = {
         let slot = node
             .remote
             .host
@@ -698,12 +834,25 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
             s.ip,
             s.last_seen.elapsed(),
             s.banner.alive(),
+            s.banner.consent(),
+            s.waiting.then(|| s.started.elapsed()),
         )
     };
     let reason = if node.shutdown_requested() {
         Some("shutdown")
+    } else if consent == Consent::Declined {
+        Some("declined")
+    } else if consent == Consent::Waiting
+        && waiting_for.is_some_and(|t| t > node.remote.confirm_within())
+    {
+        Some("unanswered")
     } else if !banner {
-        Some("banner")
+        // На телефоне это система прекратила захват экрана (или выключили службу ввода).
+        Some(if node.remote.backend().phone() {
+            "capture"
+        } else {
+            "banner"
+        })
     } else if idle > node.remote.end_after() {
         Some("lost")
     } else if !store::enabled(node) {
@@ -716,6 +865,25 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
     if let Some(reason) = reason {
         end(node, Some(sid), reason);
         return false;
+    }
+    if waiting_for.is_some() && consent == Consent::Granted {
+        let confirmed = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock")
+            .as_mut()
+            .filter(|s| s.sid == sid && s.waiting)
+            .map(|s| {
+                s.waiting = false;
+                // Длительность — с согласия, а не с вопроса.
+                s.started = Instant::now();
+                (s.device_name.clone(), s.device_id.clone())
+            });
+        if let Some((name, id)) = confirmed {
+            announce_start(node, &name, &id);
+        }
     }
     if idle > node.remote.release_after() {
         let mut slot = node
@@ -762,7 +930,7 @@ fn with_session<T>(
     let session = slot
         .as_mut()
         .filter(|s| s.sid == sid && s.device_id == device.device_id && s.ip == ip)
-        .ok_or_else(ended)?;
+        .ok_or_else(|| gone(node, sid, &device.device_id))?;
     if session.window.0.elapsed() >= Duration::from_secs(1) {
         session.window = (Instant::now(), 0);
     }
@@ -891,6 +1059,31 @@ pub async fn frame(
             ))
         },
     )?;
+    // Пока на телефоне не подтвердили, ничего не снимается: ждём недолго и отвечаем «ждём».
+    let asked = Instant::now();
+    loop {
+        let consent = node
+            .remote
+            .host
+            .session
+            .lock()
+            .expect("remote session lock")
+            .as_mut()
+            .filter(|s| s.sid == sid)
+            .map(|s| {
+                s.last_seen = Instant::now();
+                s.banner.consent()
+            })
+            .ok_or_else(|| gone(&node, &sid, &device.device_id))?;
+        if consent == Consent::Granted {
+            break;
+        }
+        if asked.elapsed() >= FRAME_WAIT {
+            let sealed = keys.seal_to_controller(wire::FRAME, seq, frame::waiting(0))?;
+            return Ok(octets(sealed));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let mut capture = capture.lock().await;
     let backend = node.remote.backend();
     let monitors = backend.monitors();
@@ -960,11 +1153,15 @@ pub async fn frame(
         session.last_seen = Instant::now();
     }
     let sealed = keys.seal_to_controller(wire::FRAME, seq, packet)?;
-    Ok((
+    Ok(octets(sealed))
+}
+
+fn octets(body: Vec<u8>) -> Response {
+    (
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
-        sealed,
+        body,
     )
-        .into_response())
+        .into_response()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -990,6 +1187,14 @@ pub async fn input(
             let request: InputRequest = serde_json::from_slice(&message.plain)?;
             if request.events.len() > MAX_EVENTS {
                 return Err(AppError::bad_request("too many events"));
+            }
+            // Ещё не подтвердили: ввод отбрасывается и не копится.
+            if session.banner.consent() != Consent::Granted {
+                return session.keys.seal_to_controller(
+                    wire::INPUT,
+                    message.seq,
+                    b"{\"ok\":true}".to_vec(),
+                );
             }
             let monitor = session.monitor;
             // Пропавшая посылка могла нести отпускание клавиши: сначала отпускаем всё.

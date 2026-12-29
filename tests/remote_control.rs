@@ -6,6 +6,7 @@ use dpp::remote::backend::{Action, Button, Fake};
 use dpp::remote::client::{self, Connect};
 use dpp::remote::host::{self, Change, FrameRequest};
 use dpp::remote::input::InputEvent;
+use dpp::remote::phone::{FakePhone, Phone};
 use dpp::remote::{frame, store, wire};
 use dpp::security::Proof;
 use dpp::{sync, AppError};
@@ -816,4 +817,195 @@ async fn showing_a_screen_and_controlling_another_are_separate() {
     let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
     assert_eq!(reply["error"], "remote_unsupported", "{reply}");
     assert!(host::current(&b.node).is_none());
+}
+
+/// Управляемый — «телефон»: подмена только того, что делает Android, всё остальное настоящее.
+async fn phone_pair() -> (Peer, Peer, Arc<FakePhone>) {
+    let (a, b) = pair().await;
+    let device = Arc::new(FakePhone::new(None, None));
+    b.node
+        .remote
+        .use_fake_for_tests(Arc::new(Phone::new(Arc::clone(&device))));
+    (a, b, device)
+}
+
+fn click(x: f64, y: f64) -> Vec<InputEvent> {
+    [true, false]
+        .map(|down| InputEvent::Button {
+            b: Button::Left,
+            down,
+            x,
+            y,
+        })
+        .to_vec()
+}
+
+async fn ended(b: &Peer) {
+    wait_until("конец запроса", || {
+        host::current(&b.node).is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_phone_shows_nothing_and_takes_nothing_until_confirmed_on_it() {
+    let (a, b, device) = phone_pair().await;
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        (&reply["phone"], &reply["confirm"]),
+        (&json!(true), &json!(true))
+    );
+    let view = reply["view"].as_str().unwrap().to_string();
+    assert_eq!(device.controller().as_deref(), Some("Ноутбук"));
+    assert_eq!(host::current(&b.node).unwrap()["waiting"], true);
+
+    let header = next_frame(&a, &view).await.unwrap();
+    assert_eq!(header["waiting"], true, "{header}");
+    assert!(header["tiles"].as_array().unwrap().is_empty());
+    client::input(&a.node, &view, click(0.5, 0.5))
+        .await
+        .unwrap();
+    assert!(device.commands().is_empty());
+    assert_eq!(device.grabs.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    device.allow();
+    let header = next_frame(&a, &view).await.unwrap();
+    assert_eq!(
+        (header["waiting"].as_bool(), header["w"].as_u64()),
+        (None, Some(360)),
+        "{header}"
+    );
+    assert_eq!(header["tiles"].as_array().unwrap().len(), 1);
+    client::input(&a.node, &view, click(0.0, 1.0))
+        .await
+        .unwrap();
+    client::input(
+        &a.node,
+        &view,
+        vec![InputEvent::Text {
+            text: "Привет".into(),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        device.commands(),
+        vec![
+            json!({ "c": "stroke", "points": [[0, 799]], "ms": 60 }),
+            json!({ "c": "text", "text": "Привет" }),
+        ]
+    );
+    wait_until("начало объявлено", || {
+        host::current(&b.node).is_some_and(|s| s["waiting"] == false)
+    })
+    .await;
+    // Повернули экран: кадр приходит с новыми сторонами.
+    device.rotate();
+    let turned = next_frame(&a, &view).await.unwrap();
+    assert_eq!(
+        (turned["w"].as_u64(), turned["full"].as_bool()),
+        (Some(800), Some(true))
+    );
+
+    // Кнопка зажата, и тут на телефоне нажали «Отключить»: начатое перетаскивание не выполняется.
+    let held = vec![
+        click(0.5, 0.5).remove(0),
+        InputEvent::Move { x: 0.9, y: 0.9 },
+    ];
+    client::input(&a.node, &view, held).await.unwrap();
+    device.disconnect();
+    ended(&b).await;
+    assert_eq!(device.commands().len(), 2);
+    assert!(device.controller().is_none(), "захват прекращён");
+    assert_eq!(journal(&b)[0]["reason"], "local");
+    assert_eq!(
+        next_frame(&a, &view).await.unwrap_err().code,
+        Some("remote_ended")
+    );
+
+    // Система сама прекратила захват.
+    let view = connect(&a, &b).await;
+    device.allow();
+    next_frame(&a, &view).await.unwrap();
+    device.lose();
+    ended(&b).await;
+    assert_eq!(journal(&b)[0]["reason"], "capture");
+    // Каждый новый сеанс спрашивает заново.
+    assert_eq!(device.asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["confirm"], true, "{reply}");
+    // Неверный пароль телефон даже не спрашивает.
+    let reply = connect_with(&a, &b, Some("wrong password"), false).await;
+    assert_eq!(reply["error"], "remote_password_wrong", "{reply}");
+    assert_eq!(device.asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn two_refusals_in_a_row_pause_new_requests() {
+    let (a, b, device) = phone_pair().await;
+    // Пауза с запасом: проверка пароля в отладочной сборке сама занимает секунды.
+    b.node.remote.set_confirm_for_tests(60_000, 20_000);
+    let asked = || device.asked.load(std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..2 {
+        let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let view = reply["view"].as_str().unwrap().to_string();
+        device.decline();
+        ended(&b).await;
+        assert_eq!(
+            next_frame(&a, &view).await.unwrap_err().code,
+            Some("remote_declined")
+        );
+        assert_eq!(journal(&b)[0]["reason"], "declined");
+    }
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["error"], "remote_declined_wait", "{reply}");
+    let left = reply["retry_after"].as_u64().unwrap();
+    assert!((1..=20).contains(&left), "{reply}");
+    assert_eq!(asked(), 2, "на телефоне вопрос не появился");
+
+    // После паузы спросить можно; согласие обнуляет счёт, один отказ паузы не даёт.
+    tokio::time::sleep(Duration::from_secs(left) + Duration::from_millis(200)).await;
+    let view = connect(&a, &b).await;
+    device.allow();
+    next_frame(&a, &view).await.unwrap();
+    client::close(&a.node, &view).await;
+    ended(&b).await;
+    connect(&a, &b).await;
+    device.decline();
+    ended(&b).await;
+    connect(&a, &b).await;
+    assert_eq!(asked(), 5);
+}
+
+#[tokio::test]
+async fn silence_and_abandoned_requests_count_as_refusals_and_the_input_service_is_required() {
+    let (a, b, device) = phone_pair().await;
+    device.set_missing(Some("remote_input_off"));
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["error"], "remote_input_off", "{reply}");
+    assert!(device.controller().is_none() && journal(&b).is_empty());
+    device.set_missing(None);
+
+    // Молчание на телефоне.
+    b.node.remote.set_confirm_for_tests(400, 60_000);
+    let view = connect(&a, &b).await;
+    ended(&b).await;
+    assert_eq!(journal(&b)[0]["reason"], "unanswered");
+    assert_eq!(journal(&b)[0]["seconds"], 0);
+    assert_eq!(
+        next_frame(&a, &view).await.unwrap_err().code,
+        Some("remote_declined")
+    );
+    // Управляющий не дождался и закрыл окно: вопрос убирается.
+    b.node.remote.set_confirm_for_tests(60_000, 60_000);
+    let view = connect(&a, &b).await;
+    client::close(&a.node, &view).await;
+    ended(&b).await;
+    assert!(device.controller().is_none());
+    assert_eq!(journal(&b)[0]["reason"], "unanswered");
+    let reply = connect_with(&a, &b, Some(PASSWORD), false).await;
+    assert_eq!(reply["error"], "remote_declined_wait", "{reply}");
+    assert!(reply["retry_after"].as_i64().unwrap() > 55);
 }

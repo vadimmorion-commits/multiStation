@@ -1,13 +1,14 @@
-//! Удалённое управление экраном компьютера, этап 1: компьютер → компьютер в домашней сети.
+//! Удалённое управление экраном компьютера или телефона в домашней сети.
 //!
 //! Управляемый принимает только устройства своей семьи (подпись ключом устройства), не заблокированные и не
 //! детские, только из домашней сети и только с паролем доступа; выключено по умолчанию; во время сеанса на экране
 //! плашка с кнопкой «Отключить». Права никогда не выдаются по признаку «запрос с 127.0.0.1»: наоборот, loopback
-//! отклоняется (так приходят пересылка посредника и Tor). Веб управляющего ходит только к своему узлу.
+//! отклоняется (так приходят пересылка посредника и Tor). Веб управляющего ходит только к своему узлу. Телефон сверх
+//! этого спрашивает согласие на месте перед каждым сеансом.
 //!
 //! Модули: [`host`] — управляемая сторона, [`client`] — управляющая, [`wire`] — шифрование канала, [`frame`] —
-//! плитки кадра, [`input`] — ввод, [`backend`] / `win` — всё, что трогает систему, [`store`] — `remote.db`,
-//! [`api`] — локальные и peer-маршруты.
+//! плитки кадра, [`input`] — ввод, [`backend`] / `win` / [`phone`] — всё, что трогает систему, [`store`] —
+//! `remote.db`, [`api`] — локальные и peer-маршруты.
 
 pub mod api;
 pub mod backend;
@@ -15,6 +16,7 @@ pub mod client;
 pub mod frame;
 pub mod host;
 pub mod input;
+pub mod phone;
 pub mod store;
 #[cfg(windows)]
 mod win;
@@ -32,15 +34,21 @@ pub const PEER_PREFIX: &str = "/api/peer/remote/";
 const RELEASE_AFTER_MS: u64 = 3_000;
 /// Молчание управляющего, после которого сеанс заканчивается.
 const END_AFTER_MS: u64 = 15_000;
+/// Сколько ждём ответа человека на телефоне: молчание — отказ.
+const CONFIRM_WITHIN_MS: u64 = 60_000;
+/// Пауза перед новым запросом после двух отказов подряд.
+const DECLINE_PAUSE_MS: u64 = 60_000;
 
 /// Состояние удалённого управления узла.
 pub struct RemoteState {
     backend: RwLock<Arc<dyn Backend>>,
-    /// Умею подключаться к чужому экрану: Windows и Android (показывать свой — только Windows).
+    /// Умею подключаться к чужому экрану (Windows и Android).
     control_allowed: AtomicBool,
     loopback_allowed: AtomicBool,
     release_after_ms: AtomicU64,
     end_after_ms: AtomicU64,
+    confirm_within_ms: AtomicU64,
+    decline_pause_ms: AtomicU64,
     pub(crate) store: Mutex<Option<rusqlite::Connection>>,
     pub(crate) host: host::HostState,
     pub(crate) client: client::ClientState,
@@ -55,6 +63,11 @@ fn fake_from_env() -> Option<Arc<dyn Backend>> {
     )) {
         let value = std::env::var_os("DPP_REMOTE_FAKE").filter(|v| !v.is_empty())?;
         let log = (value != "1").then(|| std::path::PathBuf::from(value));
+        // Подменённый «телефон»: в этом файле — ответ человека за ним.
+        if let Some(answers) = std::env::var_os("DPP_REMOTE_FAKE_PHONE").filter(|v| !v.is_empty()) {
+            let fake = phone::FakePhone::new(log, Some(answers.into()));
+            return Some(Arc::new(phone::Phone::new(fake)));
+        }
         Some(Arc::new(backend::Fake::new(log)))
     } else {
         None
@@ -72,7 +85,11 @@ fn system_backend() -> Arc<dyn Backend> {
     {
         Arc::new(win::Windows)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        Arc::new(phone::Phone::new(crate::android_remote::Android))
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         Arc::new(backend::Unsupported)
     }
@@ -89,6 +106,8 @@ impl Default for RemoteState {
             loopback_allowed: AtomicBool::new(loopback),
             release_after_ms: AtomicU64::new(RELEASE_AFTER_MS),
             end_after_ms: AtomicU64::new(END_AFTER_MS),
+            confirm_within_ms: AtomicU64::new(CONFIRM_WITHIN_MS),
+            decline_pause_ms: AtomicU64::new(DECLINE_PAUSE_MS),
             store: Mutex::new(None),
             host: Default::default(),
             client: Default::default(),
@@ -101,7 +120,7 @@ impl RemoteState {
         Arc::clone(&self.backend.read().expect("remote backend lock"))
     }
 
-    /// Умею показывать свой экран и принимать управление (только Windows).
+    /// Умею показывать свой экран и принимать управление (Windows и Android).
     pub fn can_host(&self) -> bool {
         self.backend().supported()
     }
@@ -135,6 +154,20 @@ impl RemoteState {
         self.release_after_ms
             .store(release_after_ms, Ordering::SeqCst);
         self.end_after_ms.store(end_after_ms, Ordering::SeqCst);
+    }
+
+    /// Только для тестов: короче срок ответа на телефоне и пауза после отказов.
+    pub fn set_confirm_for_tests(&self, within_ms: u64, pause_ms: u64) {
+        self.confirm_within_ms.store(within_ms, Ordering::SeqCst);
+        self.decline_pause_ms.store(pause_ms, Ordering::SeqCst);
+    }
+
+    fn confirm_within(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.confirm_within_ms.load(Ordering::SeqCst))
+    }
+
+    fn decline_pause(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.decline_pause_ms.load(Ordering::SeqCst))
     }
 
     fn release_after(&self) -> std::time::Duration {

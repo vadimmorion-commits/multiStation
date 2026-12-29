@@ -737,8 +737,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           <AccordionCard
             testId="sec-remote-accordion"
             icon="device"
-            title={lang === 'ru' ? 'Управление этим компьютером' : 'Remote control of this computer'}
-            subtitle={lang === 'ru' ? 'Экран, мышь и клавиатура с компьютеров семьи' : 'Screen, mouse and keyboard from family computers'}
+            title={lang === 'ru' ? 'Управление этим устройством' : 'Remote control of this device'}
+            subtitle={lang === 'ru' ? 'Экран и ввод с устройств семьи' : 'Screen and input from family devices'}
             panel="hide-title"
             {...block('secRemote')}
           >

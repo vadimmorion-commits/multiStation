@@ -31,6 +31,13 @@ object DppCore {
     external fun setInstallBridge(bridge: Any)
 
     external fun setApkPath(path: String)
+
+    /** Управление этим телефоном: мост для ядра, новый снимок экрана и то, что произошло с запросом. */
+    external fun setRemoteBridge(bridge: Any)
+
+    external fun remoteFrame(buffer: java.nio.ByteBuffer, width: Int, height: Int, stride: Int)
+
+    external fun remoteEvent(id: Int, event: Int)
 }
 
 /** Общее состояние между сервисом и экраном. */
