@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS remote_sessions (
     device_name TEXT NOT NULL,
     started_at  INTEGER NOT NULL,
     ended_at    INTEGER,
-    reason      TEXT NOT NULL DEFAULT ''
+    reason      TEXT NOT NULL DEFAULT '',
+    internet    INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -30,6 +31,15 @@ fn with<T>(node: &Node, run: impl FnOnce(&Connection) -> rusqlite::Result<T>) ->
     if slot.is_none() {
         let conn = Connection::open(node.data_dir.join(FILE))?;
         conn.execute_batch(SCHEMA)?;
+        // Журнал прежних версий — без отметки «через интернет».
+        let old = conn
+            .prepare("SELECT internet FROM remote_sessions LIMIT 1")
+            .is_err();
+        if old {
+            conn.execute_batch(
+                "ALTER TABLE remote_sessions ADD COLUMN internet INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
         // Сеансы, оборванные вместе с программой.
         conn.execute(
             "UPDATE remote_sessions SET ended_at=started_at, reason='interrupted' WHERE ended_at IS NULL",
@@ -107,11 +117,41 @@ pub fn set_attempts(node: &Node, failures: u32, next_attempt_at: i64) -> AppResu
     })
 }
 
-pub fn session_started(node: &Node, device_id: &str, name: &str, at: i64) -> AppResult<i64> {
+/// Связь через интернет на этом устройстве (и для звонков, и для приёма).
+#[derive(Debug, Default, Clone)]
+pub struct Internet {
+    pub enabled: bool,
+    /// Свой сервер-посредник; пусто — общедоступные серверы проекта iroh.
+    pub relay: String,
+}
+
+pub fn internet(node: &Node) -> AppResult<Internet> {
+    with(node, |c| {
+        Ok(Internet {
+            enabled: get(c, "internet")?.as_deref() == Some("1"),
+            relay: get(c, "internet_relay")?.unwrap_or_default(),
+        })
+    })
+}
+
+pub fn set_internet(node: &Node, enabled: bool, relay: &str) -> AppResult<()> {
+    with(node, |c| {
+        put(c, "internet", if enabled { "1" } else { "0" })?;
+        put(c, "internet_relay", relay)
+    })
+}
+
+pub fn session_started(
+    node: &Node,
+    device_id: &str,
+    name: &str,
+    at: i64,
+    internet: bool,
+) -> AppResult<i64> {
     with(node, |c| {
         c.execute(
-            "INSERT INTO remote_sessions(device_id, device_name, started_at) VALUES(?1, ?2, ?3)",
-            params![device_id, name, at],
+            "INSERT INTO remote_sessions(device_id, device_name, started_at, internet) VALUES(?1, ?2, ?3, ?4)",
+            params![device_id, name, at, internet],
         )?;
         let id = c.last_insert_rowid();
         c.execute(
@@ -136,7 +176,7 @@ pub fn session_ended(node: &Node, id: i64, at: i64, reason: &str) -> AppResult<(
 pub fn journal(node: &Node, limit: i64) -> AppResult<Vec<Value>> {
     with(node, |c| {
         let mut stmt = c.prepare(
-            "SELECT device_id, device_name, started_at, ended_at, reason FROM remote_sessions ORDER BY id DESC LIMIT ?1",
+            "SELECT device_id, device_name, started_at, ended_at, reason, internet FROM remote_sessions ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |r| {
             let started: i64 = r.get(2)?;
@@ -148,6 +188,7 @@ pub fn journal(node: &Node, limit: i64) -> AppResult<Vec<Value>> {
                 "ended_at": ended,
                 "seconds": ended.map(|e| (e - started).max(0)),
                 "reason": r.get::<_, String>(4)?,
+                "internet": r.get::<_, bool>(5)?,
             }))
         })?;
         rows.collect()

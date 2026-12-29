@@ -153,6 +153,8 @@ pub struct Fake {
     /// Сколько раз просили плашку и сколько миллисекунд она «создаётся».
     pub banner_calls: AtomicUsize,
     pub banner_delay_ms: AtomicU64,
+    /// Сколько миллисекунд «снимается» экран (медленный кадр).
+    pub capture_delay_ms: AtomicU64,
     /// Умеет ли эта подмена показывать свой экран (для проверки отказа управляемого узла).
     pub supports_host: AtomicBool,
 }
@@ -194,6 +196,7 @@ impl Fake {
             fail_banner: AtomicBool::new(false),
             banner_calls: AtomicUsize::new(0),
             banner_delay_ms: AtomicU64::new(0),
+            capture_delay_ms: AtomicU64::new(0),
             supports_host: AtomicBool::new(true),
         }
     }
@@ -252,6 +255,8 @@ impl Backend for Fake {
 
     fn capture(&self, monitor: &Monitor) -> Option<Image> {
         self.captures.fetch_add(1, Ordering::SeqCst);
+        let delay = self.capture_delay_ms.load(Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(delay));
         let (width, height) = (monitor.w as u32, monitor.h as u32);
         let mut pixels = vec![0; (width * height * 4) as usize];
         pixels[0] = self.screen().mark;

@@ -31,6 +31,9 @@ object DppCore {
     external fun setInstallBridge(bridge: Any)
 
     external fun setApkPath(path: String)
+
+    /** Контекст приложения для связи через интернет: без него она не включается. */
+    external fun setAppContext(context: Any)
 }
 
 /** Общее состояние между сервисом и экраном. */

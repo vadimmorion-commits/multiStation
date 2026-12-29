@@ -10,7 +10,27 @@ export interface RemoteJournalItem {
   ended_at: number | null;
   seconds: number | null;
   reason: string | null;
+  /** Сеанс шёл через интернет. */
+  internet: boolean;
 }
+
+/** Управление экраном через интернет на этом устройстве. */
+export interface RemoteInternetStatus {
+  supported: boolean;
+  enabled: boolean;
+  /** Свой сервер-посредник; пусто — общие серверы. */
+  relay: string;
+  default_relays: string[];
+  /** Принимает ли это устройство подключения из интернета. */
+  accepting: boolean;
+  running: boolean;
+  /** С каким посредником есть связь. */
+  connected_relay: string | null;
+  problem: string | null;
+}
+
+/** Каким путём идёт сеанс: дома, через интернет напрямую или через посредника. */
+export type RemotePath = 'home' | 'direct' | 'relay' | 'unknown';
 
 export interface RemoteStatus {
   /** Умеет показывать свой экран (только Windows). */
@@ -21,10 +41,11 @@ export interface RemoteStatus {
   remember: boolean;
   enabled: boolean;
   has_password: boolean;
-  session: { device_id: string; device_name: string; started_at: number } | null;
+  session: { device_id: string; device_name: string; started_at: number; internet: boolean } | null;
   journal: RemoteJournalItem[];
   /** Устройства, пароль которых сохранён на этом компьютере. */
   saved: string[];
+  internet: RemoteInternetStatus;
 }
 
 export interface RemoteMonitor {
@@ -38,6 +59,8 @@ export interface RemoteView {
   device_name: string;
   monitors: RemoteMonitor[];
   monitor: number;
+  /** Подключились через интернет, а не в домашней сети. */
+  internet: boolean;
 }
 
 export type RemoteConnectReply =
@@ -113,12 +136,23 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
     remote_password_needed: ['Введите пароль доступа.', 'Enter the access password.'],
     remote_child: ['Из детского профиля управлять другими компьютерами нельзя.', 'A child profile cannot control other computers.'],
     remote_blocked: ['Тот компьютер заблокировал это устройство.', 'That computer has blocked this device.'],
-    remote_not_home: ['Управление работает только внутри домашней сети.', 'Remote control only works inside the home network.'],
+    remote_not_home: [
+      'Этот компьютер не в домашней сети. Чтобы управлять им отсюда, включите на обоих устройствах управление экраном через интернет: «Настройки» → «Безопасность».',
+      'That computer is not on the home network. To control it from here, turn on screen control over the internet on both devices: Settings → Security.',
+    ],
+    remote_internet_unreachable: [
+      'Не удалось связаться через интернет. Проверьте, что компьютер включён, программа на нём запущена, и там разрешены и управление этим компьютером, и управление экраном через интернет.',
+      'Could not connect over the internet. Check that the computer is on with the app running, and that both remote control and screen control over the internet are allowed there.',
+    ],
+    remote_internet_off: ['Управление экраном через интернет на этом устройстве выключено.', 'Screen control over the internet is off on this device.'],
+    remote_internet_failed: ['Не удалось запустить связь через интернет на этом устройстве.', 'The internet link could not start on this device.'],
+    remote_internet_unsupported: ['На этом устройстве управление через интернет не работает.', 'Control over the internet does not work on this device.'],
+    remote_relay_bad: ['Нужен адрес вида https://имя-сервера, без пути и пароля.', 'Enter an address like https://server-name, without a path or password.'],
     remote_needs_ip: [
       'У того устройства в семье записано имя, а не адрес. Для управления нужен его IP-адрес в домашней сети.',
       'That device is known by a name, not an address. Remote control needs its home network IP address.',
     ],
-    remote_unreachable: ['Компьютер не отвечает. Проверьте, что он включён и в той же сети.', 'The computer does not respond. Check it is on and in the same network.'],
+    remote_unreachable: ['Компьютер не отвечает. Проверьте, что он включён и в той же сети. Не из дома — включите на обоих устройствах управление экраном через интернет.', 'The computer does not respond. Check it is on and in the same network. Away from home, turn on screen control over the internet on both devices.'],
     remote_unsupported: [
       'Тот компьютер этого не умеет: пока только Windows и свежая версия программы.',
       'That computer cannot do this: Windows only for now, with an up to date version.',
@@ -156,6 +190,7 @@ export function endReasonText(reason: string | null, lang: Lang): string {
     disabled: ['управление выключили', 'remote control was turned off'],
     password: ['сменили пароль доступа', 'the access password was changed'],
     blocked: ['устройство заблокировано или отключено от семьи', 'the device was blocked or removed from the family'],
+    internet: ['управление через интернет выключили', 'control over the internet was turned off'],
     lost: ['пропала связь', 'connection lost'],
     banner: ['не удалось показать предупреждение на экране', 'the on-screen warning could not be shown'],
     shutdown: ['программа закрылась', 'the app was closed'],

@@ -3,7 +3,7 @@
 use super::backend::{Backend, Banner, Monitor};
 use super::frame::{self, Image};
 use super::input::{Held, InputEvent, MAX_EVENTS};
-use super::{source_allowed, store, wire};
+use super::{internet, source_allowed, store, wire, Origin};
 use crate::crypto;
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
@@ -55,7 +55,7 @@ pub struct HostState {
 
 struct Pending {
     device_id: String,
-    ip: IpAddr,
+    origin: Origin,
     keys: wire::Keys,
     created: Instant,
 }
@@ -64,7 +64,7 @@ struct Session {
     sid: String,
     device_id: String,
     device_name: String,
-    ip: IpAddr,
+    origin: Origin,
     keys: Arc<wire::Keys>,
     journal: Option<i64>,
     started: Instant,
@@ -96,7 +96,7 @@ impl HostState {
             .lock()
             .expect("remote session lock")
             .as_ref()
-            .is_some_and(|s| s.sid == sid && s.ip == ip.to_canonical())
+            .is_some_and(|s| s.sid == sid && s.origin == Origin::Home(ip.to_canonical()))
     }
 }
 
@@ -113,6 +113,7 @@ pub fn current(node: &Node) -> Option<Value> {
                 "device_id": s.device_id,
                 "device_name": s.device_name,
                 "started_at": s.started_at,
+                "internet": s.origin == Origin::Internet,
             })
         })
 }
@@ -172,11 +173,33 @@ pub fn end(node: &Arc<Node>, sid: Option<&str>, reason: &str) -> bool {
     true
 }
 
+/// Заканчивает сеанс, если он идёт через интернет, и забывает начатые так рукопожатия.
+pub fn end_internet(node: &Arc<Node>, reason: &str) {
+    node.remote
+        .host
+        .pending
+        .lock()
+        .expect("pending lock")
+        .retain(|_, p| p.origin != Origin::Internet);
+    let sid = node
+        .remote
+        .host
+        .session
+        .lock()
+        .expect("remote session lock")
+        .as_ref()
+        .filter(|s| s.origin == Origin::Internet)
+        .map(|s| s.sid.clone());
+    if let Some(sid) = sid {
+        end(node, Some(&sid), reason);
+    }
+}
+
 /// Почему этому устройству семьи нельзя управлять (кроме подписи: она проверяется на каждом запросе).
 /// Блокировки устройства (блок 27) в программе ещё нет; когда появится, её проверка должна быть здесь.
-pub fn refusal(node: &Arc<Node>, device_id: &str, ip: IpAddr) -> Option<&'static str> {
+pub fn refusal(node: &Arc<Node>, device_id: &str, origin: Origin) -> Option<&'static str> {
     if crate::knocks::is_blacklisted(node, device_id)
-        || crate::knocks::is_blacklisted(node, &ip.to_string())
+        || matches!(origin, Origin::Home(ip) if crate::knocks::is_blacklisted(node, &ip.to_string()))
     {
         return Some("remote_blocked");
     }
@@ -218,20 +241,28 @@ fn ended() -> AppError {
     error(StatusCode::GONE, "remote_ended")
 }
 
-/// Общие проверки каждого запроса: домашняя сеть, подпись устройства семьи, не своё, не заблокированное, не детское.
+/// Откуда запрос: из домашней сети или по проверенному соединению через интернет, пока оно разрешено. Остальное — отказ.
+fn origin(node: &Node, extensions: &axum::http::Extensions) -> Option<Origin> {
+    if extensions.get::<internet::Caller>().is_some() {
+        return internet::accepting(node).then_some(Origin::Internet);
+    }
+    // Без адреса соединения запрос не принимается (а не считается «своим»).
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip().to_canonical())
+        .filter(|ip| source_allowed(node, ip))
+        .map(Origin::Home)
+}
+
+/// Общие проверки каждого запроса: откуда он, подпись устройства семьи, не своё, не заблокированное, не детское.
 /// `handshake` — одноразовый номер подписи тратится; внутри сеанса повтор отсекают счётчики канала.
 async fn admit(
     node: &Arc<Node>,
     req: Request,
     handshake: bool,
-) -> AppResult<(AuthenticatedDevice, IpAddr, Vec<u8>)> {
+) -> AppResult<(AuthenticatedDevice, Origin, Vec<u8>)> {
     let (parts, body) = req.into_parts();
-    // Без адреса соединения запрос не принимается (а не считается «своим»).
-    let ip = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip().to_canonical())
-        .filter(|ip| source_allowed(node, ip))
+    let origin = origin(node, &parts.extensions)
         .ok_or_else(|| error(StatusCode::FORBIDDEN, "remote_not_home"))?;
     let body = axum::body::to_bytes(body, MAX_BODY)
         .await
@@ -245,10 +276,16 @@ async fn admit(
     if device.device_id == node.identity().device_id {
         return Err(refused("remote_blocked"));
     }
-    if let Some(code) = refusal(node, &device.device_id, ip) {
+    // Подписал то же устройство, чей ключ доказан соединением: чужой подписанный запрос через него не передать.
+    if let Some(caller) = parts.extensions.get::<internet::Caller>() {
+        if caller.device_id() != device.device_id {
+            return Err(refused("remote_blocked"));
+        }
+    }
+    if let Some(code) = refusal(node, &device.device_id, origin) {
         return Err(refused(code));
     }
-    Ok((device, ip, body.to_vec()))
+    Ok((device, origin, body.to_vec()))
 }
 
 #[derive(Deserialize)]
@@ -260,7 +297,7 @@ struct Hello {
 
 /// Первый шаг: одноразовые ключи. Пароль ещё не передаётся.
 pub async fn hello(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
-    let (device, ip, body) = admit(&node, req, true).await?;
+    let (device, origin, body) = admit(&node, req, true).await?;
     let hello: Hello = serde_json::from_slice(&body)?;
     let identity = node.identity();
     if hello.v != 1 || hello.to != identity.device_id {
@@ -296,7 +333,7 @@ pub async fn hello(State(node): State<Arc<Node>>, req: Request) -> AppResult<Jso
             sid.clone(),
             Pending {
                 device_id: device.device_id,
-                ip,
+                origin,
                 keys,
                 created: Instant::now(),
             },
@@ -334,12 +371,14 @@ pub struct OpenReply {
 
 /// Второй шаг: пароль. На одну пару ключей — одна попытка.
 pub async fn open(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
-    let (device, ip, body) = admit(&node, req, true).await?;
+    let (device, origin, body) = admit(&node, req, true).await?;
     let body: OpenBody = serde_json::from_slice(&body)?;
     let pending = {
         let mut pending = node.remote.host.pending.lock().expect("pending lock");
         let fits = pending.get(&body.sid).is_some_and(|p| {
-            p.device_id == device.device_id && p.ip == ip && p.created.elapsed() < HANDSHAKE_TTL
+            p.device_id == device.device_id
+                && p.origin == origin
+                && p.created.elapsed() < HANDSHAKE_TTL
         });
         fits.then(|| pending.remove(&body.sid)).flatten()
     }
@@ -351,7 +390,7 @@ pub async fn open(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json
     let attempt = Start {
         sid: body.sid,
         device,
-        ip,
+        origin,
         keys: Arc::clone(&keys),
         generation: 0,
         monitor: request.monitor,
@@ -542,7 +581,7 @@ fn outdated(node: &Node) -> &'static str {
 struct Start {
     sid: String,
     device: AuthenticatedDevice,
-    ip: IpAddr,
+    origin: Origin,
     keys: Arc<wire::Keys>,
     generation: u64,
     monitor: usize,
@@ -596,7 +635,14 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
             }
         })
     };
-    let Some(banner) = backend.banner(&start.device.name, on_disconnect) else {
+    let remote = start.origin == Origin::Internet;
+    // Человек у экрана должен видеть, что управляют не из дома.
+    let shown = if remote {
+        format!("{} (через интернет)", start.device.name)
+    } else {
+        start.device.name.clone()
+    };
+    let Some(banner) = backend.banner(&shown, on_disconnect) else {
         return failed("remote_banner");
     };
     let started_at = crypto::now_unix();
@@ -621,6 +667,7 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
             &start.device.device_id,
             &start.device.name,
             started_at,
+            remote,
         )
         .ok();
         let now = Instant::now();
@@ -628,7 +675,7 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
             sid: start.sid,
             device_id: start.device.device_id.clone(),
             device_name: start.device.name.clone(),
-            ip: start.ip,
+            origin: start.origin,
             keys: start.keys,
             journal,
             started: now,
@@ -652,15 +699,9 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
         "warn",
         "security",
         "Начат сеанс управления экраном",
-        &format!("{} ({})", start.device.name, start.device.device_id),
+        &format!("{shown} ({})", start.device.device_id),
     );
-    let _ = crate::notifications::emit(
-        node,
-        "security",
-        "Вашим экраном управляют",
-        &start.device.name,
-        None,
-    );
+    let _ = crate::notifications::emit(node, "security", "Вашим экраном управляют", &shown, None);
     OpenReply {
         ok: true,
         monitors,
@@ -683,7 +724,7 @@ fn spawn_watchdog(node: Arc<Node>, sid: String) {
 
 /// `false` — этого сеанса больше нет.
 fn watch(node: &Arc<Node>, sid: &str) -> bool {
-    let (device_id, ip, idle, banner) = {
+    let (device_id, origin, idle, banner) = {
         let slot = node
             .remote
             .host
@@ -695,7 +736,7 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
         };
         (
             s.device_id.clone(),
-            s.ip,
+            s.origin,
             s.last_seen.elapsed(),
             s.banner.alive(),
         )
@@ -708,7 +749,9 @@ fn watch(node: &Arc<Node>, sid: &str) -> bool {
         Some("lost")
     } else if !store::enabled(node) {
         Some("disabled")
-    } else if refusal(node, &device_id, ip).is_some() {
+    } else if origin == Origin::Internet && !internet::accepting(node) {
+        Some("internet")
+    } else if refusal(node, &device_id, origin).is_some() {
         Some("blocked")
     } else {
         None
@@ -746,7 +789,7 @@ fn with_session<T>(
     node: &Node,
     sid: &str,
     device: &AuthenticatedDevice,
-    ip: IpAddr,
+    origin: Origin,
     channel: u8,
     body: &[u8],
     run: impl FnOnce(&mut Session, Message) -> AppResult<T>,
@@ -761,7 +804,7 @@ fn with_session<T>(
         .expect("remote session lock");
     let session = slot
         .as_mut()
-        .filter(|s| s.sid == sid && s.device_id == device.device_id && s.ip == ip)
+        .filter(|s| s.sid == sid && s.device_id == device.device_id && s.origin == origin)
         .ok_or_else(ended)?;
     if session.window.0.elapsed() >= Duration::from_secs(1) {
         session.window = (Instant::now(), 0);
@@ -874,12 +917,12 @@ pub async fn frame(
     Path(sid): Path<String>,
     req: Request,
 ) -> AppResult<Response> {
-    let (device, ip, body) = admit(&node, req, false).await?;
+    let (device, origin, body) = admit(&node, req, false).await?;
     let (request, seq, keys, capture) = with_session(
         &node,
         &sid,
         &device,
-        ip,
+        origin,
         wire::FRAME,
         &body,
         |session, message| {
@@ -977,13 +1020,13 @@ pub async fn input(
     Path(sid): Path<String>,
     req: Request,
 ) -> AppResult<Json<Value>> {
-    let (device, ip, body) = admit(&node, req, false).await?;
+    let (device, origin, body) = admit(&node, req, false).await?;
     let backend = node.remote.backend();
     let sealed = with_session(
         &node,
         &sid,
         &device,
-        ip,
+        origin,
         wire::INPUT,
         &body,
         |session, message| {
@@ -1019,8 +1062,16 @@ pub async fn bye(
     Path(sid): Path<String>,
     req: Request,
 ) -> AppResult<Json<Value>> {
-    let (device, ip, body) = admit(&node, req, false).await?;
-    with_session(&node, &sid, &device, ip, wire::BYE, &body, |_, _| Ok(()))?;
+    let (device, origin, body) = admit(&node, req, false).await?;
+    with_session(
+        &node,
+        &sid,
+        &device,
+        origin,
+        wire::BYE,
+        &body,
+        |_, _| Ok(()),
+    )?;
     let owner = Arc::clone(&node);
     let _ = tokio::task::spawn_blocking(move || end(&owner, Some(&sid), "controller")).await;
     Ok(Json(json!({ "ok": true })))
@@ -1134,7 +1185,7 @@ mod tests {
             Start {
                 sid: "sid".into(),
                 device,
-                ip: "192.168.1.2".parse().unwrap(),
+                origin: Origin::Home("192.168.1.2".parse().unwrap()),
                 keys,
                 generation: attempt.generation,
                 monitor: 0,

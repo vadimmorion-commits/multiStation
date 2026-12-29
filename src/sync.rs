@@ -313,22 +313,38 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Заголовки подписанного запроса этого устройства: устройство, время, одноразовый номер, подпись.
+pub(crate) fn signed_headers(
+    node: &Node,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> AppResult<[(&'static str, String); 4]> {
+    let identity = node.identity();
+    let sk = signing_key(&identity)?;
+    let timestamp = crypto::now_unix();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let signing_input = crypto::request_signing_input(method, path, timestamp, &nonce, body);
+    let signature = crypto::sign(&sk, signing_input.as_bytes());
+    Ok([
+        (HEADER_DEVICE, identity.device_id),
+        (HEADER_TIMESTAMP, timestamp.to_string()),
+        (HEADER_NONCE, nonce),
+        (HEADER_SIGNATURE, signature),
+    ])
+}
+
 fn signed_request(
     node: &Node,
     method: &str,
     url: &str,
     bytes: Vec<u8>,
 ) -> AppResult<impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder> {
-    let identity = node.identity();
-    let sk = signing_key(&identity)?;
     let path = reqwest::Url::parse(url)
         .map_err(|e| AppError::bad_request(format!("invalid peer url: {e}")))?
         .path()
         .to_string();
-    let timestamp = crypto::now_unix();
-    let nonce = uuid::Uuid::new_v4().to_string();
-    let signing_input = crypto::request_signing_input(method, &path, timestamp, &nonce, &bytes);
-    let signature = crypto::sign(&sk, signing_input.as_bytes());
+    let headers = signed_headers(node, method, &path, &bytes)?;
     let get = method == "GET";
     Ok(move |client: &reqwest::Client, url: &str| {
         let request = if get {
@@ -339,11 +355,9 @@ fn signed_request(
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes.clone())
         };
-        request
-            .header(HEADER_DEVICE, &identity.device_id)
-            .header(HEADER_TIMESTAMP, timestamp)
-            .header(HEADER_NONCE, &nonce)
-            .header(HEADER_SIGNATURE, &signature)
+        headers.iter().fold(request, |request, (name, value)| {
+            request.header(*name, value)
+        })
     })
 }
 

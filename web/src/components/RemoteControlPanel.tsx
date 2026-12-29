@@ -4,6 +4,7 @@ import { nodeApi, type Lang } from '../api';
 import { useDeviceRole } from '../lib/deviceRole';
 import { endReasonText, fetchRemoteStatus, remoteFailure, type RemoteStatus } from '../lib/remote';
 import { askProof } from './ProofDialog';
+import { RemoteInternet } from './RemoteInternet';
 import { SoftNotice } from './SoftNotice';
 
 const MIN_PASSWORD = 8;
@@ -113,14 +114,14 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
         <>
           <p className="text-xs text-[var(--text-muted)]">
             {ru
-              ? 'Другой компьютер вашей семьи в домашней сети сможет видеть этот экран и управлять мышью и клавиатурой, если знает пароль доступа. Здесь при этом ничего подтверждать не нужно: поверх всех окон висит предупреждение с кнопкой «Отключить».'
-              : 'Another computer of your family on the home network can see this screen and use the mouse and keyboard if it knows the access password. Nothing has to be confirmed here: a warning with a Disconnect button stays on top of all windows.'}
+              ? 'Другое устройство вашей семьи в домашней сети сможет видеть этот экран и управлять мышью и клавиатурой, если знает пароль доступа. Здесь при этом ничего подтверждать не нужно: поверх всех окон висит предупреждение с кнопкой «Отключить».'
+              : 'Another device of your family on the home network can see this screen and use the mouse and keyboard if it knows the access password. Nothing has to be confirmed here: a warning with a Disconnect button stays on top of all windows.'}
           </p>
 
           {status?.session && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 bg-[var(--status-warn-soft)]" data-testid="remote-session-now">
               <span className="text-xs font-semibold text-[var(--text-primary)] min-w-0 break-words">
-                {ru ? `Вашим экраном управляет «${status.session.device_name}»` : `"${status.session.device_name}" controls your screen`}
+                {ru ? `Вашим экраном управляет «${status.session.device_name}»${status.session.internet ? ' через интернет' : ''}` : `"${status.session.device_name}" controls your screen${status.session.internet ? ' over the internet' : ''}`}
               </span>
               <button type="button" onClick={() => void disconnect()} className="ms-btn-primary text-xs py-1 px-3">
                 {ru ? 'Отключить' : 'Disconnect'}
@@ -211,6 +212,7 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
                   <li key={`${item.started_at}-${i}`} className="text-xs text-[var(--text-secondary)] break-words">
                     <span className="font-medium text-[var(--text-primary)]">{item.device_name}</span>
                     {` · ${when(item.started_at)}`}
+                    {item.internet ? (ru ? ' · через интернет' : ' · over the internet') : ''}
                     {item.seconds != null ? ` · ${duration(item.seconds)}` : ''}
                     <span className="text-[var(--text-muted)]">{` · ${endReasonText(item.reason, lang)}`}</span>
                   </li>
@@ -219,6 +221,9 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
             </div>
           )}
         </>
+      )}
+      {status && status.control && (
+        <RemoteInternet lang={lang} status={status} child={role.child} onStatus={setStatus} onNotify={onNotify} />
       )}
     </section>
   );
