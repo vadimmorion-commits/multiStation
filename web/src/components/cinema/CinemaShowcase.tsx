@@ -342,7 +342,7 @@ const Carousel: React.FC<{ lang: Lang; title: string; videos: VideoItem[]; onOpe
         {toggle}
       </div>
       <div
-        className="relative h-40 sm:h-56 overflow-hidden [perspective:900px]"
+        className="relative h-36 sm:h-48 overflow-hidden [perspective:900px]"
         onKeyDown={(e) => {
           if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
           e.preventDefault();
