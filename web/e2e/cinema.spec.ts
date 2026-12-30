@@ -59,6 +59,11 @@ test.beforeAll(async () => {
       res.end(['#EXTM3U', '#EXTINF:-1 group-title="Природа",Горы', `${base}/raw.ts?a`, '#EXTINF:-1 group-title="Природа",Море', `${base}/raw.ts?b`, ''].join('\n'));
       return;
     }
+    if (url.pathname === '/ace.m3u') {
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      res.end(['#EXTM3U', '#EXTINF:-1 group-title="Спорт",Эфир Ace', `acestream://${HASH}`, ''].join('\n'));
+      return;
+    }
     // TorrServer
     if (url.pathname === '/echo') return res.end('MatriX.test');
     if (url.pathname === '/torrents') {
@@ -233,6 +238,19 @@ test('внешний движок: выключен, пока не включа�
     await tv.getByRole('button', { name: 'Убрать' }).click();
     await expect.poll(() => asked).toContain('GET /ace/cmd/1?method=stop');
     await expect(player(page)).toHaveCount(0);
+
+    // Строка acestream:// в плейлисте — обычный канал, играет через тот же движок.
+    expect((await api(page, '/api/iptv/playlists', 'POST', { url: `${base}/ace.m3u` })).status).toBe(200);
+    await page.reload();
+    await cinema(page);
+    await page.getByTestId('iptv').getByRole('button', { name: 'Смотреть: Эфир Ace' }).click();
+    await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
+    await expect.poll(() => played(page)).toBeGreaterThan(1);
+    const stops = () => asked.filter((a) => a === 'GET /ace/cmd/1?method=stop').length;
+    const before = stops();
+    await player(page).getByRole('button', { name: 'Закрыть плеер' }).click();
+    // Закрытый плеер останавливает и движок.
+    await expect.poll(stops).toBe(before + 1);
 
     const set = (role: string) =>
       page.evaluate(async (role) => {

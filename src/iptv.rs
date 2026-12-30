@@ -223,6 +223,58 @@ fn header_value(value: &str) -> String {
         .to_string()
 }
 
+/// `acestream://` с 40 шестнадцатеричными знаками — в одном и том же написании.
+fn ace_link(address: &str) -> Option<String> {
+    let lower = address.trim().to_ascii_lowercase();
+    let id = lower.strip_prefix("acestream://")?.trim_end_matches('/');
+    (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("acestream://{id}"))
+}
+
+/// Открытые ссылки Ace Stream по адресам списка: прежнюю закрываем, когда тот же адрес просят снова.
+static ACE_SESSIONS: std::sync::Mutex<Vec<(i64, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Канал `acestream://` открывает движок (только взрослому и только при включённом модуле). `None` — обычный адрес.
+async fn play_ace(node: &Arc<Node>, id: i64) -> AppResult<Option<Value>> {
+    let link: Option<String> = {
+        let child = child(node);
+        let conn = node.db.lock().expect("db lock");
+        let row = conn
+            .query_row(
+                "SELECT channel_id, url FROM iptv_urls WHERE id=?1",
+                params![id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((channel, url)) => {
+                visible(&conn, channel, child)?;
+                ace_link(&url)
+            }
+            None => None,
+        }
+    };
+    let Some(link) = link else {
+        return Ok(None);
+    };
+    let earlier = {
+        let mut list = ACE_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let at = list.iter().position(|(source, _)| *source == id);
+        at.map(|i| list.remove(i).1)
+    };
+    if let Some(session) = earlier {
+        let _ = crate::engine::session_close(State(Arc::clone(node)), Path(session)).await;
+    }
+    let session = crate::engine::open_link(Arc::clone(node), link).await?;
+    ACE_SESSIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((id, session.clone()));
+    Ok(Some(
+        json!({ "kind": "ts", "url": format!("/api/engine/stream/{session}?file=0") }),
+    ))
+}
+
 /// Разбор M3U. Записи с адресами не `http(s)` (udp, rtmp и т. п.) пропускаются и считаются.
 pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
     let text = text.trim_start_matches('\u{feff}').trim_start();
@@ -268,14 +320,22 @@ pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
                     _ => {}
                 }
             }
-            let Some(url) = check_url(address.trim()) else {
-                skipped += 1;
-                continue;
-            };
-            if entry.name.is_empty() {
-                entry.name = clean(url.host_str().unwrap_or_default());
+            // Ace Stream в списке: такой канал играет установленный пользователем движок (`engine.rs`).
+            if let Some(link) = ace_link(address) {
+                if entry.name.is_empty() {
+                    entry.name = "Ace Stream".into();
+                }
+                entry.url = link;
+            } else {
+                let Some(url) = check_url(address.trim()) else {
+                    skipped += 1;
+                    continue;
+                };
+                if entry.name.is_empty() {
+                    entry.name = clean(url.host_str().unwrap_or_default());
+                }
+                entry.url = address.trim().to_string();
             }
-            entry.url = address.trim().to_string();
             out.push(entry);
             if out.len() > MAX_ENTRIES {
                 return Err(
@@ -745,7 +805,8 @@ fn sources_of(conn: &rusqlite::Connection, id: i64, child: bool) -> AppResult<Ve
             }
         }
     }
-    let mut stmt = conn.prepare("SELECT id, dead FROM iptv_urls WHERE channel_id=?1 ORDER BY id")?;
+    let mut stmt =
+        conn.prepare("SELECT id, dead FROM iptv_urls WHERE channel_id=?1 ORDER BY id")?;
     let mut found: Vec<(bool, bool, i64)> = Vec::new();
     let mut twins = 0;
     for channel in channels {
@@ -909,6 +970,10 @@ async fn probe(url: Url, ask: &Ask) -> AppResult<&'static str> {
 
 /// POST /api/iptv/play/{source} — проверяет адрес и говорит, чем его играть. Неотвечающий адрес помечается.
 pub async fn play(State(node): State<Arc<Node>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    if let Some(answer) = play_ace(&node, id).await? {
+        mark_watched(&node, id);
+        return Ok(Json(answer));
+    }
     let (url, ask) = source(&node, id)?;
     match probe(url, &ask).await {
         Ok(kind) => {
@@ -1025,6 +1090,20 @@ mod tests {
         http://example.com/b.m3u8|User-Agent=Box&Referer=http://example.com/\n\
         #EXTINF:-1,Радио\n\
         udp://@239.0.0.1:1234\n";
+
+    #[test]
+    fn acestream_lines_are_channels() {
+        let id = "0123456789ABCDEF0123456789abcdef01234567";
+        let list = format!(
+            "#EXTM3U\n#EXTINF:-1,Матч\nacestream://{id}\n#EXTINF:-1,Плохой\nacestream://123\n"
+        );
+        let (entries, skipped) = parse_m3u(&list).unwrap();
+        assert_eq!((entries.len(), skipped), (1, 1));
+        assert_eq!(
+            entries[0].url,
+            format!("acestream://{}", id.to_ascii_lowercase())
+        );
+    }
 
     #[test]
     fn twins_differ_only_by_marks() {

@@ -822,7 +822,8 @@ unsafe extern "system" fn banner_proc(
                 let mut all: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut all);
                 let arrow = move_rect(&all);
-                if (arrow.left..arrow.right).contains(&x) && (arrow.top..arrow.bottom).contains(&y) {
+                if (arrow.left..arrow.right).contains(&x) && (arrow.top..arrow.bottom).contains(&y)
+                {
                     toggle_position();
                 }
                 0
@@ -1044,7 +1045,10 @@ mod tests {
         };
         let arrow = move_rect(&client);
         assert_eq!((arrow.left, arrow.right), (420, 464));
-        assert!(arrow.right <= client.right - 128, "не залезает на «Отключить»");
+        assert!(
+            arrow.right <= client.right - 128,
+            "не залезает на «Отключить»"
+        );
     }
 
     /// DPAPI ничего не трогает в системе: только шифрует для текущей учётной записи.

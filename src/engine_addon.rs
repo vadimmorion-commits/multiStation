@@ -290,11 +290,10 @@ pub async fn remove(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     set_problem(None);
     let home = folder(&node.data_dir);
     if home.exists() && std::fs::remove_dir_all(&home).is_err() {
-        return Err(AppError::new(
-            StatusCode::CONFLICT,
-            "the files are in use, try again",
-        )
-        .with_code("addon_busy"));
+        return Err(
+            AppError::new(StatusCode::CONFLICT, "the files are in use, try again")
+                .with_code("addon_busy"),
+        );
     }
     Ok(Json(view(&node.data_dir)))
 }

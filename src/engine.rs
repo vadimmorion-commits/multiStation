@@ -619,6 +619,15 @@ pub async fn open(
     Ok(Json(view))
 }
 
+/// Для канала из плейлиста: те же проверки, что и для вставленной вручную ссылки. Возвращает номер сеанса.
+pub(crate) async fn open_link(node: Arc<Node>, link: String) -> AppResult<String> {
+    let Json(view) = open(State(node), Json(OpenBody { link })).await?;
+    view["session"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(unreachable_engine)
+}
+
 /// GET /api/engine/session/{id} — список файлов; пока движок ищет раздающих, он пуст.
 pub async fn session_get(
     State(node): State<Arc<Node>>,

@@ -3,6 +3,7 @@ import { nodeApi } from '../api';
 import { Lang } from '../types';
 import { Icon } from './Icons';
 import type { TvItem } from './cinema/tvPlayer';
+import { engineError } from './cinema/engine';
 
 /** Запас перед началом показа и предел ожидания этого запаса. */
 const START_BUFFER_SEC = 7;
@@ -184,6 +185,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
   const [total, setTotal] = useState(1);
   /** Хоть один адрес ответил: тогда дело не в сервере, а в формате или обрыве. */
   const [answered, setAnswered] = useState(false);
+  /** Канал Ace Stream не открылся из-за движка: что именно. */
+  const [problem, setProblem] = useState('');
   /** С какого места продолжили фильм. */
   const [resumed, setResumed] = useState(0);
   /** Канал успел показаться: тогда это обрыв, а не формат. */
@@ -206,6 +209,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     let sources: Source[] = [];
     let index = 0;
     let attempts = 0;
+    /** Сеанс Ace Stream этого канала: закрываем, когда плеер закрыт. */
+    let ace = '';
     /** Когда картинка шла последний раз. */
     let shown = 0;
     const patient = () => shown > 0 && Date.now() - shown < PATIENCE_MS;
@@ -267,13 +272,19 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       let info: { kind: string; url: string };
       try {
         info = await sources[index].open();
-      } catch {
+      } catch (e: any) {
+        if (String(e?.code).startsWith('engine_')) setProblem(engineError(e, lang));
         // Адрес не отвечает вовсе: повторять его незачем. Только что шедший — стоит спросить ещё.
         if (!patient()) attempts = RETRIES;
         next();
         return;
       }
-      if (stopped) return;
+      ace = (channel !== null && /^\/api\/engine\/stream\/([^?]+)/.exec(info.url)?.[1]) || '';
+      const drop = () => ace && nodeApi(`/api/engine/session/${ace}`, 'DELETE').catch(() => {});
+      if (stopped) {
+        drop();
+        return;
+      }
       setAnswered(true);
       kind = info.kind;
       placed = false;
@@ -373,6 +384,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     setAnswered(false);
     setBroke(false);
     setResumed(0);
+    setProblem('');
     sourcesOf(item)
       .then((list) => {
         sources = list;
@@ -384,6 +396,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
 
     return () => {
       stopped = true;
+      if (ace) nodeApi(`/api/engine/session/${ace}`, 'DELETE').catch(() => {});
       video.removeEventListener('timeupdate', remember);
       video.removeEventListener('playing', resume);
       window.clearTimeout(timer);
@@ -468,7 +481,9 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       {status === 'failed' && (
         <div className={`absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-black text-center ${mini ? 'p-2' : 'p-4'}`} data-testid={mini ? 'iptv-failed-mini' : 'iptv-failed'}>
           <p className={`max-w-md text-white ${mini ? 'text-xs' : 'text-sm'}`}>
-            {broke
+            {problem
+              ? problem
+              : broke
               ? t('Передача оборвалась: сервер канала перестал отдавать поток. Попробуйте ещё раз через минуту.', 'The stream broke off: the channel server stopped sending it. Try again in a minute.')
               : answered
               ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3 или чересстрочная картинка).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio or interlaced picture).')
