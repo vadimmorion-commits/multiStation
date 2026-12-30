@@ -12,8 +12,10 @@ use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Больше файлов и папок за один раз не берётся.
 const MAX_ITEMS: usize = 50_000;
@@ -21,6 +23,13 @@ const MAX_RUNNING: usize = 3;
 const KEEP_FINISHED: usize = 20;
 const MAX_ERRORS: usize = 100;
 const MAX_CONFLICTS: usize = 200;
+/// Через интернет куски подбираются по скорости: чтобы ход был виден и обрыв стоил недорого.
+const PACE_START: usize = 256 * 1024;
+const PACE_MIN: usize = 64 * 1024;
+const PACE_MAX: usize = 2 * 1024 * 1024;
+/// Сколько ждать, пока вернётся пропавшая связь через интернет (принимающий хранит начатое дольше).
+const RESUME_WITHIN: Duration = Duration::from_secs(180);
+const RESUME_EVERY: Duration = Duration::from_secs(3);
 /// Имя этого компьютера в запросах от своего окна.
 pub const LOCAL: &str = "local";
 
@@ -61,6 +70,14 @@ impl Side {
             (Side::Local, Side::Local) => true,
             (Side::Peer(a), Side::Peer(b)) => a.device_id == b.device_id,
             _ => false,
+        }
+    }
+
+    /// Как идёт связь: `local`, `home`, `direct`, `relay` или `unknown` (через интернет, путь ещё не известен).
+    pub fn link(&self, node: &Node) -> &'static str {
+        match self {
+            Side::Local => "local",
+            Side::Peer(peer) => client::link(node, peer),
         }
     }
 
@@ -143,17 +160,18 @@ impl Side {
         root: &str,
         parts: &[String],
         offset: u64,
+        limit: usize,
     ) -> AppResult<Chunk> {
         match self {
             Side::Local => {
                 let (node, root, parts) = (Arc::clone(node), root.to_string(), parts.to_vec());
                 blocking(move || {
                     let env = roots::owner(&node);
-                    fsops::read_chunk(&env, env.root(&root)?, &parts, offset, super::CHUNK)
+                    fsops::read_chunk(&env, env.root(&root)?, &parts, offset, limit)
                 })
                 .await
             }
-            Side::Peer(peer) => client::read(node, peer, root, parts, offset).await,
+            Side::Peer(peer) => client::read(node, peer, root, parts, offset, limit).await,
         }
     }
 
@@ -337,6 +355,8 @@ struct Destination<'a> {
     node: &'a Arc<Node>,
     side: &'a Side,
     place: &'a Place,
+    /// Копирование, ради которого смотрят: в нём обрыв связи пережидается.
+    job: Option<&'a Job>,
     folders: HashMap<Vec<String>, HashMap<String, bool>>,
 }
 
@@ -349,11 +369,13 @@ impl Destination<'_> {
 
     async fn folder(&mut self, rel: &[String]) -> AppResult<&mut HashMap<String, bool>> {
         if !self.folders.contains_key(rel) {
-            let listing = match self
-                .side
-                .list(self.node, &self.place.root, &self.path(rel))
-                .await
-            {
+            let path = self.path(rel);
+            let look = || self.side.list(self.node, &self.place.root, &path);
+            let looked = match self.job {
+                Some(job) => steady(job, look).await,
+                None => look().await,
+            };
+            let listing = match looked {
                 Ok(listing) => listing.entries,
                 // Папки ещё нет — значит, пустая. Сама папка назначения обязана быть.
                 Err(e) if e.code == Some("explorer_not_found") && !rel.is_empty() => Vec::new(),
@@ -458,6 +480,16 @@ pub struct Plan {
     pub links: u64,
     /// Приёмник разрешает замену.
     pub can_replace: bool,
+    /// Самый медленный из двух путей: `local`, `home`, `direct`, `relay`, `unknown`.
+    pub link: &'static str,
+}
+
+fn slowest(node: &Node, from: &Side, to: &Side) -> &'static str {
+    let links = [from.link(node), to.link(node)];
+    ["relay", "unknown", "direct", "home"]
+        .into_iter()
+        .find(|l| links.contains(l))
+        .unwrap_or("local")
 }
 
 pub async fn plan(node: &Arc<Node>, request: &Request) -> AppResult<Plan> {
@@ -476,6 +508,7 @@ pub async fn plan(node: &Arc<Node>, request: &Request) -> AppResult<Plan> {
         node,
         side: &to,
         place: &request.to,
+        job: None,
         folders: HashMap::new(),
     };
     let mut plan = Plan {
@@ -487,6 +520,7 @@ pub async fn plan(node: &Arc<Node>, request: &Request) -> AppResult<Plan> {
         free,
         links: links.len() as u64,
         can_replace,
+        link: slowest(node, &from, &to),
     };
     // Папки источника, на месте которых в приёмнике файл: внутрь них смотреть нечего.
     let mut blocked: Vec<&[String]> = Vec::new();
@@ -549,6 +583,12 @@ pub struct Progress {
     pub bytes_total: u64,
     pub bytes_done: u64,
     pub current: String,
+    /// Как идёт связь (см. [`Plan::link`]).
+    pub link: String,
+    /// Байт в секунду, сглажено.
+    pub speed: u64,
+    /// Связь через интернет пропала, ждём её.
+    pub waiting: bool,
     pub skipped: u64,
     pub problems: Vec<Problem>,
     pub problems_total: u64,
@@ -580,6 +620,50 @@ impl Job {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Заканчивается, когда копирование отменили.
+    async fn stopped(&self) {
+        while !self.cancelled() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+/// Одно обращение внутри копирования. Отмена действует сразу, а не после большого куска по медленной связи. Если
+/// связь через интернет пропала, ждём её и повторяем: начатый файл продолжается с того же места.
+async fn steady<T, F: Future<Output = AppResult<T>>>(
+    job: &Job,
+    work: impl Fn() -> F,
+) -> AppResult<T> {
+    let mut lost: Option<Instant> = None;
+    loop {
+        let result = tokio::select! {
+            result = work() => result,
+            () = job.stopped() => return Err(refused("explorer_cancelled")),
+        };
+        let gone = matches!(&result, Err(e) if e.code == Some("explorer_internet_unreachable"));
+        if !gone || lost.is_some_and(|at| at.elapsed() >= RESUME_WITHIN) {
+            job.update(|p| p.waiting = false);
+            return result;
+        }
+        lost.get_or_insert_with(Instant::now);
+        job.update(|p| p.waiting = true);
+        tokio::select! {
+            () = tokio::time::sleep(RESUME_EVERY) => {}
+            () = job.stopped() => return Err(refused("explorer_cancelled")),
+        }
+    }
+}
+
+/// Размер следующего куска через интернет.
+fn next_pace(pace: usize, took: Duration) -> usize {
+    if took < Duration::from_millis(700) {
+        (pace * 2).min(PACE_MAX)
+    } else if took > Duration::from_secs(5) {
+        (pace / 2).max(PACE_MIN)
+    } else {
+        pace
     }
 }
 
@@ -616,6 +700,11 @@ fn fatal(code: Option<&str>) -> bool {
         code,
         Some(
             "explorer_unreachable"
+                | "explorer_internet_unreachable"
+                | "explorer_internet_closed"
+                | "explorer_internet_off"
+                | "explorer_internet_off_there"
+                | "explorer_internet_failed"
                 | "explorer_refused"
                 | "explorer_child"
                 | "explorer_not_home"
@@ -678,6 +767,7 @@ pub async fn start(node: &Arc<Node>, request: Request) -> AppResult<String> {
         let result = run(&node, &job, &request, &from, &to).await;
         job.update(|p| {
             p.current.clear();
+            p.waiting = false;
             match result {
                 Ok(()) if job.cancelled() => p.state = "cancelled".into(),
                 Ok(()) => p.state = "done".into(),
@@ -708,6 +798,7 @@ async fn run(
         node,
         side: to,
         place: &request.to,
+        job: Some(job),
         folders: HashMap::new(),
     };
     // Имена верхнего уровня, из которых скопировано не всё: их перенос не удаляет.
@@ -821,8 +912,8 @@ async fn copy_item(
         }
     }
     if item.dir {
-        to.mkdir(node, &request.to.root, &destination.path(target))
-            .await?;
+        let path = destination.path(target);
+        steady(job, || to.mkdir(node, &request.to.root, &path)).await?;
         destination.add(target, true).await?;
         return Ok(Copied::Done);
     }
@@ -830,18 +921,24 @@ async fn copy_item(
     let mut source = request.from.parts.clone();
     source.extend(item.rel.iter().cloned());
     // Размер и время берутся из первого куска: список мог устареть.
-    let first = from.read(node, &request.from.root, &source, 0).await?;
+    let read = |offset: u64, limit: usize| {
+        let source = &source;
+        steady(job, move || {
+            from.read(node, &request.from.root, source, offset, limit)
+        })
+    };
+    let far = |link: &str| !matches!(link, "local" | "home");
+    let mut link = slowest(node, from, to);
+    let mut pace = if far(link) { PACE_START } else { super::CHUNK };
+    let mut started = Instant::now();
+    let first = read(0, pace).await?;
     let (size, mtime) = (first.size, first.mtime);
     let listed = item.size;
-    let id = to
-        .begin(
-            node,
-            (&request.to.root, &destination.path(target)),
-            size,
-            mtime,
-            overwrite,
-        )
-        .await?;
+    let place = destination.path(target);
+    let id = steady(job, || {
+        to.begin(node, (&request.to.root, &place), size, mtime, overwrite)
+    })
+    .await?;
     let mut counted = 0u64;
     let sent = async {
         let mut chunk = first;
@@ -860,16 +957,34 @@ async fn copy_item(
                 }
                 break;
             }
-            to.write(node, &id, offset, chunk.data).await?;
+            let data = chunk.data;
+            steady(job, || to.write(node, &id, offset, data.clone())).await?;
             offset += len;
             counted += len;
-            job.update(|p| p.bytes_done = p.bytes_done.saturating_add(len));
+            let took = started.elapsed();
+            link = slowest(node, from, to);
+            pace = if far(link) {
+                next_pace(pace.min(PACE_MAX), took)
+            } else {
+                super::CHUNK
+            };
+            started = Instant::now();
+            let speed = (len as f64 / took.as_secs_f64().max(0.001)) as u64;
+            job.update(|p| {
+                p.bytes_done = p.bytes_done.saturating_add(len);
+                p.link = link.to_string();
+                p.speed = if p.speed == 0 {
+                    speed
+                } else {
+                    (p.speed * 3 + speed) / 4
+                };
+            });
             if offset >= size {
                 break;
             }
-            chunk = from.read(node, &request.from.root, &source, offset).await?;
+            chunk = read(offset, pace).await?;
         }
-        to.commit(node, &id).await
+        steady(job, || to.commit(node, &id)).await
     }
     .await;
     match sent {
@@ -883,7 +998,8 @@ async fn copy_item(
             Ok(Copied::Done)
         }
         Err(e) => {
-            to.abort(node, &id).await;
+            // Не дошло — принимающий сам уберёт незаконченное.
+            let _ = tokio::time::timeout(Duration::from_secs(5), to.abort(node, &id)).await;
             Err(e)
         }
     }

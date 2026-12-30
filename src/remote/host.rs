@@ -397,8 +397,16 @@ async fn admit(
     handshake: bool,
 ) -> AppResult<(AuthenticatedDevice, Origin, Vec<u8>)> {
     let (parts, body) = req.into_parts();
-    let origin = origin(node, &parts.extensions)
-        .ok_or_else(|| error(StatusCode::FORBIDDEN, "remote_not_home"))?;
+    let origin = origin(node, &parts.extensions).ok_or_else(|| {
+        if parts.extensions.get::<internet::Caller>().is_none() {
+            error(StatusCode::FORBIDDEN, "remote_not_home")
+        } else if parts.uri.path().starts_with("/api/peer/remote/s/") {
+            ended()
+        } else {
+            // Соединение держится ради файлов, а управление экраном через интернет здесь не разрешено.
+            refused("remote_internet_off_there")
+        }
+    })?;
     let body = axum::body::to_bytes(body, MAX_BODY)
         .await
         .map_err(|_| AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "body is too large"))?;

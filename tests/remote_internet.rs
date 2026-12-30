@@ -37,7 +37,15 @@ impl Peer {
     }
 
     async fn internet(&self, on: bool) {
-        internet::configure(&self.node, on, None, &Proof::default()).unwrap();
+        internet::configure(
+            &self.node,
+            internet::Change {
+                screen: Some(on),
+                ..Default::default()
+            },
+            &Proof::default(),
+        )
+        .unwrap();
         internet::apply(&self.node).await;
     }
 
@@ -276,6 +284,12 @@ async fn the_password_brake_works_over_the_internet() {
     let wrong = connect(&a, &b, "wrong password").await;
     assert_eq!(wrong["error"], "remote_password_wrong");
     assert_eq!(wrong["retry_after"], 2);
+    // Пауза растёт. Проверяется длинная: первая, в две секунды, на загруженном компьютере кончается раньше запроса.
+    for pause in [4, 8] {
+        tokio::time::sleep(Duration::from_secs(pause / 2 + 1)).await;
+        let wrong = connect(&a, &b, "wrong password").await;
+        assert_eq!(wrong["retry_after"], json!(pause), "{wrong}");
+    }
     assert_eq!(connect(&a, &b, PASSWORD).await["error"], "remote_wait");
     assert!(host::current(&b.node).is_none());
 }

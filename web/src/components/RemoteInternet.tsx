@@ -1,5 +1,5 @@
-// «Настройки → Безопасность → Управление этим устройством»: управление экраном через интернет. Выключено по
-// умолчанию; включается на каждом из двух устройств. Здесь же честно сказано, чьи серверы при этом участвуют.
+// «Настройки → Безопасность → Управление этим устройством»: управление экраном и файлы через интернет. Два отдельных
+// выключателя, оба выключены по умолчанию; включаются на каждом из двух устройств. Здесь же честно сказано, чьи серверы при этом участвуют.
 import React, { useState } from 'react';
 import { nodeApi, type Lang } from '../api';
 import { remoteFailure, type RemoteStatus } from '../lib/remote';
@@ -22,19 +22,27 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const save = async (enabled: boolean, nextRelay?: string) => {
+  const save = async (change: { enabled?: boolean; files?: boolean; relay?: string }) => {
     setBusy(true);
     setProblem('');
     try {
-      const changed = nextRelay !== undefined && nextRelay.trim() !== net.relay;
+      const changed = change.relay !== undefined && change.relay.trim() !== net.relay;
+      const widens = (change.enabled && !net.enabled) || (change.files && !net.files);
       // Выключить можно без подтверждения.
-      const proof = (enabled && !net.enabled) || changed ? await askProof() : {};
+      const proof = widens || changed ? await askProof() : {};
       if (!proof) return;
-      onStatus(await nodeApi('/api/remote/internet', 'PUT', { enabled, relay: nextRelay, ...proof }));
+      onStatus(await nodeApi('/api/remote/internet', 'PUT', { ...change, ...proof }));
       setRelay(null);
-      if (enabled !== net.enabled) {
+      if (change.files !== undefined) {
         onNotify(
-          enabled
+          change.files
+            ? ru ? 'Файлы через интернет включены на этом устройстве' : 'Files over the internet are on for this device'
+            : ru ? 'Файлы через интернет выключены' : 'Files over the internet are off',
+        );
+      }
+      if (change.enabled !== undefined) {
+        onNotify(
+          change.enabled
             ? ru ? 'Управление экраном через интернет включено на этом устройстве' : 'Screen control over the internet is on for this device'
             : ru ? 'Управление экраном через интернет выключено' : 'Screen control over the internet is off',
         );
@@ -46,7 +54,7 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
     }
   };
 
-  const state = !net.enabled
+  const state = !net.enabled && !net.files
     ? ''
     : net.problem
       ? ru ? 'Не удалось запустить связь через интернет. Программа попробует ещё раз сама.' : 'The internet link could not start. The app will try again by itself.'
@@ -69,8 +77,8 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
         <>
           <p className="text-xs text-[var(--text-muted)]">
             {ru
-              ? 'Нужно включить на обоих устройствах: и там, где экран, и там, откуда управляют. Подключиться смогут только устройства вашей семьи и только с паролем доступа; телефон каждый раз спросит согласие на месте. Порты на роутере не открываются.'
-              : 'Turn this on for both devices: the one with the screen and the one that controls it. Only devices of your family can connect, and only with the access password; a phone also asks for consent on the spot every time. No router ports are opened.'}
+              ? 'Управление экраном и файлы включаются отдельно, и каждое — на обоих устройствах. Подключиться смогут только устройства вашей семьи. Порты на роутере не открываются.'
+              : 'Screen control and files are turned on separately, each on both devices. Only devices of your family can connect. No router ports are opened.'}
           </p>
           <details className="text-xs text-[var(--text-muted)]" data-testid="remote-internet-privacy">
             <summary className="cursor-pointer text-[var(--text-secondary)]">
@@ -85,13 +93,13 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
               <p className="break-words">{net.default_relays.join(', ')}</p>
               <p>
                 {ru
-                  ? 'Посредник видит: IP-адреса устройств (по ним понятны провайдер и примерное место), постоянные номера устройств, какое с каким связывается, когда и сколько передано. Пока эта связь включена и управление этим устройством разрешено, он видит и то, что оно в сети.'
-                  : 'The relay sees: IP addresses of the devices (which reveal the provider and rough location), permanent device numbers, which device talks to which, when and how much. While this is on and remote control is allowed, it also sees that this device is online.'}
+                  ? 'Посредник видит: IP-адреса устройств (по ним понятны провайдер и примерное место), постоянные номера устройств, какое с каким связывается, когда и сколько передано. Пока включены файлы через интернет или управление экраном (и управление этим устройством разрешено), он видит и то, что оно в сети.'
+                  : 'The relay sees: IP addresses of the devices (which reveal the provider and rough location), permanent device numbers, which device talks to which, when and how much. While files over the internet are on, or screen control is on and remote control is allowed, it also sees that this device is online.'}
               </p>
               <p>
                 {ru
-                  ? 'Посредник не видит: изображение экрана, нажатия клавиш, пароль доступа и имена устройств — всё это зашифровано от устройства до устройства. Когда получается, устройства соединяются напрямую; тогда они узнают IP-адреса друг друга.'
-                  : 'The relay does not see: the screen picture, key presses, the access password or device names — all of it is encrypted from device to device. When possible the devices connect directly; then they learn each other’s IP addresses.'}
+                  ? 'Посредник не видит: изображение экрана, нажатия клавиш, файлы и их названия, пароль доступа и имена устройств — всё это зашифровано от устройства до устройства. Когда получается, устройства соединяются напрямую; тогда они узнают IP-адреса друг друга.'
+                  : 'The relay does not see: the screen picture, key presses, files and their names, the access password or device names — all of it is encrypted from device to device. When possible the devices connect directly; then they learn each other’s IP addresses.'}
               </p>
             </div>
           </details>
@@ -106,10 +114,35 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
                   className="mt-0.5"
                   checked={net.enabled}
                   disabled={busy}
-                  onChange={(e) => void save(e.target.checked)}
+                  onChange={(e) => void save({ enabled: e.target.checked })}
                   data-testid="remote-internet-enabled"
                 />
-                <span>{ru ? 'Управление экраном через интернет на этом устройстве' : 'Screen control over the internet on this device'}</span>
+                <span>
+                  {ru ? 'Управление экраном через интернет' : 'Screen control over the internet'}
+                  <span className="block text-[var(--text-muted)]">
+                    {ru
+                      ? 'Только с паролем доступа; телефон каждый раз спросит согласие на месте.'
+                      : 'Only with the access password; a phone also asks for consent on the spot every time.'}
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={net.files}
+                  disabled={busy}
+                  onChange={(e) => void save({ files: e.target.checked })}
+                  data-testid="remote-internet-files"
+                />
+                <span>
+                  {ru ? 'Файлы через интернет (раздел «Проводник»)' : 'Files over the internet (the Explorer section)'}
+                  <span className="block text-[var(--text-muted)]">
+                    {ru
+                      ? 'Доступ тот же, что и дома: ваши собственные устройства открывают все файлы, остальные — только папки, которые вы им открыли. Пароль при этом не спрашивается: если своё устройство потеряли, сразу отключите его от семьи на этом устройстве («Сеть и каналы») или снимите с него отметку в «Проводнике» → «Доступ к этому устройству».'
+                      : 'Access is the same as at home: your own devices open all files, others only the folders you shared with them. No password is asked: if you lose one of your own devices, disconnect it from the family on this device at once, or uncheck it in Explorer → “Access to this device”.'}
+                  </span>
+                </span>
               </label>
               {relay === null ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -126,7 +159,7 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
                   className="space-y-2 max-w-sm"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void save(net.enabled, relay);
+                    void save({ relay });
                   }}
                 >
                   <input

@@ -88,6 +88,7 @@ fn remote_code(status: StatusCode, body: &[u8]) -> &'static str {
         "remote_ended",
         "remote_declined",
         "remote_idle",
+        "remote_internet_off_there",
         "remote_handshake",
         "remote_replay",
     ];
@@ -116,11 +117,11 @@ fn is_over(code: Option<&str>) -> bool {
     )
 }
 
-/// Подписанный запрос управляемому. `first` — первый шаг: его можно повторить по новому соединению.
+/// Подписанный запрос управляемому (`peer` — его ключ и номер). `first` — первый шаг: его можно повторить по новому соединению.
 async fn post(
     node: &Arc<Node>,
     route: &Route,
-    public_key: &str,
+    peer: (&str, &str),
     path: &str,
     body: Value,
     first: bool,
@@ -137,7 +138,7 @@ async fn post(
         }
         Route::Internet => {
             let body = serde_json::to_vec(&body)?;
-            internet::post(node, public_key, path, &body, first).await?
+            internet::post(node, peer, path, &body, first).await?
         }
     };
     if status.is_success() {
@@ -216,7 +217,7 @@ async fn greet(
     let hello = post(
         node,
         route,
-        public_key,
+        (public_key, device_id),
         "/api/peer/remote/hello",
         json!({ "v": 1, "to": device_id, "eph": public }),
         true,
@@ -370,7 +371,7 @@ pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
         &post(
             node,
             &route,
-            &target.public_key,
+            (&target.public_key, &request.device_id),
             "/api/peer/remote/open",
             json!({ "sid": sid, "box": crypto::b64_encode(&sealed) }),
             false,
@@ -503,21 +504,28 @@ async fn exchange(
     let sealed = view.keys.seal_to_host(channel, seq, plain)?;
     let path = format!("/api/peer/remote/s/{}/{name}", view.sid);
     let body = json!({ "seq": seq, "box": crypto::b64_encode(&sealed) });
-    let answer = post(node, &view.route, &view.public_key, &path, body, false)
-        .await
-        .map_err(|e| {
-            let silent = view.heard.lock().expect("view lock").elapsed() > SILENCE;
-            if silent && e.code == Some("remote_internet_unreachable") {
-                ended()
-            } else {
-                e
-            }
-        })
-        .inspect_err(|e| {
-            if is_over(e.code) {
-                forget(node, view_id);
-            }
-        })?;
+    let answer = post(
+        node,
+        &view.route,
+        (&view.public_key, &view.device_id),
+        &path,
+        body,
+        false,
+    )
+    .await
+    .map_err(|e| {
+        let silent = view.heard.lock().expect("view lock").elapsed() > SILENCE;
+        if silent && e.code == Some("remote_internet_unreachable") {
+            ended()
+        } else {
+            e
+        }
+    })
+    .inspect_err(|e| {
+        if is_over(e.code) {
+            forget(node, view_id);
+        }
+    })?;
     *view.heard.lock().expect("view lock") = Instant::now();
     match channel {
         wire::FRAME => view.keys.open_from_host(channel, seq, &answer),

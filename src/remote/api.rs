@@ -97,7 +97,12 @@ async fn settings(
 
 #[derive(Deserialize)]
 struct InternetSettings {
-    enabled: bool,
+    /// Управление экраном; без поля — не менять.
+    #[serde(default)]
+    enabled: Option<bool>,
+    /// Файлы (проводник); без поля — не менять.
+    #[serde(default)]
+    files: Option<bool>,
     /// Свой сервер-посредник; пустая строка — общедоступные, без поля — не менять.
     #[serde(default)]
     relay: Option<String>,
@@ -118,8 +123,11 @@ async fn internet_settings(
     tokio::task::spawn_blocking(move || {
         internet::configure(
             &owner,
-            body.enabled,
-            body.relay.as_deref(),
+            internet::Change {
+                screen: body.enabled,
+                files: body.files,
+                relay: body.relay.as_deref(),
+            },
             &crate::security::Proof {
                 password: body.password.as_deref(),
                 totp_code: body.totp_code.as_deref(),

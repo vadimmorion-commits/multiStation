@@ -14,10 +14,12 @@ export interface RemoteJournalItem {
   internet: boolean;
 }
 
-/** Управление экраном через интернет на этом устройстве. */
+/** Связь через интернет на этом устройстве: управление экраном и файлы. */
 export interface RemoteInternetStatus {
   supported: boolean;
   enabled: boolean;
+  /** Файлы (проводник) через интернет: отдельный выключатель. */
+  files: boolean;
   /** Свой сервер-посредник; пусто — общие серверы. */
   relay: string;
   default_relays: string[];
@@ -157,6 +159,7 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
       'Could not connect over the internet. Check that the device is on with the app running, and that both remote control and screen control over the internet are allowed there.',
     ],
     remote_internet_off: ['Управление экраном через интернет на этом устройстве выключено.', 'Screen control over the internet is off on this device.'],
+    remote_internet_off_there: ['На том устройстве управление экраном через интернет выключено.', 'Screen control over the internet is off on that device.'],
     remote_internet_failed: ['Не удалось запустить связь через интернет на этом устройстве.', 'The internet link could not start on this device.'],
     remote_internet_unsupported: ['На этом устройстве управление через интернет не работает.', 'Control over the internet does not work on this device.'],
     remote_relay_bad: ['Нужен адрес вида https://имя-сервера, без пути и пароля.', 'Enter an address like https://server-name, without a path or password.'],

@@ -120,7 +120,10 @@ pub fn set_attempts(node: &Node, failures: u32, next_attempt_at: i64) -> AppResu
 /// Связь через интернет на этом устройстве (и для звонков, и для приёма).
 #[derive(Debug, Default, Clone)]
 pub struct Internet {
+    /// Управление экраном.
     pub enabled: bool,
+    /// Файлы (проводник): отдельное согласие.
+    pub files: bool,
     /// Свой сервер-посредник; пусто — общедоступные серверы проекта iroh.
     pub relay: String,
 }
@@ -129,15 +132,18 @@ pub fn internet(node: &Node) -> AppResult<Internet> {
     with(node, |c| {
         Ok(Internet {
             enabled: get(c, "internet")?.as_deref() == Some("1"),
+            files: get(c, "internet_files")?.as_deref() == Some("1"),
             relay: get(c, "internet_relay")?.unwrap_or_default(),
         })
     })
 }
 
-pub fn set_internet(node: &Node, enabled: bool, relay: &str) -> AppResult<()> {
+pub fn set_internet(node: &Node, internet: &Internet) -> AppResult<()> {
+    let flag = |on| if on { "1" } else { "0" };
     with(node, |c| {
-        put(c, "internet", if enabled { "1" } else { "0" })?;
-        put(c, "internet_relay", relay)
+        put(c, "internet", flag(internet.enabled))?;
+        put(c, "internet_files", flag(internet.files))?;
+        put(c, "internet_relay", &internet.relay)
     })
 }
 

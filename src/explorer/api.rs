@@ -101,10 +101,13 @@ struct Device {
 async fn list_roots(
     State(node): State<Arc<Node>>,
     Json(body): Json<Device>,
-) -> AppResult<Json<RootsReply>> {
+) -> AppResult<Json<Value>> {
     adult(&node)?;
     let side = Side::new(&node, &body.device)?;
-    Ok(Json(side.roots(&node).await?))
+    let RootsReply { access, roots } = side.roots(&node).await?;
+    Ok(Json(
+        json!({ "access": access, "roots": roots, "link": side.link(&node) }),
+    ))
 }
 
 async fn list(State(node): State<Arc<Node>>, Json(body): Json<Place>) -> AppResult<Json<Listing>> {

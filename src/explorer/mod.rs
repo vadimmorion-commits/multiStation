@@ -1,8 +1,8 @@
-//! Проводник по локальной сети: две панели, просмотр и копирование файлов между устройствами семьи, перенос и
+//! Проводник по локальной сети (а с отдельного согласия на обоих устройствах — и через интернет): две панели, просмотр и копирование файлов между устройствами семьи, перенос и
 //! удаление через корзину. Проект и модель угроз — `docs/plans/lan-explorer-design.md`.
 //!
 //! Всё решается на отдающем узле: [`host`] принимает только подписанные запросы активных взрослых устройств семьи из
-//! домашней сети по TLS, [`access`] говорит, что этому устройству открыто, [`roots`] строит корни и запреты,
+//! домашней сети по TLS или по проверенному соединению [`crate::remote::internet`], [`access`] говорит, что этому устройству открыто, [`roots`] строит корни и запреты,
 //! [`paths`] не даёт выйти за них. [`client`] и [`jobs`] — сторона того, кто копирует; [`api`] — маршруты.
 
 pub mod access;
@@ -46,6 +46,10 @@ pub struct ExplorerState {
     test_roots: RwLock<Option<Vec<PathBuf>>>,
     loopback_allowed: AtomicBool,
     peers: Mutex<HashMap<IpAddr, Trust>>,
+    /// Каким путём отвечает устройство и когда это выяснили.
+    routes: Mutex<HashMap<String, (client::Link, Instant)>>,
+    /// Кто и когда приходил через интернет: для записи в журнал.
+    visitors: Mutex<HashMap<String, Instant>>,
     pub(crate) uploads: uploads::Uploads,
     pub(crate) jobs: jobs::Jobs,
 }
@@ -73,6 +77,8 @@ impl Default for ExplorerState {
             test_roots: RwLock::new(roots),
             loopback_allowed: AtomicBool::new(loopback),
             peers: Mutex::default(),
+            routes: Mutex::default(),
+            visitors: Mutex::default(),
             uploads: Default::default(),
             jobs: Default::default(),
         }
@@ -103,6 +109,15 @@ impl ExplorerState {
                 second: now,
                 count: 0,
             });
+    }
+
+    /// Приход через интернет заслуживает записи в журнале: первый за час.
+    fn first_visit(&self, device_id: &str) -> bool {
+        let mut visitors = self.visitors.lock().expect("explorer visitors lock");
+        visitors.retain(|_, at| at.elapsed() < Duration::from_secs(3600));
+        visitors
+            .insert(device_id.to_string(), Instant::now())
+            .is_none()
     }
 
     fn take_trusted(&self, ip: IpAddr) -> bool {
