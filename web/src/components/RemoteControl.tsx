@@ -16,6 +16,7 @@ import {
   type RemoteView,
 } from '../lib/remote';
 import { SoftNotice } from './SoftNotice';
+import { PasswordInput } from './PasswordInput';
 
 interface Props {
   lang: Lang;
@@ -127,8 +128,7 @@ const ConnectDialog: React.FC<
     <div {...modal} className="fixed inset-0 z-[75] bg-black/70 flex items-center justify-center p-4" data-testid="remote-connect">
       <form className="ms-card p-5 space-y-3 w-full max-w-sm" onSubmit={submit}>
         <h2 className="text-sm font-semibold text-[var(--text-primary)] break-words">{title}</h2>
-        <input
-          type="password"
+        <PasswordInput
           data-autofocus
           autoComplete="off"
           value={password}

@@ -36,6 +36,7 @@ import {
 import { THEMES, tr } from './i18n';
 import {
   APP_VERSION,
+  BUILD_TIME,
   DEFAULT_SETTINGS,
 } from './data/seedData';
 import { BrandMark, Icon, IconName } from './components/Icons';
@@ -378,7 +379,8 @@ export default function App() {
   // Local Smart Organizer & Unified LAN Catalog / Duplicates
   const [organizerOpen, setOrganizerOpen] = useState(false);
   /** Вкладка, с которой открыть Настройки; после ухода из них сбрасывается. */
-  const [settingsStartTab, setSettingsStartTab] = useState<'video' | undefined>(undefined);
+  const [settingsStartTab, setSettingsStartTab] = useState<'video' | 'about' | undefined>(undefined);
+  const [settingsTabRequest, setSettingsTabRequest] = useState(0);
   useEffect(() => {
     if (section !== 'settings') setSettingsStartTab(undefined);
   }, [section]);
@@ -2281,19 +2283,35 @@ export default function App() {
                 <Icon name={launcher ? 'grid' : 'home'} size={17} />
               </button>
             )}
-            <span
-              data-testid="header-title"
-              className={`ms-header-title text-sm font-semibold text-[var(--text-primary)] truncate${
-                // на телефоне при крупном размере названию нет места: у разделов свои заголовки
-                phone && (simpleView ? section !== 'overview' && section !== 'home' : uiScale >= 125 || depth > 0 || (section !== 'overview' && section !== 'home')) ? ' hidden' : ''
-              }`}
-            >
-              {/* На телефоне название программы не помещается вместе с разделом: показываем только раздел. */}
-              <span className="hidden sm:inline lg:hidden">MultiStation · </span>
-              <span aria-current={launcher ? 'page' : undefined}>
-                {section === 'home' && phone && uiScale >= 125 ? (settings.lang === 'ru' ? 'Домой' : 'Home') : tr(settings.lang, `nav_${section}`)}
+            <div className="flex flex-col justify-center min-w-0 leading-tight">
+              <span
+                data-testid="header-title"
+                className={`ms-header-title text-sm font-semibold text-[var(--text-primary)] truncate${
+                  // на телефоне при крупном размере названию нет места: у разделов свои заголовки
+                  phone && (simpleView ? section !== 'overview' && section !== 'home' : uiScale >= 125 || depth > 0 || (section !== 'overview' && section !== 'home')) ? ' hidden' : ''
+                }`}
+              >
+                {/* На телефоне название программы не помещается вместе с разделом: показываем только раздел. */}
+                <span className="hidden sm:inline lg:hidden">MultiStation · </span>
+                <span aria-current={launcher ? 'page' : undefined}>
+                  {section === 'home' && phone && uiScale >= 125 ? (settings.lang === 'ru' ? 'Домой' : 'Home') : tr(settings.lang, `nav_${section}`)}
+                </span>
               </span>
-            </span>
+              <button
+                type="button"
+                data-testid="header-version"
+                onClick={() => {
+                  setSettingsStartTab('about');
+                  setSettingsTabRequest((n) => n + 1);
+                  navigate('settings');
+                }}
+                className="self-start max-w-full truncate text-[10px] leading-tight tabular-nums text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                title={settings.lang === 'ru' ? `Версия ${APP_VERSION}, сборка ${BUILD_TIME}. Что нового` : `Version ${APP_VERSION}, build ${BUILD_TIME}. What's new`}
+              >
+                v{APP_VERSION}
+                {!phone && BUILD_TIME && ` · ${BUILD_TIME}`}
+              </button>
+            </div>
           </div>
 
           {/* Zone 2: Command Search Trigger */}
@@ -3250,6 +3268,7 @@ export default function App() {
               <SettingsSection
                 effectiveSimpleView={simpleView}
                 initialTab={settingsStartTab}
+                tabRequest={settingsTabRequest}
                 activeShell={shell}
                 isPhone={phone}
                 onSelectShell={(next) => selectShell(next)}

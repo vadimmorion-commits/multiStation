@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import * as ex from '../lib/explorer';
 import { fetchRemoteStatus, remoteErrorText, remoteFailure } from '../lib/remote';
+import { PasswordInput } from './PasswordInput';
 
 export const ExplorerPassword: React.FC<{ ru: boolean; device: string; onOpened: () => void }> = ({ ru, device, onOpened }) => {
   const t = (r: string, e: string) => (ru ? r : e);
@@ -53,8 +54,7 @@ export const ExplorerPassword: React.FC<{ ru: boolean; device: string; onOpened:
           'This device is reached over the internet. Enter its access password, the same one as for controlling its screen.',
         )}
       </p>
-      <input
-        type="password"
+      <PasswordInput wrap="relative block w-full max-w-sm"
         autoComplete="off"
         value={password}
         onChange={(e) => setPassword(e.target.value)}

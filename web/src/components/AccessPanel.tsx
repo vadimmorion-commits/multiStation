@@ -7,6 +7,7 @@ import type { Lang } from '../types';
 import { Icon } from './Icons';
 import { QrCode } from './QrCode';
 import { askProof } from './ProofDialog';
+import { PasswordInput } from './PasswordInput';
 
 interface Props {
   lang: Lang;
@@ -123,8 +124,7 @@ export const AccessPanel: React.FC<Props> = ({ lang, onNotify, onState, frame })
             ? 'Пароль спрашивается один раз после запуска программы. Синхронизация и уведомления работают без него.'
             : 'Asked once after the app starts. Sync and notifications work without it.'}
         </p>
-        <input
-          type="password"
+        <PasswordInput
           data-testid="new-password"
           autoComplete="new-password"
           value={newPassword}

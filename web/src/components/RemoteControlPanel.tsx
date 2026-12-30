@@ -7,6 +7,7 @@ import { endReasonText, fetchRemoteStatus, remoteFailure, type RemoteStatus } fr
 import { askProof } from './ProofDialog';
 import { RemoteInternet } from './RemoteInternet';
 import { SoftNotice } from './SoftNotice';
+import { PasswordInput } from './PasswordInput';
 
 const MIN_PASSWORD = 8;
 
@@ -214,8 +215,7 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
 
               {editing ? (
                 <form onSubmit={submit} className="space-y-2 max-w-sm" data-testid="remote-password-form">
-                  <input
-                    type="password"
+                  <PasswordInput
                     autoFocus
                     autoComplete="new-password"
                     value={password}
@@ -226,8 +226,7 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
                     className="ms-input text-sm w-full"
                     data-testid="remote-new-password"
                   />
-                  <input
-                    type="password"
+                  <PasswordInput
                     autoComplete="new-password"
                     value={repeat}
                     onChange={(e) => setRepeat(e.target.value)}

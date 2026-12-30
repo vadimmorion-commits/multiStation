@@ -9,6 +9,7 @@ import { ChildModeNotice } from './ChildModeNotice';
 import { useDeviceRole } from '../lib/deviceRole';
 import { notifyError } from '../lib/notify';
 import { importBundle, restoreBackup } from '../api';
+import { PasswordInput } from './PasswordInput';
 
 interface BackupsSectionProps {
   settings: AppSettings;
@@ -151,8 +152,7 @@ export const BackupsSection: React.FC<BackupsSectionProps> = ({
             <label className="text-xs text-[var(--text-secondary)] block">
               {lang === 'ru' ? 'Пароль шифрования (опционально)' : 'Encryption passphrase (optional)'}
             </label>
-            <input
-              type="password"
+            <PasswordInput
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
               placeholder={lang === 'ru' ? 'Пусто — без дополнительного пароля' : 'Leave empty for standard key'}

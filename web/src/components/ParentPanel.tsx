@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { nodeApi, Lang } from '../api';
 import { notifyError } from '../lib/notify';
 import { parseRole, reloadDeviceRole } from '../lib/deviceRole';
+import { PasswordInput } from './PasswordInput';
 
 /** Родительский режим: пароль в отдельном хранилище, вход/выход, роль устройства. */
 export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }> = ({ lang, onNotify }) => {
@@ -65,7 +66,7 @@ export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
 
       {!st.has_password && (
         <div className="flex flex-wrap gap-2 items-center">
-          <input type="password" className="ms-input" placeholder={ru ? 'Новый пароль родителя (от 6 знаков)' : 'New parent password'} value={pw} onChange={(e) => setPw(e.target.value)} />
+          <PasswordInput wrap="relative inline-block" className="ms-input" placeholder={ru ? 'Новый пароль родителя (от 6 знаков)' : 'New parent password'} value={pw} onChange={(e) => setPw(e.target.value)} />
           <button type="button" className="ms-btn-primary text-xs" onClick={() => run(nodeApi('/api/parent/password', 'POST', { password: pw }), ru ? 'Пароль родителя задан' : 'Password set')}>
             {ru ? 'Задать пароль' : 'Set password'}
           </button>
@@ -74,7 +75,7 @@ export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
 
       {st.has_password && !st.unlocked && !st.vault_missing && (
         <div className="flex flex-wrap gap-2 items-center">
-          <input type="password" className="ms-input" placeholder={ru ? 'Пароль родителя' : 'Parent password'} value={pw} onChange={(e) => setPw(e.target.value)} />
+          <PasswordInput wrap="relative inline-block" className="ms-input" placeholder={ru ? 'Пароль родителя' : 'Parent password'} value={pw} onChange={(e) => setPw(e.target.value)} />
           <button type="button" className="ms-btn-primary text-xs" onClick={() => run(nodeApi('/api/parent/unlock', 'POST', { password: pw }), ru ? 'Вы вошли как родитель' : 'Signed in')}>
             {ru ? 'Войти как родитель' : 'Sign in as parent'}
           </button>
@@ -146,7 +147,7 @@ export const ParentPanel: React.FC<{ lang: Lang; onNotify: (m: string) => void }
             </div>
           )}
           <div className="flex flex-wrap gap-2 items-center">
-            <input type="password" className="ms-input" placeholder={ru ? 'Новый пароль' : 'New password'} value={pw} onChange={(e) => setPw(e.target.value)} />
+            <PasswordInput wrap="relative inline-block" className="ms-input" placeholder={ru ? 'Новый пароль' : 'New password'} value={pw} onChange={(e) => setPw(e.target.value)} />
             <button type="button" className="ms-btn-secondary text-xs" onClick={() => run(nodeApi('/api/parent/password', 'POST', { password: pw, old_password: oldPw || undefined }), ru ? 'Пароль изменён' : 'Password changed')}>
               {ru ? 'Сменить пароль' : 'Change password'}
             </button>

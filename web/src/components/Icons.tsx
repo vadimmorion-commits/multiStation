@@ -27,6 +27,8 @@ export type IconName =
   | 'backup'
   | 'settings'
   | 'help'
+  | 'eye'
+  | 'eye-off'
   | 'search'
   | 'bell'
   | 'sync'
@@ -327,6 +329,20 @@ export const Icon: React.FC<IconProps> = ({ name, size = 18, className = '' }) =
           <circle cx="12" cy="12" r="9" />
           <path d="M9.5 9.2a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.1-2.5 3.6" />
           <path d="M12 17.2h.01" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...common}>
+          <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      );
+    case 'eye-off':
+      return (
+        <svg {...common}>
+          <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+          <path d="M4 4l16 16" />
         </svg>
       );
     case 'search':

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { fetchSecurityStatus } from '../api';
 import { uiLang } from '../lib/humanError';
 import { useModal } from '../lib/useModal';
+import { PasswordInput } from './PasswordInput';
 
 export interface Proof {
   password?: string;
@@ -39,8 +40,7 @@ const ProofDialog: React.FC<{
       >
         <h2 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h2>
         {password && (
-          <input
-            type="password"
+          <PasswordInput
             data-autofocus
             data-testid="proof-password"
             autoComplete="current-password"

@@ -4,11 +4,18 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function buildTime() {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${two(d.getDate())}.${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
 export default defineConfig(() => {
   const cargo = fs.readFileSync(path.resolve(__dirname, '../Cargo.toml'), 'utf-8');
   const appVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1] ?? '0.0.0';
   return {
-    define: {__APP_VERSION__: JSON.stringify(appVersion)},
+    // Время сборки отличает две сборки одной версии (проверочные выглядят иначе одинаково).
+    define: {__APP_VERSION__: JSON.stringify(appVersion), __BUILD_TIME__: JSON.stringify(buildTime())},
     plugins: [
       react(),
       tailwindcss(),
