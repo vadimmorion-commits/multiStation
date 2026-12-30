@@ -227,6 +227,8 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
   const targetName = deviceName(target.place.device);
   const whyNoCopy = canCopy
     ? ''
+    : ex.errorCode(target.error) === 'explorer_password'
+      ? t(`Сначала введите пароль доступа «${targetName}».`, `First enter the access password of “${targetName}”.`)
     : !target.root || !target.listing
       ? t(
           `Копировать пока некуда: на «${targetName}» не открыта ни одна папка. Откройте проводник на том устройстве и в «Доступ к этому устройству» отметьте этот компьютер.`,

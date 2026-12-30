@@ -149,6 +149,7 @@ test('файлы через интернет: свой выключатель, �
     await explorer();
     const ask = right.getByTestId('explorer-password-form');
     await expect(ask).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('explorer')).toContainText('Сначала введите пароль доступа «Домашний ПК»');
     await shot(page, 'files-password.png');
     await ask.getByTestId('explorer-password').fill('wrong password');
     await ask.getByTestId('explorer-password-ok').click();
