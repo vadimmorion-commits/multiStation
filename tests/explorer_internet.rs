@@ -453,3 +453,30 @@ async fn cancel_does_not_wait_for_a_lost_device_and_the_switch_stops_a_copy() {
     assert_eq!(part_files(&a), 0);
     assert!(!a.files.join("big.bin").exists());
 }
+
+/// Вручную: `cargo test --test explorer_internet -- --ignored --nocapture`. Настоящая сеть и общие серверы iroh; узлы
+/// временные, файл выдуманный.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "нужен интернет и общие серверы iroh"]
+async fn it_works_through_the_real_relays() {
+    let (a, b) = pair().await;
+    configure(&b, &[&a], Vec::new());
+    for peer in [&a, &b] {
+        peer.node.remote.internet.use_real_net_for_tests();
+    }
+    online(&a, &b).await;
+    let begun = Instant::now();
+    while look(&a, &b).await.0 != "full" {
+        assert!(begun.elapsed() < Duration::from_secs(60), "нет связи");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!("связь: {:?}, {}", begun.elapsed(), link(&a, &b));
+    let data = pattern(8 * 1024 * 1024);
+    b.write("big.bin", &data);
+    let begun = Instant::now();
+    let id = start(&a, place(&b.id(), ""), "big.bin", place("local", "")).await;
+    let done = until(&a, &id, "конец", |j| j.state != "running").await;
+    assert_eq!(done.state, "done", "{:?}", done.error);
+    println!("8 МБ: {:?}, {}", begun.elapsed(), done.link);
+    assert!(std::fs::read(a.files.join("big.bin")).unwrap() == data);
+}

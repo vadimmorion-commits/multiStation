@@ -139,8 +139,8 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
                   {ru ? 'Файлы через интернет (раздел «Проводник»)' : 'Files over the internet (the Explorer section)'}
                   <span className="block text-[var(--text-muted)]">
                     {ru
-                      ? 'Доступ тот же, что и дома: ваши собственные устройства открывают все файлы, остальные — только папки, которые вы им открыли. Пароль при этом не спрашивается: если своё устройство потеряли, сразу отключите его от семьи на этом устройстве («Сеть и каналы») или снимите с него отметку в «Проводнике» → «Доступ к этому устройству».'
-                      : 'Access is the same as at home: your own devices open all files, others only the folders you shared with them. No password is asked: if you lose one of your own devices, disconnect it from the family on this device at once, or uncheck it in Explorer → “Access to this device”.'}
+                      ? 'Доступ тот же, что и дома: устройства, которые вы отметили своими, открывают все файлы, остальные — только папки, которые вы им открыли. Пароль при этом не спрашивается: если своё устройство потеряли, сразу отключите его от семьи на этом устройстве («Сеть и каналы») или снимите с него отметку в «Проводнике» → «Доступ к этому устройству».'
+                      : 'Access is the same as at home: devices you marked as your own open all files, others only the folders you shared with them. No password is asked: if you lose one of your own devices, disconnect it from the family on this device at once, or uncheck it in Explorer → “Access to this device”.'}
                   </span>
                 </span>
               </label>
