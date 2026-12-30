@@ -65,8 +65,13 @@ pub enum Kind {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Link {
-    Magnet { uri: String, hash: String },
+    Magnet {
+        uri: String,
+        hash: String,
+    },
     Ace(String),
+    /// Ace Stream по infohash: так канал записан в списках с адресом движка.
+    AceHash(String),
 }
 
 fn bad_address() -> AppError {
@@ -101,6 +106,13 @@ fn parse_link(text: &str) -> AppResult<Link> {
         let id = id.trim_end_matches('/');
         return if is_hex40(id) {
             Ok(Link::Ace(id.to_string()))
+        } else {
+            Err(bad_link())
+        };
+    }
+    if let Some(id) = lower.strip_prefix("acestream:?infohash=") {
+        return if is_hex40(id) {
+            Ok(Link::AceHash(id.to_string()))
         } else {
             Err(bad_link())
         };
@@ -549,7 +561,14 @@ pub async fn open(
 ) -> AppResult<Json<Value>> {
     let config = enabled(&node)?;
     let id = crate::crypto::b64url_encode(&crate::crypto::random_bytes(18));
-    let session = match parse_link(&body.link)? {
+    let link = parse_link(&body.link)?;
+    // Чем назван поток для Ace Stream: номером содержимого или infohash.
+    let named = if matches!(link, Link::AceHash(_)) {
+        "infohash"
+    } else {
+        "content_id"
+    };
+    let session = match link {
         Link::Magnet { uri, hash } => {
             let origin = origin_of(&config.torrserver_url)?;
             crate::engine_addon::ensure_running(&node.data_dir, &config.torrserver_url).await;
@@ -576,12 +595,12 @@ pub async fn open(
                 playback: None,
             }
         }
-        Link::Ace(content) => {
+        Link::Ace(content) | Link::AceHash(content) => {
             let origin = origin_of(&config.acestream_url)?;
             let url = path(
                 &origin,
                 "/ace/getstream",
-                &[("content_id", &content), ("format", "json")],
+                &[(named, content.as_str()), ("format", "json")],
             );
             let answer = ask_json(&origin, url, None).await?;
             let playback = answer["response"]["playback_url"]

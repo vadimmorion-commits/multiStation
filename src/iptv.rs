@@ -223,12 +223,30 @@ fn header_value(value: &str) -> String {
         .to_string()
 }
 
-/// `acestream://` с 40 шестнадцатеричными знаками — в одном и том же написании.
+/// Ссылка Ace Stream в одном и том же написании. Списки пишут её двумя способами: `acestream://…` и адресом движка
+/// на этом компьютере (`http://localhost:6878/ace/getstream?infohash=…`). Из второго берётся только сам номер:
+/// открывает всё равно движок из настроек, а не адрес из чужого списка.
 fn ace_link(address: &str) -> Option<String> {
     let lower = address.trim().to_ascii_lowercase();
-    let id = lower.strip_prefix("acestream://")?.trim_end_matches('/');
-    (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("acestream://{id}"))
+    let hex40 = |id: &str| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(id) = lower.strip_prefix("acestream://") {
+        let id = id.trim_end_matches('/');
+        return hex40(id).then(|| format!("acestream://{id}"));
+    }
+    if let Some(id) = lower.strip_prefix("acestream:?infohash=") {
+        return hex40(id).then(|| lower.clone());
+    }
+    let url = Url::parse(&lower).ok()?;
+    if !matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        || !matches!(url.path(), "/ace/getstream" | "/ace/manifest.m3u8")
+    {
+        return None;
+    }
+    url.query_pairs().find_map(|(k, v)| match &*k {
+        "id" | "content_id" if hex40(&v) => Some(format!("acestream://{v}")),
+        "infohash" if hex40(&v) => Some(format!("acestream:?infohash={v}")),
+        _ => None,
+    })
 }
 
 /// Открытые ссылки Ace Stream по адресам списка: прежнюю закрываем, когда тот же адрес просят снова.
@@ -1103,6 +1121,14 @@ mod tests {
             entries[0].url,
             format!("acestream://{}", id.to_ascii_lowercase())
         );
+        let low = id.to_ascii_lowercase();
+        let local = format!("http://localhost:6878/ace/getstream?infohash={id}");
+        assert_eq!(ace_link(&local), Some(format!("acestream:?infohash={low}")));
+        let local = format!("http://127.0.0.1:6878/ace/manifest.m3u8?id={id}");
+        assert_eq!(ace_link(&local), Some(format!("acestream://{low}")));
+        // Только этот компьютер: чужой сервер остаётся обычным адресом.
+        let other = format!("http://example.com/ace/getstream?id={id}");
+        assert_eq!(ace_link(&other), None);
     }
 
     #[test]
