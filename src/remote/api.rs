@@ -2,7 +2,7 @@
 //! peer-маршруты управляемого компьютера.
 
 use super::host::{self, Change, FrameRequest, InputRequest};
-use super::{client, store};
+use super::{client, internet, store};
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use axum::body::Bytes;
@@ -18,11 +18,13 @@ pub fn local_routes() -> Router<Arc<Node>> {
     Router::new()
         .route("/api/remote/status", get(status))
         .route("/api/remote/settings", put(settings))
+        .route("/api/remote/internet", put(internet_settings))
         .route("/api/remote/disconnect", post(disconnect))
         .route("/api/remote/connect", post(connect))
         .route("/api/remote/view/{id}/frame", post(frame))
         .route("/api/remote/view/{id}/input", post(input))
         .route("/api/remote/view/{id}/close", post(close))
+        .route("/api/remote/view/{id}/path", get(path))
         .route("/api/remote/saved/{device_id}", delete(forget))
 }
 
@@ -48,6 +50,7 @@ async fn status(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
         "phone": node.remote.backend().phone().then(|| json!({ "missing": node.remote.backend().missing() })),
         "journal": store::journal(&node, 30)?,
         "saved": store::saved_devices(&node)?,
+        "internet": internet::status(&node)?,
     })))
 }
 
@@ -87,7 +90,60 @@ async fn settings(
     })
     .await
     .map_err(|_| AppError::internal("settings failed"))??;
+    // Приём из интернета зависит и от этой настройки.
+    internet::apply(&node).await;
     status(State(node)).await
+}
+
+#[derive(Deserialize)]
+struct InternetSettings {
+    /// Управление экраном; без поля — не менять.
+    #[serde(default)]
+    enabled: Option<bool>,
+    /// Файлы (проводник); без поля — не менять.
+    #[serde(default)]
+    files: Option<bool>,
+    /// Свой сервер-посредник; пустая строка — общедоступные, без поля — не менять.
+    #[serde(default)]
+    relay: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    totp_code: Option<String>,
+    #[serde(default)]
+    recovery_code: Option<String>,
+}
+
+async fn internet_settings(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<InternetSettings>,
+) -> AppResult<Json<Value>> {
+    let owner = Arc::clone(&node);
+    // Проверка пароля программы — не в цикле запросов.
+    tokio::task::spawn_blocking(move || {
+        internet::configure(
+            &owner,
+            internet::Change {
+                screen: body.enabled,
+                files: body.files,
+                relay: body.relay.as_deref(),
+            },
+            &crate::security::Proof {
+                password: body.password.as_deref(),
+                totp_code: body.totp_code.as_deref(),
+                recovery_code: body.recovery_code.as_deref(),
+            },
+        )
+    })
+    .await
+    .map_err(|_| AppError::internal("settings failed"))??;
+    internet::apply(&node).await;
+    status(State(node)).await
+}
+
+/// Каким путём идёт сеанс (для окна управления).
+async fn path(State(node): State<Arc<Node>>, Path(view): Path<String>) -> AppResult<Json<Value>> {
+    Ok(Json(json!({ "path": client::path(&node, &view)? })))
 }
 
 /// «Отключить» из интерфейса этого компьютера (то же, что кнопка на плашке).

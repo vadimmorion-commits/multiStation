@@ -1,0 +1,41 @@
+import { test, expect } from '@playwright/test';
+import { openBlock } from './settings-blocks';
+
+// Версия в шапке, «Что нового» с архивом и кнопка «показать пароль».
+
+test('версия в шапке открывает «Что нового»: три выпуска и архив', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  const version = page.getByTestId('header-version');
+  await expect(version).toBeVisible();
+  await expect(version).toHaveText(/^v\d+\.\d+\.\d+ · \d\d\.\d\d \d\d:\d\d$/);
+  await version.click();
+  const news = page.getByTestId('whats-new');
+  await expect(news).toBeVisible();
+  const entries = news.getByTestId('whats-new-entry');
+  await expect(entries.filter({ visible: true })).toHaveCount(3);
+  await expect(entries.first()).toContainText((await version.innerText()).split(' ')[0]);
+  await news.getByTestId('whats-new-archive').locator('summary').click();
+  expect(await entries.filter({ visible: true }).count()).toBeGreaterThan(3);
+});
+
+test('на телефоне версия видна и шапка не шире экрана', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(process.env.DPP_URL!);
+  await expect(page.getByTestId('header-version')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('набранный пароль можно посмотреть', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  await page.getByTestId('header-version').click();
+  await page.getByRole('tab', { name: /Безопасность/ }).or(page.getByRole('button', { name: /^Безопасность/ })).first().click();
+  await openBlock(page, 'sec-password-accordion');
+  const field = page.getByTestId('new-password');
+  await field.fill('Пароль Qwerty 1');
+  await expect(field).toHaveAttribute('type', 'password');
+  const eye = field.locator('xpath=following-sibling::button');
+  await eye.click();
+  await expect(field).toHaveAttribute('type', 'text');
+  await eye.click();
+  await expect(field).toHaveAttribute('type', 'password');
+});

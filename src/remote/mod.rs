@@ -1,21 +1,24 @@
-//! Удалённое управление экраном компьютера или телефона в домашней сети.
+//! Удалённое управление экраном компьютера или телефона: в домашней сети, а если это разрешили на обоих устройствах —
+//! и через интернет ([`internet`]).
 //!
 //! Управляемый принимает только устройства своей семьи (подпись ключом устройства), не заблокированные и не
-//! детские, только из домашней сети и только с паролем доступа; выключено по умолчанию; во время сеанса на экране
+//! детские, только из домашней сети (или по проверенному соединению [`internet`]) и только с паролем доступа; выключено по умолчанию; во время сеанса на экране
 //! плашка с кнопкой «Отключить». Права никогда не выдаются по признаку «запрос с 127.0.0.1»: наоборот, loopback
 //! отклоняется (так приходят пересылка посредника и Tor). Веб управляющего ходит только к своему узлу. Телефон сверх
 //! этого спрашивает согласие на месте перед каждым сеансом.
 //!
 //! Модули: [`host`] — управляемая сторона, [`client`] — управляющая, [`wire`] — шифрование канала, [`frame`] —
 //! плитки кадра, [`input`] — ввод, [`backend`] / `win` / [`phone`] — всё, что трогает систему, [`store`] —
-//! `remote.db`, [`api`] — локальные и peer-маршруты.
+//! `remote.db`, [`files`] — тот же пароль для файлов через интернет, [`api`] — локальные и peer-маршруты.
 
 pub mod api;
 pub mod backend;
 pub mod client;
+pub mod files;
 pub mod frame;
 pub mod host;
 pub mod input;
+pub mod internet;
 pub mod phone;
 pub mod store;
 #[cfg(windows)]
@@ -56,6 +59,17 @@ pub struct RemoteState {
     pub(crate) store: Mutex<Option<rusqlite::Connection>>,
     pub(crate) host: host::HostState,
     pub(crate) client: client::ClientState,
+    pub(crate) files: files::FilesState,
+    pub internet: internet::InternetState,
+}
+
+/// Откуда пришёл запрос управления.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Адрес домашней сети.
+    Home(IpAddr),
+    /// Проверенное соединение через интернет: ключ устройства доказан рукопожатием ([`internet`]).
+    Internet,
 }
 
 /// Подмена экрана и ввода из переменной окружения — только в сборках разработчика (e2e), не в релизной.
@@ -116,6 +130,8 @@ impl Default for RemoteState {
             store: Mutex::new(None),
             host: Default::default(),
             client: Default::default(),
+            files: Default::default(),
+            internet: internet::InternetState::from_env(),
         }
     }
 }
@@ -224,4 +240,6 @@ pub fn is_session_request(node: &Node, path: &str, ip: IpAddr) -> bool {
 /// Конец работы узла: идущий сеанс заканчивается, клавиши отпускаются.
 pub fn shutdown(node: &Arc<Node>) {
     host::end(node, None, "shutdown");
+    files::end_all(node, "shutdown");
+    internet::shutdown(node);
 }

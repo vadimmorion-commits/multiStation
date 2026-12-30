@@ -58,6 +58,18 @@ pub fn transcript(
     )
 }
 
+/// То же для пароля к файлам: подпись и ключи одного назначения не годятся для другого.
+pub fn files_transcript(
+    network_id: &str,
+    guest_id: &str,
+    host_id: &str,
+    sid: &str,
+    eph_guest: &str,
+    eph_host: &str,
+) -> String {
+    format!("dpp-files-v1|{network_id}|{guest_id}|{host_id}|{sid}|{eph_guest}|{eph_host}")
+}
+
 fn expand(prk: &hkdf::Prk, transcript: &str, side: &[u8]) -> AppResult<LessSafeKey> {
     let mut key = [0u8; 32];
     prk.expand(&[transcript.as_bytes(), side], hkdf::HKDF_SHA256)

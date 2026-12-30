@@ -21,7 +21,9 @@ import {
 
 // Версия берётся из Cargo.toml при сборке (vite.config.ts), чтобы не расходиться с программой.
 declare const __APP_VERSION__: string;
+declare const __BUILD_TIME__: string;
 export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.0';
+export const BUILD_TIME = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   lang: 'ru',
@@ -849,29 +851,6 @@ export const INITIAL_BACKUPS: BackupSnapshot[] = [
     eventsCount: 1390,
     verified: true,
     kind: 'bundle',
-  },
-];
-
-export const CHANGELOG_ENTRIES = [
-  {
-    version: '0.1.0',
-    date: '2026-12-18',
-    titleRu: 'Базовый выпуск и новая дизайн-система MultiStation',
-    titleEn: 'Initial Release & MultiStation Redesign',
-    itemsRu: [
-      'Архитектурная основа внешних модулей (src/integrations.rs), таблицы accounts, groups, entitlements и роуты API.',
-      'Новая модульная оболочка интерфейса: 6 тем (3 светлые и 3 тёмные, включая салатовую, голубую и терракотовую), свой набор SVG-иконок и новый логотип.',
-      'Разделение на «Медиа» (фото, видео, музыка, эквалайзер, кодеки) и «Файлы и документы» (объединено с проектами и запросами доступа).',
-      'Расширенная матрица отказоустойчивой связи (8 уровней: LAN, WebRTC, HTTPS, Yggdrasil, Прокси/DPI, Tor, локальный Mesh и USB Bundle).',
-      'Оптимизация Rust-бинарника (strip, LTO, opt-level = "s") — размер уменьшен вдвое.',
-    ],
-    itemsEn: [
-      'Modular integration foundation (src/integrations.rs), accounts/groups/entitlements tables and API routes.',
-      'Redesigned interface shell: 6 curated themes (3 light & 3 dark including Meadow Lime, Nordic Sky, Cedar Amber), custom inline SVG icons and bespoke brand mark.',
-      'Clear separation into Media (photos, video, music, 10-band EQ, codec plugins) and Files & Docs (unifying Projects + approval-gated sharing).',
-      '8-layer resilient transport matrix (LAN, WebRTC, HTTPS, Yggdrasil, Proxy/DPI, Tor, Off-grid Mesh, and USB Offline Bundle).',
-      'Release profile optimization (strip, LTO, opt-level = "s") cutting binary size roughly in half.',
-    ],
   },
 ];
 

@@ -724,6 +724,19 @@ async fn unfinished_uploads_leave_nothing_behind() {
         assert_eq!(part_count(), 0);
     }
 
+    // Ответ потерялся, прислали ещё раз: последний кусок и просьба закончить повторяются без вреда.
+    let (_, twice) = begin("twice.bin", 8).await;
+    let steps = [(0, vec![1; 4]), (0, vec![1; 4]), (4, vec![2; 4])];
+    for (offset, bytes) in steps {
+        let op = format!("chunk/{}/{offset}", id(&twice));
+        assert_eq!(raw_bytes(&a, &b, &op, bytes).await.0, 200);
+    }
+    for _ in 0..2 {
+        let (status, _) = raw(&a, &b, "commit", json!({ "id": id(&twice) })).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(b.read("twice.bin"), [1, 1, 1, 1, 2, 2, 2, 2]);
+
     // Закончили раньше, чем прислали всё.
     let (_, short) = begin("three.bin", 10).await;
     raw_bytes(&a, &b, &format!("chunk/{}/0", id(&short)), vec![0; 4]).await;
@@ -833,6 +846,7 @@ fn every_local_route_is_closed_to_a_child_profile() {
     for (method, path) in [
         ("GET", "/api/explorer/devices"),
         ("POST", "/api/explorer/roots"),
+        ("POST", "/api/explorer/unlock"),
         ("POST", "/api/explorer/list"),
         ("POST", "/api/explorer/thumb"),
         ("POST", "/api/explorer/mkdir"),

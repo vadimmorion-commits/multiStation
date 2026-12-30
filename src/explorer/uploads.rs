@@ -6,7 +6,7 @@ use super::paths::{self, PART_SUFFIX};
 use super::roots::{Env, Root};
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,12 +17,15 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 const IDLE: Duration = Duration::from_secs(600);
 const MAX_PER_OWNER: usize = 8;
 const MAX_TOTAL: usize = 32;
+const KEEP_DONE: usize = 64;
 /// Столько места на диске оставляется свободным.
 const RESERVE: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Uploads {
     open: Mutex<HashMap<String, Arc<Upload>>>,
+    /// Последние законченные (номер и отправитель): просьбу закончить могут повторить после обрыва связи.
+    done: Mutex<VecDeque<(String, String)>>,
     journal: Mutex<()>,
 }
 
@@ -41,6 +44,8 @@ struct State {
     /// `None` — закончено или отменено.
     file: Option<File>,
     written: u64,
+    /// Место и длина последнего записанного куска.
+    last: Option<(u64, u64)>,
     touched: Instant,
 }
 
@@ -177,6 +182,7 @@ pub fn begin(node: &Node, request: Begin) -> AppResult<String> {
             state: Mutex::new(State {
                 file: Some(file),
                 written: 0,
+                last: None,
                 touched: Instant::now(),
             }),
         }),
@@ -197,17 +203,32 @@ pub fn get(node: &Node, id: &str, owner: &str) -> AppResult<Arc<Upload>> {
         .ok_or_else(unknown)
 }
 
-/// Следующий кусок: строго по порядку и не больше объявленного размера.
+/// Этот приём уже закончен удачно.
+pub fn committed(node: &Node, id: &str, owner: &str) -> bool {
+    let done = node.explorer.uploads.done.lock().expect("uploads lock");
+    done.iter().any(|(i, o)| i == id && o == owner)
+}
+
+/// Следующий кусок: строго по порядку и не больше объявленного размера. Уже записанный последний кусок, присланный
+/// ещё раз (ответ на него потерялся при обрыве связи), — не ошибка.
 pub fn write(node: &Node, id: &str, owner: &str, offset: u64, data: &[u8]) -> AppResult<u64> {
     let upload = get(node, id, owner)?;
     let result = {
         let mut state = upload.state.lock().expect("upload lock");
         let written = state.written;
+        if state.file.is_some()
+            && !data.is_empty()
+            && state.last == Some((offset, data.len() as u64))
+        {
+            state.touched = Instant::now();
+            return Ok(written);
+        }
         let fits = offset == written && written.saturating_add(data.len() as u64) <= upload.size;
         match state.file.as_mut() {
             None => return Err(unknown()),
             Some(_) if !fits => Err(refused("explorer_upload")),
             Some(file) => file.write_all(data).map_err(io_error).map(|()| {
+                state.last = Some((offset, data.len() as u64));
                 state.written += data.len() as u64;
                 state.touched = Instant::now();
                 state.written
@@ -273,7 +294,14 @@ pub fn commit(node: &Node, env: &Env, id: &str, owner: &str) -> AppResult<()> {
         finish(env, &upload, file)
     };
     match &result {
-        Ok(()) => journal(node, |list| list.retain(|p| p != &upload.part)),
+        Ok(()) => {
+            journal(node, |list| list.retain(|p| p != &upload.part));
+            let mut done = node.explorer.uploads.done.lock().expect("uploads lock");
+            if done.len() >= KEEP_DONE {
+                done.pop_front();
+            }
+            done.push_back((id.to_string(), owner.to_string()));
+        }
         Err(_) => remove_part(node, &upload.part),
     }
     result

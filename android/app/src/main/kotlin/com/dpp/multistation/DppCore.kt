@@ -32,6 +32,9 @@ object DppCore {
 
     external fun setApkPath(path: String)
 
+    /** Контекст приложения для связи через интернет: без него она не включается. */
+    external fun setAppContext(context: Any)
+
     /** Управление этим телефоном: мост для ядра, новый снимок экрана и то, что произошло с запросом. */
     external fun setRemoteBridge(bridge: Any)
 

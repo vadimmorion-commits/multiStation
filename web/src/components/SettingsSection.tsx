@@ -35,7 +35,8 @@ import { Icon } from './Icons';
 import { ScrollTabs } from './ScrollTabs';
 import { SHELL_OPTIONS, ShellPreviewThumb } from './ShellSwitcher';
 import { AmbientSettings } from './ambient/AmbientSettings';
-import { APP_VERSION, CHANGELOG_ENTRIES } from '../data/seedData';
+import { APP_VERSION, BUILD_TIME } from '../data/seedData';
+import { WhatsNew } from './WhatsNew';
 import { AudioDevicesPanel } from './AudioDevicesPanel';
 import { AccordionCard } from './settings/AccordionCard';
 import { Segmented, choice, segment } from './settings/Segmented';
@@ -64,7 +65,9 @@ interface SettingsSectionProps {
   /** Простой вид сейчас включён (вручную или сам на телефоне). */
   effectiveSimpleView: boolean;
   /** С какой вкладки открыть (например, из «Кинотеатра» — «Источники видео»). */
-  initialTab?: 'video';
+  initialTab?: 'video' | 'about';
+  /** Растёт при каждой просьбе открыть вкладку, когда настройки уже на экране. */
+  tabRequest?: number;
   /** Оболочка, действующая сейчас (с учётом ширины экрана). */
   activeShell: UiShell;
   isPhone: boolean;
@@ -91,6 +94,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   onNotify,
   effectiveSimpleView,
   initialTab,
+  tabRequest,
   activeShell,
   isPhone,
   onSelectShell,
@@ -98,6 +102,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
 }) => {
   const { lang } = settings;
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'devices');
+  useEffect(() => {
+    if (tabRequest && initialTab) setTab(initialTab);
+  }, [tabRequest]);
   /** Детский профиль: обновление и прочее «взрослое» узел всё равно не выполнит, кнопку не показываем. */
   const childProfile = useDeviceRole().child;
   const [proxyDraft, setProxyDraft] = useState(settings.proxyUrl);
@@ -973,7 +980,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </p>
             </div>
             <span className="text-xs font-mono text-[var(--accent)]">
-              Cargo.toml · v{APP_VERSION}
+              {lang === 'ru' ? 'Сборка' : 'Build'} {BUILD_TIME}
             </span>
           </div>
 
@@ -1061,24 +1068,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             {updateError && <SoftNotice>{updateError}</SoftNotice>}
           </div>
 
-          <div className="pt-4 border-t border-[var(--border-hairline)] space-y-4">
-            <div className="text-sm font-semibold text-[var(--text-primary)]">
-              {tr(lang, 'whatsNew')} (CHANGELOG.md)
-            </div>
-            {CHANGELOG_ENTRIES.map((entry) => (
-              <div key={entry.version} className="space-y-2">
-                <div className="text-xs font-semibold text-[var(--accent)] tabular-nums">
-                  v{entry.version} — {entry.date} ·{' '}
-                  {lang === 'ru' ? entry.titleRu : entry.titleEn}
-                </div>
-                <ul className="space-y-1.5 text-xs text-[var(--text-secondary)] list-disc pl-5 leading-relaxed">
-                  {(lang === 'ru' ? entry.itemsRu : entry.itemsEn).map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
+          <WhatsNew lang={lang} />
         </section>
       )}
     </div>

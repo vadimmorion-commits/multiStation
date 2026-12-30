@@ -368,6 +368,11 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     tasks.push(tokio::spawn(async move {
         serve_peer_until(peer_node, peer_listener, peer_stop).await;
     }));
+    // Управление экраном через интернет: только если его разрешили на этом устройстве.
+    let internet_node = Arc::clone(&node);
+    tasks.push(tokio::spawn(async move {
+        crate::remote::internet::apply(&internet_node).await;
+    }));
     // Входящие через Tor: отдельный порт на 127.0.0.1, только если Tor включён и задан каталог скрытого сервиса.
     crate::tor::apply_listener(&node).await;
     // Смена сети (другой Wi-Fi, кабель, VPN): автоматически определённый адрес пересчитывается раз в 30 с без
@@ -413,6 +418,7 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
             crate::reach::maintenance(&backup_node).await;
             let _ = crate::knocks::prune_attempts(&backup_node, crate::crypto::now_unix());
             crate::tunnel::maintenance(&backup_node).await;
+            crate::remote::internet::apply(&backup_node).await;
             crate::status::refresh_if_due(&backup_node).await;
             match crate::extras::maybe_scheduled_backup(&backup_node) {
                 Ok(true) => crate::applog::temp(

@@ -12,9 +12,11 @@ import {
   type RemoteConnectReply,
   type RemoteInput,
   type RemoteMonitor,
+  type RemotePath,
   type RemoteView,
 } from '../lib/remote';
 import { SoftNotice } from './SoftNotice';
+import { PasswordInput } from './PasswordInput';
 
 interface Props {
   lang: Lang;
@@ -126,8 +128,7 @@ const ConnectDialog: React.FC<
     <div {...modal} className="fixed inset-0 z-[75] bg-black/70 flex items-center justify-center p-4" data-testid="remote-connect">
       <form className="ms-card p-5 space-y-3 w-full max-w-sm" onSubmit={submit}>
         <h2 className="text-sm font-semibold text-[var(--text-primary)] break-words">{title}</h2>
-        <input
-          type="password"
+        <PasswordInput
           data-autofocus
           autoComplete="off"
           value={password}
@@ -296,6 +297,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const [held, setHeld] = useState(false);
   // Экономный режим для слабой сети; выбор помнится на этом устройстве.
   const [eco, setEco] = useState(() => localStorage.getItem(ECO_KEY) === '1');
+  const [path, setPath] = useState<RemotePath>(session.internet ? 'unknown' : 'home');
   const ecoRef = useRef(eco);
   ecoRef.current = eco;
   const root = useRef<HTMLDivElement | null>(null);
@@ -317,6 +319,28 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
   const altRef = useRef(false);
   ctrlRef.current = ctrlHeld;
   altRef.current = altHeld;
+  // Через интернет: напрямую или через посредника. Может меняться по ходу сеанса.
+  useEffect(() => {
+    if (!session.internet) return;
+    let stopped = false;
+    const ask = () => {
+      if (over.current) return;
+      nodeApi(`${base}/path`)
+        .then((r: { path: RemotePath }) => {
+          if (stopped) return;
+          setPath(r.path);
+          // Общий посредник медленный: пока человек не выбрал сам, экономный режим включается и выключается за него.
+          if (r.path !== 'unknown' && localStorage.getItem(ECO_KEY) === null) setEco(r.path === 'relay');
+        })
+        .catch(() => {});
+    };
+    ask();
+    const timer = window.setInterval(ask, 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [base, session.internet]);
   const touchInput = useRef<HTMLInputElement | null>(null);
   const lastText = useRef('');
   const taps = useRef<{ t: number; x: number; y: number } | null>(null);
@@ -953,7 +977,20 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
     >
       <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]">
         <div className="flex items-center gap-2 px-2 sm:px-3 py-1.5">
-          <span className="text-xs font-semibold text-[var(--text-primary)] flex-1 min-w-0 truncate">{session.device_name}</span>
+          <span className="text-xs font-semibold text-[var(--text-primary)] flex-1 min-w-0 truncate">
+            {session.device_name}
+            {path !== 'home' && (
+              <span className="font-normal text-[var(--text-muted)]" data-testid="remote-path">
+                {` · ${
+                  path === 'direct'
+                    ? ru ? 'через интернет, напрямую' : 'over the internet, direct'
+                    : path === 'relay'
+                      ? ru ? 'через посредника, медленно' : 'via a relay, slow'
+                      : ru ? 'через интернет' : 'over the internet'
+                }`}
+              </span>
+            )}
+          </span>
           <button
             type="button"
             className="ms-btn-primary text-xs py-1 px-2.5 shrink-0"

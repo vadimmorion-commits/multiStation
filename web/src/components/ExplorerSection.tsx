@@ -9,6 +9,7 @@ import { useModal } from '../lib/useModal';
 import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
 import { ChildModeNotice } from './ChildModeNotice';
 import { ExplorerAccessDialog } from './ExplorerAccessDialog';
+import { ExplorerPassword } from './ExplorerPassword';
 import { EntriesView, useExplorerView, ViewSwitch } from './ExplorerViews';
 import { Icon } from './Icons';
 
@@ -28,6 +29,7 @@ function usePanel(side: Side) {
   const [place, setPlace] = useState<ex.Place>(() => memory[side] ?? { device: 'local', root: '', parts: [] });
   const [roots, setRoots] = useState<ex.Root[] | null>(null);
   const [access, setAccess] = useState<'full' | 'shares' | 'none'>('full');
+  const [link, setLink] = useState<ex.Link>('local');
   const [listing, setListing] = useState<ex.Listing | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
@@ -45,6 +47,7 @@ function usePanel(side: Side) {
     if (rootsFor.current !== place.device) {
       rootsFor.current = '';
       setRoots(null);
+      setLink('local');
     }
     setError(null);
     ex.fetchRoots(place.device)
@@ -53,6 +56,7 @@ function usePanel(side: Side) {
         rootsFor.current = place.device;
         setRoots(reply.roots);
         setAccess(reply.access);
+        setLink(reply.link);
         setPlace((p) => {
           if (p.device !== place.device || reply.roots.some((r) => r.id === p.root)) return p;
           return { device: p.device, root: reply.roots[0]?.id ?? '', parts: [] };
@@ -96,6 +100,7 @@ function usePanel(side: Side) {
     roots,
     root: roots?.find((r) => r.id === place.root) ?? null,
     access,
+    link,
     listing,
     selected,
     setSelected,
@@ -222,6 +227,8 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
   const targetName = deviceName(target.place.device);
   const whyNoCopy = canCopy
     ? ''
+    : ex.errorCode(target.error) === 'explorer_password'
+      ? t(`Сначала введите пароль доступа «${targetName}».`, `First enter the access password of “${targetName}”.`)
     : !target.root || !target.listing
       ? t(
           `Копировать пока некуда: на «${targetName}» не открыта ни одна папка. Откройте проводник на том устройстве и в «Доступ к этому устройству» отметьте этот компьютер.`,
@@ -260,6 +267,7 @@ const Explorer: React.FC<{ ru: boolean; onNotify: (message: string) => void }> =
       );
       const lines = [t(`Из: ${from}`, `From: ${from}`), t(`В: ${to}`, `To: ${to}`), summary];
       if (plan.free !== null && plan.bytes > plan.free) lines.push(t('Внимание: в приёмнике может не хватить места.', 'Warning: there may not be enough space.'));
+      if (plan.link === 'relay') lines.push(t('Связь идёт через сервер-посредник: большие файлы копируются долго. Копирование можно отменить в любой момент.', 'The connection goes through a relay server: large files take long. You can cancel at any time.'));
       if (plan.links) lines.push(t('Ссылки на папки не копируются.', 'Folder links are not copied.'));
       if (move)
         lines.push(
@@ -533,6 +541,12 @@ const PanelView: React.FC<{
             <Icon name="sync" size={14} />
           </button>
         </div>
+        {ex.linkText(panel.link, ru) && (
+          <div className="text-[11px] text-[var(--text-secondary)]" data-testid="explorer-link">
+            {t('Связь: ', 'Connection: ')}
+            {ex.linkText(panel.link, ru)}
+          </div>
+        )}
         {roots && roots.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {roots.map((r) => (
@@ -578,7 +592,9 @@ const PanelView: React.FC<{
         </div>
       )}
 
-      {panel.error ? (
+      {ex.errorCode(panel.error) === 'explorer_password' ? (
+        <ExplorerPassword key={place.device} ru={ru} device={place.device} onOpened={panel.reload} />
+      ) : panel.error ? (
         <div className="p-4 space-y-2 text-xs" role="alert" data-testid="explorer-error">
           <p>{ex.errorText(panel.error, ru)}</p>
           <button type="button" className="ms-btn-secondary text-xs" onClick={panel.reload}>
@@ -696,8 +712,20 @@ const JobView: React.FC<{ job: ex.Job; ru: boolean; deviceName: (id: string) => 
       <div className="text-[var(--text-muted)] break-all">
         {t(`Файлов: ${job.files_done} из ${job.files_total}`, `Files: ${job.files_done} of ${job.files_total}`)} · {ex.sizeText(job.bytes_done, ru)} / {ex.sizeText(job.bytes_total, ru)}
         {job.skipped > 0 && t(` · пропущено: ${job.skipped}`, ` · skipped: ${job.skipped}`)}
+        {job.state === 'running' && !job.waiting && job.speed > 0 && ` · ${ex.sizeText(job.speed, ru)}${t('/с', '/s')}`}
         {job.state === 'running' && job.current && ` · ${job.current}`}
       </div>
+      {job.state === 'running' && ex.linkText(job.link, ru) && (
+        <div className="text-[var(--text-muted)]" data-testid="explorer-job-link">
+          {t('Связь: ', 'Connection: ')}
+          {ex.linkText(job.link, ru)}
+        </div>
+      )}
+      {job.state === 'running' && job.waiting && (
+        <div className="text-[var(--status-warn)]" data-testid="explorer-job-waiting">
+          {t('Связь пропала. Как только вернётся, копирование продолжится с того же места.', 'The connection is lost. Copying will continue from the same place when it returns.')}
+        </div>
+      )}
       {job.error && <div className="text-[var(--status-danger)]">{ex.reasonText(job.error, ru)}</div>}
       {job.problems.slice(0, 5).map((p) => (
         <div key={p.path} className="text-[var(--status-warn)] break-all">

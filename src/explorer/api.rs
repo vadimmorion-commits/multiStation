@@ -20,6 +20,7 @@ pub fn local_routes() -> Router<Arc<Node>> {
     Router::new()
         .route("/api/explorer/devices", get(devices))
         .route("/api/explorer/roots", post(list_roots))
+        .route("/api/explorer/unlock", post(unlock))
         .route("/api/explorer/list", post(list))
         .route("/api/explorer/thumb", post(thumb))
         .route("/api/explorer/mkdir", post(mkdir))
@@ -94,6 +95,24 @@ async fn devices(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
 }
 
 #[derive(Deserialize)]
+struct Unlock {
+    device: String,
+    password: String,
+    /// Запомнить средствами системы (только Windows), как для управления экраном.
+    #[serde(default)]
+    remember: bool,
+}
+
+/// Пароль доступа другого устройства: через интернет без него файлы не открываются.
+async fn unlock(State(node): State<Arc<Node>>, Json(body): Json<Unlock>) -> AppResult<Json<Value>> {
+    adult(&node)?;
+    let peer = super::client::peer(&node, &body.device)?;
+    let remember = body.remember && node.remote.can_remember();
+    let reply = super::client::unlock(&node, &peer, &body.password, remember).await?;
+    Ok(Json(json!(reply)))
+}
+
+#[derive(Deserialize)]
 struct Device {
     device: String,
 }
@@ -101,10 +120,13 @@ struct Device {
 async fn list_roots(
     State(node): State<Arc<Node>>,
     Json(body): Json<Device>,
-) -> AppResult<Json<RootsReply>> {
+) -> AppResult<Json<Value>> {
     adult(&node)?;
     let side = Side::new(&node, &body.device)?;
-    Ok(Json(side.roots(&node).await?))
+    let RootsReply { access, roots } = side.roots(&node).await?;
+    Ok(Json(
+        json!({ "access": access, "roots": roots, "link": side.link(&node) }),
+    ))
 }
 
 async fn list(State(node): State<Arc<Node>>, Json(body): Json<Place>) -> AppResult<Json<Listing>> {

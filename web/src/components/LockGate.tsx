@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { ApiError, nodeApi } from '../api';
 import { uiLang } from '../lib/humanError';
 import { codeFields } from './ProofDialog';
+import { PasswordInput } from './PasswordInput';
 
 export const LockGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<any>(null);
@@ -50,8 +51,7 @@ export const LockGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
           {ru ? 'Введите пароль, чтобы открыть программу.' : 'Enter the password to open the app.'}
         </p>
         {status.password_enabled && (
-          <input
-            type="password"
+          <PasswordInput
             autoFocus
             data-testid="lock-password"
             autoComplete="current-password"

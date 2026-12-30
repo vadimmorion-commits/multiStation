@@ -1,5 +1,6 @@
-//! Отдающая сторона: peer-маршруты. Каждый запрос проверяется заново — домашняя сеть, TLS, подпись, статус и роль
-//! устройства, что ему открыто — и только потом путь.
+//! Отдающая сторона: peer-маршруты. Каждый запрос проверяется заново — домашняя сеть и TLS (или проверенное
+//! соединение через интернет, если файлы через интернет здесь разрешены, и пароль доступа — [`files`]), подпись, статус и роль устройства, что ему
+//! открыто — и только потом путь.
 
 use super::access::{self, Level};
 use super::fsops::{self, refused};
@@ -7,6 +8,7 @@ use super::roots::{self, Env, Root};
 use super::{paths, trash, uploads, CHUNK};
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
+use crate::remote::{files, internet};
 use crate::sync::AuthenticatedDevice;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::StatusCode;
@@ -55,6 +57,8 @@ pub fn root_info(root: &Root) -> RootInfo {
 
 pub fn peer_routes() -> Router<Arc<Node>> {
     Router::new()
+        .route("/api/peer/explorer/{to}/hello", post(hello))
+        .route("/api/peer/explorer/{to}/unlock", post(unlock))
         .route("/api/peer/explorer/{to}/roots", post(list_roots))
         .route("/api/peer/explorer/{to}/list", post(list))
         .route("/api/peer/explorer/{to}/read", post(read))
@@ -76,20 +80,49 @@ struct Caller {
 /// Общие проверки каждого запроса. Отказы — 409: 401 и 403 остаются только за неверной подписью и отозванным
 /// устройством, чтобы закрытая папка не выглядела подбором и не блокировала адрес.
 async fn admit(node: &Arc<Node>, req: Request, limit: usize) -> AppResult<Caller> {
+    let (device, online, body) = identify(node, req, limit).await?;
+    // Через интернет одной подписи мало: устройство могли потерять. Дома пароль не нужен.
+    if online && !files::allowed(node, &device) {
+        return Err(refused(files::why(node)?));
+    }
+    let level = access::level(node, &device.device_id, &device.public_key)?;
+    Ok(Caller {
+        device,
+        level,
+        body,
+    })
+}
+
+/// Кто спрашивает и пришёл ли он через интернет. Пароль доступа ещё не проверен.
+async fn identify(
+    node: &Arc<Node>,
+    req: Request,
+    limit: usize,
+) -> AppResult<(AuthenticatedDevice, bool, Vec<u8>)> {
     let (parts, body) = req.into_parts();
-    // Без адреса соединения запрос не принимается.
-    let address = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0)
-        .ok_or_else(|| refused("explorer_not_home"))?;
-    let ip = address.ip().to_canonical();
-    if !super::source_allowed(node, &ip) {
-        return Err(refused("explorer_not_home"));
-    }
-    if !node.tls_conns.lock().is_ok_and(|s| s.contains(&address)) {
-        return Err(refused("explorer_no_tls"));
-    }
+    let online = parts.extensions.get::<internet::Caller>();
+    let ip = if online.is_some() {
+        // Соединение зашифровано и доказало ключ устройства; осталось, чтобы файлы через интернет здесь разрешили.
+        if !internet::files_enabled(node) {
+            return Err(refused("explorer_internet_off_there"));
+        }
+        None
+    } else {
+        // Без адреса соединения запрос не принимается.
+        let address = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0)
+            .ok_or_else(|| refused("explorer_not_home"))?;
+        let ip = address.ip().to_canonical();
+        if !super::source_allowed(node, &ip) {
+            return Err(refused("explorer_not_home"));
+        }
+        if !node.tls_conns.lock().is_ok_and(|s| s.contains(&address)) {
+            return Err(refused("explorer_no_tls"));
+        }
+        Some(ip)
+    };
     let body = axum::body::to_bytes(body, limit)
         .await
         .map_err(|_| AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "body is too large"))?;
@@ -107,20 +140,37 @@ async fn admit(node: &Arc<Node>, req: Request, limit: usize) -> AppResult<Caller
     }
     if device.device_id == node.identity().device_id
         || crate::knocks::is_blacklisted(node, &device.device_id)
-        || crate::knocks::is_blacklisted(node, &ip.to_string())
+        || ip.is_some_and(|ip| crate::knocks::is_blacklisted(node, &ip.to_string()))
+        // Подписало то же устройство, чей ключ доказан соединением.
+        || online.is_some_and(|c| c.device_id() != device.device_id)
     {
         return Err(refused("explorer_refused"));
     }
     if !access::trusted_adult(node, &device.device_id) {
         return Err(refused("explorer_child"));
     }
-    node.explorer.trust(ip);
-    let level = access::level(node, &device.device_id, &device.public_key)?;
-    Ok(Caller {
-        device,
-        level,
-        body: body.to_vec(),
-    })
+    if let Some(ip) = ip {
+        node.explorer.trust(ip);
+    }
+    Ok((device, ip.is_none(), body.to_vec()))
+}
+
+/// Пароль доступа спрашивается только через интернет.
+async fn knock(node: &Arc<Node>, req: Request) -> AppResult<(AuthenticatedDevice, Vec<u8>)> {
+    match identify(node, req, MAX_BODY).await? {
+        (device, true, body) => Ok((device, body)),
+        _ => Err(refused("explorer_refused")),
+    }
+}
+
+async fn hello(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
+    let (device, body) = knock(&node, req).await?;
+    files::hello(&node, &device, &body).map(Json)
+}
+
+async fn unlock(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
+    let (device, body) = knock(&node, req).await?;
+    files::unlock(&node, device, &body).await.map(Json)
 }
 
 /// Работа с диском — не в цикле запросов.
@@ -191,11 +241,15 @@ struct Read {
     root: String,
     parts: Vec<String>,
     offset: u64,
+    /// Через медленную связь куски просят поменьше; больше [`CHUNK`] не отдаётся.
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 async fn read(State(node): State<Arc<Node>>, req: Request) -> AppResult<Response> {
     let chunk = serve(node, req, |_, _, env, body: Read| {
-        fsops::read_chunk(&env, env.root(&body.root)?, &body.parts, body.offset, CHUNK)
+        let limit = body.limit.unwrap_or(CHUNK).clamp(1, CHUNK);
+        fsops::read_chunk(&env, env.root(&body.root)?, &body.parts, body.offset, limit)
     })
     .await?;
     Ok((
@@ -298,6 +352,10 @@ struct UploadId {
 
 async fn commit(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
     serve(node, req, |node, device, env, body: UploadId| {
+        // Ответ на первую просьбу мог не дойти: файл уже на месте.
+        if uploads::committed(node, &body.id, &device.device_id) {
+            return Ok(Json(json!({ "ok": true })));
+        }
         let upload = uploads::get(node, &body.id, &device.device_id)?;
         let name = upload.parts.join("/");
         uploads::commit(node, &env, &body.id, &device.device_id)?;

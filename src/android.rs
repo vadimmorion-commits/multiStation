@@ -386,6 +386,34 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setDeviceInfo(
     });
 }
 
+/// Контекст приложения для библиотеки связи через интернет (`remote::internet`): список сетевых интерфейсов она
+/// спрашивает у системы. Передаётся один раз за жизнь процесса.
+static NETWORK_CONTEXT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Передан ли контекст. Без него библиотека аварийно завершает программу, поэтому связь через интернет не включается.
+pub fn network_context_ready() -> bool {
+    NETWORK_CONTEXT.get().is_some()
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setAppContext(
+    env: *mut *const *const c_void,
+    _this: JObject,
+    context: JObject,
+) {
+    if context.is_null() {
+        return;
+    }
+    let Some(vm) = global_vm(env) else { return };
+    NETWORK_CONTEXT.get_or_init(|| {
+        let new_global: extern "system" fn(*mut *const *const c_void, JObject) -> JObject =
+            std::mem::transmute(jni_fn(env, NEW_GLOBAL_REF));
+        // Глобальная ссылка живёт до конца процесса: контекст приложения тоже.
+        let context = new_global(env, context);
+        iroh::dns::install_android_jni_context(vm as *mut c_void, context);
+    });
+}
+
 /// Состояние сети: лимитная ли она (мобильная) и разрешён ли peer API в ней.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setNetworkState(
@@ -398,6 +426,15 @@ pub unsafe extern "system" fn Java_com_dpp_multistation_DppCore_setNetworkState(
         d.metered = metered != 0;
         d.peer_allowed = allowed != 0;
     });
+    // Идущему сеансу через интернет о смене сети (Wi-Fi ↔ мобильная) сообщаем сами.
+    if let Ok(slot) = RUNNER.lock() {
+        if let Some(runner) = slot.as_ref() {
+            let node = std::sync::Arc::clone(&runner.node.node);
+            runner
+                .runtime
+                .spawn(async move { crate::remote::internet::network_changed(&node).await });
+        }
+    }
 }
 
 /// Состояние батареи: процент (−1 — нет данных) и режим энергосбережения.

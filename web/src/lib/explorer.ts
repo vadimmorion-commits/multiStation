@@ -1,4 +1,4 @@
-// Проводник по локальной сети: запросы к своему узлу и тексты отказов. Все запреты действуют в узле
+// Проводник по локальной сети и, если разрешили, через интернет: запросы к своему узлу и тексты отказов. Все запреты действуют в узле
 // (src/explorer/), окно только показывает.
 import { nodeApi } from '../api';
 import { ApiError } from './humanError';
@@ -8,6 +8,9 @@ export interface ExplorerDevice {
   name: string;
   has_address?: boolean;
 }
+
+/** Как идёт связь с устройством; `unknown` — через интернет, путь ещё выясняется. */
+export type Link = 'local' | 'home' | 'direct' | 'relay' | 'unknown';
 
 export interface Root {
   id: string;
@@ -55,6 +58,7 @@ export interface Plan {
   free: number | null;
   links: number;
   can_replace: boolean;
+  link: Link;
 }
 
 export interface Problem {
@@ -73,6 +77,11 @@ export interface Job {
   bytes_total: number;
   bytes_done: number;
   current: string;
+  link: Link | '';
+  /** Байт в секунду. */
+  speed: number;
+  /** Связь через интернет пропала, программа ждёт её. */
+  waiting: boolean;
   skipped: number;
   problems: Problem[];
   problems_total: number;
@@ -108,7 +117,7 @@ export type ShareChange = Pick<Share, 'everyone' | 'devices' | 'write'> & {
 
 export const fetchDevices = (): Promise<{ me: ExplorerDevice; devices: ExplorerDevice[] }> =>
   nodeApi('/api/explorer/devices');
-export const fetchRoots = (device: string): Promise<{ access: 'full' | 'shares' | 'none'; roots: Root[] }> =>
+export const fetchRoots = (device: string): Promise<{ access: 'full' | 'shares' | 'none'; roots: Root[]; link: Link }> =>
   nodeApi('/api/explorer/roots', 'POST', { device });
 export const fetchListing = (place: Place): Promise<Listing> => nodeApi('/api/explorer/list', 'POST', place);
 /** Картинка файла для значка: байты миниатюры или самого файла. */
@@ -122,6 +131,9 @@ export async function fetchThumb(place: Place, signal?: AbortSignal): Promise<Bl
   if (!res.ok) throw new ApiError(res.status, '', '/api/explorer/thumb');
   return res.blob();
 }
+/** Ввести пароль доступа другого устройства (нужен только через интернет). */
+export const unlockDevice = (device: string, password: string, remember: boolean): Promise<{ ok: boolean; error: string; retry_after: number }> =>
+  nodeApi('/api/explorer/unlock', 'POST', { device, password, remember });
 export const makeFolder = (place: Place) => nodeApi('/api/explorer/mkdir', 'POST', place);
 export const fetchPlan = (t: Transfer): Promise<Plan> => nodeApi('/api/explorer/plan', 'POST', t);
 export const startCopy = (t: Transfer): Promise<{ id: string }> => nodeApi('/api/explorer/copy', 'POST', t);
@@ -145,6 +157,25 @@ const REASONS: Record<string, [string, string]> = {
   explorer_child: ['Детскому устройству файлы не открываются', 'Files are not opened to a child device'],
   explorer_denied: ['Это место закрыто', 'This place is closed'],
   explorer_exists: ['Такое имя уже есть', 'This name already exists'],
+  explorer_internet_closed: [
+    'Связь закрыло то устройство: там закрыли программу, выключили файлы через интернет или больше не допускают это устройство',
+    'That device closed the connection: the app was closed, files over the internet were turned off, or this device is no longer allowed there',
+  ],
+  explorer_internet_failed: ['Не удалось запустить связь через интернет на этом устройстве', 'The internet link could not start on this device'],
+  explorer_internet_off: ['Файлы через интернет на этом устройстве выключены', 'Files over the internet are off on this device'],
+  explorer_internet_off_there: ['На том устройстве файлы через интернет выключены', 'Files over the internet are off on that device'],
+  explorer_internet_unreachable: [
+    'Не удалось связаться ни дома, ни через интернет. Проверьте, что то устройство включено, программа на нём запущена и там тоже включены файлы через интернет',
+    'Could not connect at home or over the internet. Check that the device is on with the app running and that files over the internet are on there too',
+  ],
+  explorer_password: [
+    'Нужен пароль доступа того устройства: обновите панель и введите его',
+    'The access password of that device is needed: refresh the panel and enter it',
+  ],
+  explorer_no_password_there: [
+    'На том устройстве не задан пароль доступа, поэтому через интернет его файлы закрыты. Задайте его там: «Настройки» → «Безопасность» → «Управление этим устройством»',
+    'No access password is set on that device, so its files are closed over the internet. Set it there: Settings → Security → Control of this device',
+  ],
   explorer_into_itself: ['Нельзя скопировать папку в саму себя', 'A folder cannot be copied into itself'],
   explorer_io: ['Не получилось прочитать или записать файл', 'Could not read or write the file'],
   explorer_is_folder: ['Здесь уже есть папка с таким именем', 'There is a folder with this name'],
@@ -157,7 +188,10 @@ const REASONS: Record<string, [string, string]> = {
     'This cannot go to the recycle bin, so nothing was deleted',
   ],
   explorer_not_found: ['Файла или папки уже нет', 'The file or folder is gone'],
-  explorer_not_home: ['Устройство не в домашней сети', 'The device is not on the home network'],
+  explorer_not_home: [
+    'Устройство не в домашней сети. Чтобы открывать файлы не из дома, включите на обоих устройствах «Файлы через интернет»: «Настройки» → «Безопасность»',
+    'The device is not on the home network. To open files away from home, turn on “Files over the internet” on both devices: Settings → Security',
+  ],
   explorer_old: ['На том устройстве старая версия программы: обновите её', 'Update the program on that device'],
   explorer_read_only: ['Сюда можно только смотреть и копировать отсюда', 'This place is read only'],
   explorer_refused: ['Устройство отклонило запрос', 'The device refused the request'],
@@ -171,6 +205,10 @@ const REASONS: Record<string, [string, string]> = {
   ],
 };
 
+export const errorCode = (e: unknown): string => (e instanceof ApiError ? e.code : '');
+/** Отказ, для которого здесь есть свой текст. */
+export const knownCode = (e: unknown): boolean => errorCode(e) in REASONS;
+
 export function reasonText(code: string, ru: boolean): string {
   const found = REASONS[code];
   return found ? found[ru ? 0 : 1] : ru ? 'Не получилось' : 'Something went wrong';
@@ -180,6 +218,20 @@ export function reasonText(code: string, ru: boolean): string {
 export function errorText(e: unknown, ru: boolean): string {
   if (e instanceof ApiError) return REASONS[e.code] ? reasonText(e.code, ru) : e.message;
   return ru ? 'Не получилось' : 'Something went wrong';
+}
+
+/** Подпись, когда связь идёт через интернет; дома — ничего. */
+export function linkText(link: Link | '', ru: boolean): string {
+  switch (link) {
+    case 'direct':
+      return ru ? 'через интернет, напрямую' : 'over the internet, directly';
+    case 'relay':
+      return ru ? 'через интернет, через посредника — медленно' : 'over the internet through a relay — slow';
+    case 'unknown':
+      return ru ? 'через интернет' : 'over the internet';
+    default:
+      return '';
+  }
 }
 
 export function sizeText(bytes: number, ru: boolean): string {

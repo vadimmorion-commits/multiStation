@@ -10,7 +10,31 @@ export interface RemoteJournalItem {
   ended_at: number | null;
   seconds: number | null;
   reason: string | null;
+  /** Сеанс шёл через интернет. */
+  internet: boolean;
+  /** Что открывали: экран или файлы (файлы — только через интернет). */
+  kind: 'screen' | 'files';
 }
+
+/** Связь через интернет на этом устройстве: управление экраном и файлы. */
+export interface RemoteInternetStatus {
+  supported: boolean;
+  enabled: boolean;
+  /** Файлы (проводник) через интернет: отдельный выключатель. */
+  files: boolean;
+  /** Свой сервер-посредник; пусто — общие серверы. */
+  relay: string;
+  default_relays: string[];
+  /** Принимает ли это устройство подключения из интернета. */
+  accepting: boolean;
+  running: boolean;
+  /** С каким посредником есть связь. */
+  connected_relay: string | null;
+  problem: string | null;
+}
+
+/** Каким путём идёт сеанс: дома, через интернет напрямую или через посредника. */
+export type RemotePath = 'home' | 'direct' | 'relay' | 'unknown';
 
 export interface RemoteStatus {
   /** Умеет показывать свой экран (Windows и Android). */
@@ -23,10 +47,11 @@ export interface RemoteStatus {
   remember: boolean;
   enabled: boolean;
   has_password: boolean;
-  session: { device_id: string; device_name: string; started_at: number; waiting?: boolean } | null;
+  session: { device_id: string; device_name: string; started_at: number; waiting?: boolean; internet: boolean } | null;
   journal: RemoteJournalItem[];
   /** Устройства, пароль которых сохранён на этом компьютере. */
   saved: string[];
+  internet: RemoteInternetStatus;
 }
 
 export interface RemoteMonitor {
@@ -40,6 +65,8 @@ export interface RemoteView {
   device_name: string;
   monitors: RemoteMonitor[];
   monitor: number;
+  /** Подключились через интернет, а не в домашней сети. */
+  internet: boolean;
   /** Управляемый — телефон. */
   phone?: boolean;
   /** На телефоне ещё должны подтвердить. */
@@ -125,12 +152,24 @@ export function remoteErrorText(code: string, retryAfter: number, lang: Lang): s
     remote_password_needed: ['Введите пароль доступа.', 'Enter the access password.'],
     remote_child: ['Из детского профиля управлять другими компьютерами нельзя.', 'A child profile cannot control other computers.'],
     remote_blocked: ['Тот компьютер заблокировал это устройство.', 'That computer has blocked this device.'],
-    remote_not_home: ['Управление работает только внутри домашней сети.', 'Remote control only works inside the home network.'],
+    remote_not_home: [
+      'Это устройство не в домашней сети. Чтобы управлять им отсюда, включите на обоих устройствах управление экраном через интернет: «Настройки» → «Безопасность».',
+      'That device is not on the home network. To control it from here, turn on screen control over the internet on both devices: Settings → Security.',
+    ],
+    remote_internet_unreachable: [
+      'Не удалось связаться через интернет. Проверьте, что то устройство включено, программа на нём запущена, и там разрешены и управление этим устройством, и управление экраном через интернет.',
+      'Could not connect over the internet. Check that the device is on with the app running, and that both remote control and screen control over the internet are allowed there.',
+    ],
+    remote_internet_off: ['Управление экраном через интернет на этом устройстве выключено.', 'Screen control over the internet is off on this device.'],
+    remote_internet_off_there: ['На том устройстве управление экраном через интернет выключено.', 'Screen control over the internet is off on that device.'],
+    remote_internet_failed: ['Не удалось запустить связь через интернет на этом устройстве.', 'The internet link could not start on this device.'],
+    remote_internet_unsupported: ['На этом устройстве управление через интернет не работает.', 'Control over the internet does not work on this device.'],
+    remote_relay_bad: ['Нужен адрес вида https://имя-сервера, без пути и пароля.', 'Enter an address like https://server-name, without a path or password.'],
     remote_needs_ip: [
       'У того устройства в семье записано имя, а не адрес. Для управления нужен его IP-адрес в домашней сети.',
       'That device is known by a name, not an address. Remote control needs its home network IP address.',
     ],
-    remote_unreachable: ['Компьютер не отвечает. Проверьте, что он включён и в той же сети.', 'The computer does not respond. Check it is on and in the same network.'],
+    remote_unreachable: ['Компьютер не отвечает. Проверьте, что он включён и в той же сети. Не из дома — включите на обоих устройствах управление экраном через интернет.', 'The computer does not respond. Check it is on and in the same network. Away from home, turn on screen control over the internet on both devices.'],
     remote_unsupported: [
       'То устройство этого не умеет: нужны Windows или Android и свежая версия программы.',
       'That device cannot do this: it needs Windows or Android and an up to date version.',
@@ -181,13 +220,14 @@ export function remoteFailure(error: unknown, lang: Lang): string {
 }
 
 /** Причина конца сеанса для журнала. */
-export function endReasonText(reason: string | null, lang: Lang): string {
+export function endReasonText(reason: string | null, lang: Lang, kind: 'screen' | 'files' = 'screen'): string {
   const texts: Record<string, [string, string]> = {
     controller: ['отключился сам', 'disconnected by the controller'],
     local: ['отключили на этом компьютере', 'disconnected on this computer'],
     disabled: ['управление выключили', 'remote control was turned off'],
     password: ['сменили пароль доступа', 'the access password was changed'],
     blocked: ['устройство заблокировано или отключено от семьи', 'the device was blocked or removed from the family'],
+    internet: ['управление через интернет выключили', 'control over the internet was turned off'],
     lost: ['пропала связь', 'connection lost'],
     banner: ['не удалось показать предупреждение на экране', 'the on-screen warning could not be shown'],
     shutdown: ['программа закрылась', 'the app was closed'],
@@ -198,6 +238,11 @@ export function endReasonText(reason: string | null, lang: Lang): string {
     unanswered: ['не подтвердили на телефоне', 'not confirmed on the phone'],
     idle: ['10 минут не было действий', 'no actions for 10 minutes'],
   };
+  if (kind === 'files') {
+    texts.idle = ['15 минут не обращались к файлам', 'files were not used for 15 minutes'];
+    texts.internet = ['файлы через интернет выключили', 'files over the internet were turned off'];
+    if (!reason) return lang === 'ru' ? 'доступ открыт' : 'access is open';
+  }
   if (!reason) return lang === 'ru' ? 'идёт' : 'in progress';
   const text = texts[reason];
   return text ? text[lang === 'ru' ? 0 : 1] : reason;

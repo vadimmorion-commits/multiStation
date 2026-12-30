@@ -64,6 +64,7 @@ class DppService : Service() {
         MediaStoreBridge.install(this)
         DppCore.setInstallBridge(InstallBridge(this))
         DppCore.setApkPath(applicationInfo.sourceDir)
+        DppCore.setAppContext(applicationContext)
         DppCore.setRemoteBridge(RemoteBridge(applicationContext))
         Prefs.safFolder(this)?.let { DppCore.setSafFolder(it) }
         lastNotifiedId = getSharedPreferences("dpp_prefs", MODE_PRIVATE).getString("last_notified", null)

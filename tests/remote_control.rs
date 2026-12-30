@@ -732,6 +732,8 @@ async fn settings_need_a_separate_long_password_and_an_adult() {
 
     for (method, path) in [
         ("PUT", "/api/remote/settings"),
+        ("PUT", "/api/remote/internet"),
+        ("GET", "/api/remote/view/abc/path"),
         ("POST", "/api/remote/connect"),
         ("POST", "/api/remote/view/abc/frame"),
         ("POST", "/api/remote/view/abc/input"),
