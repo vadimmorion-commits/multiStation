@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
 import { askProof } from './ProofDialog';
+import { FilePick } from './FilePick';
 
 /** «Паспорт семьи»: зашифрованный файл с контактами, заметками, задачами и календарём. */
 export const FamilyPassportCard: React.FC<{ lang: string; onNotify: (msg: string) => void }> = ({ lang, onNotify }) => {
@@ -107,12 +108,12 @@ export const FamilyPassportCard: React.FC<{ lang: string; onNotify: (msg: string
             ? 'Загружайте только свой файл со своим кодом. Присланный кем-то файл или код может подменить контакты семьи и добавить чужие записи. Восстановление делается на главном устройстве.'
             : 'Load only your own file with your own code. A file or code sent by someone else can replace family contacts and add foreign records. Restore on the main device.'}
         </p>
-        <input
-          type="file"
-          className="text-xs"
+        <FilePick
+          lang={ru ? 'ru' : 'en'}
+          chosen={file?.name}
           data-testid="passport-file"
           aria-label={ru ? 'Файл паспорта семьи' : 'Family passport file'}
-          onChange={(e) => setFile(e.target.files?.[0] || null)}
+          onPick={(files) => setFile(files?.[0] || null)}
         />
         <input
           className="ms-input text-xs w-full"

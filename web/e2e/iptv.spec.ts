@@ -197,6 +197,19 @@ test('детский профиль: только отмеченные кана�
   await clear(page);
 });
 
+test('плейлист из файла выбирается кнопкой', async ({ page }) => {
+  await cinema(page);
+  await clear(page);
+  await page.getByTestId('iptv-add-open').click();
+  const form = page.getByTestId('iptv-add');
+  const chooser = page.waitForEvent('filechooser');
+  await form.getByRole('button', { name: 'Выбрать файл…' }).click();
+  await (await chooser).setFiles({ name: 'мой.m3u', mimeType: 'audio/x-mpegurl', buffer: Buffer.from(`#EXTM3U\n#EXTINF:-1,Из файла\n${base}/film.mp4\n`) });
+  await expect(form).toContainText('мой.m3u');
+  await form.getByRole('button', { name: 'Добавить' }).click();
+  await expect(channel(page, 'Из файла')).toBeVisible();
+});
+
 test('фильм продолжается с того же места, «С начала» — сначала', async ({ page }) => {
   await cinema(page);
   await clear(page);

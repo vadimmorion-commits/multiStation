@@ -6,6 +6,7 @@ import { ChatConfirmDialog } from './ChatConfirmDialog';
 import { Icon } from './Icons';
 import { iptvItem, useTv } from './cinema/tvPlayer';
 import { SoftNotice } from './SoftNotice';
+import { FilePick } from './FilePick';
 
 interface Playlist {
   id: number;
@@ -249,10 +250,10 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
             <span>{t('Адрес плейлиста', 'Playlist address')}</span>
             <input value={url} onChange={(e) => setUrl(e.target.value)} disabled={!!file} placeholder="http://" className="ms-input text-sm w-full" />
           </label>
-          <label className="block space-y-1 text-xs">
+          <div className="space-y-1 text-xs">
             <span>{t('Или файл', 'Or a file')}</span>
-            <input type="file" accept=".m3u,.m3u8,audio/x-mpegurl,text/plain" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="block text-xs" />
-          </label>
+            <FilePick lang={lang} accept=".m3u,.m3u8,audio/x-mpegurl,text/plain" chosen={file?.name} onPick={(files) => setFile(files?.[0] ?? null)} />
+          </div>
           {addError && <SoftNotice testId="iptv-add-error">{addError}</SoftNotice>}
           <div className="flex gap-2">
             <button type="submit" disabled={busy} className="ms-btn-primary text-xs disabled:opacity-50">

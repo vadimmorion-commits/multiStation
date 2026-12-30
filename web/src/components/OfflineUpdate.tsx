@@ -3,6 +3,7 @@ import { nodeApi, stageUpdateFile, ApiError, Lang } from '../api';
 import { errorText, techDetailsOn } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
 import { SoftNotice } from './SoftNotice';
+import { FilePick } from './FilePick';
 
 type Kind = 'asset' | 'manifest' | 'signature';
 
@@ -280,7 +281,7 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
           </label>
         </div>
       )}
-      <input type="file" multiple accept=".exe,.apk,.json" onChange={(e) => pick(e.target.files)} aria-label="update-files" className="text-xs text-[var(--text-primary)]" disabled={busy} />
+      <FilePick lang={lang} multiple accept=".exe,.apk,.json" onPick={pick} aria-label="update-files" disabled={busy} />
       {names.length > 0 && <div className="text-[11px] text-[var(--text-secondary)]">{names.join(', ')}</div>}
       {verified && (
         <div className="space-y-2">
