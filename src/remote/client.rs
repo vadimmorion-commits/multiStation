@@ -23,6 +23,9 @@ const HOME_WAIT: Duration = Duration::from_secs(4);
 /// Пока кадр долго идёт через интернет, управляемый слышит нас так часто: иначе он отпустил бы зажатые клавиши, а
 /// потом счёл бы связь потерянной.
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
+/// Столько без единого ответа через интернет — и сеанса у управляемого уже нет (он ждёт меньше): окно не должно
+/// звонить снова и снова.
+const SILENCE: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub struct ClientState {
@@ -40,6 +43,8 @@ struct View {
     frame: tokio::sync::Mutex<u64>,
     input: tokio::sync::Mutex<u64>,
     used: Mutex<Instant>,
+    /// Последний ответ управляемого.
+    heard: Mutex<Instant>,
 }
 
 /// Каким путём идёт сеанс. Во время сеанса не меняется.
@@ -408,6 +413,7 @@ pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
             frame: Default::default(),
             input: Default::default(),
             used: Mutex::new(Instant::now()),
+            heard: Mutex::new(Instant::now()),
         }),
     );
     crate::applog::important(
@@ -499,11 +505,20 @@ async fn exchange(
     let body = json!({ "seq": seq, "box": crypto::b64_encode(&sealed) });
     let answer = post(node, &view.route, &view.public_key, &path, body, false)
         .await
+        .map_err(|e| {
+            let silent = view.heard.lock().expect("view lock").elapsed() > SILENCE;
+            if silent && e.code == Some("remote_internet_unreachable") {
+                ended()
+            } else {
+                e
+            }
+        })
         .inspect_err(|e| {
             if is_over(e.code) {
                 forget(node, view_id);
             }
         })?;
+    *view.heard.lock().expect("view lock") = Instant::now();
     match channel {
         wire::FRAME => view.keys.open_from_host(channel, seq, &answer),
         wire::INPUT => {

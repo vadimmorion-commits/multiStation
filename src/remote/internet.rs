@@ -17,7 +17,9 @@ use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use axum::http::StatusCode;
 use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
-use iroh::endpoint::{presets, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt};
+use iroh::endpoint::{
+    presets, Connection, ConnectionError, QuicTransportConfig, RecvStream, SendStream, VarInt,
+};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, RelayUrl, SecretKey};
 use iroh::{TransportAddr, Watcher};
 use rusqlite::{params, OptionalExtension};
@@ -604,6 +606,17 @@ async fn call(node: &Arc<Node>, public_key: &str) -> AppResult<(Connection, bool
     Ok((connection, false))
 }
 
+/// Собеседник сам закрыл соединение: выключил связь через интернет, управление или программу либо отключил нас от
+/// семьи. Сеанса у него уже нет, звонить снова незачем.
+fn dismissed(connection: &Connection) -> bool {
+    matches!(
+        connection.close_reason(),
+        Some(ConnectionError::ApplicationClosed(close))
+            if close.error_code == VarInt::from_u32(CLOSE_OFF)
+                || close.error_code == VarInt::from_u32(CLOSE_NOT_ALLOWED)
+    )
+}
+
 async fn exchange(
     connection: &Connection,
     head: &[u8],
@@ -624,7 +637,8 @@ async fn exchange(
 }
 
 /// Подписанный запрос устройству с этим ключом. `again` — если прежнее соединение оказалось мёртвым, позвонить заново
-/// и повторить (только для первого шага: повтор сообщения сеанса отклонили бы как подмену).
+/// и повторить (только для первого шага: повтор сообщения сеанса отклонили бы как подмену). Если собеседник во время
+/// сеанса сам закрыл соединение, ответ — `remote_ended`.
 pub(super) async fn post(
     node: &Arc<Node>,
     public_key: &str,
@@ -632,6 +646,15 @@ pub(super) async fn post(
     body: &[u8],
     again: bool,
 ) -> AppResult<(StatusCode, Vec<u8>)> {
+    let over =
+        || AppError::new(StatusCode::GONE, "remote session is over").with_code("remote_ended");
+    let last = node.remote.internet.running().and_then(|r| {
+        let calls = r.calls.lock().expect("calls lock");
+        calls.get(public_key).cloned()
+    });
+    if !again && last.is_some_and(|c| dismissed(&c)) {
+        return Err(over());
+    }
     loop {
         let (connection, reused) = call(node, public_key).await?;
         let [device, timestamp, nonce, signature] =
@@ -646,6 +669,9 @@ pub(super) async fn post(
         let sent = tokio::time::timeout(REQUEST_TIMEOUT, exchange(&connection, &head, body)).await;
         if let Ok(Some(answer)) = sent {
             return Ok(answer);
+        }
+        if !again && dismissed(&connection) {
+            return Err(over());
         }
         // Не вышло: следующий запрос позвонит заново.
         connection.close(VarInt::from_u32(0), b"");

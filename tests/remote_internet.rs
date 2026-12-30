@@ -231,13 +231,34 @@ async fn a_session_over_the_internet_is_marked_and_ends_with_the_setting() {
         store::journal(&b.node, 1).unwrap()[0]["internet"],
         json!(true)
     );
-    assert!(client::frame(&a.node, &view, FrameRequest::default())
-        .await
-        .is_err());
+    // Управляющий узнаёт об этом сразу и не звонит снова и снова.
+    let told = std::time::Instant::now();
+    let gone = client::frame(&a.node, &view, FrameRequest::default()).await;
+    assert_eq!(gone.unwrap_err().code, Some("remote_ended"));
+    assert!(told.elapsed() < Duration::from_secs(5));
     assert_eq!(
         connect(&a, &b, PASSWORD).await["error"],
         "remote_internet_unreachable"
     );
+
+    // То же, когда кадр уже в пути.
+    b.internet(true).await;
+    let view = session(&a, &b).await;
+    b.screen
+        .capture_delay_ms
+        .store(3000, std::sync::atomic::Ordering::SeqCst);
+    let node = a.node.clone();
+    let pending =
+        tokio::spawn(async move { client::frame(&node, &view, FrameRequest::default()).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    b.internet(false).await;
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().code,
+        Some("remote_ended")
+    );
+    b.screen
+        .capture_delay_ms
+        .store(0, std::sync::atomic::Ordering::SeqCst);
 
     // Включили снова: можно подключиться. Выключили у управляющего: его окно закрывается.
     b.internet(true).await;

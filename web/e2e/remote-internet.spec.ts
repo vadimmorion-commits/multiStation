@@ -68,7 +68,7 @@ async function openPanel(page: Page) {
 }
 
 test('управление экраном через интернет: выключено по умолчанию, настройка, сеанс, выключение', async ({ browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   let mine: Node | undefined;
   let parents: Node | undefined;
   const contexts: { close: () => Promise<void> }[] = [];
@@ -152,9 +152,18 @@ test('управление экраном через интернет: выкл�
     // Выключили на управляемом: сеанс заканчивается, в журнале видно, что он шёл через интернет.
     await net.getByTestId('remote-internet-enabled').click();
     await expect(net.getByTestId('remote-internet-enabled')).not.toBeChecked();
-    await expect(session).toContainText(/Сеанс завершён|Связь потеряна/, { timeout: 30_000 });
+    await expect(session).toContainText('Сеанс завершён', { timeout: 5_000 });
     await expect(panel.getByTestId('remote-journal')).toContainText('через интернет');
     await expect(panel.getByTestId('remote-journal')).toContainText('управление через интернет выключили');
+
+    // Управляемый пропал без прощания (выключился): окно не висит на последнем кадре.
+    await net.getByTestId('remote-internet-enabled').click();
+    await expect(net.getByTestId('remote-internet-enabled')).toBeChecked();
+    await open(page, mine);
+    await connect();
+    await expect(session.getByTestId('remote-screen')).toHaveAttribute('width', '640', { timeout: 15_000 });
+    stop(parents);
+    await expect(session).toContainText(/Сеанс завершён|Связь потеряна/, { timeout: 60_000 });
   } finally {
     for (const c of contexts) await c.close();
     stop(mine);
