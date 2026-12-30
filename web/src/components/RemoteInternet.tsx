@@ -139,11 +139,18 @@ export const RemoteInternet: React.FC<Props> = ({ lang, status, child, onStatus,
                   {ru ? 'Файлы через интернет (раздел «Проводник»)' : 'Files over the internet (the Explorer section)'}
                   <span className="block text-[var(--text-muted)]">
                     {ru
-                      ? 'Доступ тот же, что и дома: устройства, которые вы отметили своими, открывают все файлы, остальные — только папки, которые вы им открыли. Пароль при этом не спрашивается: если своё устройство потеряли, сразу отключите его от семьи на этом устройстве («Сеть и каналы») или снимите с него отметку в «Проводнике» → «Доступ к этому устройству».'
-                      : 'Access is the same as at home: devices you marked as your own open all files, others only the folders you shared with them. No password is asked: if you lose one of your own devices, disconnect it from the family on this device at once, or uncheck it in Explorer → “Access to this device”.'}
+                      ? 'Доступ тот же, что и дома: устройства, которые вы отметили своими, открывают все файлы, остальные — только папки, которые вы им открыли. Не из дома нужен ещё пароль доступа этого устройства (дома — нет); неверные пароли тормозятся так же, как при управлении экраном. После 15 минут без обращений пароль нужен снова. Потеряли своё устройство — отключите его от семьи на этом устройстве («Сеть и каналы») и смените пароль доступа.'
+                      : 'Access is the same as at home: devices you marked as your own open all files, others only the folders you shared with them. Away from home the access password of this device is needed too (not at home); wrong passwords are slowed down just as for screen control. After 15 minutes without use the password is needed again. If you lose one of your own devices, disconnect it from the family on this device and change the access password.'}
                   </span>
                 </span>
               </label>
+              {net.files && !status.has_password && (
+                <SoftNotice kind="warn" testId="remote-files-no-password">
+                  {ru
+                    ? 'Пароль доступа не задан, поэтому через интернет файлы этого устройства никому не откроются. Задайте его выше. Открывать файлы других устройств это не мешает.'
+                    : 'No access password is set, so nobody can open the files of this device over the internet. Set it above. Opening files of other devices works without it.'}
+                </SoftNotice>
+              )}
               {relay === null ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
                   <span className="min-w-0 break-all" data-testid="remote-relay-now">

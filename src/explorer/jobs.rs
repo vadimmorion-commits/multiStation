@@ -705,6 +705,8 @@ fn fatal(code: Option<&str>) -> bool {
                 | "explorer_internet_off"
                 | "explorer_internet_off_there"
                 | "explorer_internet_failed"
+                | "explorer_password"
+                | "explorer_no_password_there"
                 | "explorer_refused"
                 | "explorer_child"
                 | "explorer_not_home"

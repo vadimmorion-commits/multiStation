@@ -131,6 +131,9 @@ export async function fetchThumb(place: Place, signal?: AbortSignal): Promise<Bl
   if (!res.ok) throw new ApiError(res.status, '', '/api/explorer/thumb');
   return res.blob();
 }
+/** Ввести пароль доступа другого устройства (нужен только через интернет). */
+export const unlockDevice = (device: string, password: string, remember: boolean): Promise<{ ok: boolean; error: string; retry_after: number }> =>
+  nodeApi('/api/explorer/unlock', 'POST', { device, password, remember });
 export const makeFolder = (place: Place) => nodeApi('/api/explorer/mkdir', 'POST', place);
 export const fetchPlan = (t: Transfer): Promise<Plan> => nodeApi('/api/explorer/plan', 'POST', t);
 export const startCopy = (t: Transfer): Promise<{ id: string }> => nodeApi('/api/explorer/copy', 'POST', t);
@@ -165,6 +168,14 @@ const REASONS: Record<string, [string, string]> = {
     'Не удалось связаться ни дома, ни через интернет. Проверьте, что то устройство включено, программа на нём запущена и там тоже включены файлы через интернет',
     'Could not connect at home or over the internet. Check that the device is on with the app running and that files over the internet are on there too',
   ],
+  explorer_password: [
+    'Нужен пароль доступа того устройства: обновите панель и введите его',
+    'The access password of that device is needed: refresh the panel and enter it',
+  ],
+  explorer_no_password_there: [
+    'На том устройстве не задан пароль доступа, поэтому через интернет его файлы закрыты. Задайте его там: «Настройки» → «Безопасность» → «Управление этим устройством»',
+    'No access password is set on that device, so its files are closed over the internet. Set it there: Settings → Security → Control of this device',
+  ],
   explorer_into_itself: ['Нельзя скопировать папку в саму себя', 'A folder cannot be copied into itself'],
   explorer_io: ['Не получилось прочитать или записать файл', 'Could not read or write the file'],
   explorer_is_folder: ['Здесь уже есть папка с таким именем', 'There is a folder with this name'],
@@ -193,6 +204,10 @@ const REASONS: Record<string, [string, string]> = {
     'A whole drive cannot be opened: choose a folder',
   ],
 };
+
+export const errorCode = (e: unknown): string => (e instanceof ApiError ? e.code : '');
+/** Отказ, для которого здесь есть свой текст. */
+export const knownCode = (e: unknown): boolean => errorCode(e) in REASONS;
 
 export function reasonText(code: string, ru: boolean): string {
   const found = REASONS[code];

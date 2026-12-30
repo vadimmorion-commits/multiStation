@@ -441,6 +441,7 @@ async fn run(node: Weak<Node>, running: Arc<Running>) {
             }
             _ = tick.tick() => {
                 let Some(node) = node.upgrade() else { break };
+                super::files::sweep(&node);
                 running.calls.lock().expect("calls lock").retain(|_, c| c.close_reason().is_none());
                 let quiet = running.used.lock().expect("used lock").elapsed() > IDLE_CLOSE;
                 if quiet && !open(&node) {
@@ -965,6 +966,11 @@ pub fn configure(
     if !new.enabled || changed_relay {
         host::end_internet(node, "internet");
     }
+    if !new.files {
+        // Начатая сейчас проверка пароля доступа уже не даст: она смотрит настройку под тем же замком.
+        host::settings_changed(node);
+        super::files::end_all(node, "internet");
+    }
     let log = |what: &str| crate::applog::important(node, "warn", "security", what, &new.relay);
     match (old.enabled, new.enabled) {
         (false, true) => log("Управление экраном через интернет разрешено"),
@@ -1132,7 +1138,8 @@ mod tests {
         internet.files = true;
         store::set_internet(&host_node, &internet).unwrap();
         assert_eq!(send(Some(&signer.device_id)).await, StatusCode::CONFLICT);
-        assert_eq!(roots(&signer.device_id).await, "ok");
+        // Файлы разрешены, но пароль доступа ещё не введён.
+        assert_eq!(roots(&signer.device_id).await, "explorer_password");
         assert_eq!(roots("another").await, "explorer_refused");
     }
 }

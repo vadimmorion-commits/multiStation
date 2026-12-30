@@ -12,6 +12,8 @@ export interface RemoteJournalItem {
   reason: string | null;
   /** Сеанс шёл через интернет. */
   internet: boolean;
+  /** Что открывали: экран или файлы (файлы — только через интернет). */
+  kind: 'screen' | 'files';
 }
 
 /** Связь через интернет на этом устройстве: управление экраном и файлы. */
@@ -218,7 +220,7 @@ export function remoteFailure(error: unknown, lang: Lang): string {
 }
 
 /** Причина конца сеанса для журнала. */
-export function endReasonText(reason: string | null, lang: Lang): string {
+export function endReasonText(reason: string | null, lang: Lang, kind: 'screen' | 'files' = 'screen'): string {
   const texts: Record<string, [string, string]> = {
     controller: ['отключился сам', 'disconnected by the controller'],
     local: ['отключили на этом компьютере', 'disconnected on this computer'],
@@ -236,6 +238,11 @@ export function endReasonText(reason: string | null, lang: Lang): string {
     unanswered: ['не подтвердили на телефоне', 'not confirmed on the phone'],
     idle: ['10 минут не было действий', 'no actions for 10 minutes'],
   };
+  if (kind === 'files') {
+    texts.idle = ['15 минут не обращались к файлам', 'files were not used for 15 minutes'];
+    texts.internet = ['файлы через интернет выключили', 'files over the internet were turned off'];
+    if (!reason) return lang === 'ru' ? 'доступ открыт' : 'access is open';
+  }
   if (!reason) return lang === 'ru' ? 'идёт' : 'in progress';
   const text = texts[reason];
   return text ? text[lang === 'ru' ? 0 : 1] : reason;

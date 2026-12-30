@@ -8,6 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 pub const FILE: &str = "remote.db";
+/// Что открывали: экран или файлы (поле `kind` журнала).
+pub const SCREEN: &str = "screen";
+pub const FILES: &str = "files";
 /// Записей журнала сеансов хранится не больше.
 const MAX_JOURNAL: i64 = 500;
 
@@ -22,7 +25,8 @@ CREATE TABLE IF NOT EXISTS remote_sessions (
     started_at  INTEGER NOT NULL,
     ended_at    INTEGER,
     reason      TEXT NOT NULL DEFAULT '',
-    internet    INTEGER NOT NULL DEFAULT 0
+    internet    INTEGER NOT NULL DEFAULT 0,
+    kind        TEXT NOT NULL DEFAULT 'screen'
 );
 ";
 
@@ -31,14 +35,19 @@ fn with<T>(node: &Node, run: impl FnOnce(&Connection) -> rusqlite::Result<T>) ->
     if slot.is_none() {
         let conn = Connection::open(node.data_dir.join(FILE))?;
         conn.execute_batch(SCHEMA)?;
-        // Журнал прежних версий — без отметки «через интернет».
-        let old = conn
-            .prepare("SELECT internet FROM remote_sessions LIMIT 1")
-            .is_err();
-        if old {
-            conn.execute_batch(
-                "ALTER TABLE remote_sessions ADD COLUMN internet INTEGER NOT NULL DEFAULT 0",
-            )?;
+        // Журнал прежних версий — без отметок «через интернет» и «файлы».
+        for (column, kind) in [
+            ("internet", "INTEGER NOT NULL DEFAULT 0"),
+            ("kind", "TEXT NOT NULL DEFAULT 'screen'"),
+        ] {
+            let old = conn
+                .prepare(&format!("SELECT {column} FROM remote_sessions LIMIT 1"))
+                .is_err();
+            if old {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE remote_sessions ADD COLUMN {column} {kind}"
+                ))?;
+            }
         }
         // Сеансы, оборванные вместе с программой.
         conn.execute(
@@ -153,11 +162,12 @@ pub fn session_started(
     name: &str,
     at: i64,
     internet: bool,
+    kind: &str,
 ) -> AppResult<i64> {
     with(node, |c| {
         c.execute(
-            "INSERT INTO remote_sessions(device_id, device_name, started_at, internet) VALUES(?1, ?2, ?3, ?4)",
-            params![device_id, name, at, internet],
+            "INSERT INTO remote_sessions(device_id, device_name, started_at, internet, kind) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![device_id, name, at, internet, kind],
         )?;
         let id = c.last_insert_rowid();
         c.execute(
@@ -182,7 +192,7 @@ pub fn session_ended(node: &Node, id: i64, at: i64, reason: &str) -> AppResult<(
 pub fn journal(node: &Node, limit: i64) -> AppResult<Vec<Value>> {
     with(node, |c| {
         let mut stmt = c.prepare(
-            "SELECT device_id, device_name, started_at, ended_at, reason, internet FROM remote_sessions ORDER BY id DESC LIMIT ?1",
+            "SELECT device_id, device_name, started_at, ended_at, reason, internet, kind FROM remote_sessions ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |r| {
             let started: i64 = r.get(2)?;
@@ -195,6 +205,7 @@ pub fn journal(node: &Node, limit: i64) -> AppResult<Vec<Value>> {
                 "seconds": ended.map(|e| (e - started).max(0)),
                 "reason": r.get::<_, String>(4)?,
                 "internet": r.get::<_, bool>(5)?,
+                "kind": r.get::<_, String>(6)?,
             }))
         })?;
         rows.collect()
@@ -237,4 +248,52 @@ pub fn saved_devices(node: &Node) -> AppResult<Vec<String>> {
         let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// База прежней версии открывается, журнал цел, новые записи различают экран и файлы.
+    #[test]
+    fn an_old_journal_gets_the_new_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(crate::db::NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            node_name: "host".into(),
+            local_port: 0,
+            peer_port: 4000,
+            advertise_url: None,
+        })
+        .unwrap();
+        *node.remote.store.lock().unwrap() = None;
+        let _ = std::fs::remove_file(dir.path().join(FILE));
+        Connection::open(dir.path().join(FILE))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE remote_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL,
+                 device_name TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, reason TEXT NOT NULL DEFAULT '');
+                 INSERT INTO remote_sessions(device_id, device_name, started_at, ended_at) VALUES('d', 'old', 1, 2);",
+            )
+            .unwrap();
+        session_started(&node, "d", "new", 3, true, FILES).unwrap();
+        let journal = journal(&node, 10).unwrap();
+        let kinds: Vec<_> = journal
+            .iter()
+            .map(|j| {
+                (
+                    j["device_name"].clone(),
+                    j["kind"].clone(),
+                    j["internet"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (json!("new"), json!("files"), json!(true)),
+                (json!("old"), json!("screen"), json!(false)),
+            ]
+        );
+    }
 }

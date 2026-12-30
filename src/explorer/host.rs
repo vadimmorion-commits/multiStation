@@ -1,5 +1,5 @@
 //! Отдающая сторона: peer-маршруты. Каждый запрос проверяется заново — домашняя сеть и TLS (или проверенное
-//! соединение через интернет, если файлы через интернет здесь разрешены), подпись, статус и роль устройства, что ему
+//! соединение через интернет, если файлы через интернет здесь разрешены, и пароль доступа — [`files`]), подпись, статус и роль устройства, что ему
 //! открыто — и только потом путь.
 
 use super::access::{self, Level};
@@ -8,7 +8,7 @@ use super::roots::{self, Env, Root};
 use super::{paths, trash, uploads, CHUNK};
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
-use crate::remote::internet;
+use crate::remote::{files, internet};
 use crate::sync::AuthenticatedDevice;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::StatusCode;
@@ -57,6 +57,8 @@ pub fn root_info(root: &Root) -> RootInfo {
 
 pub fn peer_routes() -> Router<Arc<Node>> {
     Router::new()
+        .route("/api/peer/explorer/{to}/hello", post(hello))
+        .route("/api/peer/explorer/{to}/unlock", post(unlock))
         .route("/api/peer/explorer/{to}/roots", post(list_roots))
         .route("/api/peer/explorer/{to}/list", post(list))
         .route("/api/peer/explorer/{to}/read", post(read))
@@ -78,6 +80,25 @@ struct Caller {
 /// Общие проверки каждого запроса. Отказы — 409: 401 и 403 остаются только за неверной подписью и отозванным
 /// устройством, чтобы закрытая папка не выглядела подбором и не блокировала адрес.
 async fn admit(node: &Arc<Node>, req: Request, limit: usize) -> AppResult<Caller> {
+    let (device, online, body) = identify(node, req, limit).await?;
+    // Через интернет одной подписи мало: устройство могли потерять. Дома пароль не нужен.
+    if online && !files::allowed(node, &device) {
+        return Err(refused(files::why(node)?));
+    }
+    let level = access::level(node, &device.device_id, &device.public_key)?;
+    Ok(Caller {
+        device,
+        level,
+        body,
+    })
+}
+
+/// Кто спрашивает и пришёл ли он через интернет. Пароль доступа ещё не проверен.
+async fn identify(
+    node: &Arc<Node>,
+    req: Request,
+    limit: usize,
+) -> AppResult<(AuthenticatedDevice, bool, Vec<u8>)> {
     let (parts, body) = req.into_parts();
     let online = parts.extensions.get::<internet::Caller>();
     let ip = if online.is_some() {
@@ -128,23 +149,28 @@ async fn admit(node: &Arc<Node>, req: Request, limit: usize) -> AppResult<Caller
     if !access::trusted_adult(node, &device.device_id) {
         return Err(refused("explorer_child"));
     }
-    match ip {
-        Some(ip) => node.explorer.trust(ip),
-        None if node.explorer.first_visit(&device.device_id) => crate::applog::important(
-            node,
-            "info",
-            "security",
-            "Проводник: устройство семьи обратилось к файлам через интернет",
-            &format!("{} ({})", device.name, device.device_id),
-        ),
-        None => {}
+    if let Some(ip) = ip {
+        node.explorer.trust(ip);
     }
-    let level = access::level(node, &device.device_id, &device.public_key)?;
-    Ok(Caller {
-        device,
-        level,
-        body: body.to_vec(),
-    })
+    Ok((device, ip.is_none(), body.to_vec()))
+}
+
+/// Пароль доступа спрашивается только через интернет.
+async fn knock(node: &Arc<Node>, req: Request) -> AppResult<(AuthenticatedDevice, Vec<u8>)> {
+    match identify(node, req, MAX_BODY).await? {
+        (device, true, body) => Ok((device, body)),
+        _ => Err(refused("explorer_refused")),
+    }
+}
+
+async fn hello(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
+    let (device, body) = knock(&node, req).await?;
+    files::hello(&node, &device, &body).map(Json)
+}
+
+async fn unlock(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json<Value>> {
+    let (device, body) = knock(&node, req).await?;
+    files::unlock(&node, device, &body).await.map(Json)
 }
 
 /// Работа с диском — не в цикле запросов.

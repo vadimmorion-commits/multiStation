@@ -3,10 +3,13 @@
 
 use dpp::db::{Node, NodeConfig};
 use dpp::explorer::access::{self, Config, OwnDevice, Share};
+use dpp::explorer::client;
 use dpp::explorer::jobs::{self, Place, Progress, Request, Side};
 use dpp::remote::internet::{self, Change, TestNet};
+use dpp::remote::{files, host, store};
 use dpp::security::Proof;
 use dpp::sync;
+use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -15,6 +18,7 @@ use tokio::net::TcpListener;
 
 /// Адрес из диапазона для примеров: дома такого устройства нет.
 const AWAY: &str = "http://203.0.113.9:4000";
+const PASSWORD: &str = "correct horse 7";
 
 /// Кто где слушает: ключ устройства → узел.
 type Phonebook = Arc<Mutex<HashMap<String, Arc<Node>>>>;
@@ -150,9 +154,39 @@ fn address(at: &Peer, of: &Peer, address: &str) {
     );
 }
 
-async fn online(a: &Peer, b: &Peer) {
+async fn switch_on(a: &Peer, b: &Peer) {
     a.files_online(true).await;
     b.files_online(true).await;
+}
+
+/// Файлы через интернет разрешены у обоих, пароль доступа `b` задан и введён на `a`.
+async fn online(a: &Peer, b: &Peer) {
+    switch_on(a, b).await;
+    set_password(b, PASSWORD);
+    assert_eq!(enter(a, b, PASSWORD, false).await, ENTERED);
+}
+
+/// Пароль доступа без разрешения управлять экраном.
+fn set_password(at: &Peer, password: &str) {
+    let change = host::Change {
+        enabled: false,
+        password: Some(password),
+    };
+    host::configure(&at.node, change, &Proof::default()).unwrap();
+}
+
+const ENTERED: (bool, String, i64) = (true, String::new(), 0);
+
+fn denied(code: &str, retry_after: i64) -> (bool, String, i64) {
+    (false, code.to_string(), retry_after)
+}
+
+async fn enter(a: &Peer, b: &Peer, password: &str, remember: bool) -> (bool, String, i64) {
+    let peer = client::peer(&a.node, &b.id()).unwrap();
+    match client::unlock(&a.node, &peer, password, remember).await {
+        Ok(reply) => (reply.ok, reply.error, reply.retry_after),
+        Err(e) => denied(e.code.unwrap_or("?"), 0),
+    }
 }
 
 fn configure(owner: &Peer, own: &[&Peer], shares: Vec<Share>) {
@@ -273,6 +307,16 @@ async fn files_have_their_own_switch_on_both_sides() {
     assert_eq!(look(&a, &b).await.0, "explorer_internet_unreachable");
 
     b.files_online(true).await;
+    // Без пароля доступа не открывается ничего, даже список корней.
+    assert_eq!(look(&a, &b).await.0, "explorer_no_password_there");
+    assert_eq!(
+        enter(&a, &b, PASSWORD, false).await,
+        denied("explorer_no_password_there", 0)
+    );
+    set_password(&b, PASSWORD);
+    assert!(!store::enabled(&b.node), "экран паролем не открылся");
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+    assert_eq!(enter(&a, &b, PASSWORD, false).await, ENTERED);
     assert_eq!(look(&a, &b).await.0, "full");
     assert_eq!(link(&a, &b), "direct");
 
@@ -280,8 +324,10 @@ async fn files_have_their_own_switch_on_both_sides() {
     b.files_online(false).await;
     let refused = look(&a, &b).await.0;
     assert!(refused.starts_with("explorer_internet_"), "{refused}");
-    // Выключили здесь: прежнее поведение, в интернет не выходим.
+    // Включили снова: пароль нужен заново.
     b.files_online(true).await;
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+    // Выключили здесь: прежнее поведение, в интернет не выходим.
     a.files_online(false).await;
     assert_eq!(look(&a, &b).await.0, "explorer_not_home");
     assert!(a.node.remote.internet.bound_for_tests().is_empty());
@@ -341,27 +387,46 @@ async fn access_rules_are_the_same_as_at_home() {
 async fn the_home_network_comes_first() {
     let (a, b) = pair().await;
     configure(&b, &[&a], Vec::new());
-    online(&a, &b).await;
+    switch_on(&a, &b).await;
+    set_password(&b, PASSWORD);
     address(&a, &b, &b.url);
+    // Дома пароль не спрашивается, как и раньше.
     assert_eq!(look(&a, &b).await.0, "full");
     assert_eq!(link(&a, &b), "home");
+    assert!(store::journal(&b.node, 1).unwrap().is_empty());
+    // И ввести его дома некуда: эти запросы принимаются только по соединению через интернет.
+    let url = format!("{}/api/peer/explorer/{}/hello", b.url, b.id());
+    let body = br#"{"v":1,"eph":""}"#.to_vec();
+    let reply = sync::signed_post_tls_bytes(&a.node, &url, body).await;
+    let reply = reply.unwrap().expect("TLS");
+    assert_eq!(reply.status().as_u16(), 409);
+    assert!(reply.text().await.unwrap().contains("explorer_refused"));
 
     // Ушли из дома: по прежнему адресу отвечает чужое устройство. Находим своё через интернет, не ждём.
     let stranger = peer("Чужой", &Phonebook::default()).await;
     sync::create_network(&stranger.node, "other").unwrap();
     address(&a, &b, &stranger.url);
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+    assert_eq!(enter(&a, &b, PASSWORD, false).await, ENTERED);
     assert_eq!(look(&a, &b).await.0, "full");
     assert_eq!(link(&a, &b), "direct");
 
     // Вернулись домой: там снова отвечают, но пока помнится путь через интернет — связь не рвётся.
     address(&a, &b, &b.url);
     assert_eq!(look(&a, &b).await.0, "full");
+    assert_eq!(link(&a, &b), "direct");
+    // Доступ через интернет закончился — дома пароль всё равно не спрашивают.
+    set_password(&b, PASSWORD);
+    assert_eq!(look(&a, &b).await.0, "full");
+    assert_eq!(link(&a, &b), "home");
 
     // Ушли из дома: по прежнему адресу никого.
     let empty = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let nobody = format!("http://{}", empty.local_addr().unwrap());
     drop(empty);
     address(&a, &b, &nobody);
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+    assert_eq!(enter(&a, &b, PASSWORD, false).await, ENTERED);
     assert_eq!(look(&a, &b).await.0, "full");
     assert_eq!(link(&a, &b), "direct");
 }
@@ -454,6 +519,125 @@ async fn cancel_does_not_wait_for_a_lost_device_and_the_switch_stops_a_copy() {
     assert!(!a.files.join("big.bin").exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_password_is_braked_and_locked_together_with_screen_control() {
+    let (a, b) = pair().await;
+    configure(&b, &[&a], Vec::new());
+    switch_on(&a, &b).await;
+    set_password(&b, PASSWORD);
+    let wrong = denied("remote_password_wrong", 2);
+    assert_eq!(enter(&a, &b, "wrong password", false).await, wrong);
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+
+    // Счётчик тот же, что у экрана: пятая ошибка подряд закрывает вход на 15 минут, и верный пароль не помогает.
+    store::set_attempts(&b.node, 4, 0).unwrap();
+    let locked = enter(&a, &b, "wrong password", false).await;
+    assert_eq!(locked, denied("remote_locked", 900));
+    let (ok, code, left) = enter(&a, &b, PASSWORD, false).await;
+    assert_eq!((ok, code.as_str()), (false, "remote_locked"));
+    assert!((800..=900).contains(&left), "{left}");
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+    assert!(store::journal(&b.node, 1).unwrap().is_empty());
+
+    // Срок вышел: верный пароль подходит, счётчик сброшен, в журнале — кто и что открыл.
+    store::set_attempts(&b.node, 0, 0).unwrap();
+    assert_eq!(enter(&a, &b, PASSWORD, false).await, ENTERED);
+    assert_eq!(look(&a, &b).await.0, "full");
+    assert_eq!(store::host(&b.node).unwrap().failures, 0);
+    let journal = store::journal(&b.node, 5).unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(journal[0]["kind"], "files");
+    assert_eq!(journal[0]["internet"], true);
+    assert_eq!(journal[0]["device_id"], json!(a.id()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_grant_belongs_to_one_device_and_ends_by_itself() {
+    let (a, b) = pair().await;
+    let c = peer("Планшет", &a.book).await;
+    join(&a, &c).await;
+    // Про третье устройство `b` узнаёт сразу, не дожидаясь синхронизации. Значения — до замка базы.
+    let row = [c.id(), b.node.network_id().unwrap(), c.key()];
+    b.sql(
+        "INSERT OR IGNORE INTO devices(device_id, network_id, name, public_key, status, joined_at)
+         VALUES(?1, ?2, 'c', ?3, 'active', '2026-01-01')",
+        &[&row[0], &row[1], &row[2]],
+    );
+    let row = [b.id(), c.node.network_id().unwrap(), b.key()];
+    c.sql(
+        "INSERT OR IGNORE INTO devices(device_id, network_id, name, public_key, status, joined_at)
+         VALUES(?1, ?2, 'b', ?3, 'active', '2026-01-01')",
+        &[&row[0], &row[1], &row[2]],
+    );
+    address(&c, &b, AWAY);
+    configure(&b, &[&a, &c], Vec::new());
+    online(&a, &b).await;
+    c.files_online(true).await;
+    assert_eq!(look(&a, &b).await.0, "full");
+    assert_eq!(look(&c, &b).await.0, "explorer_password");
+
+    // Обращения продлевают доступ, тишина заканчивает.
+    files::set_idle_for_tests(&b.node, 2500);
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(look(&a, &b).await.0, "full");
+    }
+    tokio::time::sleep(Duration::from_millis(2800)).await;
+    assert_eq!(look(&a, &b).await.0, "explorer_password");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_stops_a_copy_and_the_old_one_is_no_good() {
+    let (a, b) = pair().await;
+    configure(&b, &[&a], Vec::new());
+    online(&a, &b).await;
+    b.write("big.bin", &pattern(16 * 1024 * 1024));
+    let id = start(&a, place(&b.id(), ""), "big.bin", place("local", "")).await;
+    until(&a, &id, "первые куски", |j| j.bytes_done > 0).await;
+    let owner = b.node.clone();
+    let change = move || {
+        let change = host::Change {
+            enabled: false,
+            password: Some("another horse 8"),
+        };
+        host::configure(&owner, change, &Proof::default()).unwrap();
+    };
+    tokio::task::spawn_blocking(change).await.unwrap();
+    let end = until(&a, &id, "конец", |j| j.state != "running").await;
+    assert_eq!(end.state, "failed");
+    assert_eq!(end.error.as_deref(), Some("explorer_password"));
+    assert_eq!(part_files(&a), 0);
+    assert_eq!(store::journal(&b.node, 1).unwrap()[0]["reason"], "password");
+    let old = enter(&a, &b, PASSWORD, false).await;
+    assert_eq!(old, denied("remote_password_wrong", 2));
+}
+
+/// Запомненный пароль (хранилище Windows) вводится сам; сменили его там — забывается после одной ошибки.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remembered_password_is_entered_by_itself_and_forgotten_when_wrong() {
+    let (a, b) = pair().await;
+    configure(&b, &[&a], Vec::new());
+    switch_on(&a, &b).await;
+    set_password(&b, PASSWORD);
+    assert_eq!(enter(&a, &b, PASSWORD, true).await, ENTERED);
+    assert_eq!(store::saved_devices(&a.node).unwrap(), vec![b.id()]);
+
+    // Доступ закончился: копирование и просмотр открывают его снова сами.
+    b.files_online(false).await;
+    b.files_online(true).await;
+    assert_eq!(look(&a, &b).await.0, "full");
+
+    set_password(&b, "another horse 8");
+    let (one, two) = tokio::join!(look(&a, &b), look(&a, &b));
+    assert_eq!(
+        (one.0.as_str(), two.0.as_str()),
+        ("explorer_password", "explorer_password")
+    );
+    assert!(store::saved_devices(&a.node).unwrap().is_empty());
+    assert_eq!(store::host(&b.node).unwrap().failures, 1);
+}
+
 /// Вручную: `cargo test --test explorer_internet -- --ignored --nocapture`. Настоящая сеть и общие серверы iroh; узлы
 /// временные, файл выдуманный.
 #[tokio::test(flavor = "multi_thread")]
@@ -464,9 +648,10 @@ async fn it_works_through_the_real_relays() {
     for peer in [&a, &b] {
         peer.node.remote.internet.use_real_net_for_tests();
     }
-    online(&a, &b).await;
+    switch_on(&a, &b).await;
+    set_password(&b, PASSWORD);
     let begun = Instant::now();
-    while look(&a, &b).await.0 != "full" {
+    while enter(&a, &b, PASSWORD, false).await != ENTERED {
         assert!(begun.elapsed() < Duration::from_secs(60), "нет связи");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

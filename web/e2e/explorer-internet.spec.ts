@@ -84,7 +84,9 @@ const shot = async (page: Page, name: string) => {
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, name) });
 };
 
-test('файлы через интернет: свой выключатель, копирование, выключение на той стороне', async ({ browser }) => {
+const PASSWORD = 'correct horse 7';
+
+test('файлы через интернет: свой выключатель, пароль доступа, копирование, выключение на той стороне', async ({ browser }) => {
   test.setTimeout(150_000);
   let mine: Node | undefined;
   let home: Node | undefined;
@@ -113,11 +115,20 @@ test('файлы через интернет: свой выключатель, �
     await open(host, home);
     const hostNet = await internetBlock(host);
     await expect(hostNet.getByTestId('remote-internet-files')).not.toBeChecked();
-    await expect(hostNet).toContainText('Пароль при этом не спрашивается');
+    await expect(hostNet).toContainText('нужен ещё пароль доступа');
     await hostNet.getByTestId('remote-internet-files').click();
     await expect(hostNet.getByTestId('remote-internet-files')).toBeChecked();
     await expect(hostNet.getByTestId('remote-internet-enabled')).not.toBeChecked();
     expect(await host.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    // Пароль доступа можно задать, не разрешая управление экраном.
+    await expect(hostNet.getByTestId('remote-files-no-password')).toBeVisible();
+    const hostPanel = host.getByTestId('remote-panel');
+    await hostPanel.getByTestId('remote-set-password').click();
+    await hostPanel.getByTestId('remote-new-password').fill(PASSWORD);
+    await hostPanel.getByTestId('remote-repeat-password').fill(PASSWORD);
+    await hostPanel.getByTestId('remote-save').click();
+    await expect(hostNet.getByTestId('remote-files-no-password')).toHaveCount(0);
+    await expect(hostPanel.getByTestId('remote-enabled')).not.toBeChecked();
     await hostNet.getByTestId('remote-internet-files').scrollIntoViewIfNeeded();
     await shot(host, 'files-switch-420.png');
 
@@ -134,8 +145,20 @@ test('файлы через интернет: свой выключатель, �
     await mineNet.getByTestId('remote-internet-files').click();
     await expect(mineNet.getByTestId('remote-internet-files')).toBeChecked();
 
-    // Работает, и видно, как идёт связь.
+    // Нужен пароль доступа: неверный не подходит и заставляет подождать.
     await explorer();
+    const ask = right.getByTestId('explorer-password-form');
+    await expect(ask).toBeVisible({ timeout: 20_000 });
+    await shot(page, 'files-password.png');
+    await ask.getByTestId('explorer-password').fill('wrong password');
+    await ask.getByTestId('explorer-password-ok').click();
+    await expect(ask.getByTestId('explorer-password-problem')).toContainText('Неверный пароль');
+    await expect(ask.getByTestId('explorer-password-ok')).toContainText('Подождите');
+    await ask.getByTestId('explorer-password').fill(PASSWORD);
+    await expect(ask.getByTestId('explorer-password-ok')).toBeEnabled({ timeout: 10_000 });
+    await ask.getByTestId('explorer-password-ok').click();
+
+    // Работает, и видно, как идёт связь.
     const row = (side: 'left' | 'right', name: string) =>
       page.getByTestId(`explorer-panel-${side}`).locator(`[data-testid="explorer-row"][data-name="${name}"]`);
     await expect(row('right', 'рецепт.txt')).toBeVisible({ timeout: 20_000 });
@@ -163,6 +186,11 @@ test('файлы через интернет: свой выключатель, �
     await expect.poll(() => existsSync(path.join(home!.files, 'отчёт.txt'))).toBeTruthy();
     expect(readFileSync(path.join(mine.files, 'рецепт.txt'), 'utf8')).toBe('борщ');
     expect(readFileSync(path.join(home.files, 'отчёт.txt'), 'utf8')).toBe('готов');
+
+    // Там видно, кто открывал файлы.
+    await expect(hostPanel.getByTestId('remote-journal')).toContainText('Ноутбук', { timeout: 10_000 });
+    await expect(hostPanel.getByTestId('remote-journal')).toContainText('файлы · через интернет');
+    await expect(hostPanel.getByTestId('remote-journal')).toContainText('доступ открыт');
 
     // Там выключили: файлы больше не открываются.
     await hostNet.getByTestId('remote-internet-files').click();

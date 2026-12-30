@@ -4,9 +4,11 @@
 use super::fsops::{refused, Chunk};
 use super::host::{HEADER_MTIME, HEADER_SIZE};
 use super::CHUNK;
+use crate::crypto;
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use crate::remote::internet::{self, Service};
+use crate::remote::{client as remote, files, store, wire};
 use axum::http::StatusCode;
 use rusqlite::{params, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -107,6 +109,8 @@ fn remote_error(status: StatusCode, body: &[u8]) -> AppError {
         "explorer_denied",
         "explorer_exists",
         "explorer_internet_off_there",
+        "explorer_password",
+        "explorer_no_password_there",
         "explorer_io",
         "explorer_is_folder",
         "explorer_no_access",
@@ -200,7 +204,100 @@ async fn at_home(node: &Node, base: &str, peer: &Peer, ask: &Ask<'_>) -> AppResu
     }
 }
 
+/// Через интернет. Если там ждут пароль доступа, а он сохранён на этом компьютере, вводим его сами.
 async fn online(node: &Arc<Node>, peer: &Peer, ask: &Ask<'_>) -> AppResult<Reply> {
+    let asked = Instant::now();
+    match ask_online(node, peer, ask).await {
+        Err(e) if e.code == Some("explorer_password") => {
+            if unlock_saved(node, peer, asked).await? {
+                ask_online(node, peer, ask).await
+            } else {
+                Err(e)
+            }
+        }
+        reply => reply,
+    }
+}
+
+/// Сохранённый пароль. Несколько запросов сразу вводят его один раз; неверный забывается.
+async fn unlock_saved(node: &Arc<Node>, peer: &Peer, asked: Instant) -> AppResult<bool> {
+    let mut unlocked = node.explorer.unlocked.lock().await;
+    if unlocked.get(&peer.device_id).is_some_and(|at| *at > asked) {
+        return Ok(true);
+    }
+    let Some(password) = remote::saved_password(node, &peer.device_id, &peer.public_key)? else {
+        return Ok(false);
+    };
+    let reply = enter(node, peer, &password).await?;
+    if reply.ok {
+        unlocked.insert(peer.device_id.clone(), Instant::now());
+    } else if reply.error == "remote_password_wrong" {
+        store::forget_secret(node, &peer.device_id)?;
+    }
+    Ok(reply.ok)
+}
+
+/// Набранный пароль доступа того устройства. Отказ по паролю — `ok: false` с причиной и паузой.
+pub async fn unlock(
+    node: &Arc<Node>,
+    peer: &Peer,
+    password: &str,
+    remember: bool,
+) -> AppResult<files::Reply> {
+    if password.chars().count() > crate::remote::host::MAX_PASSWORD {
+        return Err(AppError::bad_request("password is too long"));
+    }
+    let mut unlocked = node.explorer.unlocked.lock().await;
+    let reply = enter(node, peer, password).await?;
+    if reply.ok {
+        unlocked.insert(peer.device_id.clone(), Instant::now());
+        remote::keep_password(node, &peer.device_id, &peer.public_key, password, remember)?;
+    }
+    Ok(reply)
+}
+
+/// Передаёт пароль по каналу, ключи которого подписало именно то устройство (как при открытии сеанса экрана).
+async fn enter(node: &Arc<Node>, peer: &Peer, password: &str) -> AppResult<files::Reply> {
+    let handshake = || refused("explorer_refused");
+    let mine = wire::ephemeral()?;
+    let public = mine.public.clone();
+    let ask = |op, body, again| Ask {
+        op,
+        body,
+        limit: 64 * 1024,
+        again,
+    };
+    let hello = serde_json::to_vec(&json!({ "v": 1, "eph": public }))?;
+    let hello = ask_online(node, peer, &ask("hello", hello, true)).await?;
+    let hello: Value = serde_json::from_slice(&hello.body).map_err(|_| handshake())?;
+    let field = |name: &str| hello[name].as_str().unwrap_or_default();
+    let transcript = wire::files_transcript(
+        &node.network_id().unwrap_or_default(),
+        &node.identity().device_id,
+        &peer.device_id,
+        field("sid"),
+        &public,
+        field("eph"),
+    );
+    // Подпись ключом именно этого устройства: пароль никому другому не уйдёт.
+    if !crypto::verify(&peer.public_key, transcript.as_bytes(), field("sig")) {
+        return Err(handshake());
+    }
+    let keys = wire::derive(mine, field("eph"), field("sid"), &transcript)?;
+    let sealed = keys.seal_to_host(wire::OPEN, 1, password.as_bytes().to_vec())?;
+    let body = serde_json::to_vec(&files::Unlock {
+        sid: field("sid").to_string(),
+        r#box: crypto::b64_encode(&sealed),
+    })?;
+    // Не повторяется: каждая попытка на счету.
+    let answer = ask_online(node, peer, &ask("unlock", body, false)).await?;
+    let answer: Value = serde_json::from_slice(&answer.body).map_err(|_| handshake())?;
+    let sealed = crypto::b64_decode(answer["box"].as_str().unwrap_or_default())?;
+    let reply = keys.open_from_host(wire::OPEN, 1, &sealed)?;
+    serde_json::from_slice(&reply).map_err(|_| handshake())
+}
+
+async fn ask_online(node: &Arc<Node>, peer: &Peer, ask: &Ask<'_>) -> AppResult<Reply> {
     if !internet::files_enabled(node) {
         return Err(refused("explorer_internet_off"));
     }
@@ -293,6 +390,18 @@ async fn send(node: &Arc<Node>, peer: &Peer, ask: Ask<'_>) -> AppResult<Reply> {
         (Link::Home, Some(base)) => at_home(node, base, peer, &ask).await,
         _ => {
             let reply = online(node, peer, &ask).await;
+            if let (Some(base), true) = (
+                &peer.base,
+                reply
+                    .as_ref()
+                    .is_err_and(|e| e.code == Some("explorer_password")),
+            ) {
+                // Путь через интернет ещё помнится, а устройства могли вернуться домой: там пароль не нужен.
+                forget(node, &peer.device_id);
+                if route(node, peer).await == Link::Home {
+                    return at_home(node, base, peer, &ask).await;
+                }
+            }
             if reply
                 .as_ref()
                 .is_err_and(|e| e.code == Some("explorer_internet_unreachable"))

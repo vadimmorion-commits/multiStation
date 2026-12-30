@@ -846,6 +846,7 @@ fn every_local_route_is_closed_to_a_child_profile() {
     for (method, path) in [
         ("GET", "/api/explorer/devices"),
         ("POST", "/api/explorer/roots"),
+        ("POST", "/api/explorer/unlock"),
         ("POST", "/api/explorer/list"),
         ("POST", "/api/explorer/thumb"),
         ("POST", "/api/explorer/mkdir"),

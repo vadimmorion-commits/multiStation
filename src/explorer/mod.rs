@@ -48,8 +48,8 @@ pub struct ExplorerState {
     peers: Mutex<HashMap<IpAddr, Trust>>,
     /// Каким путём отвечает устройство и когда это выяснили.
     routes: Mutex<HashMap<String, (client::Link, Instant)>>,
-    /// Кто и когда приходил через интернет: для записи в журнал.
-    visitors: Mutex<HashMap<String, Instant>>,
+    /// Когда удалось ввести сохранённый пароль доступа другого устройства. Замок — ввод по одному.
+    unlocked: tokio::sync::Mutex<HashMap<String, Instant>>,
     pub(crate) uploads: uploads::Uploads,
     pub(crate) jobs: jobs::Jobs,
 }
@@ -78,7 +78,7 @@ impl Default for ExplorerState {
             loopback_allowed: AtomicBool::new(loopback),
             peers: Mutex::default(),
             routes: Mutex::default(),
-            visitors: Mutex::default(),
+            unlocked: Default::default(),
             uploads: Default::default(),
             jobs: Default::default(),
         }
@@ -109,15 +109,6 @@ impl ExplorerState {
                 second: now,
                 count: 0,
             });
-    }
-
-    /// Приход через интернет заслуживает записи в журнале: первый за час.
-    fn first_visit(&self, device_id: &str) -> bool {
-        let mut visitors = self.visitors.lock().expect("explorer visitors lock");
-        visitors.retain(|_, at| at.elapsed() < Duration::from_secs(3600));
-        visitors
-            .insert(device_id.to_string(), Instant::now())
-            .is_none()
     }
 
     fn take_trusted(&self, ip: IpAddr) -> bool {

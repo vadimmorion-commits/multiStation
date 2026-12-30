@@ -9,6 +9,7 @@ import { useModal } from '../lib/useModal';
 import { ChatConfirmDialog, ChatDialogChoice } from './ChatConfirmDialog';
 import { ChildModeNotice } from './ChildModeNotice';
 import { ExplorerAccessDialog } from './ExplorerAccessDialog';
+import { ExplorerPassword } from './ExplorerPassword';
 import { EntriesView, useExplorerView, ViewSwitch } from './ExplorerViews';
 import { Icon } from './Icons';
 
@@ -589,7 +590,9 @@ const PanelView: React.FC<{
         </div>
       )}
 
-      {panel.error ? (
+      {ex.errorCode(panel.error) === 'explorer_password' ? (
+        <ExplorerPassword key={place.device} ru={ru} device={place.device} onOpened={panel.reload} />
+      ) : panel.error ? (
         <div className="p-4 space-y-2 text-xs" role="alert" data-testid="explorer-error">
           <p>{ex.errorText(panel.error, ru)}</p>
           <button type="button" className="ms-btn-secondary text-xs" onClick={panel.reload}>

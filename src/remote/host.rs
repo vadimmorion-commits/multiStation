@@ -4,7 +4,7 @@
 use super::backend::{Backend, Banner, Consent, Monitor};
 use super::frame::{self, Image};
 use super::input::{Held, InputEvent, MAX_EVENTS};
-use super::{internet, source_allowed, store, wire, Origin};
+use super::{files, internet, source_allowed, store, wire, Origin};
 use crate::crypto;
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
@@ -27,8 +27,8 @@ pub const MAX_PASSWORD: usize = 256;
 /// Ошибок подряд до долгой паузы и её длительность.
 pub const LOCKOUT_AFTER: u32 = 5;
 pub const LOCKOUT_SECS: i64 = 900;
-const HANDSHAKE_TTL: Duration = Duration::from_secs(60);
-const MAX_PENDING: usize = 16;
+pub(super) const HANDSHAKE_TTL: Duration = Duration::from_secs(60);
+pub(super) const MAX_PENDING: usize = 16;
 /// Тело запроса сеанса не больше.
 const MAX_BODY: usize = 64 * 1024;
 /// Не чаще 15 кадров в секунду; без изменений ответ ждёт не дольше [`FRAME_WAIT`].
@@ -103,6 +103,11 @@ struct Capture {
 }
 
 impl HostState {
+    /// Пароли проверяются по одному, для экрана и для файлов вместе.
+    pub(super) async fn one_check(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.auth.lock().await
+    }
+
     pub(crate) fn is_session(&self, sid: &str, ip: IpAddr) -> bool {
         self.session
             .lock()
@@ -556,7 +561,8 @@ pub async fn open(State(node): State<Arc<Node>>, req: Request) -> AppResult<Json
 /// Пароль, сеанс и сторож. Выполняется целиком, даже если запроса уже никто не ждёт.
 async fn authorize(node: Arc<Node>, mut start: Start, password: String) -> AppResult<OpenReply> {
     let _one_at_a_time = node.remote.host.auth.lock().await;
-    start.generation = match check_password(&node, &start.device, password).await? {
+    start.generation = match check_password(&node, &start.device, password, Purpose::Screen).await?
+    {
         Ok(generation) => generation,
         Err((code, retry_after)) => {
             return Ok(OpenReply {
@@ -608,18 +614,42 @@ fn delay_after(failures: u32) -> i64 {
     }
 }
 
+/// Для чего спрашивают пароль. Пароль и счётчик ошибок одни и те же.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Screen,
+    /// Файлы через интернет: управление экраном может быть и выключено.
+    Files,
+}
+
+/// Выполняет `work`, если настройки с проверки пароля не менялись. Под замком: смена пароля идёт либо до, либо после.
+pub(super) fn settings_still<T>(
+    node: &Node,
+    generation: u64,
+    work: impl FnOnce() -> T,
+) -> Option<T> {
+    let _settings = node.remote.host.settings.lock().expect("settings lock");
+    (node.remote.host.generation.load(Ordering::SeqCst) == generation).then(work)
+}
+
+/// Настройка связи записана: начатые проверки пароля, которые видели прежнюю, доступа уже не дадут.
+pub(super) fn settings_changed(node: &Node) {
+    drop(node.remote.host.settings.lock().expect("settings lock"));
+}
+
 /// Проверка пароля с тормозом подбора. Счётчик общий для всех устройств: перебор с нескольких не быстрее.
 /// `Ok(Ok(n))` — пароль верен, `n` — номер настроек на момент проверки.
-async fn check_password(
+pub(super) async fn check_password(
     node: &Arc<Node>,
     device: &AuthenticatedDevice,
     password: String,
+    purpose: Purpose,
 ) -> AppResult<Result<u64, (&'static str, i64)>> {
     let Attempt {
         generation,
         hash,
         failures,
-    } = match reserve_attempt(node)? {
+    } = match reserve_attempt(node, purpose)? {
         Ok(attempt) => attempt,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -638,18 +668,22 @@ async fn check_password(
         store::set_attempts(node, 0, 0)?;
         return Ok(Ok(generation));
     }
+    let what = match purpose {
+        Purpose::Screen => "Неверный пароль управления экраном",
+        Purpose::Files => "Неверный пароль доступа к файлам через интернет",
+    };
     let who = format!("{} ({})", device.name, device.device_id);
     crate::applog::important(
         node,
         "warn",
         "security",
-        "Неверный пароль управления экраном",
+        what,
         &format!("{who}, подряд ошибок: {failures}"),
     );
     let _ = crate::notifications::emit(
         node,
         "security",
-        "Неверный пароль управления экраном",
+        what,
         &if locked {
             format!("{}: вход по паролю закрыт на 15 минут", device.name)
         } else {
@@ -676,11 +710,15 @@ struct Attempt {
 }
 
 /// Читает настройку и занимает попытку разом. Попытка занимается до дорогой проверки и переживает перезапуск.
-fn reserve_attempt(node: &Node) -> AppResult<Result<Attempt, (&'static str, i64)>> {
+fn reserve_attempt(
+    node: &Node,
+    purpose: Purpose,
+) -> AppResult<Result<Attempt, (&'static str, i64)>> {
     let _settings = node.remote.host.settings.lock().expect("settings lock");
     let generation = node.remote.host.generation.load(Ordering::SeqCst);
     let config = store::host(node)?;
-    let Some(hash) = config.password_hash.filter(|_| config.enabled) else {
+    let open = config.enabled || purpose == Purpose::Files;
+    let Some(hash) = config.password_hash.filter(|_| open) else {
         return Ok(Err(("remote_off", 0)));
     };
     let now = crypto::now_unix();
@@ -830,6 +868,7 @@ fn start_session(node: &Arc<Node>, start: Start) -> OpenReply {
             &start.device.name,
             started_at,
             remote,
+            store::SCREEN,
         )
         .ok();
         let now = Instant::now();
@@ -1384,10 +1423,13 @@ pub fn configure(
     } else if hash.is_some() {
         end(node, None, "password");
     }
+    if hash.is_some() {
+        files::end_all(node, "password");
+    }
     let what = match (config.enabled, change.enabled, hash.is_some()) {
         (false, true, _) => Some("Управление этим компьютером разрешено"),
         (true, false, _) => Some("Управление этим компьютером запрещено"),
-        (_, _, true) => Some("Изменён пароль управления экраном"),
+        (_, _, true) => Some("Изменён пароль доступа к этому устройству"),
         _ => None,
     };
     if let Some(what) = what {
@@ -1421,7 +1463,10 @@ mod tests {
     fn a_session_does_not_start_after_the_password_changed_during_the_check() {
         let (node, _dir) = node();
         apply_settings(&node, Some("old"), true).unwrap();
-        let attempt = reserve_attempt(&node).unwrap().ok().unwrap();
+        let attempt = reserve_attempt(&node, Purpose::Screen)
+            .unwrap()
+            .ok()
+            .unwrap();
         assert_eq!((attempt.hash.as_str(), attempt.failures), ("old", 1));
         apply_settings(&node, Some("new"), true).unwrap();
         let config = store::host(&node).unwrap();
@@ -1467,7 +1512,7 @@ mod tests {
                 done.store(true, Ordering::SeqCst);
             });
             while !done.load(Ordering::SeqCst) {
-                if let Ok(attempt) = reserve_attempt(&node).unwrap() {
+                if let Ok(attempt) = reserve_attempt(&node, Purpose::Screen).unwrap() {
                     seen.insert(attempt.generation, attempt.hash);
                 }
             }

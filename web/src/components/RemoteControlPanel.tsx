@@ -14,7 +14,8 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
   const ru = lang === 'ru';
   const role = useDeviceRole();
   const [status, setStatus] = useState<RemoteStatus | null>(null);
-  const [editing, setEditing] = useState(false);
+  // Зачем открыта форма пароля: разрешить управление экраном или только задать либо сменить пароль.
+  const [editing, setEditing] = useState<'allow' | 'password' | null>(null);
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [problem, setProblem] = useState('');
@@ -40,7 +41,7 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
     | undefined;
 
   const closeForm = () => {
-    setEditing(false);
+    setEditing(null);
     setPassword('');
     setRepeat('');
     setProblem('');
@@ -57,10 +58,10 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
       setStatus(await nodeApi('/api/remote/settings', 'PUT', { enabled, access_password: accessPassword, ...proof }));
       closeForm();
       onNotify(
-        !enabled
-          ? ru ? `Управление ${thisDevice} запрещено` : `Remote control of ${thisDevice} is off`
-          : accessPassword && status?.enabled
-            ? ru ? 'Пароль доступа изменён' : 'Access password changed'
+        accessPassword && enabled === status?.enabled
+          ? ru ? 'Пароль доступа сохранён' : 'Access password saved'
+          : !enabled
+            ? ru ? `Управление ${thisDevice} запрещено` : `Remote control of ${thisDevice} is off`
             : ru ? `Управление ${thisDevice} разрешено` : `Remote control of ${thisDevice} is on`,
       );
     } catch (e) {
@@ -77,13 +78,13 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
     } else if (password !== repeat) {
       setProblem(ru ? 'Пароли не совпадают.' : 'The passwords do not match.');
     } else {
-      void save(true, password);
+      void save(editing === 'allow' || !!status?.enabled, password);
     }
   };
 
   const toggle = (on: boolean) => {
     if (on && !status?.has_password) {
-      setEditing(true);
+      setEditing('allow');
       setProblem('');
     } else {
       void save(on);
@@ -238,12 +239,12 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
                   />
                   <p className="text-[11px] text-[var(--text-muted)]">
                     {ru
-                      ? 'Отдельный пароль, не такой, как у программы. Сохраняется только его отпечаток, посмотреть пароль потом нельзя.'
-                      : 'A separate password, not the app one. Only its fingerprint is stored; it cannot be shown later.'}
+                      ? 'Нужен для управления экраном и для файлов через интернет. Отдельный пароль, не такой, как у программы. Сохраняется только его отпечаток, посмотреть пароль потом нельзя.'
+                      : 'Needed for screen control and for files over the internet. A separate password, not the app one. Only its fingerprint is stored; it cannot be shown later.'}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button type="submit" disabled={busy} className="ms-btn-primary text-xs py-1.5 px-3 disabled:opacity-60" data-testid="remote-save">
-                      {status?.enabled ? (ru ? 'Сменить пароль' : 'Change password') : ru ? 'Разрешить' : 'Allow'}
+                      {editing === 'password' ? (ru ? 'Сохранить пароль' : 'Save password') : ru ? 'Разрешить' : 'Allow'}
                     </button>
                     <button type="button" onClick={closeForm} className="ms-btn-secondary text-xs py-1.5 px-3">
                       {ru ? 'Отмена' : 'Cancel'}
@@ -251,9 +252,9 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
                   </div>
                 </form>
               ) : (
-                status?.has_password && (
-                  <button type="button" onClick={() => setEditing(true)} className="ms-btn-secondary text-xs py-1 px-3">
-                    {ru ? 'Сменить пароль доступа' : 'Change access password'}
+                status && (
+                  <button type="button" onClick={() => setEditing('password')} className="ms-btn-secondary text-xs py-1 px-3" data-testid="remote-set-password">
+                    {status.has_password ? (ru ? 'Сменить пароль доступа' : 'Change access password') : ru ? 'Задать пароль доступа' : 'Set an access password'}
                   </button>
                 )
               )}
@@ -274,9 +275,10 @@ export const RemoteControlPanel: React.FC<{ lang: Lang; onNotify: (message: stri
                   <li key={`${item.started_at}-${i}`} className="text-xs text-[var(--text-secondary)] break-words">
                     <span className="font-medium text-[var(--text-primary)]">{item.device_name}</span>
                     {` · ${when(item.started_at)}`}
+                    {item.kind === 'files' ? (ru ? ' · файлы' : ' · files') : ''}
                     {item.internet ? (ru ? ' · через интернет' : ' · over the internet') : ''}
                     {item.seconds != null ? ` · ${duration(item.seconds)}` : ''}
-                    <span className="text-[var(--text-muted)]">{` · ${endReasonText(item.reason, lang)}`}</span>
+                    <span className="text-[var(--text-muted)]">{` · ${endReasonText(item.reason, lang, item.kind)}`}</span>
                   </li>
                 ))}
               </ul>

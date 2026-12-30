@@ -328,10 +328,33 @@ fn unprotect(data: &[u8], entropy: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn saved_password(node: &Node, device_id: &str, public_key: &str) -> AppResult<Option<String>> {
+pub(crate) fn saved_password(
+    node: &Node,
+    device_id: &str,
+    public_key: &str,
+) -> AppResult<Option<String>> {
     Ok(store::secret(node, device_id, public_key)?
         .and_then(|secret| unprotect(&secret, &entropy(device_id, public_key)))
         .and_then(|bytes| String::from_utf8(bytes).ok()))
+}
+
+/// Верный набранный пароль: запомнить средствами системы (только Windows) или забыть прежний. `true` — запомнен.
+pub(crate) fn keep_password(
+    node: &Node,
+    device_id: &str,
+    public_key: &str,
+    password: &str,
+    remember: bool,
+) -> AppResult<bool> {
+    if !remember {
+        store::forget_secret(node, device_id)?;
+        return Ok(false);
+    }
+    let Some(secret) = protect(password.as_bytes(), &entropy(device_id, public_key)) else {
+        return Ok(false);
+    };
+    store::save_secret(node, device_id, public_key, &secret)?;
+    Ok(true)
 }
 
 pub struct Connect {
@@ -387,20 +410,14 @@ pub async fn connect(node: &Arc<Node>, request: Connect) -> AppResult<Value> {
         return Ok(json!({ "ok": false, "error": reply.error, "retry_after": reply.retry_after }));
     }
 
-    let mut remembered = saved;
-    if !saved {
-        if request.remember {
-            if let Some(secret) = protect(
-                password.as_bytes(),
-                &entropy(&request.device_id, &target.public_key),
-            ) {
-                store::save_secret(node, &request.device_id, &target.public_key, &secret)?;
-                remembered = true;
-            }
-        } else {
-            store::forget_secret(node, &request.device_id)?;
-        }
-    }
+    let remembered = saved
+        || keep_password(
+            node,
+            &request.device_id,
+            &target.public_key,
+            &password,
+            request.remember,
+        )?;
     let view = uuid::Uuid::new_v4().simple().to_string();
     let online = route == Route::Internet;
     node.remote.client.views.lock().expect("views lock").insert(

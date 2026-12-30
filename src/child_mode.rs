@@ -162,6 +162,7 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     // Проводник по сети: детский профиль не видит файлы этого и других устройств и не меняет доступ.
     ("GET", "/api/explorer/devices", Gate::Adult),
     ("POST", "/api/explorer/roots", Gate::Adult),
+    ("POST", "/api/explorer/unlock", Gate::Adult),
     ("POST", "/api/explorer/list", Gate::Adult),
     ("POST", "/api/explorer/thumb", Gate::Adult),
     ("POST", "/api/explorer/mkdir", Gate::Adult),
