@@ -1,8 +1,9 @@
 /* Движение декора. Загружается вместе с самим декором; классы ставятся, только когда движение разрешено. */
 
-/* Пока на экране есть проигрыватель, украшений нет вовсе: по видео ничего не летает (решение владельца). */
-body:has([data-player]) .ms-ambient-root,
-body:has([data-player]) [data-testid='ambient-snow'] {
+/* Пока на экране есть проигрыватель, украшений нет вовсе: по видео ничего не летает (решение владельца).
+   Окошко в углу не в счёт: оно само лежит выше всех украшений (z-40), а они остаются на остальной странице. */
+body:has([data-player]:not([data-mini='true'], [data-testid='player-corner'])) .ms-ambient-root,
+body:has([data-player]:not([data-mini='true'], [data-testid='player-corner'])) [data-testid='ambient-snow'] {
   display: none !important;
 }
 
