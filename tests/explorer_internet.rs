@@ -346,7 +346,18 @@ async fn the_home_network_comes_first() {
     assert_eq!(look(&a, &b).await.0, "full");
     assert_eq!(link(&a, &b), "home");
 
-    // Ушли из дома: по прежнему адресу никого, находим через интернет сами.
+    // Ушли из дома: по прежнему адресу отвечает чужое устройство. Находим своё через интернет, не ждём.
+    let stranger = peer("Чужой", &Phonebook::default()).await;
+    sync::create_network(&stranger.node, "other").unwrap();
+    address(&a, &b, &stranger.url);
+    assert_eq!(look(&a, &b).await.0, "full");
+    assert_eq!(link(&a, &b), "direct");
+
+    // Вернулись домой: там снова отвечают, но пока помнится путь через интернет — связь не рвётся.
+    address(&a, &b, &b.url);
+    assert_eq!(look(&a, &b).await.0, "full");
+
+    // Ушли из дома: по прежнему адресу никого.
     let empty = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let nobody = format!("http://{}", empty.local_addr().unwrap());
     drop(empty);

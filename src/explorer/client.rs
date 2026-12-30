@@ -304,8 +304,8 @@ async fn send(node: &Arc<Node>, peer: &Peer, ask: Ask<'_>) -> AppResult<Reply> {
         }
     };
     match home {
-        // Ушли из дома посреди дела.
-        Err(e) if e.code == Some("explorer_unreachable") && internet::files_enabled(node) => {
+        // Ушли из дома посреди дела: по домашнему адресу никого или кто-то другой.
+        Err(e) if not_him(&e) && internet::files_enabled(node) => {
             forget(node, &peer.device_id);
             if ask.again && route(node, peer).await == Link::Internet {
                 online(node, peer, &ask).await
