@@ -19,6 +19,27 @@ const HLS_RETRIES = 8;
 /** Столько пауз на накопление — и подсказываем проверить сеть. */
 const STUTTERS_HINT = 3;
 
+/** Место в фильмах: по названию (номера каналов меняются при обновлении списка). У прямого эфира места нет. */
+const PLACES_KEY = 'multistation_tv_places';
+/** Короче — это не фильм, а кусок эфира или ролик: запоминать нечего. */
+const FILM_SEC = 600;
+const places = (): Record<string, number> => {
+  try {
+    return JSON.parse(localStorage.getItem(PLACES_KEY) || '{}');
+  } catch {
+    return {};
+  }
+};
+const keepPlace = (title: string, seconds: number | null) => {
+  const all = places();
+  delete all[title];
+  // Последние 200: самые старые вытесняются.
+  const rest = Object.entries(all).slice(-199);
+  if (seconds !== null) rest.push([title, Math.floor(seconds)]);
+  localStorage.setItem(PLACES_KEY, JSON.stringify(Object.fromEntries(rest)));
+};
+const clock = (s: number) => `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
 type Status = 'connecting' | 'buffering' | 'playing' | 'reconnecting' | 'failed';
 
 /** Один адрес канала: проверяет его и говорит, чем играть. */
@@ -91,6 +112,10 @@ async function attach(
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         parsed = true;
       });
+      // Фильм или эфир: у эфира длительность — только окно плейлиста.
+      hls.on(Hls.Events.LEVEL_LOADED, (_e, data) => {
+        video.dataset.vod = data.details.live ? '' : '1';
+      });
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         retries = 0;
       });
@@ -114,6 +139,7 @@ async function attach(
       hls.attachMedia(video);
       return () => {
         window.clearTimeout(later);
+        delete video.dataset.vod;
         hls.destroy();
       };
     }
@@ -158,6 +184,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
   const [total, setTotal] = useState(1);
   /** Хоть один адрес ответил: тогда дело не в сервере, а в формате или обрыве. */
   const [answered, setAnswered] = useState(false);
+  /** С какого места продолжили фильм. */
+  const [resumed, setResumed] = useState(0);
   /** Канал успел показаться: тогда это обрыв, а не формат. */
   const [broke, setBroke] = useState(false);
   const [run, setRun] = useState(0);
@@ -181,6 +209,31 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     /** Когда картинка шла последний раз. */
     let shown = 0;
     const patient = () => shown > 0 && Date.now() - shown < PATIENCE_MS;
+
+    /** `hls` или `file` с конечной длиной — фильм: его можно продолжить. */
+    let kind = '';
+    const film = () =>
+      Number.isFinite(video.duration) && video.duration > FILM_SEC && (kind === 'hls' ? video.dataset.vod === '1' : kind === 'file');
+    /** Пока не вернулись на сохранённое место, нынешнее (начало) не записываем. */
+    let placed = false;
+    let saved = 0;
+    const resume = () => {
+      if (placed || !film()) return;
+      placed = true;
+      const at = places()[item.title];
+      if (at && at < video.duration - 60) {
+        video.currentTime = at;
+        setResumed(at);
+      }
+    };
+    const remember = () => {
+      if (!placed || !film() || video.currentTime < 30 || Math.abs(video.currentTime - saved) < 5) return;
+      saved = video.currentTime;
+      // Досмотренный до титров начинается сначала.
+      keepPlace(item.title, saved < video.duration - 120 ? saved : null);
+    };
+    video.addEventListener('timeupdate', remember);
+    video.addEventListener('playing', resume);
 
     const release = () => {
       window.clearInterval(timer);
@@ -222,6 +275,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       }
       if (stopped) return;
       setAnswered(true);
+      kind = info.kind;
+      placed = false;
       if (channel !== null) onDead(channel, false);
       setStatus('buffering');
       let failed = false;
@@ -273,6 +328,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
           if (end - begin >= START_BUFFER_SEC || (end > begin && (over || Date.now() - since > START_WAIT_MS))) {
             started = true;
             if (video.currentTime < begin) video.currentTime = begin;
+            resume();
             moved = Date.now();
             video.play().catch(() => setStatus('playing'));
           } else if (Date.now() - since > STALL_MS + START_WAIT_MS) {
@@ -316,6 +372,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     setStatus('connecting');
     setAnswered(false);
     setBroke(false);
+    setResumed(0);
     sourcesOf(item)
       .then((list) => {
         sources = list;
@@ -327,6 +384,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
 
     return () => {
       stopped = true;
+      video.removeEventListener('timeupdate', remember);
+      video.removeEventListener('playing', resume);
       window.clearTimeout(timer);
       release();
     };
@@ -381,6 +440,22 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
           </button>
         </div>
       </div>
+      {resumed > 0 && !mini && status !== 'failed' && (
+        <div className="px-3 py-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]" data-testid="tv-resumed">
+          <span className="tabular-nums">{t(`Продолжаю с ${clock(resumed)}`, `Resuming at ${clock(resumed)}`)}</span>
+          <button
+            type="button"
+            className="ms-btn-ghost text-xs"
+            onClick={() => {
+              videoRef.current!.currentTime = 0;
+              keepPlace(item.title, null);
+              setResumed(0);
+            }}
+          >
+            {t('С начала', 'From the start')}
+          </button>
+        </div>
+      )}
       <div className="relative">
       <video
         ref={videoRef}

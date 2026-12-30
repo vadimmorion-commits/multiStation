@@ -24,6 +24,9 @@ test.beforeAll(async () => {
   execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'mpegts', path.join(dir, 'raw.ts')]);
   execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod',
     '-hls_segment_filename', path.join(dir, 'seg%d.ts'), path.join(dir, 'live.m3u8')]);
+  // «Фильм» на 11 минут: крошечная картинка, чтобы не тратить время.
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:size=64x48:rate=5', '-t', '660',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', path.join(dir, 'film.mp4')]);
   server = http.createServer((req, res) => {
     const name = (req.url ?? '').split('?')[0].slice(1);
     if (name === 'list.m3u') {
@@ -38,13 +41,28 @@ test.beforeAll(async () => {
       ].join('\n'));
       return;
     }
+    if (name === 'films.m3u') {
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      res.end(['#EXTM3U', '#EXTINF:-1 group-title="Кино",Долгий фильм', `${base}/film.mp4`, ''].join('\n'));
+      return;
+    }
     const file = path.join(dir, name);
     if (!/^[\w.]+$/.test(name) || !existsSync(file)) {
       res.writeHead(404);
       res.end();
       return;
     }
-    res.writeHead(200, { 'content-type': name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' });
+    // Фильм перематывают: серверу нужны куски по запросу.
+    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+    if (range && name.endsWith('.mp4')) {
+      const body = readFileSync(file);
+      const from = Number(range[1]);
+      const to = range[2] ? Number(range[2]) : body.length - 1;
+      res.writeHead(206, { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${body.length}` });
+      res.end(body.subarray(from, to + 1));
+      return;
+    }
+    res.writeHead(200, { 'content-type': name.endsWith('.ts') ? 'video/mp2t' : name.endsWith('.mp4') ? 'video/mp4' : 'application/vnd.apple.mpegurl' });
     res.end(readFileSync(file));
   });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
@@ -177,4 +195,24 @@ test('детский профиль: только отмеченные кана�
   await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(1);
   expect(Date.now() - started).toBeLessThan(15_000);
   await clear(page);
+});
+
+test('фильм продолжается с того же места, «С начала» — сначала', async ({ page }) => {
+  await cinema(page);
+  await clear(page);
+  await page.getByTestId('iptv-add-open').click();
+  await page.getByTestId('iptv-add').getByLabel('Адрес плейлиста').fill(`${base}/films.m3u`);
+  await page.getByTestId('iptv-add').getByRole('button', { name: 'Добавить' }).click();
+  const watch = () => channel(page, 'Долгий фильм').getByRole('button', { name: 'Смотреть: Долгий фильм' }).click();
+  const video = player(page).locator('video');
+  await watch();
+  await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
+  await video.evaluate((v: HTMLVideoElement) => (v.currentTime = 300));
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('multistation_tv_places') || '{}')['Долгий фильм'] ?? 0)).toBeGreaterThanOrEqual(300);
+  await player(page).getByRole('button', { name: 'Закрыть плеер' }).click();
+  await watch();
+  await expect(page.getByTestId('tv-resumed')).toContainText('Продолжаю с 0:05:', { timeout: 30_000 });
+  await expect.poll(() => played(page)).toBeGreaterThanOrEqual(300);
+  await page.getByTestId('tv-resumed').getByRole('button', { name: 'С начала' }).click();
+  await expect.poll(() => played(page)).toBeLessThan(60);
 });

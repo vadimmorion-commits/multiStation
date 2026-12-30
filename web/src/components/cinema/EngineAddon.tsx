@@ -90,8 +90,8 @@ export const EngineAddon: React.FC<{ lang: Lang; onChanged: () => void }> = ({ l
           </p>
           <p className="text-xs font-semibold text-[var(--status-warn)]">
             {t(
-              'Важно: пока вы смотрите через торрент, ваш компьютер одновременно раздаёт этот фильм другим людям, и они видят ваш адрес в интернете. Смотрите только то, что вам разрешено.',
-              'Important: while you watch over a torrent your computer also uploads the film to other people, and they see your internet address. Watch only what you are allowed to.',
+              'Важно: пока вы смотрите через торрент, ваш компьютер одновременно раздаёт этот фильм другим людям, и они видят ваш адрес в интернете.',
+              'Important: while you watch over a torrent your computer also uploads the film to other people, and they see your internet address.',
             )}
           </p>
           <div className="flex flex-wrap gap-2">
