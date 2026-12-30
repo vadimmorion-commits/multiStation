@@ -21,6 +21,7 @@ use reqwest::Url;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -293,6 +294,48 @@ async fn play_ace(node: &Arc<Node>, id: i64) -> AppResult<Option<Value>> {
     ))
 }
 
+/// Верхняя половина кодовой страницы 866 (консоль Windows с кириллицей), байты 0x80–0xFF.
+const CP866: &str = "\
+    \u{410}\u{411}\u{412}\u{413}\u{414}\u{415}\u{416}\u{417}\
+    \u{418}\u{419}\u{41A}\u{41B}\u{41C}\u{41D}\u{41E}\u{41F}\
+    \u{420}\u{421}\u{422}\u{423}\u{424}\u{425}\u{426}\u{427}\
+    \u{428}\u{429}\u{42A}\u{42B}\u{42C}\u{42D}\u{42E}\u{42F}\
+    \u{430}\u{431}\u{432}\u{433}\u{434}\u{435}\u{436}\u{437}\
+    \u{438}\u{439}\u{43A}\u{43B}\u{43C}\u{43D}\u{43E}\u{43F}\
+    \u{2591}\u{2592}\u{2593}\u{2502}\u{2524}\u{2561}\u{2562}\u{2556}\
+    \u{2555}\u{2563}\u{2551}\u{2557}\u{255D}\u{255C}\u{255B}\u{2510}\
+    \u{2514}\u{2534}\u{252C}\u{251C}\u{2500}\u{253C}\u{255E}\u{255F}\
+    \u{255A}\u{2554}\u{2569}\u{2566}\u{2560}\u{2550}\u{256C}\u{2567}\
+    \u{2568}\u{2564}\u{2565}\u{2559}\u{2558}\u{2552}\u{2553}\u{256B}\
+    \u{256A}\u{2518}\u{250C}\u{2588}\u{2584}\u{258C}\u{2590}\u{2580}\
+    \u{440}\u{441}\u{442}\u{443}\u{444}\u{445}\u{446}\u{447}\
+    \u{448}\u{449}\u{44A}\u{44B}\u{44C}\u{44D}\u{44E}\u{44F}\
+    \u{401}\u{451}\u{404}\u{454}\u{407}\u{457}\u{40E}\u{45E}\
+    \u{B0}\u{2219}\u{B7}\u{221A}\u{2116}\u{A4}\u{25A0}\u{A0}\
+    ";
+
+/// Список, сохранённый через консоль Windows: UTF-8 прочитан как cp866 и записан заново («╨Ь╨░╤В╤З» вместо «Матч»).
+/// Чиним только строку, которая целиком превращается обратно в правильный UTF-8.
+fn ungarble(line: &str) -> Cow<'_, str> {
+    if !line.contains(['╨', '╤']) {
+        return line.into();
+    }
+    let bytes: Option<Vec<u8>> = line
+        .chars()
+        .map(|c| {
+            if c.is_ascii() {
+                Some(c as u8)
+            } else {
+                CP866.chars().position(|x| x == c).map(|i| 0x80 + i as u8)
+            }
+        })
+        .collect();
+    match bytes.and_then(|b| String::from_utf8(b).ok()) {
+        Some(fixed) => fixed.into(),
+        None => line.into(),
+    }
+}
+
 /// Разбор M3U. Записи с адресами не `http(s)` (udp, rtmp и т. п.) пропускаются и считаются.
 pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
     let text = text.trim_start_matches('\u{feff}').trim_start();
@@ -306,6 +349,8 @@ pub fn parse_m3u(text: &str) -> AppResult<(Vec<Entry>, usize)> {
     let mut skipped = 0;
     let mut next = Entry::default();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let line = ungarble(line);
+        let line = &*line;
         if let Some(info) = line.strip_prefix("#EXTINF:") {
             next.name = clean(title(info));
             if next.name.is_empty() {
@@ -1108,6 +1153,26 @@ mod tests {
         http://example.com/b.m3u8|User-Agent=Box&Referer=http://example.com/\n\
         #EXTINF:-1,Радио\n\
         udp://@239.0.0.1:1234\n";
+
+    #[test]
+    fn names_saved_through_the_console_are_repaired() {
+        // «Матч! Футбол» в UTF-8, прочитанный как cp866.
+        let garbled = |s: &str| -> String {
+            s.bytes()
+                .map(|b| match b {
+                    0..=0x7F => b as char,
+                    _ => CP866.chars().nth(usize::from(b - 0x80)).unwrap(),
+                })
+                .collect()
+        };
+        let name = "Матч! Футбол і Ще";
+        assert!(garbled(name).contains('╨'));
+        assert_eq!(ungarble(&garbled(name)), name);
+        // Обычный текст и настоящие рамки не трогаем.
+        assert_eq!(ungarble(name), name);
+        assert_eq!(ungarble("╨ HD ╨"), "╨ HD ╨");
+        assert_eq!(CP866.chars().count(), 128);
+    }
 
     #[test]
     fn acestream_lines_are_channels() {
