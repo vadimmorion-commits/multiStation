@@ -22,6 +22,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       'Проводник: файлы своих и открытых вам устройств; порядок на рабочем столе и «Мой ПК».',
       'Кинотеатр: витрина, телеканалы по своим плейлистам, канал в углу, внешний торрент-движок (выключен).',
       'Чаты: вложения и голосовые сообщения; контакты через Tor и Yggdrasil (по выбору).',
+      'В «Кинотеатре» — кнопка «Телеканалы».',
       'Версия и время сборки в шапке; в полях пароля — кнопка «показать».',
     ],
     itemsEn: [
@@ -31,6 +32,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       'Explorer for your own devices and folders shared with you; desktop tidy-up and “My PC”.',
       'Cinema: showcase, TV channels from your playlists, a channel in the corner, external torrent engine (off).',
       'Chats: attachments and voice messages; contacts through Tor and Yggdrasil (optional).',
+      'A “TV channels” button in Cinema.',
       'Version and build time in the header; a “show” button in password fields.',
     ],
   },

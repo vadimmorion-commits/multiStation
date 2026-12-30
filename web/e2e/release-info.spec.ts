@@ -39,3 +39,11 @@ test('набранный пароль можно посмотреть', async ({
   await eye.click();
   await expect(field).toHaveAttribute('type', 'password');
 });
+
+test('кнопка «Телеканалы» в кинотеатре ведёт к плейлистам', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.goto(process.env.DPP_URL!);
+  await page.getByRole('button', { name: 'Кинотеатр' }).first().click();
+  await page.getByTestId('cinema-tv').click();
+  await expect(page.getByTestId('iptv-add-open')).toBeInViewport();
+});

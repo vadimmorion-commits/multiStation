@@ -225,7 +225,7 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
   const selected = playlists?.find((p) => p.id === playlist) ?? null;
 
   return (
-    <section className="space-y-3" data-testid="iptv">
+    <section className="space-y-3 scroll-mt-20" data-testid="iptv">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Телеканалы', 'TV channels')}</h2>
         {!child && (

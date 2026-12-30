@@ -199,10 +199,22 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
     <div ref={rootRef} className="space-y-5" data-testid="cinema">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         {header}
-        <button type="button" onClick={onOpenSources} className="ms-btn-secondary text-xs self-start" data-testid="cinema-manage">
-          <Icon name="settings" size={15} />
-          <span>{t('Источники', 'Sources')}</span>
-        </button>
+        <div className="flex flex-wrap gap-2 self-start">
+          {/* Телеканалы лежат под лентами видео: без кнопки их не находят. */}
+          <button
+            type="button"
+            onClick={() => rootRef.current?.querySelector('[data-testid="iptv"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className="ms-btn-secondary text-xs"
+            data-testid="cinema-tv"
+          >
+            <Icon name="video" size={15} />
+            <span>{t('Телеканалы', 'TV channels')}</span>
+          </button>
+          <button type="button" onClick={onOpenSources} className="ms-btn-secondary text-xs" data-testid="cinema-manage">
+            <Icon name="settings" size={15} />
+            <span>{t('Источники', 'Sources')}</span>
+          </button>
+        </div>
       </div>
 
       <TvSlot />
