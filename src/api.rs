@@ -764,6 +764,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/iptv/channels", get(crate::iptv::channels))
         .route("/api/iptv/history", delete(crate::iptv::history_clear))
         .route(
+            "/api/iptv/channels/{id}/history",
+            delete(crate::iptv::history_forget),
+        )
+        .route(
             "/api/iptv/channels/{id}",
             axum::routing::put(crate::iptv::channel_mark),
         )

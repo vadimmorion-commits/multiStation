@@ -11,6 +11,10 @@ const START_WAIT_MS = 10_000;
 const STALL_MS = 15_000;
 /** Столько раз пробуем тот же адрес, прежде чем перейти к следующему. */
 const RETRIES = 2;
+/** Канал уже шёл и оборвался: серверы часто отказывают на полминуты, поэтому столько не сдаёмся. */
+const PATIENCE_MS = 90_000;
+/** Столько раз подряд плееру HLS просить сервер снова, не бросая уже накопленное. */
+const HLS_RETRIES = 8;
 
 /** Столько пауз на накопление — и подсказываем проверить сеть. */
 const STUTTERS_HINT = 3;
@@ -18,7 +22,22 @@ const STUTTERS_HINT = 3;
 type Status = 'connecting' | 'buffering' | 'playing' | 'reconnecting' | 'failed';
 
 /** Один адрес канала: проверяет его и говорит, чем играть. */
-type Source = () => Promise<{ kind: string; url: string }>;
+type Source = { id: number; open: () => Promise<{ kind: string; url: string }> };
+
+/** Адреса, которые отвечают, но здесь не показываются (например, чересстрочные): в другой раз пробуем их последними. */
+const BAD_KEY = 'multistation_tv_bad';
+const badSources = (): number[] => {
+  try {
+    return JSON.parse(localStorage.getItem(BAD_KEY) || '[]');
+  } catch {
+    return [];
+  }
+};
+const markBad = (id: number, bad: boolean) => {
+  if (id < 0) return;
+  const rest = badSources().filter((x) => x !== id);
+  localStorage.setItem(BAD_KEY, JSON.stringify((bad ? [...rest, id] : rest).slice(-500)));
+};
 
 interface Props {
   lang: Lang;
@@ -34,10 +53,13 @@ interface Props {
 async function sourcesOf(item: TvItem): Promise<Source[]> {
   if (item.kind === 'engine') {
     const url = `/api/engine/stream/${item.session}?file=${item.file}`;
-    return [async () => ({ kind: item.play, url })];
+    return [{ id: -1, open: async () => ({ kind: item.play, url }) }];
   }
   const d: { sources: number[] } = await nodeApi(`/api/iptv/channels/${item.channel}/sources`);
-  return d.sources.map((id) => () => nodeApi(`/api/iptv/play/${id}`, 'POST'));
+  const bad = new Set(badSources());
+  return [...d.sources]
+    .sort((a, b) => Number(bad.has(a)) - Number(bad.has(b)))
+    .map((id) => ({ id, open: () => nodeApi(`/api/iptv/play/${id}`, 'POST') }));
 }
 
 /**
@@ -48,7 +70,7 @@ async function attach(
   video: HTMLVideoElement,
   kind: string,
   url: string,
-  onError: () => void,
+  onError: (format: boolean) => void,
   onEnd: () => void,
 ): Promise<() => void> {
   if (kind === 'hls') {
@@ -63,18 +85,37 @@ async function attach(
         backBufferLength: 30,
       });
       let recovered = false;
+      let parsed = false;
+      let retries = 0;
+      let later: number | undefined;
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        parsed = true;
+      });
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        retries = 0;
+      });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
+        // Временный отказ сервера посреди передачи: просим снова, накопленное тем временем играет.
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && parsed && retries < HLS_RETRIES) {
+          retries += 1;
+          window.clearTimeout(later);
+          later = window.setTimeout(() => hls.startLoad(), 4000);
+          return;
+        }
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
           recovered = true;
           hls.recoverMediaError();
           return;
         }
-        onError();
+        onError(data.type === Hls.ErrorTypes.MEDIA_ERROR);
       });
       hls.loadSource(url);
       hls.attachMedia(video);
-      return () => hls.destroy();
+      return () => {
+        window.clearTimeout(later);
+        hls.destroy();
+      };
     }
   } else if (kind === 'ts') {
     const { default: mpegts } = await import('mpegts.js');
@@ -90,17 +131,19 @@ async function attach(
           autoCleanupSourceBuffer: true,
         },
       );
-      player.on(mpegts.Events.ERROR, onError);
+      player.on(mpegts.Events.ERROR, (type: string) => onError(type === mpegts.ErrorTypes.MEDIA_ERROR));
       player.on(mpegts.Events.LOADING_COMPLETE, onEnd);
       player.attachMediaElement(video);
       player.load();
       return () => player.destroy();
     }
   }
-  video.addEventListener('error', onError);
+  // 3 — не смог разобрать, 4 — такой формат не играет.
+  const failed = () => onError((video.error?.code ?? 0) >= 3);
+  video.addEventListener('error', failed);
   video.src = url;
   return () => {
-    video.removeEventListener('error', onError);
+    video.removeEventListener('error', failed);
     video.removeAttribute('src');
     video.load();
   };
@@ -115,6 +158,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
   const [total, setTotal] = useState(1);
   /** Хоть один адрес ответил: тогда дело не в сервере, а в формате или обрыве. */
   const [answered, setAnswered] = useState(false);
+  /** Канал успел показаться: тогда это обрыв, а не формат. */
+  const [broke, setBroke] = useState(false);
   const [run, setRun] = useState(0);
   const [stutters, setStutters] = useState(0);
   /** Файл с перемоткой: переподключение начинало бы его сначала, поэтому играем как обычное видео. */
@@ -133,6 +178,9 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     let sources: Source[] = [];
     let index = 0;
     let attempts = 0;
+    /** Когда картинка шла последний раз. */
+    let shown = 0;
+    const patient = () => shown > 0 && Date.now() - shown < PATIENCE_MS;
 
     const release = () => {
       window.clearInterval(timer);
@@ -149,11 +197,14 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
         attempts = 0;
       }
       if (index >= sources.length) {
-        setStatus('failed');
-        return;
+        if (!patient()) {
+          setStatus('failed');
+          return;
+        }
+        index = 0;
       }
       setStatus('reconnecting');
-      timer = window.setTimeout(connect, 1000);
+      timer = window.setTimeout(connect, shown ? 4000 : 1000);
     };
 
     const connect = async () => {
@@ -162,10 +213,10 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       setAddress(index + 1);
       let info: { kind: string; url: string };
       try {
-        info = await sources[index]();
+        info = await sources[index].open();
       } catch {
-        // Адрес не отвечает вовсе: повторять его незачем.
-        attempts = RETRIES;
+        // Адрес не отвечает вовсе: повторять его незачем. Только что шедший — стоит спросить ещё.
+        if (!patient()) attempts = RETRIES;
         next();
         return;
       }
@@ -175,9 +226,14 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       setStatus('buffering');
       let failed = false;
       let over = false;
-      const fail = () => {
+      const fail = (format = false) => {
         if (failed) return;
         failed = true;
+        // Не разобрал картинку — тот же адрес не поможет: сразу следующий.
+        if (!shown && (format || video.error)) {
+          markBad(sources[index].id, true);
+          attempts = RETRIES;
+        }
         if (file) setStatus('failed');
         else next();
       };
@@ -237,9 +293,14 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
           position = video.currentTime;
           moved = Date.now();
           stalled = false;
+          shown = Date.now();
+          setBroke(true);
           setStatus('playing');
           // Полминуты без сбоев — счёт повторов начинается заново.
-          if (++smooth > 30) attempts = 0;
+          if (++smooth > 30) {
+            attempts = 0;
+            markBad(sources[index].id, false);
+          }
         } else {
           smooth = 0;
           if (Date.now() - moved > 2000) {
@@ -254,6 +315,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
 
     setStatus('connecting');
     setAnswered(false);
+    setBroke(false);
     sourcesOf(item)
       .then((list) => {
         sources = list;
@@ -331,8 +393,10 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       {status === 'failed' && (
         <div className={`absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-black text-center ${mini ? 'p-2' : 'p-4'}`} data-testid={mini ? 'iptv-failed-mini' : 'iptv-failed'}>
           <p className={`max-w-md text-white ${mini ? 'text-xs' : 'text-sm'}`}>
-            {answered
-              ? t('Канал отвечает, но здесь не показывается: формат не поддерживается (например, HEVC или звук AC3) или поток оборвался.', 'The channel answers but does not play here: unsupported format (for example HEVC or AC3 audio) or the stream broke off.')
+            {broke
+              ? t('Передача оборвалась: сервер канала перестал отдавать поток. Попробуйте ещё раз через минуту.', 'The stream broke off: the channel server stopped sending it. Try again in a minute.')
+              : answered
+              ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3 или чересстрочная картинка).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio or interlaced picture).')
               : t('Не играет: сервер этого канала не отвечает.', 'It does not play: the server of this channel does not answer.')}
           </p>
           <div className="flex flex-wrap justify-center gap-2">

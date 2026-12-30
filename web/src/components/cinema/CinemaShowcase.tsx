@@ -95,11 +95,17 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
     .sort((a, b) => b[1].length - a[1].length)
     .slice(0, FOLDER_SHELVES);
 
-  const clearRecent = () =>
-    nodeApi('/api/iptv/history', 'DELETE').then(() => {
-      setRecent([]);
+  /** Что собираются забыть: один канал или все. Без «да» ничего не происходит. */
+  const [forgetting, setForgetting] = useState<IptvChannel | 'all' | null>(null);
+  const forget = () => {
+    const what = forgetting;
+    if (!what) return;
+    setForgetting(null);
+    nodeApi(what === 'all' ? '/api/iptv/history' : `/api/iptv/channels/${what.id}/history`, 'DELETE').then(() => {
+      setRecent((list) => (what === 'all' ? [] : list.filter((c) => c.id !== what.id)));
       onCleared();
     }, () => {});
+  };
 
   const meta = (v: VideoItem) => [v.durationSec ? clock(v.durationSec) : '', v.folder, v.codec.toUpperCase()].filter(Boolean).join(' · ');
 
@@ -131,8 +137,20 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
     </li>
   );
 
-  const channelCard = (c: IptvChannel) => (
-    <li key={c.id} className="w-28 sm:w-36 shrink-0 snap-start">
+  const channelCard = (c: IptvChannel, forgettable = false) => (
+    <li key={c.id} className="relative w-28 sm:w-36 shrink-0 snap-start">
+      {forgettable && !child && (
+        <button
+          type="button"
+          onClick={() => setForgetting(c)}
+          className="absolute top-1 right-1 z-10 w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center cursor-pointer hover:bg-black/90"
+          aria-label={`${t('Забыть', 'Forget')}: ${c.name}`}
+          title={t('Убрать из «Продолжить смотреть»', 'Remove from “Continue watching”')}
+          data-testid="cinema-forget"
+        >
+          <Icon name="x" size={13} />
+        </button>
+      )}
       <button
         type="button"
         data-cinema-card
@@ -218,20 +236,20 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
           testId="shelf-continue"
           action={
             !child && recent.length > 0 ? (
-              <button type="button" onClick={clearRecent} className="ms-btn-ghost text-[11px]" data-testid="cinema-clear-recent">
-                {t('Забыть каналы', 'Forget channels')}
+              <button type="button" onClick={() => setForgetting('all')} className="ms-btn-ghost text-[11px]" data-testid="cinema-clear-recent">
+                {t('Забыть все', 'Forget all')}
               </button>
             ) : null
           }
         >
           {continued.map(videoCard)}
-          {recent.map(channelCard)}
+          {recent.map((c) => channelCard(c, true))}
         </Shelf>
       )}
 
       {favorite.length > 0 && (
         <Shelf lang={lang} title={t('Избранные каналы', 'Favourite channels')} testId="shelf-favorite">
-          {favorite.map(channelCard)}
+          {favorite.map((c) => channelCard(c))}
         </Shelf>
       )}
 
@@ -256,6 +274,21 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
         </Shelf>
       ))}
 
+      {forgetting && (
+        <Confirm
+          lang={lang}
+          title={
+            forgetting === 'all'
+              ? t('Забыть все недавние каналы?', 'Forget all recent channels?')
+              : t(`Забыть канал «${forgetting.name}»?`, `Forget the channel “${forgetting.name}”?`)
+          }
+          text={t('Он исчезнет из «Продолжить смотреть». Плейлист и избранное не меняются.', 'It disappears from “Continue watching”. The playlist and favourites stay.')}
+          ok={t('Забыть', 'Forget')}
+          onCancel={() => setForgetting(null)}
+          onConfirm={forget}
+        />
+      )}
+
       {details && (
         <VideoDetails
           lang={lang}
@@ -276,40 +309,115 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
   );
 };
 
+/** Полка: стрелки по краям, колесо мыши и перетаскивание. Колесо листает страницу, когда полке листаться некуда. */
 const Shelf: React.FC<{ lang: Lang; title: string; testId: string; action?: React.ReactNode; children: React.ReactNode }> = ({ lang, title, testId, action, children }) => {
   const track = useRef<HTMLUListElement>(null);
-  const [overflow, setOverflow] = useState(false);
+  const [can, setCan] = useState({ back: false, forward: false });
+  const drag = useRef<{ x: number; left: number; moved: boolean } | null>(null);
+  const measure = () => {
+    const el = track.current!;
+    const back = el.scrollLeft > 4;
+    const forward = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setCan((now) => (now.back === back && now.forward === forward ? now : { back, forward }));
+  };
   useEffect(() => {
     const el = track.current!;
-    const measure = () => setOverflow(el.scrollWidth > el.clientWidth + 4);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();
+    // Не через onWheel: там нельзя отменить прокрутку страницы.
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const room = e.deltaY > 0 ? el.scrollWidth - el.clientWidth - el.scrollLeft : el.scrollLeft;
+      if (room <= 4) return;
+      e.preventDefault();
+      el.scrollBy({ left: e.deltaY * 1.5 });
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      observer.disconnect();
+      el.removeEventListener('wheel', wheel);
+    };
   }, [children]);
   const scroll = (dir: number) => track.current!.scrollBy({ left: dir * track.current!.clientWidth * 0.8, behavior: 'smooth' });
+  const arrow = 'hidden sm:flex absolute top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full bg-black/75 text-white items-center justify-center shadow-xl cursor-pointer hover:bg-black';
   return (
     <section className="space-y-2" data-testid={testId}>
       <div className="flex items-center justify-between gap-2 min-h-8">
         <h2 className="text-base font-semibold text-[var(--text-primary)] min-w-0 truncate">{title}</h2>
-        <div className="flex items-center gap-1 shrink-0">
-          {action}
-          {overflow && (
-            <span className="hidden sm:flex gap-1">
-              <button type="button" onClick={() => scroll(-1)} className="ms-btn-ghost p-1.5" aria-label={lang === 'ru' ? `Назад по полке «${title}»` : `Scroll “${title}” back`}>
-                <Icon name="chevron-left" size={16} />
-              </button>
-              <button type="button" onClick={() => scroll(1)} className="ms-btn-ghost p-1.5" aria-label={lang === 'ru' ? `Дальше по полке «${title}»` : `Scroll “${title}” forward`}>
-                <Icon name="chevron-right" size={16} />
-              </button>
-            </span>
-          )}
+        <div className="flex items-center gap-1 shrink-0">{action}</div>
+      </div>
+      <div className="relative">
+        <ul
+          ref={track}
+          data-shelf-track
+          className="flex gap-3 overflow-x-auto no-scrollbar snap-x py-1 -mx-1 px-1 select-none"
+          onScroll={measure}
+          onPointerDown={(e) => {
+            // Палец листает сам; мышью — тащим.
+            if (e.pointerType === 'mouse' && e.button === 0) drag.current = { x: e.clientX, left: e.currentTarget.scrollLeft, moved: false };
+          }}
+          onPointerMove={(e) => {
+            const d = drag.current;
+            if (!d || !(e.buttons & 1)) return;
+            const dx = e.clientX - d.x;
+            if (!d.moved && Math.abs(dx) < 6) return;
+            if (!d.moved) {
+              d.moved = true;
+              e.currentTarget.style.scrollSnapType = 'none';
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }
+            e.currentTarget.scrollLeft = d.left - dx;
+          }}
+          onPointerUp={(e) => {
+            e.currentTarget.style.scrollSnapType = '';
+          }}
+          onClickCapture={(e) => {
+            // Отпускание после перетаскивания — не выбор карточки.
+            if (drag.current?.moved) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+            drag.current = null;
+          }}
+        >
+          {children}
+        </ul>
+        {can.back && (
+          <button type="button" onClick={() => scroll(-1)} className={`${arrow} left-0`} aria-label={lang === 'ru' ? `Назад по полке «${title}»` : `Scroll “${title}” back`}>
+            <Icon name="chevron-left" size={22} />
+          </button>
+        )}
+        {can.forward && (
+          <button type="button" onClick={() => scroll(1)} className={`${arrow} right-0`} aria-label={lang === 'ru' ? `Дальше по полке «${title}»` : `Scroll “${title}” forward`}>
+            <Icon name="chevron-right" size={22} />
+          </button>
+        )}
+      </div>
+    </section>
+  );
+};
+
+/** Вопрос перед тем, что нельзя вернуть. */
+const Confirm: React.FC<{ lang: Lang; title: string; text: string; ok: string; onCancel: () => void; onConfirm: () => void }> = ({ lang, title, text, ok, onCancel, onConfirm }) => {
+  const modal = useModal(onCancel, title);
+  return (
+    <div {...modal} onClick={onCancel} className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 outline-none" data-testid="cinema-confirm">
+      <div onClick={(e) => e.stopPropagation()} className="ms-card w-full max-w-sm p-5 space-y-4 shadow-2xl">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] break-words">{title}</h3>
+          <p className="text-xs text-[var(--text-secondary)]">{text}</p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button type="button" data-autofocus onClick={onCancel} className="ms-btn-secondary text-xs">
+            {lang === 'ru' ? 'Отмена' : 'Cancel'}
+          </button>
+          <button type="button" onClick={onConfirm} className="ms-btn-primary text-xs" data-testid="cinema-confirm-ok">
+            {ok}
+          </button>
         </div>
       </div>
-      <ul ref={track} data-shelf-track className="flex gap-3 overflow-x-auto no-scrollbar snap-x py-1 -mx-1 px-1">
-        {children}
-      </ul>
-    </section>
+    </div>
   );
 };
 

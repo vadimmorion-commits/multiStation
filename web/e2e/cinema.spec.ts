@@ -175,7 +175,14 @@ test('телеканал играет дальше в углу при перех
   await expect(page.getByTestId('shelf-carousel')).toBeVisible();
   await page.getByTestId('cinema-carousel-toggle').click();
 
+  // Забывание — только после «да»: сначала один канал (отмена ничего не меняет), потом все.
+  const shelf = page.getByTestId('shelf-continue');
+  const mountains = shelf.getByRole('button', { name: 'Смотреть: Горы' });
+  await shelf.getByRole('button', { name: 'Забыть: Горы' }).click();
+  await page.getByTestId('cinema-confirm').getByRole('button', { name: 'Отмена' }).click();
+  await expect(mountains).toHaveCount(1);
   await page.getByTestId('cinema-clear-recent').click();
+  await page.getByTestId('cinema-confirm-ok').click();
   await expect(page.getByTestId('shelf-continue').getByRole('button', { name: 'Смотреть: Горы' })).toHaveCount(0);
   expect(problems).toEqual([]);
 });

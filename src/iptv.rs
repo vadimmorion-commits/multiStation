@@ -643,6 +643,20 @@ pub async fn history_clear(State(node): State<Arc<Node>>) -> AppResult<Json<Valu
     Ok(Json(json!({ "ok": true })))
 }
 
+/// DELETE /api/iptv/channels/{id}/history — убрать один канал из «Недавних» (только взрослый).
+pub async fn history_forget(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    crate::child_mode::require_adult(&node, "DELETE /api/iptv/history")?;
+    let conn = node.db.lock().expect("db lock");
+    conn.execute(
+        "UPDATE iptv_channels SET watched_at=0 WHERE id=?1",
+        params![id],
+    )?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// Канал, доступный этому профилю; ребёнку неразрешённый канал не отличается от несуществующего.
 fn visible(conn: &Connection, channel: i64, child: bool) -> AppResult<()> {
     let allowed: Option<bool> = conn
@@ -704,7 +718,7 @@ fn twin_key(name: &str) -> String {
 }
 
 /// Сколько адресов каналов-двойников добавлять к своим, чтобы не перебирать весь список.
-const MAX_TWIN_SOURCES: usize = 6;
+const MAX_TWIN_SOURCES: usize = 12;
 
 /// Адреса канала и его двойников из всех списков (сначала из своего): сначала живые (свои, потом двойников), потом остальные.
 /// Детскому профилю — только из разрешённых ему каналов.
