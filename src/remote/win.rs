@@ -469,6 +469,8 @@ struct BannerState {
     on_disconnect: Arc<dyn Fn() + Send + Sync>,
     /// Который ряд сверху: плашка показа стоит под плашкой управления и не закрывает её.
     row: i32,
+    /// Плашка перенесена в левый верхний угол (иначе — вверху по центру).
+    left: bool,
     /// Мониторы, под которые построены окна.
     monitors: Vec<Monitor>,
     windows: Vec<BannerWindow>,
@@ -488,6 +490,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 const BANNER_BG: u32 = rgb(140, 32, 40);
 const BANNER_FG: u32 = rgb(255, 255, 255);
+/// Фон кнопки переноса плашки.
+const BANNER_MOVE_BG: u32 = rgb(184, 72, 80);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -543,8 +547,71 @@ fn banner_areas() -> Vec<Monitor> {
     }]
 }
 
-/// Окно вверху по центру монитора, в масштабе этого монитора.
-fn build_window(text: &[u16], button: &[u16], row: i32, monitor: &Monitor) -> Option<BannerWindow> {
+/// Левый край плашки: у левого края монитора или по его центру.
+fn banner_x(monitor: &Monitor, width: i32, left: bool) -> i32 {
+    if left {
+        monitor.x
+    } else {
+        monitor.x + (monitor.w - width) / 2
+    }
+}
+
+/// Кнопка переноса: квадрат слева от «Отключить». Размеры — в долях высоты плашки (44 точки).
+fn move_rect(client: &RECT) -> RECT {
+    let h = client.bottom;
+    let right = client.right - h * (8 + 120 + 8) / 44;
+    RECT {
+        left: right - h,
+        top: h * 7 / 44,
+        right,
+        bottom: h - h * 7 / 44,
+    }
+}
+
+/// Переносит плашки по всем мониторам: из центра в левый угол и обратно.
+fn toggle_position() {
+    let Some((left, row, windows)) = BANNER.with(|b| {
+        b.borrow_mut().as_mut().map(|s| {
+            s.left = !s.left;
+            let windows: Vec<(HWND, Monitor)> = s
+                .windows
+                .iter()
+                .map(|w| w.hwnd)
+                .zip(s.monitors.iter().cloned())
+                .collect();
+            (s.left, s.row, windows)
+        })
+    }) else {
+        return;
+    };
+    for (hwnd, monitor) in windows {
+        // SAFETY: окна этого потока; заимствование состояния уже отпущено.
+        unsafe {
+            let mut at: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut at);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                banner_x(&monitor, at.right - at.left, left),
+                monitor.y + row * (at.bottom - at.top),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            // Стрелка на кнопке меняет направление.
+            InvalidateRect(hwnd, null(), 1);
+        }
+    }
+}
+
+/// Окно вверху монитора (по центру или слева), в масштабе этого монитора.
+fn build_window(
+    text: &[u16],
+    button: &[u16],
+    row: i32,
+    left: bool,
+    monitor: &Monitor,
+) -> Option<BannerWindow> {
     let (class, caption, button_class) = (wide(BANNER_CLASS), wide("MultiStation"), wide("BUTTON"));
     let face = wide("Segoe UI");
     // SAFETY: вызовы WinAPI со своими строками и структурами; окно принадлежит этому потоку.
@@ -593,11 +660,13 @@ fn build_window(text: &[u16], button: &[u16], row: i32, monitor: &Monitor) -> Op
         ReleaseDC(hwnd, dc);
 
         let (button_w, height) = (scale(120), scale(44));
-        let width = (scale(14) + size.cx + scale(20) + button_w + scale(8)).min(monitor.w);
+        // Отступ, текст, зазор, кнопка переноса, зазор, «Отключить», край.
+        let width = (scale(14) + size.cx + scale(20) + scale(44) + scale(8) + button_w + scale(8))
+            .min(monitor.w);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            monitor.x + (monitor.w - width) / 2,
+            banner_x(monitor, width, left),
             monitor.y + row * height,
             width,
             height,
@@ -641,7 +710,7 @@ fn destroy_windows(windows: Vec<BannerWindow>) {
 /// Приводит плашки в соответствие с мониторами. `false` — хотя бы на одном показать не удалось.
 fn refresh_banner() -> bool {
     let monitors = banner_areas();
-    let Some((stale, text, button, row)) = BANNER.with(|b| {
+    let Some((stale, text, button, row, left)) = BANNER.with(|b| {
         b.borrow().as_ref().map(|s| {
             let scales: Vec<(u32, u32)> = s
                 .windows
@@ -654,6 +723,7 @@ fn refresh_banner() -> bool {
                 s.text.clone(),
                 s.button.clone(),
                 s.row,
+                s.left,
             )
         })
     }) else {
@@ -662,7 +732,7 @@ fn refresh_banner() -> bool {
     if stale {
         let mut fresh = Vec::new();
         for monitor in &monitors {
-            match build_window(&text, &button, row, monitor) {
+            match build_window(&text, &button, row, left, monitor) {
                 Some(window) => fresh.push(window),
                 None => {
                     destroy_windows(fresh);
@@ -714,15 +784,27 @@ unsafe extern "system" fn banner_proc(
                         SetBkMode(dc, TRANSPARENT as i32);
                         SetTextColor(dc, BANNER_FG);
                         let mut text = all;
-                        // Отступы в долях высоты плашки (44 точки): слева текст, справа кнопка.
+                        // Отступы в долях высоты плашки (44 точки): слева текст, справа кнопки.
                         text.left += all.bottom / 3;
-                        text.right -= all.bottom * 136 / 44;
+                        text.right -= all.bottom * 188 / 44;
                         DrawTextW(
                             dc,
                             state.text.as_ptr(),
                             -1,
                             &mut text,
                             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                        );
+                        let mut arrow = move_rect(&all);
+                        let fill = CreateSolidBrush(BANNER_MOVE_BG);
+                        FillRect(dc, &arrow, fill);
+                        DeleteObject(fill as HGDIOBJ);
+                        let glyph = wide(if state.left { "→" } else { "←" });
+                        DrawTextW(
+                            dc,
+                            glyph.as_ptr(),
+                            -1,
+                            &mut arrow,
+                            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
                         );
                         SelectObject(dc, old);
                     }
@@ -734,6 +816,19 @@ unsafe extern "system" fn banner_proc(
                 disconnect_pressed();
                 0
             }
+            WM_LBUTTONUP => {
+                // Точка в координатах окна: младшее и старшее слово со знаком.
+                let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
+                let mut all: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut all);
+                let arrow = move_rect(&all);
+                if (arrow.left..arrow.right).contains(&x) && (arrow.top..arrow.bottom).contains(&y) {
+                    toggle_position();
+                }
+                0
+            }
+            // Нажатие на плашку не отнимает ввод у программы, с которой работают.
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             // Закрытие плашки (Alt+F4 и подобное) равно отключению: без плашки сеанс не идёт.
             WM_CLOSE => {
                 disconnect_pressed();
@@ -748,7 +843,7 @@ unsafe extern "system" fn banner_proc(
     }
 }
 
-/// Поток плашки: по окну на каждом мониторе вверху по центру, пока идёт сеанс. Мониторы, разрешение и масштаб могут
+/// Поток плашки: по окну на каждом мониторе вверху (по центру или, по кнопке, слева), пока идёт сеанс. Мониторы, разрешение и масштаб могут
 /// смениться — окна строятся заново; не получилось — поток заканчивается, а с ним и сеанс.
 fn banner_thread(
     kind: BannerKind,
@@ -794,6 +889,7 @@ fn banner_thread(
                 button: wide(button),
                 on_disconnect,
                 row,
+                left: false,
                 monitors: Vec::new(),
                 windows: Vec::new(),
             })
@@ -927,6 +1023,28 @@ mod tests {
         assert!(outdated(&one, &one, &[(96, 144)]), "масштаб");
         assert!(outdated(&one, &one, &[(96, 0)]), "окно пропало");
         assert!(outdated(&[], &one, &[]), "первая постройка");
+    }
+
+    #[test]
+    fn the_banner_moves_to_the_left_corner_and_back() {
+        let second = Monitor {
+            x: 1920,
+            y: 0,
+            w: 1280,
+            h: 1024,
+            primary: false,
+        };
+        assert_eq!(banner_x(&second, 600, false), 2260);
+        assert_eq!(banner_x(&second, 600, true), 1920);
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 600,
+            bottom: 44,
+        };
+        let arrow = move_rect(&client);
+        assert_eq!((arrow.left, arrow.right), (420, 464));
+        assert!(arrow.right <= client.right - 128, "не залезает на «Отключить»");
     }
 
     /// DPAPI ничего не трогает в системе: только шифрует для текущей учётной записи.
