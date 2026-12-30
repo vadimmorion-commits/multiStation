@@ -150,6 +150,7 @@ export const VideoModalPlayer: React.FC<VideoModalPlayerProps> = ({
 
   return (
     <div
+      data-player
       role="dialog"
       aria-modal="true"
       aria-label={video.title}

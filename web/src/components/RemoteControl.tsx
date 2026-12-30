@@ -1203,6 +1203,7 @@ export const RemoteSession: React.FC<{ lang: Lang; session: RemoteView; onClose:
                 : undefined
             }
             data-testid="remote-screen"
+            data-player
           />
         </div>
         {held && !ended && (

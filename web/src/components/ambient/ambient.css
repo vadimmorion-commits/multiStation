@@ -1,5 +1,11 @@
 /* Движение декора. Загружается вместе с самим декором; классы ставятся, только когда движение разрешено. */
 
+/* Пока на экране есть проигрыватель, украшений нет вовсе: по видео ничего не летает (решение владельца). */
+body:has([data-player]) .ms-ambient-root,
+body:has([data-player]) [data-testid='ambient-snow'] {
+  display: none !important;
+}
+
 /* Окно скрыто: рисунки замирают */
 .ms-ambient-root[data-suspended="true"] * {
   animation-play-state: paused !important;

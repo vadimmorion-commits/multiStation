@@ -5,6 +5,7 @@ import { useDeviceRole } from '../../lib/deviceRole';
 import { Lang } from '../../types';
 import { SoftNotice } from '../SoftNotice';
 import { engineError, type EngineConfig } from './engine';
+import { EngineAddon } from './EngineAddon';
 
 type Kind = 'torrserver' | 'acestream';
 const ENGINES: { kind: Kind; name: string; field: 'torrserver_url' | 'acestream_url'; links: string }[] = [
@@ -67,8 +68,8 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
         <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Торрент-ТВ: внешний движок', 'Torrent TV: external engine')}</h2>
         <p className="text-xs text-[var(--text-secondary)]">
           {t(
-            'Необязательный модуль. В программе нет торрент-движка, поиска и готовых ссылок: вы сами ставите TorrServer или Ace Stream и вставляете свои ссылки в «Кинотеатре». Смотрите только то, что вам разрешено.',
-            'An optional module. The app has no torrent engine, search or ready links: you install TorrServer or Ace Stream yourself and paste your own links in Cinema. Watch only what you are allowed to.',
+            'Необязательный модуль. В программе нет торрент-движка, поиска и готовых ссылок: TorrServer можно поставить кнопкой ниже, Ace Stream ставится отдельно; вы вставляете свои ссылки в «Кинотеатре». Смотрите только то, что вам разрешено.',
+            'An optional module. The app has no torrent engine, search or ready links: TorrServer can be installed with the button below, Ace Stream separately; you paste your own links in Cinema. Watch only what you are allowed to.',
           )}
         </p>
       </div>
@@ -86,6 +87,17 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
             />
             <span>{t('Включить модуль', 'Turn the module on')}</span>
           </label>
+          {saved.enabled && (
+            <EngineAddon
+              lang={lang}
+              onChanged={() => {
+                nodeApi('/api/engine').then((c: EngineConfig) => {
+                  setSaved(c);
+                  setDraft(c);
+                });
+              }}
+            />
+          )}
           {saved.enabled && (
             <form
               className="space-y-4"

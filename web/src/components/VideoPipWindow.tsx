@@ -110,6 +110,7 @@ export const VideoPipWindow: React.FC<VideoPipWindowProps> = ({
 
   return (
     <div
+      data-player
       ref={win.ref}
       style={win.style}
       {...win.pinchHandlers}

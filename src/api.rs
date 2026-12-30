@@ -745,6 +745,12 @@ pub fn local_router(node: Arc<Node>) -> Router {
             get(crate::engine::config_get).put(crate::engine::config_set),
         )
         .route("/api/engine/check", post(crate::engine::check))
+        .route(
+            "/api/engine/addon",
+            get(crate::engine_addon::status)
+                .post(crate::engine_addon::install)
+                .delete(crate::engine_addon::remove),
+        )
         .route("/api/engine/open", post(crate::engine::open))
         .route(
             "/api/engine/session/{id}",

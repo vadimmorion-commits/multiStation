@@ -463,6 +463,7 @@ const Viewer: React.FC<{ lang: Lang; watching: Watching; onClose: () => void }> 
         onPointerCancel={pointerEnd}
       >
         <canvas
+          data-player
           ref={canvas}
           width={0}
           height={0}

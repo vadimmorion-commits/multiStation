@@ -283,7 +283,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
   };
 
   return (
-    <div ref={boxRef} className={`ms-card overflow-hidden ${mini ? 'shadow-2xl' : 'ms-tv-glow'}`} data-testid="iptv-player" data-status={status} data-mini={mini}>
+    <div ref={boxRef} className={`ms-card overflow-hidden ${mini ? 'shadow-2xl' : 'ms-tv-glow'}`} data-testid="iptv-player" data-player data-status={status} data-mini={mini}>
       <div
         data-tv-drag={mini ? '' : undefined}
         className={`flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] ${mini ? 'px-2 py-1 cursor-move touch-none select-none' : 'p-3'}`}

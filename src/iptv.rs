@@ -706,7 +706,7 @@ fn twin_key(name: &str) -> String {
 /// Сколько адресов каналов-двойников добавлять к своим, чтобы не перебирать весь список.
 const MAX_TWIN_SOURCES: usize = 6;
 
-/// Адреса канала и его двойников из того же списка: сначала живые (свои, потом двойников), потом остальные.
+/// Адреса канала и его двойников из всех списков (сначала из своего): сначала живые (свои, потом двойников), потом остальные.
 /// Детскому профилю — только из разрешённых ему каналов.
 fn sources_of(conn: &rusqlite::Connection, id: i64, child: bool) -> AppResult<Vec<i64>> {
     let (playlist, name): (i64, String) = conn.query_row(
@@ -719,7 +719,7 @@ fn sources_of(conn: &rusqlite::Connection, id: i64, child: bool) -> AppResult<Ve
     if !key.is_empty() {
         let mut stmt = conn.prepare(
             "SELECT id, name FROM iptv_channels
-             WHERE playlist_id=?1 AND id<>?2 AND (?3=0 OR child_allowed=1) ORDER BY id",
+             WHERE id<>?2 AND (?3=0 OR child_allowed=1) ORDER BY playlist_id<>?1, id",
         )?;
         let rows = stmt.query_map(params![playlist, id, child], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))

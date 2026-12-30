@@ -47,3 +47,22 @@ test('кнопка «Телеканалы» в кинотеатре ведёт �
   await page.getByTestId('cinema-tv').click();
   await expect(page.getByTestId('iptv-add-open')).toBeInViewport();
 });
+
+test('дополнение «Торрент-ТВ»: сначала предупреждение, без нажатия ничего не скачивается', async ({ page }) => {
+  await page.goto(process.env.DPP_URL!);
+  const set = (enabled: boolean) =>
+    page.evaluate(async (enabled) => {
+      const now = await (await fetch('/api/engine')).json();
+      await fetch('/api/engine', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...now, enabled }) });
+    }, enabled);
+  await set(true);
+  await page.getByRole('button', { name: 'Кинотеатр' }).first().click();
+  await page.getByTestId('cinema-manage').click();
+  const addon = page.getByTestId('engine-addon');
+  await addon.getByTestId('addon-open').click();
+  await expect(addon.getByTestId('addon-confirm')).toContainText('раздаёт этот фильм другим');
+  await expect(addon).toContainText('Не установлен');
+  await addon.getByRole('button', { name: 'Отмена' }).click();
+  await expect(addon.getByTestId('addon-confirm')).toHaveCount(0);
+  await set(false);
+});

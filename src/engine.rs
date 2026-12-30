@@ -442,6 +442,23 @@ fn enabled(node: &Node) -> AppResult<Config> {
     Ok(config)
 }
 
+fn save(node: &Node, next: &Config) -> AppResult<()> {
+    let text = serde_json::to_string(next).map_err(|_| AppError::internal("engine config"))?;
+    node.db.lock().expect("db lock").execute(
+        "INSERT INTO settings(key, value) VALUES(?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value=?2",
+        params![CONFIG_KEY, text],
+    )?;
+    Ok(())
+}
+
+/// Дополнение установило TorrServer: дальше используется он.
+pub(crate) fn use_torrserver(node: &Node, address: &str) -> AppResult<()> {
+    let mut next = config(node)?;
+    next.torrserver_url = address.to_string();
+    save(node, &next)
+}
+
 /// GET /api/engine
 pub async fn config_get(State(node): State<Arc<Node>>) -> AppResult<Json<Config>> {
     adult(&node)?;
@@ -475,14 +492,10 @@ pub async fn config_set(
         torrserver_url: checked_address(&body.torrserver_url).await?,
         acestream_url: checked_address(&body.acestream_url).await?,
     };
-    let text = serde_json::to_string(&next).map_err(|_| AppError::internal("engine config"))?;
-    node.db.lock().expect("db lock").execute(
-        "INSERT INTO settings(key, value) VALUES(?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value=?2",
-        params![CONFIG_KEY, text],
-    )?;
+    save(&node, &next)?;
     if !next.enabled {
         sessions().clear();
+        crate::engine_addon::stop();
     }
     Ok(Json(next))
 }
@@ -511,6 +524,9 @@ pub async fn check(
         CheckKind::AceStream => Kind::AceStream,
     };
     let origin = parse_origin(&body.url).ok_or_else(bad_address)?;
+    if kind == Kind::TorrServer {
+        crate::engine_addon::ensure_running(&node.data_dir, origin.as_str()).await;
+    }
     let version = version(kind, &origin).await?;
     Ok(Json(json!({ "ok": true, "version": version })))
 }
@@ -536,6 +552,7 @@ pub async fn open(
     let session = match parse_link(&body.link)? {
         Link::Magnet { uri, hash } => {
             let origin = origin_of(&config.torrserver_url)?;
+            crate::engine_addon::ensure_running(&node.data_dir, &config.torrserver_url).await;
             let status = ask_json(
                 &origin,
                 path(&origin, "/torrents", &[]),

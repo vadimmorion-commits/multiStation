@@ -24,6 +24,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       'Чаты: вложения и голосовые сообщения; контакты через Tor и Yggdrasil (по выбору).',
       'В «Кинотеатре» — кнопка «Телеканалы».',
       'Телеканал не открылся — пробуются одноимённые из того же списка, а причина видна прямо на окне видео.',
+      'Украшения не показываются, пока на экране проигрыватель.',
+      'Торрент-ТВ: TorrServer ставится из программы (по вашему нажатию).',
       'Версия и время сборки в шапке; в полях пароля — кнопка «показать».',
     ],
     itemsEn: [
@@ -35,6 +37,8 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       'Chats: attachments and voice messages; contacts through Tor and Yggdrasil (optional).',
       'A “TV channels” button in Cinema.',
       'If a TV channel fails, same-named ones from the list are tried, and the reason is shown on the video.',
+      'No decorations while a player is on screen.',
+      'Torrent TV: TorrServer can be installed from the app (when you ask).',
       'Version and build time in the header; a “show” button in password fields.',
     ],
   },

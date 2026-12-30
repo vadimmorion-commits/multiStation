@@ -223,7 +223,7 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
       <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} onChanged={changed} />
 
       {playing && (
-        <div ref={playerRef} className="ms-card overflow-hidden" data-testid="cinema-player">
+        <div ref={playerRef} className="ms-card overflow-hidden" data-testid="cinema-player" data-player>
           <div className="p-3 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
             <div className="text-sm font-semibold text-[var(--text-primary)] min-w-0 break-words">{playing.name}</div>
             <button type="button" onClick={() => setPlayingId(null)} className="ms-btn-ghost p-2 shrink-0" aria-label={t('Закрыть плеер', 'Close player')}>

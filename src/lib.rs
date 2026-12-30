@@ -25,6 +25,7 @@ pub mod doc_scan;
 pub mod dos;
 pub mod e2ee;
 pub mod engine;
+pub mod engine_addon;
 pub mod error;
 pub mod events;
 pub mod explorer;
