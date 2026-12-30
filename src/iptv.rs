@@ -690,12 +690,66 @@ pub async fn channel_sources(
     let child = child(&node);
     let conn = node.db.lock().expect("db lock");
     visible(&conn, id, child)?;
-    let mut stmt =
-        conn.prepare("SELECT id FROM iptv_urls WHERE channel_id=?1 ORDER BY dead, id")?;
-    let ids = stmt
-        .query_map(params![id], |r| r.get::<_, i64>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(json!({ "sources": ids })))
+    Ok(Json(json!({ "sources": sources_of(&conn, id, child)? })))
+}
+
+/// Имя канала без значков-пометок: «Матч! Планета Ⓢ» и «Матч! Планета» — один канал. «HD» и «+2» — разные.
+fn twin_key(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .filter(|c| !('\u{2460}'..='\u{24ff}').contains(c))
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '+')
+        .collect();
+    name_key(&plain)
+}
+
+/// Сколько адресов каналов-двойников добавлять к своим, чтобы не перебирать весь список.
+const MAX_TWIN_SOURCES: usize = 6;
+
+/// Адреса канала и его двойников из того же списка: сначала живые (свои, потом двойников), потом остальные.
+/// Детскому профилю — только из разрешённых ему каналов.
+fn sources_of(conn: &rusqlite::Connection, id: i64, child: bool) -> AppResult<Vec<i64>> {
+    let (playlist, name): (i64, String) = conn.query_row(
+        "SELECT playlist_id, name FROM iptv_channels WHERE id=?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let key = twin_key(&name);
+    let mut channels = vec![id];
+    if !key.is_empty() {
+        let mut stmt = conn.prepare(
+            "SELECT id, name FROM iptv_channels
+             WHERE playlist_id=?1 AND id<>?2 AND (?3=0 OR child_allowed=1) ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![playlist, id, child], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (other, other_name) = row?;
+            if twin_key(&other_name) == key {
+                channels.push(other);
+            }
+        }
+    }
+    let mut stmt = conn.prepare("SELECT id, dead FROM iptv_urls WHERE channel_id=?1 ORDER BY id")?;
+    let mut found: Vec<(bool, bool, i64)> = Vec::new();
+    let mut twins = 0;
+    for channel in channels {
+        let rows = stmt.query_map(params![channel], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+        })?;
+        for row in rows {
+            let (source, dead) = row?;
+            let twin = channel != id;
+            if twin && twins >= MAX_TWIN_SOURCES {
+                break;
+            }
+            twins += usize::from(twin);
+            found.push((dead, twin, source));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, _, source)| source).collect())
 }
 
 // ---------------------------------------------------------------- Поток
@@ -957,6 +1011,13 @@ mod tests {
         http://example.com/b.m3u8|User-Agent=Box&Referer=http://example.com/\n\
         #EXTINF:-1,Радио\n\
         udp://@239.0.0.1:1234\n";
+
+    #[test]
+    fn twins_differ_only_by_marks() {
+        assert_eq!(twin_key("Матч! Планета Ⓢ"), twin_key("матч! планета"));
+        assert_ne!(twin_key("Первый +2"), twin_key("Первый 2"));
+        assert_ne!(twin_key("Матч! Планета HD"), twin_key("Матч! Планета"));
+    }
 
     #[test]
     fn parses_names_groups_and_headers() {
