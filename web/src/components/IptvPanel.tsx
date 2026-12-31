@@ -361,9 +361,9 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
                       <Icon name="play" size={14} />
                     </span>
                   </span>
-                  <span className="block px-2 pt-2 min-h-[3.4rem]">
-                    <span className="block text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug break-words">{shownName(c.name)}</span>
-                    <span className="block text-[11px] text-[var(--text-muted)] truncate">
+                  <span className="block px-2 pt-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{shownName(c.name)}</span>
+                    <span className="block h-4 text-[11px] text-[var(--text-muted)] truncate">
                       {c.dead ? t('не отвечает', 'not responding') : c.group}
                       {c.addresses > 1 ? t(` · адресов: ${c.addresses}`, ` · addresses: ${c.addresses}`) : ''}
                     </span>

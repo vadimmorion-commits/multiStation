@@ -21,7 +21,12 @@ const clock = (sec: number) => {
 };
 
 /** Название для показа: без номера в списке и служебных приписок плейлиста. Само имя канала не меняется. */
-export const shownName = (name: string) => name.replace(/^\d+\.\s+/, '').replace(/\s+\d{4}-\d\d-\d\d\s[\s\S]*$/, '') || name;
+export const shownName = (name: string) => {
+  const clean = name.replace(/^\d+\.\s+/, '').replace(/\s+\d{4}-\d\d-\d\d\s[\s\S]*$/, '');
+  // «Название|2013|Жанр|Страна»: на карточке хватает названия (полное — в подсказке).
+  const first = clean.split('|')[0].trim();
+  return (/\p{L}{3}/u.test(first) ? first : clean) || name;
+};
 
 /** Обложка-заглушка: буквы названия на цвете, который зависит только от названия. */
 export const LetterArt: React.FC<{ name: string; className?: string }> = ({ name, className = '' }) => {
@@ -136,9 +141,9 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, pos
             </span>
           )}
         </span>
-        <span className="block p-2 min-h-[3.6rem]">
-          <span className="block text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug break-words">{v.title}</span>
-          {v.durationSec > 0 && <span className="block mt-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">{clock(v.durationSec)}</span>}
+        <span className="block p-2">
+          <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{v.title}</span>
+          <span className="block h-4 mt-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">{v.durationSec > 0 ? clock(v.durationSec) : ''}</span>
         </span>
       </button>
     </li>
@@ -166,14 +171,15 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, pos
         aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
         aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
         className="ms-card ms-interactive-card w-full overflow-hidden text-left cursor-pointer"
+        title={c.name}
       >
         <span className="ms-poster-sheen relative block aspect-video overflow-hidden">
           <LetterArt name={shownName(c.name)} className="text-2xl" />
           <span className="absolute left-1.5 bottom-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px]">{t('ТВ', 'TV')}</span>
         </span>
         <span className="block p-2">
-          <span className="block text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug break-words min-h-8">{shownName(c.name)}</span>
-          <span className="block text-[11px] text-[var(--text-muted)] truncate">{c.dead ? t('не отвечает', 'not responding') : c.group || ' '}</span>
+          <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{shownName(c.name)}</span>
+          <span className="block h-4 text-[11px] text-[var(--text-muted)] truncate">{c.dead ? t('не отвечает', 'not responding') : c.group || ' '}</span>
         </span>
       </button>
     </li>
@@ -574,7 +580,7 @@ const VideoDetails: React.FC<DetailsProps> = ({ lang, video, position, started, 
                       <span className="block aspect-video rounded-lg overflow-hidden bg-black">
                         <Poster video={v} />
                       </span>
-                      <span className="block text-[11px] text-[var(--text-primary)] line-clamp-2 break-words">{v.title}</span>
+                      <span className="text-[11px] text-[var(--text-primary)] line-clamp-2 break-words">{v.title}</span>
                     </button>
                   </li>
                 ))}
