@@ -599,8 +599,13 @@ pub async fn open(
             let origin = origin_of(&config.acestream_url)?;
             let url = path(
                 &origin,
-                "/ace/getstream",
-                &[(named, content.as_str()), ("format", "json")],
+                "/ace/manifest.m3u8",
+                &[
+                    (named, content.as_str()),
+                    ("format", "json"),
+                    // Звук AC3 окно не играет: движок сам переводит его в AAC (только в HLS).
+                    ("transcode_audio", "1"),
+                ],
             );
             let answer = ask_json(&origin, url, None).await?;
             let playback = answer["response"]["playback_url"]
@@ -627,7 +632,7 @@ pub async fn open(
                     id: 0,
                     name: "Ace Stream".into(),
                     size: 0,
-                    play: "ts",
+                    play: "hls",
                 }],
                 origin,
             }
@@ -636,6 +641,18 @@ pub async fn open(
     let view = session.view();
     remember(session);
     Ok(Json(view))
+}
+
+/// Адрес потока Ace Stream на движке из настроек — для другой программы на этом компьютере.
+pub(crate) fn ace_address(node: &Node, link: &str) -> AppResult<String> {
+    let config = enabled(node)?;
+    let (name, id) = match parse_link(link)? {
+        Link::Ace(id) => ("content_id", id),
+        Link::AceHash(id) => ("infohash", id),
+        Link::Magnet { .. } => return Err(bad_link()),
+    };
+    let origin = origin_of(&config.acestream_url)?;
+    Ok(path(&origin, "/ace/getstream", &[(name, &id)]).to_string())
 }
 
 /// Для канала из плейлиста: те же проверки, что и для вставленной вручную ссылки. Возвращает номер сеанса.
@@ -694,6 +711,34 @@ pub async fn session_close(
 pub struct FileQuery {
     #[serde(default)]
     file: u64,
+    /// Кусок передачи Ace Stream: путь на движке из его же плейлиста.
+    part: Option<String>,
+}
+
+/// Куски HLS движок отдаёт только отсюда; другие его адреса через этот путь не открыть.
+const ACE_PARTS: &str = "/ace/c/";
+
+/// Плейлист движка указывает на сам движок, а странице он недоступен: ссылки на куски идут через узел.
+fn rewrite_ace(session: &str, base: &Url, text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.starts_with('#') {
+            out.push_str(line);
+        } else if let Some(url) = base
+            .join(line)
+            .ok()
+            .filter(|u| u.path().starts_with(ACE_PARTS))
+        {
+            let part = match url.query() {
+                Some(q) => format!("{}?{q}", url.path()),
+                None => url.path().to_string(),
+            };
+            let part = crate::crypto::b64url_encode(part.as_bytes());
+            out.push_str(&format!("/api/engine/stream/{session}?file=0&part={part}"));
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// GET /api/engine/session/{id}/address — адрес потока для другой программы на этом устройстве.
@@ -716,9 +761,53 @@ pub async fn stream(
 ) -> AppResult<Response> {
     enabled(&node)?;
     let session = find(&id)?;
-    let url = session.file_url(query.file)?;
+    let mut url = session.file_url(query.file)?;
+    let playlist = matches!(session.kind, Kind::AceStream) && query.part.is_none();
+    if let Some(part) = &query.part {
+        let part = crate::crypto::b64url_decode(part)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let part = part.as_str();
+        url = session
+            .origin
+            .join(part)
+            .ok()
+            .filter(|u| {
+                matches!(session.kind, Kind::AceStream)
+                    && part.starts_with(ACE_PARTS)
+                    && u.path().starts_with(ACE_PARTS)
+            })
+            .ok_or_else(|| AppError::not_found("file not found"))?;
+    }
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let resp = send(&session.origin, url, None, range, STREAM_TIMEOUT).await?;
+    let mut resp = send(&session.origin, url.clone(), None, range, STREAM_TIMEOUT).await?;
+    if playlist {
+        let mut body = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(STREAM_TIMEOUT, resp.chunk())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(unreachable_engine)?
+        {
+            body.extend_from_slice(&chunk);
+            if body.len() > 1024 * 1024 {
+                return Err(unreachable_engine());
+            }
+        }
+        if !resp.status().is_success() || !body.starts_with(b"#EXTM3U") {
+            return Err(unreachable_engine());
+        }
+        return Response::builder()
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+            .body(Body::from(rewrite_ace(
+                &session.id,
+                &url,
+                &String::from_utf8_lossy(&body),
+            )))
+            .map_err(|_| AppError::internal("engine response"));
+    }
     // Тип берём только «медийный»: ответ движка не должен открыться страницей от имени узла.
     let kind = resp
         .headers()
@@ -757,6 +846,16 @@ mod tests {
     use super::*;
 
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn ace_playlist_parts_go_through_the_node() {
+        let base = Url::parse("http://127.0.0.1:6878/ace/m/x.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXTINF:8,\nhttp://127.0.0.1:6878/ace/c/ab/0.ts\n#EXTINF:8,\nhttp://127.0.0.1:6878/webui/api\n";
+        let out = rewrite_ace("s1", &base, text);
+        let part = crate::crypto::b64url_encode(b"/ace/c/ab/0.ts");
+        assert!(out.contains(&format!("/api/engine/stream/s1?file=0&part={part}")));
+        assert!(!out.contains("127.0.0.1") && !out.contains("webui"));
+    }
 
     #[test]
     fn only_magnet_and_acestream_links_are_accepted() {

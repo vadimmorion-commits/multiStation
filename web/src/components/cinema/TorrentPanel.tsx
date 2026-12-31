@@ -12,7 +12,7 @@ interface FileItem {
   id: number;
   name: string;
   size: number;
-  play: 'ts' | 'file';
+  play: 'ts' | 'hls' | 'file';
 }
 
 interface Session {

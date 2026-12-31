@@ -80,9 +80,14 @@ test.beforeAll(async () => {
     if (url.pathname === '/stream') return serve(req, res, path.join(dir, 'film.mp4'), 'video/mp4');
     // Ace Stream
     if (url.pathname === '/webui/api/service') return json({ result: { version: '3.test' }, error: null });
-    if (url.pathname === '/ace/getstream')
-      return json({ response: { playback_url: 'http://elsewhere.invalid/ace/r/1', command_url: `${base}/ace/cmd/1` }, error: null });
-    if (url.pathname === '/ace/r/1' || url.pathname === '/raw.ts') return serve(req, res, path.join(dir, 'raw.ts'), 'video/mp2t');
+    if (url.pathname === '/ace/manifest.m3u8')
+      return json({ response: { playback_url: 'http://elsewhere.invalid/ace/m/1.m3u8', command_url: `${base}/ace/cmd/1` }, error: null });
+    // Как настоящий: куски названы адресом самого движка.
+    if (url.pathname === '/ace/m/1.m3u8') {
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+      return res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:60\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:60.0,\nhttp://127.0.0.1:1/ace/c/x/0.ts\n');
+    }
+    if (url.pathname === '/ace/c/x/0.ts' || url.pathname === '/raw.ts') return serve(req, res, path.join(dir, 'raw.ts'), 'video/mp2t');
     if (url.pathname === '/ace/cmd/1') return json({ response: 'ok' });
     const file = path.join(dir, url.pathname.slice(1));
     if (!/^\/[\w.]+$/.test(url.pathname) || !existsSync(file)) {
@@ -234,7 +239,9 @@ test('внешний движок: выключен, пока не включа�
     await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
     await expect.poll(() => played(page)).toBeGreaterThan(1);
     // Чужой сервер из ответа движка не используется.
-    expect(asked).toContain('GET /ace/r/1');
+    expect(asked).toContain('GET /ace/c/x/0.ts');
+    // Звук переводит движок.
+    expect(asked.some((a) => a.startsWith('GET /ace/manifest.m3u8?') && a.includes('transcode_audio=1'))).toBe(true);
     await tv.getByRole('button', { name: 'Убрать' }).click();
     await expect.poll(() => asked).toContain('GET /ace/cmd/1?method=stop');
     await expect(player(page)).toHaveCount(0);
@@ -246,6 +253,9 @@ test('внешний движок: выключен, пока не включа�
     await page.getByTestId('iptv').getByRole('button', { name: 'Смотреть: Эфир Ace' }).click();
     await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
     await expect.poll(() => played(page)).toBeGreaterThan(1);
+    // Другой программе достаётся адрес движка из настроек.
+    const id = JSON.parse((await api(page, '/api/iptv/channels?q=' + encodeURIComponent('Эфир Ace'))).text).channels[0].id;
+    expect((await api(page, `/api/iptv/channels/${id}/address`)).text).toContain(`${base}/ace/getstream?content_id=${HASH.toLowerCase()}`);
     const stops = () => asked.filter((a) => a === 'GET /ace/cmd/1?method=stop').length;
     const before = stops();
     await player(page).getByRole('button', { name: 'Закрыть плеер' }).click();

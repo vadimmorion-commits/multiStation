@@ -290,7 +290,7 @@ async fn play_ace(node: &Arc<Node>, id: i64) -> AppResult<Option<Value>> {
         .unwrap_or_else(|e| e.into_inner())
         .push((id, session.clone()));
     Ok(Some(
-        json!({ "kind": "ts", "url": format!("/api/engine/stream/{session}?file=0") }),
+        json!({ "kind": "hls", "url": format!("/api/engine/stream/{session}?file=0") }),
     ))
 }
 
@@ -813,6 +813,12 @@ pub async fn channel_address(
         )
         .optional()?
         .ok_or_else(|| AppError::not_found("channel not found"))?;
+    // Канал Ace Stream другой программе отдаёт сам движок: там играет и звук, который окно не умеет (AC3).
+    if let Some(link) = ace_link(&url) {
+        return Ok(Json(
+            json!({ "url": crate::engine::ace_address(&node, &link)? }),
+        ));
+    }
     // Внешний проигрыватель тоже не отправляем на этот компьютер и в домашнюю сеть из чужого списка.
     let parsed = check_url(&url).ok_or_else(bad_address)?;
     resolve(&parsed, allow_local()).await?;

@@ -12,7 +12,7 @@ import { IptvPlayer } from '../IptvPlayer';
 export type TvItem =
   | { key: string; title: string; kind: 'iptv'; channel: number; addresses: number }
   /** Поток внешнего движка: `live` — непрерывный канал, иначе файл с перемоткой. */
-  | { key: string; title: string; kind: 'engine'; session: string; file: number; play: 'ts' | 'file'; live: boolean };
+  | { key: string; title: string; kind: 'engine'; session: string; file: number; play: 'ts' | 'hls' | 'file'; live: boolean };
 
 export const iptvItem = (c: { id: number; name: string; addresses: number }): TvItem => ({
   key: `iptv:${c.id}`,
