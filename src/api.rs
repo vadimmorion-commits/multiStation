@@ -200,6 +200,11 @@ pub fn local_router(node: Arc<Node>) -> Router {
             post(crate::update_share::peers_fetch),
         )
         .route(
+            "/api/update/carry",
+            get(crate::carry::status).delete(crate::carry::remove),
+        )
+        .route("/api/update/carry/fetch", post(crate::carry::fetch))
+        .route(
             "/api/update/share-settings",
             get(crate::update_share::share_settings_get)
                 .put(crate::update_share::share_settings_put),
@@ -1094,6 +1099,14 @@ pub fn peer_router(node: Arc<Node>) -> Router {
         .route(
             "/api/peer/update/file/{kind}",
             get(crate::update_share::peer_file),
+        )
+        .route(
+            "/api/peer/update/carried/offer",
+            get(crate::carry::peer_offer),
+        )
+        .route(
+            "/api/peer/update/carried/file/{part}",
+            get(crate::carry::peer_file),
         )
         .route(
             "/api/peer/contact/status",

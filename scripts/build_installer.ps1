@@ -62,18 +62,16 @@ if (-not (Test-Path (Join-Path $root 'icons\multistation.ico'))) {
 if ($LASTEXITCODE -ne 0) { throw 'icon embed failed' }
 
 $dist = Join-Path $root 'dist'
-# APK для Android (scripts/build_android_apk.sh) переживает очистку dist и входит в подписанный манифест.
-$androidApk = Join-Path $dist "MultiStation-$ver-android.apk"
-$androidSaved = Join-Path $env:TEMP "MultiStation-$ver-android.apk"
-if (Test-Path $androidApk) { Copy-Item $androidApk $androidSaved -Force }
-if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$extraAssets = @()
-if (Test-Path $androidSaved) {
-  Copy-Item $androidSaved $androidApk
-  Remove-Item $androidSaved -Force
-  $extraAssets += $androidApk
+# Убираются только файлы, которые создаёт этот скрипт: в dist могут лежать прежние выпуски и пробные сборки.
+foreach ($name in @('dpp-windows-x64.exe', "MultiStation-Setup-$ver.exe", 'release-manifest.json', 'release-manifest.sig.json', 'release-status.json', 'release-status.sig.json', 'installer-manifest')) {
+  $old = Join-Path $dist $name
+  if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
 }
+# APK для Android (scripts/build_android_apk.sh), если он собран, входит в подписанный манифест.
+$androidApk = Join-Path $dist "MultiStation-$ver-android.apk"
+$extraAssets = @()
+if (Test-Path $androidApk) { $extraAssets += $androidApk }
 
 $portable = Join-Path $dist 'dpp-windows-x64.exe'
 Copy-Item $exe $portable

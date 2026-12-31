@@ -7786,3 +7786,71 @@ async fn altered_invite_and_parallel_password_guesses_are_refused() {
     a.stop();
     b.stop();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_for_the_other_platform_is_taken_by_button_and_passed_on() {
+    let (a1, a2, _guest) = two_device_family().await;
+    let sk = dpp::crypto::generate_signing_key();
+    dpp::update_share::add_test_trusted_key(&dpp::crypto::public_key_b64(&sk));
+    let exe = b"program 9.9.9".to_vec();
+    let apk = b"phone 9.9.9".to_vec();
+    let manifest = serde_json::to_vec(&json!({
+        "version": "9.9.9",
+        "assets": {
+            "dpp-windows-x64.exe": dpp::crypto::sha256_hex(&exe),
+            "MultiStation-9.9.9-android.apk": dpp::crypto::sha256_hex(&apk),
+        },
+    }))
+    .unwrap();
+    let sig =
+        dpp::release::sign_manifest(&manifest, &dpp::crypto::b64_encode(&sk.to_bytes())).unwrap();
+    let sigs = serde_json::to_vec(&json!({ "signatures": [sig] })).unwrap();
+
+    // Компьютер берёт из зеркала файл для телефонов; подменённый файл не принимается.
+    for (file, ok) in [(b"evil".to_vec(), false), (apk.clone(), true)] {
+        let mirror = serve_mirror(vec![
+            ("MultiStation-9.9.9-android.apk", file),
+            ("release-manifest.json", manifest.clone()),
+            ("release-manifest.sig.json", sigs.clone()),
+        ])
+        .await;
+        a1.put("/api/update/mirrors", json!({"custom": [mirror]}))
+            .await;
+        let (c, v) = a1.post_status("/api/update/carry/fetch", json!({})).await;
+        assert_eq!(c.is_success(), ok, "{v}");
+    }
+    let have = a1.get("/api/update/carry").await;
+    assert_eq!(have["have"]["platform"], "android", "{have}");
+    assert_eq!(have["have"]["version"], "9.9.9");
+    // Второму компьютеру APK не предлагается.
+    assert!(
+        a2.post("/api/update/peers/check", json!({})).await["offers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Как телефон: у первого устройства лежит программа для компьютеров, второй компьютер её получает.
+    let dir = a1.node.data_dir.join("update").join("carry");
+    std::fs::write(dir.join("asset"), &exe).unwrap();
+    let found = a2.post("/api/update/peers/check", json!({})).await;
+    let offer = &found["offers"][0];
+    assert_eq!(offer["kind"], "carried", "{found}");
+    let got = a2
+        .post(
+            "/api/update/peers/fetch",
+            json!({"kind": "carried", "id": offer["id"]}),
+        )
+        .await;
+    assert_eq!(got["version"], "9.9.9");
+
+    // «Удалить» убирает взятое, и предлагать больше нечего.
+    a1.delete("/api/update/carry").await;
+    assert!(!dir.exists());
+    assert!(
+        a2.post("/api/update/peers/check", json!({})).await["offers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

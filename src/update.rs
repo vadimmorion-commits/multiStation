@@ -51,7 +51,7 @@ fn asset_matches_mode(name: &str, installed: bool) -> bool {
     }
 }
 
-fn installed_mode() -> bool {
+pub(crate) fn installed_mode() -> bool {
     crate::install_mode::current() == crate::install_mode::InstallMode::Installed
 }
 

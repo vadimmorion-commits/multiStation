@@ -11,6 +11,7 @@ pub mod attachments;
 pub mod audio;
 pub mod autostart;
 pub mod backup;
+pub mod carry;
 pub mod chat;
 pub mod child_mode;
 pub mod contact_enc;

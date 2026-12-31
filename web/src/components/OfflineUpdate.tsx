@@ -52,6 +52,27 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
   const [manifestMirrors, setManifestMirrors] = useState<string[]>([]);
   const [probe, setProbe] = useState<any | null>(null);
   const [rel, setRel] = useState<any | null>(null);
+  const [carry, setCarry] = useState<any | null>(null);
+
+  useEffect(() => {
+    nodeApi('/api/update/carry').then(setCarry).catch(() => {});
+  }, []);
+
+  const carryAction = async (method: 'POST' | 'DELETE') => {
+    setBusy(true);
+    setError('');
+    try {
+      setCarry(await nodeApi(method === 'POST' ? '/api/update/carry/fetch' : '/api/update/carry', method, method === 'POST' ? {} : undefined));
+    } catch (e: any) {
+      setError(
+        e instanceof ApiError && e.status === 404
+          ? ru ? 'Подписанной версии для других устройств не найдено: нужен интернет или своё устройство с такой версией рядом.' : 'No signed release for the other devices was found: you need the internet or your own device with it nearby.'
+          : updateError(e, ru)
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     nodeApi('/api/update/status').then(setRel).catch(() => {});
@@ -221,6 +242,29 @@ export const OfflineUpdate: React.FC<{ lang: Lang; onNotify: (m: string) => void
           </div>
         ))}
       </div>
+      {carry && (
+        <div className="space-y-1" data-testid="carry-update">
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="ms-btn-primary text-xs" onClick={() => carryAction('POST')} disabled={busy}>
+              {carry.target === 'windows'
+                ? ru ? 'Взять обновление для компьютеров' : 'Take an update for computers'
+                : ru ? 'Взять обновление для телефонов' : 'Take an update for phones'}
+            </button>
+            {carry.have && (
+              <button type="button" className="ms-btn-secondary text-xs" onClick={() => carryAction('DELETE')} disabled={busy}>{ru ? 'Удалить' : 'Delete'}</button>
+            )}
+          </div>
+          <div className="text-[11px] text-[var(--text-secondary)]" data-testid="carry-state">
+            {carry.have
+              ? ru
+                ? `Лежит версия ${carry.have.version} (${Math.ceil(carry.have.size / 1048576)} МБ). Ваши ${carry.target === 'windows' ? 'компьютеры' : 'телефоны'} получат её по локальной сети кнопкой «Найти обновление у моих устройств».`
+                : `Version ${carry.have.version} is stored (${Math.ceil(carry.have.size / 1048576)} MB). Your other devices get it over the local network with “Look for an update on my devices”.`
+              : ru
+                ? 'Возьмите, пока есть интернет: потом это устройство раздаст обновление своим по Wi-Fi.'
+                : 'Take it while you have the internet: this device will then share it over Wi-Fi.'}
+          </div>
+        </div>
+      )}
       <div className="space-y-1" data-testid="release-status">
         <div className="text-xs font-semibold text-[var(--text-primary)]">{ru ? 'Статус релизов' : 'Release status'}</div>
         {rel && (

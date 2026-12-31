@@ -276,6 +276,19 @@ pub(crate) fn family_addresses(node: &Node) -> Vec<(String, String)> {
         .collect()
 }
 
+fn android() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// Файл этой платформы (а не соседней).
+fn mine(asset: &str) -> bool {
+    if android() {
+        asset.ends_with("-android.apk")
+    } else {
+        asset == crate::update::OFFLINE_ASSET
+    }
+}
+
 fn newer(version: &str) -> bool {
     crate::update::is_newer(version, CURRENT_VERSION)
 }
@@ -287,8 +300,22 @@ pub async fn peers_check(State(node): State<Arc<Node>>) -> AppResult<Json<Value>
     for (src, addr) in family_sources(&node) {
         if let Ok(resp) = device_get(&node, &addr, "/api/peer/update/offer").await {
             let o: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-            if o["available"] == true && o["version"].as_str().map(newer).unwrap_or(false) {
+            // Телефон отдаёт свой APK, компьютер — свой exe: чужая платформа не предлагается.
+            if o["available"] == true
+                && o["version"].as_str().map(newer).unwrap_or(false)
+                && o["asset"].as_str().is_some_and(mine)
+            {
                 offers.push(json!({ "kind": src.kind, "id": src.id, "name": src.name, "version": o["version"], "size": o["size"] }));
+            }
+        }
+        // И то, что устройство взяло специально для нашей платформы.
+        if let Ok(resp) = device_get(&node, &addr, "/api/peer/update/carried/offer").await {
+            let o: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            if o["version"].as_str().map(newer).unwrap_or(false)
+                && crate::carry::part_for_me(&o, android(), crate::update::installed_mode())
+                    .is_some()
+            {
+                offers.push(json!({ "kind": "carried", "id": src.id, "name": src.name, "version": o["version"], "size": o["size"] }));
             }
         }
     }
@@ -311,7 +338,18 @@ async fn fetch_part(node: &Arc<Node>, kind: &str, id: &str, part: &str) -> AppRe
         conn.query_row("SELECT address FROM devices WHERE device_id=?1 AND status='active' AND address IS NOT NULL", params![id], |r| r.get(0))
             .map_err(|_| AppError::not_found("device not found"))?
     };
-    let resp = device_get(node, &addr, &format!("/api/peer/update/file/{part}")).await?;
+    let path = if kind == "carried" {
+        // Установленной в Program Files программе нужен установщик, остальным — сама программа.
+        let part = if part == "asset" && crate::update::installed_mode() {
+            "setup"
+        } else {
+            part
+        };
+        format!("/api/peer/update/carried/file/{part}")
+    } else {
+        format!("/api/peer/update/file/{part}")
+    };
+    let resp = device_get(node, &addr, &path).await?;
     Ok(resp
         .bytes()
         .await
@@ -328,9 +366,9 @@ pub async fn peers_fetch(
     crate::update::require_adult_for_update(&node)?;
     let kind = body["kind"].as_str().unwrap_or("");
     let id = body["id"].as_str().unwrap_or("");
-    if !matches!(kind, "device" | "contact") || id.is_empty() {
+    if !matches!(kind, "device" | "contact" | "carried") || id.is_empty() {
         return Err(AppError::bad_request(
-            "kind must be device or contact, id is required",
+            "kind must be device, carried or contact, id is required",
         ));
     }
     let dir = staged_dir(&node);
