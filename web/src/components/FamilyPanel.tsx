@@ -14,7 +14,7 @@ import { ScreenShareButton } from './ScreenShare';
 import { fetchRemoteStatus } from '../lib/remote';
 import { QrCode } from './QrCode';
 import { fitsInQr, qrByteCapacity, QR_MAX_VERSION } from '../lib/qr';
-import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress } from '../lib/family';
+import { ago, displayName, FamilyDevice, FamilyState, inviteAddress, isLoopbackAddress, isPrivateAddress, joinedDate, replacedBy } from '../lib/family';
 import { SHOW_CALLS } from '../lib/hiddenFeatures';
 
 type AndroidScan = { kind?: string; code?: string };
@@ -785,6 +785,11 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                       {!d.isMe ? ` · ${ru ? 'синхронизация' : 'synced'}: ${ago(d.lastSyncAt, lang)}` : ''}
                       {showTechDetails ? ` · ID ${d.id.slice(0, 11)}` : ''}
                     </div>
+                    {!d.isMe && d.joinedAt && (
+                      <div className="text-xs text-[var(--text-muted)]" data-testid="device-joined">
+                        {ru ? 'Присоединено' : 'Joined'}: {joinedDate(d.joinedAt, lang)}
+                      </div>
+                    )}
                     {showTechDetails && d.lastSyncError && (
                       <div className="text-[11px] text-[var(--status-warn)] break-words">{d.lastSyncError}</div>
                     )}
@@ -799,6 +804,21 @@ export const FamilyPanel: React.FC<FamilyPanelProps> = ({
                         {CAPABILITY_LABEL[c] ? (ru ? CAPABILITY_LABEL[c].ru : CAPABILITY_LABEL[c].en) : c}
                       </span>
                     ))}
+                  </div>
+                )}
+
+                {!confirming && replacedBy(d, devices) && (
+                  <div className="p-3 rounded-xl border border-[var(--status-warn)] flex flex-wrap items-center gap-2" role="status" data-testid="device-replaced">
+                    <span className="text-xs text-[var(--text-primary)] flex-1 min-w-[12rem]">
+                      {ru
+                        ? `Похоже, это прежняя запись: то же устройство присоединили заново ${joinedDate(replacedBy(d, devices)!.joinedAt, lang)}. Старая запись больше не нужна.`
+                        : `This looks like an old entry: the same device joined again on ${joinedDate(replacedBy(d, devices)!.joinedAt, lang)}. The old entry is not needed.`}
+                    </span>
+                    {canRevoke && (
+                      <button type="button" onClick={() => setConfirmRevokeId(d.id)} className="ms-btn-secondary text-xs py-1.5 px-3">
+                        {ru ? 'Убрать старую запись' : 'Remove the old entry'}
+                      </button>
+                    )}
                   </div>
                 )}
 

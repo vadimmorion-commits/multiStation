@@ -136,6 +136,26 @@ export function displayName(d: Pick<FamilyDevice, 'alias' | 'name'>): string {
   return d.alias || d.name;
 }
 
+/**
+ * Прежняя запись того же устройства: после переустановки программы оно приходит в семью с новым ключом, а старая
+ * запись остаётся. Признак: то же имя и тот же адрес, но есть действующая запись, присоединённая позже.
+ */
+export function replacedBy(d: FamilyDevice, devices: FamilyDevice[]): FamilyDevice | null {
+  if (d.status !== 'active' || d.isMe || !d.address || !d.joinedAt) return null;
+  return (
+    devices.find(
+      (o) => o.id !== d.id && o.status === 'active' && !o.isMe && o.name === d.name && o.address === d.address && o.joinedAt > d.joinedAt
+    ) || null
+  );
+}
+
+/** «25 декабря, 17:09» — когда устройство присоединили. */
+export function joinedDate(iso: string, lang: Lang): string {
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return '';
+  return t.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+}
+
 /** «только что», «5 мин назад», «вчера в 14:05» и т. п. */
 export function ago(iso: string | null, lang: Lang, now = Date.now()): string {
   const ru = lang === 'ru';
