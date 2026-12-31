@@ -12,6 +12,9 @@ import { Icon } from './Icons';
 import { IptvPanel } from './IptvPanel';
 import { SoftNotice } from './SoftNotice';
 
+type Tab = 'video' | 'tv' | 'torrent' | 'sources';
+const TAB_KEY = 'multistation_cinema_tab';
+
 interface VideoSource {
   id: number;
   name: string;
@@ -82,6 +85,13 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [confirmId, setConfirmId] = useState<number | null>(null);
+  /** Пока вкладку не выбирали: свои видео, если они есть, иначе каналы. */
+  const [chosen, setChosen] = useState(() => localStorage.getItem(TAB_KEY) as Tab | null);
+  const [torrent, setTorrent] = useState(false);
+  useEffect(() => {
+    setTorrent(false);
+    if (!child) nodeApi('/api/engine').then((c: { enabled: boolean }) => setTorrent(c.enabled), () => {});
+  }, [child]);
   const playerRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   useRemoteNav(rootRef);
@@ -116,8 +126,10 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
     </div>
   );
 
-  const showcase = (
+  const showcase = (part: 'video' | 'tv') => (
     <CinemaShowcase
+      key={part}
+      part={part}
       lang={lang}
       child={child}
       videos={videos}
@@ -134,7 +146,7 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
       <div ref={rootRef} className="space-y-5" data-testid="cinema">
         {header}
         <TvSlot />
-        {showcase}
+        {showcase('tv')}
         <IptvPanel key="child" lang={lang} child onNotify={onNotify} emptyForChild={<ChildModeNotice lang={lang} place="cinema" />} />
       </div>
     );
@@ -195,21 +207,19 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
     .filter((s) => !q || s.name.toLowerCase().includes(q) || hostOf(s.url).toLowerCase().includes(q))
     .sort((a, b) => Number(b.id === data?.active_id) - Number(a.id === data?.active_id));
 
+  const tabs: [Tab, string][] = [
+    ['video', t('Моё видео', 'My videos')],
+    ['tv', t('Телеканалы', 'TV channels')],
+    ...(torrent ? [['torrent', t('Торрент-ТВ', 'Torrent TV')] as [Tab, string]] : []),
+    ['sources', t('Ресурсы', 'Resources')],
+  ];
+  const tab: Tab = chosen && tabs.some(([id]) => id === chosen) ? chosen : videos.length ? 'video' : 'tv';
+
   return (
     <div ref={rootRef} className="space-y-5" data-testid="cinema">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         {header}
         <div className="flex flex-wrap gap-2 self-start">
-          {/* Телеканалы лежат под лентами видео: без кнопки их не находят. */}
-          <button
-            type="button"
-            onClick={() => rootRef.current?.querySelector('[data-testid="iptv"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-            className="ms-btn-secondary text-xs"
-            data-testid="cinema-tv"
-          >
-            <Icon name="video" size={15} />
-            <span>{t('Телеканалы', 'TV channels')}</span>
-          </button>
           <button type="button" onClick={onOpenSources} className="ms-btn-secondary text-xs" data-testid="cinema-manage">
             <Icon name="settings" size={15} />
             <span>{t('Источники', 'Sources')}</span>
@@ -218,9 +228,42 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
       </div>
 
       <TvSlot />
-      {showcase}
-      <TorrentPanel lang={lang} />
-      <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} onChanged={changed} />
+
+      <div role="tablist" aria-label={t('Разделы кинотеатра', 'Cinema tabs')} className="flex gap-1.5 overflow-x-auto pb-1">
+        {tabs.map(([id, name]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => {
+              setChosen(id);
+              localStorage.setItem(TAB_KEY, id);
+            }}
+            className={`${tab === id ? 'ms-btn-primary' : 'ms-btn-secondary'} text-xs shrink-0`}
+            data-testid={id === 'tv' ? 'cinema-tv' : `cinema-tab-${id}`}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+
+      {(tab === 'video' || tab === 'tv') && showcase(tab)}
+      {tab === 'video' && videos.length === 0 && (
+        <p className="text-xs text-[var(--text-muted)]" data-testid="cinema-no-videos">
+          {t('Здесь появятся видео из вашей медиатеки.', 'Videos from your media library appear here.')}
+        </p>
+      )}
+      {/* Вкладки прячутся, а не снимаются: набранная ссылка, поиск и открытый торрент не теряются. */}
+      {torrent && (
+        <div hidden={tab !== 'torrent'}>
+          <TorrentPanel lang={lang} />
+        </div>
+      )}
+      <div hidden={tab !== 'tv'}>
+        <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} onChanged={changed} />
+      </div>
+      <div hidden={tab !== 'sources'} className="space-y-5">
 
       {playing && (
         <div ref={playerRef} className="ms-card overflow-hidden" data-testid="cinema-player" data-player>
@@ -362,6 +405,7 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
           </ul>
         </>
       )}
+      </div>
     </div>
   );
 };

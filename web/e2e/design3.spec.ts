@@ -103,6 +103,7 @@ test('файлы: сортировка по колонкам, простой с�
 test('кинотеатр: пустой список, свои источники, прямой файл и «открыть отдельно» с подтверждением', async ({ page }) => {
   await open(page);
   await nav(page, 'Кинотеатр').click();
+  await page.getByTestId('cinema-tab-sources').click();
   await expect(page.getByTestId('cinema-empty')).toBeVisible();
   await page.getByRole('button', { name: 'Добавить источник' }).click();
   const panel = page.getByTestId('video-sources');

@@ -373,6 +373,8 @@ pub async fn start(opts: ServeOptions) -> AppResult<RunningNode> {
     tasks.push(tokio::spawn(async move {
         crate::remote::internet::apply(&internet_node).await;
     }));
+    // Торрент-движок, которым пользуются другие устройства, поднимается вместе с программой.
+    tokio::spawn(crate::engine_addon::boot(Arc::clone(&node)));
     // Входящие через Tor: отдельный порт на 127.0.0.1, только если Tor включён и задан каталог скрытого сервиса.
     crate::tor::apply_listener(&node).await;
     // Смена сети (другой Wi-Fi, кабель, VPN): автоматически определённый адрес пересчитывается раз в 30 с без

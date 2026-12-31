@@ -7,6 +7,7 @@ import { Icon } from './Icons';
 import { iptvItem, useTv } from './cinema/tvPlayer';
 import { SoftNotice } from './SoftNotice';
 import { FilePick } from './FilePick';
+import { LetterArt, shownName } from './cinema/CinemaShowcase';
 
 interface Playlist {
   id: number;
@@ -342,22 +343,26 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
           </div>
 
           {page && page.total === 0 && <p className="text-xs text-[var(--text-muted)]">{t('Ничего не найдено', 'Nothing found')}</p>}
-          <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+          <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-3">
             {page?.channels.map((c) => (
-              <li key={c.id} data-testid="iptv-channel" className="ms-card p-2.5 flex items-center gap-2 min-w-0">
+              <li key={c.id} data-testid="iptv-channel" className="ms-card ms-interactive-card overflow-hidden flex flex-col min-w-0">
                 <button
                   type="button"
                   data-cinema-card
                   onClick={() => tv.play(iptvItem(c))}
-                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer rounded-lg"
+                  className="group block w-full text-left cursor-pointer"
                   aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
                   aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
+                  title={c.name}
                 >
-                  <span className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0" aria-hidden="true">
-                    <Icon name="play" size={14} />
+                  <span className={`ms-poster-sheen relative block aspect-video overflow-hidden ${c.dead ? 'opacity-50 grayscale' : ''}`}>
+                    <LetterArt name={shownName(c.name)} className="text-3xl" />
+                    <span className="absolute right-1.5 bottom-1.5 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center" aria-hidden="true">
+                      <Icon name="play" size={14} />
+                    </span>
                   </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm text-[var(--text-primary)] truncate">{c.name}</span>
+                  <span className="block px-2 pt-2 min-h-[3.4rem]">
+                    <span className="block text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug break-words">{shownName(c.name)}</span>
                     <span className="block text-[11px] text-[var(--text-muted)] truncate">
                       {c.dead ? t('не отвечает', 'not responding') : c.group}
                       {c.addresses > 1 ? t(` · адресов: ${c.addresses}`, ` · addresses: ${c.addresses}`) : ''}
@@ -365,7 +370,7 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
                   </span>
                 </button>
                 {!child && (
-                  <>
+                  <div className="mt-auto flex items-center justify-between gap-1 px-2 pb-1.5">
                     <button
                       type="button"
                       onClick={() => mark(c, { favorite: !c.favorite })}
@@ -380,7 +385,7 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
                       <input type="checkbox" checked={c.child_allowed} onChange={(e) => mark(c, { child_allowed: e.target.checked })} className="accent-[var(--accent)]" />
                       <span>{t('детям', 'kids')}</span>
                     </label>
-                  </>
+                  </div>
                 )}
               </li>
             ))}

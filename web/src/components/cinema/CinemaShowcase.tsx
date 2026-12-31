@@ -20,6 +20,9 @@ const clock = (sec: number) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
 };
 
+/** Название для показа: без номера в списке и служебных приписок плейлиста. Само имя канала не меняется. */
+export const shownName = (name: string) => name.replace(/^\d+\.\s+/, '').replace(/\s+\d{4}-\d\d-\d\d\s[\s\S]*$/, '') || name;
+
 /** Обложка-заглушка: буквы названия на цвете, который зависит только от названия. */
 export const LetterArt: React.FC<{ name: string; className?: string }> = ({ name, className = '' }) => {
   const words = name.replace(/[^\p{L}\p{N} ]+/gu, ' ').trim().split(/\s+/);
@@ -47,6 +50,8 @@ const Poster: React.FC<{ video: VideoItem; className?: string }> = ({ video, cla
 
 interface Props {
   lang: Lang;
+  /** Вкладка «Кинотеатра»: свои видео или каналы. */
+  part: 'video' | 'tv';
   child: boolean;
   videos: VideoItem[];
   /** Где остановились: по номеру видео, в секундах. */
@@ -57,7 +62,7 @@ interface Props {
   onCleared: () => void;
 }
 
-export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position, onPlayVideo, version, onCleared }) => {
+export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, position, onPlayVideo, version, onCleared }) => {
   const ru = lang === 'ru';
   const t = (r: string, e: string) => (ru ? r : e);
   const tv = useTv();
@@ -80,7 +85,9 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
     };
   }, [child, version, tv.watched]);
 
-  const library = child ? [] : videos;
+  const library = child || part !== 'video' ? [] : videos;
+  const seen = part === 'tv' ? recent : [];
+  const liked = part === 'tv' ? favorite : [];
   const started = (v: VideoItem) => {
     const pos = position(v);
     return pos > 15 && (!v.durationSec || pos < v.durationSec - 10);
@@ -110,7 +117,7 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
   const meta = (v: VideoItem) => [v.durationSec ? clock(v.durationSec) : '', v.folder, v.codec.toUpperCase()].filter(Boolean).join(' · ');
 
   const videoCard = (v: VideoItem) => (
-    <li key={v.id} className="w-40 sm:w-52 shrink-0 snap-start">
+    <li key={v.id} className="w-48 sm:w-64 shrink-0 snap-start">
       <button
         type="button"
         data-cinema-card
@@ -138,7 +145,7 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
   );
 
   const channelCard = (c: IptvChannel, forgettable = false) => (
-    <li key={c.id} className="relative w-28 sm:w-36 shrink-0 snap-start">
+    <li key={c.id} className="relative w-36 sm:w-48 shrink-0 snap-start">
       {forgettable && !child && (
         <button
           type="button"
@@ -161,11 +168,11 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
         className="ms-card ms-interactive-card w-full overflow-hidden text-left cursor-pointer"
       >
         <span className="ms-poster-sheen relative block aspect-video overflow-hidden">
-          <LetterArt name={c.name} className="text-2xl" />
+          <LetterArt name={shownName(c.name)} className="text-2xl" />
           <span className="absolute left-1.5 bottom-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px]">{t('ТВ', 'TV')}</span>
         </span>
         <span className="block p-2">
-          <span className="block text-xs font-semibold text-[var(--text-primary)] truncate">{c.name}</span>
+          <span className="block text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug break-words min-h-8">{shownName(c.name)}</span>
           <span className="block text-[11px] text-[var(--text-muted)] truncate">{c.dead ? t('не отвечает', 'not responding') : c.group || ' '}</span>
         </span>
       </button>
@@ -175,10 +182,10 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
   // Крупный баннер: что продолжить, иначе что смотрели, иначе самое новое.
   const hero: { video?: VideoItem; channel?: IptvChannel } | null = continued[0]
     ? { video: continued[0] }
-    : recent[0]
-      ? { channel: recent[0] }
-      : favorite[0]
-        ? { channel: favorite[0] }
+    : seen[0]
+      ? { channel: seen[0] }
+      : liked[0]
+        ? { channel: liked[0] }
         : newest[0]
           ? { video: newest[0] }
           : null;
@@ -197,7 +204,7 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
                     ? started(hero.video)
                       ? t('Продолжить просмотр', 'Continue watching')
                       : t('Новое в медиатеке', 'New in your library')
-                    : recent[0]
+                    : seen[0]
                       ? t('Вы смотрели', 'Recently watched')
                       : t('Избранный канал', 'Favourite channel')}
                 </div>
@@ -229,13 +236,13 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
         </section>
       )}
 
-      {(continued.length > 0 || recent.length > 0) && (
+      {(continued.length > 0 || seen.length > 0) && (
         <Shelf
           lang={lang}
           title={t('Продолжить смотреть', 'Continue watching')}
           testId="shelf-continue"
           action={
-            !child && recent.length > 0 ? (
+            !child && seen.length > 0 ? (
               <button type="button" onClick={() => setForgetting('all')} className="ms-btn-ghost text-[11px]" data-testid="cinema-clear-recent">
                 {t('Забыть все', 'Forget all')}
               </button>
@@ -243,13 +250,13 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, child, videos, position,
           }
         >
           {continued.map(videoCard)}
-          {recent.map((c) => channelCard(c, true))}
+          {seen.map((c) => channelCard(c, true))}
         </Shelf>
       )}
 
-      {favorite.length > 0 && (
+      {liked.length > 0 && (
         <Shelf lang={lang} title={t('Избранные каналы', 'Favourite channels')} testId="shelf-favorite">
-          {favorite.map((c) => channelCard(c))}
+          {liked.map((c) => channelCard(c))}
         </Shelf>
       )}
 

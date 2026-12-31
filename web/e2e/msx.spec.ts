@@ -9,6 +9,7 @@ async function cinema(page: Page) {
   await page.goto(process.env.DPP_URL!);
   await page.waitForLoadState('networkidle');
   await page.locator('nav[aria-label="Primary"]:visible').getByRole('button', { name: 'Кинотеатр' }).first().click();
+  await page.getByTestId('cinema-tab-sources').click();
 }
 
 test('домен без схемы сохраняется, портал запускается ссылкой в новой вкладке, чужой адрес объясняется', async ({ page }) => {

@@ -31,6 +31,9 @@ pub fn address() -> String {
 }
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// «Давать движок всем в локальной сети»: по умолчанию движок слушает только этот компьютер.
+static LAN: AtomicBool = AtomicBool::new(false);
+const LAN_SETTING: &str = "engine_addon_lan";
 static RECEIVED: AtomicU64 = AtomicU64::new(0);
 static PROBLEM: Mutex<Option<&'static str>> = Mutex::new(None);
 static CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
@@ -66,7 +69,13 @@ fn running() -> bool {
 }
 
 fn view(data_dir: &Path) -> Value {
+    let lan = LAN.load(Ordering::SeqCst);
+    let shared = crate::discovery::local_ip()
+        .filter(|_| lan)
+        .map(|ip| format!("http://{ip}:{PORT}"));
     json!({
+        "lan": lan,
+        "lan_address": shared,
         "supported": supported(),
         "installed": installed(data_dir),
         "running": running(),
@@ -169,11 +178,51 @@ pub(crate) fn tie_to_this_process(process: std::os::windows::io::RawHandle) {
     }
 }
 
+fn listen_on() -> &'static str {
+    if LAN.load(Ordering::SeqCst) {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    }
+}
+
+fn read_lan(node: &Node) -> bool {
+    matches!(node.get_setting(LAN_SETTING), Ok(Some(v)) if v == "1")
+}
+
+/// При старте программы: если движком пользуются другие устройства, он нужен сразу, а не с первой своей ссылки.
+pub async fn boot(node: Arc<Node>) {
+    LAN.store(read_lan(&node), Ordering::SeqCst);
+    if LAN.load(Ordering::SeqCst) && crate::engine::shares_torrserver(&node, &address()) {
+        ensure_running(&node.data_dir, &address()).await;
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct LanBody {
+    on: bool,
+}
+
+/// PUT /api/engine/addon — открыть движок домашней сети или закрыть обратно.
+pub async fn share(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<LanBody>,
+) -> AppResult<Json<Value>> {
+    adult(&node)?;
+    node.set_setting(LAN_SETTING, if body.on { "1" } else { "0" })?;
+    LAN.store(body.on, Ordering::SeqCst);
+    stop();
+    if body.on {
+        ensure_running(&node.data_dir, &address()).await;
+    }
+    Ok(Json(view(&node.data_dir)))
+}
+
 fn spawn(data_dir: &Path) -> std::io::Result<std::process::Child> {
     let home = folder(data_dir);
     let mut command = std::process::Command::new(program(data_dir));
     command
-        .args(["--ip", "127.0.0.1", "--port", &PORT.to_string(), "--path"])
+        .args(["--ip", listen_on(), "--port", &PORT.to_string(), "--path"])
         .arg(&home)
         .current_dir(&home)
         .stdin(std::process::Stdio::null())

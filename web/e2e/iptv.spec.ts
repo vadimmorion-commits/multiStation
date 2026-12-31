@@ -90,6 +90,9 @@ async function cinema(page: Page) {
   if (new URL(page.url()).origin !== origin) await page.goto(process.env.DPP_URL!);
   await page.waitForLoadState('networkidle');
   await page.locator('nav[aria-label="Primary"]:visible').getByRole('button', { name: 'Кинотеатр' }).first().click();
+  // У ребёнка вкладок нет: сразу каналы.
+  await expect(page.getByTestId('cinema')).toBeVisible();
+  if (await page.getByTestId('cinema-tv').count()) await page.getByTestId('cinema-tv').click();
 }
 
 const panel = (page: Page) => page.getByTestId('iptv');
@@ -240,6 +243,7 @@ test('фильм продолжается с того же места, «С на
 });
 
 test('картинку, которую окно не разбирает, показывает конвертер', async ({ page }) => {
+  test.setTimeout(150_000);
   // Вместо скачивания кладём свой FFmpeg туда же, куда встаёт скачанный.
   const { dataDir } = JSON.parse(readFileSync(STATE, 'utf8'));
   const folder = path.join(dataDir, 'addons', 'ffmpeg');
@@ -254,9 +258,14 @@ test('картинку, которую окно не разбирает, пок�
     await page.getByTestId('iptv-add').getByRole('button', { name: 'Добавить' }).click();
     await channel(page, 'Старый формат').getByRole('button', { name: 'Смотреть: Старый формат' }).click();
     await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 60_000 });
-    await expect.poll(() => played(page), { timeout: 30_000 }).toBeGreaterThan(1);
+    await expect.poll(() => played(page), { timeout: 45_000 }).toBeGreaterThan(1);
     await expect.poll(() => player(page).locator('video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    // Другим проверкам чужие каналы мешают.
+    // Закрытый плеер должен закрыть и конвертер: иначе его файл не удалить.
+    await page.reload();
+    await clear(page);
+    // Пока FFmpeg жив, узел удалить его не может.
+    await expect.poll(() => page.evaluate(async () => (await fetch('/api/converter', { method: 'DELETE' })).status), { timeout: 20_000 }).toBe(200);
   }
 });

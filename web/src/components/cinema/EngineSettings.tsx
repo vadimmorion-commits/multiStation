@@ -60,6 +60,21 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
     }
   };
 
+  /** Найденное в сети; `null` — поиск ещё не запускали. */
+  const [found, setFound] = useState<{ kind: 'torrserver' | 'acestream'; url: string; version: string }[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const discover = async () => {
+    setSearching(true);
+    setFound(null);
+    try {
+      setFound((await nodeApi('/api/engine/discover', 'POST', {})).found);
+    } catch (e) {
+      setError(engineError(e, lang));
+    } finally {
+      setSearching(false);
+    }
+  };
+
   const changed = !!saved && !!draft && ENGINES.some((e) => saved[e.field] !== draft[e.field]);
 
   return (
@@ -106,6 +121,31 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
                 void store(draft);
               }}
             >
+              <div className="space-y-1.5" data-testid="engine-discover">
+                <button type="button" onClick={discover} disabled={searching} className="ms-btn-secondary text-xs disabled:opacity-50">
+                  {searching ? t('Ищу в сети…', 'Searching…') : t('Найти в моей сети', 'Find in my network')}
+                </button>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {t(
+                    'Только для домашней сети. На работе и с включённым VPN не нажимайте: перебор адресов там могут принять за атаку.',
+                    'For your home network only. Do not use at work or with a VPN on: scanning addresses may be taken for an attack there.',
+                  )}
+                </p>
+                {found?.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Движков не нашлось.', 'No engines found.')}</p>}
+                {found?.map((f) => (
+                  <div key={f.url} className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-primary)]" data-testid="engine-found">
+                    <span className="font-mono break-all">{f.url}</span>
+                    <span className="text-[var(--text-muted)]">{ENGINES.find((e) => e.kind === f.kind)?.name} {f.version}</span>
+                    <button
+                      type="button"
+                      className="ms-btn-ghost text-xs"
+                      onClick={() => setDraft({ ...draft, [f.kind === 'acestream' ? 'acestream_url' : 'torrserver_url']: f.url })}
+                    >
+                      {t('Взять этот адрес', 'Use this address')}
+                    </button>
+                  </div>
+                ))}
+              </div>
               {ENGINES.map((engine) => (
                 <div key={engine.kind} className="space-y-1.5">
                   <label className="block text-xs font-medium text-[var(--text-secondary)]" htmlFor={`engine-${engine.kind}`}>

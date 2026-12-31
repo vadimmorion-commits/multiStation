@@ -655,6 +655,73 @@ pub(crate) fn ace_address(node: &Node, link: &str) -> AppResult<String> {
     Ok(path(&origin, "/ace/getstream", &[(name, &id)]).to_string())
 }
 
+/// Нужен ли движок при старте: модуль включён, профиль взрослый и в настройках стоит именно он.
+pub(crate) fn shares_torrserver(node: &Node, address: &str) -> bool {
+    adult(node).is_ok()
+        && config(node)
+            .is_ok_and(|c| c.enabled && c.torrserver_url.trim_end_matches('/') == address)
+}
+
+/// Движок по этому адресу и его версия.
+async fn find_engine(client: reqwest::Client, ip: std::net::Ipv4Addr, port: u16) -> Option<Value> {
+    let base = format!("http://{ip}:{port}");
+    let (kind, version) = if port == 6878 {
+        let url = format!("{base}/webui/api/service?method=get_version");
+        let answer: Value = client.get(url).send().await.ok()?.json().await.ok()?;
+        (
+            "acestream",
+            answer["result"]["version"].as_str()?.to_string(),
+        )
+    } else {
+        let answer = client.get(format!("{base}/echo")).send().await.ok()?;
+        let text = answer.text().await.ok()?;
+        if !text.starts_with("MatriX") {
+            return None;
+        }
+        ("torrserver", text)
+    };
+    let version: String = version.chars().take(40).collect();
+    Some(json!({ "kind": kind, "url": base, "version": version }))
+}
+
+/// POST /api/engine/discover — по нажатию: ищет движки в своей сети `/24` и на этом компьютере.
+pub async fn discover(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
+    use futures_util::StreamExt;
+    adult(&node)?;
+    let own = crate::discovery::local_ip()
+        .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+        .filter(|ip| ip.is_private());
+    let mut hosts = vec![std::net::Ipv4Addr::LOCALHOST];
+    if let Some(ip) = own {
+        let [a, b, c, mine] = ip.octets();
+        hosts.extend(
+            (1..255)
+                .filter(|d| *d != mine)
+                .map(|d| std::net::Ipv4Addr::new(a, b, c, d)),
+        );
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(900))
+        .build()
+        .map_err(|_| AppError::internal("search"))?;
+    let targets: Vec<_> = hosts
+        .into_iter()
+        .flat_map(|ip| [6878, 8090, 8097].map(|port| (ip, port)))
+        .collect();
+    let mut found: Vec<Value> = futures_util::stream::iter(targets)
+        .map(|(ip, port)| find_engine(client.clone(), ip, port))
+        .buffer_unordered(48)
+        .filter_map(|r| async move { r })
+        .collect()
+        .await;
+    found.sort_by_key(|f| f["url"].as_str().unwrap_or_default().to_string());
+    Ok(Json(
+        json!({ "found": found, "searched_network": own.is_some() }),
+    ))
+}
+
 /// Поток открытого сеанса Ace Stream на движке — для конвертера на этом же компьютере.
 pub(crate) fn ace_playback(node: &Node, id: &str) -> AppResult<String> {
     enabled(node)?;

@@ -749,6 +749,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/engine/addon",
             get(crate::engine_addon::status)
                 .post(crate::engine_addon::install)
+                .put(crate::engine_addon::share)
                 .delete(crate::engine_addon::remove),
         )
         .route(
@@ -758,6 +759,7 @@ pub fn local_router(node: Arc<Node>) -> Router {
                 .delete(crate::converter::remove),
         )
         .route("/api/iptv/convert/{source}", get(crate::iptv::convert))
+        .route("/api/engine/discover", post(crate::engine::discover))
         .route("/api/engine/open", post(crate::engine::open))
         .route(
             "/api/engine/session/{id}",

@@ -45,7 +45,9 @@ test('кнопка «Телеканалы» в кинотеатре ведёт �
   await page.goto(process.env.DPP_URL!);
   await page.getByRole('button', { name: 'Кинотеатр' }).first().click();
   await page.getByTestId('cinema-tv').click();
-  await expect(page.getByTestId('iptv-add-open')).toBeInViewport();
+  await expect(page.getByTestId('iptv-add-open')).toBeVisible();
+  await page.getByTestId('cinema-tab-sources').click();
+  await expect(page.getByTestId('iptv-add-open')).toBeHidden();
 });
 
 test('дополнение «Торрент-ТВ»: сначала предупреждение, без нажатия ничего не скачивается', async ({ page }) => {

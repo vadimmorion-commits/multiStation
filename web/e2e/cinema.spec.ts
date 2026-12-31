@@ -130,6 +130,8 @@ const api = (page: Page, url: string, method = 'GET', body?: unknown) =>
     { url, method, body },
   );
 
+const tab = (page: Page, id: 'video' | 'tv' | 'torrent' | 'sources') => page.getByTestId(id === 'tv' ? 'cinema-tv' : `cinema-tab-${id}`).click();
+
 const player = (page: Page) => page.getByTestId('iptv-player');
 const video = (page: Page) => player(page).locator('video');
 const played = (page: Page) => video(page).evaluate((v: HTMLVideoElement) => v.currentTime);
@@ -145,7 +147,9 @@ test('телеканал играет дальше в углу при перех
   await page.reload();
   await cinema(page);
 
+  await tab(page, 'video');
   await expect(page.getByTestId('shelf-new').getByTestId('cinema-video').first()).toBeVisible();
+  await tab(page, 'tv');
   await page.getByTestId('iptv').getByRole('button', { name: 'Смотреть: Горы' }).click();
   await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
   await expect(player(page)).toHaveAttribute('data-mini', 'false');
@@ -170,6 +174,7 @@ test('телеканал играет дальше в углу при перех
 
   // Пульт: стрелки ходят по карточкам, Enter открывает.
   await cinema(page);
+  await tab(page, 'video');
   const cards = page.getByTestId('shelf-new').getByTestId('cinema-video');
   await cards.first().focus();
   await page.keyboard.press('ArrowRight');
@@ -186,6 +191,7 @@ test('телеканал играет дальше в углу при перех
   await page.getByTestId('cinema-carousel-toggle').click();
 
   // Забывание — только после «да»: сначала один канал (отмена ничего не меняет), потом все.
+  await tab(page, 'tv');
   const shelf = page.getByTestId('shelf-continue');
   const mountains = shelf.getByRole('button', { name: 'Смотреть: Горы' });
   await shelf.getByRole('button', { name: 'Забыть: Горы' }).click();
@@ -220,6 +226,7 @@ test('внешний движок: выключен, пока не включа�
 
   try {
     await cinema(page);
+    await tab(page, 'torrent');
     const tv = page.getByTestId('torrent-tv');
     await tv.getByLabel('Ссылка magnet или acestream').fill('http://example.com/a.torrent');
     await tv.getByRole('button', { name: 'Открыть' }).click();
@@ -250,6 +257,7 @@ test('внешний движок: выключен, пока не включа�
     expect((await api(page, '/api/iptv/playlists', 'POST', { url: `${base}/ace.m3u` })).status).toBe(200);
     await page.reload();
     await cinema(page);
+    await tab(page, 'tv');
     await page.getByTestId('iptv').getByRole('button', { name: 'Смотреть: Эфир Ace' }).click();
     await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
     await expect.poll(() => played(page)).toBeGreaterThan(1);
