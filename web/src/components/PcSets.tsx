@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { nodeApi } from '../api';
 import { notifyError } from '../lib/notify';
 import type { Lang } from '../types';
+import { Icon } from './Icons';
 import { OpenButton } from './PcCare';
 import { SoftNotice } from './SoftNotice';
 
@@ -19,11 +20,19 @@ const PURPOSES: [string, string, string][] = [
 ];
 
 const EFFECT: Record<string, [string, string]> = {
-  noticeable: ['польза: заметно', 'benefit: noticeable'],
-  some: ['польза: немного', 'benefit: some'],
-  almost_none: ['польза: почти ноль', 'benefit: almost none'],
-  varies: ['польза: по ситуации', 'benefit: depends'],
+  noticeable: ['заметная польза', 'noticeable benefit'],
+  some: ['немного пользы', 'some benefit'],
+  almost_none: ['почти без разницы', 'almost none'],
+  varies: ['по ситуации', 'depends'],
   not_speed: ['не про скорость', 'not about speed'],
+};
+
+const EFFECT_TONE: Record<string, string> = {
+  noticeable: 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]',
+  some: 'bg-[var(--bg-hover)] text-[var(--text-primary)]',
+  almost_none: 'bg-[var(--bg-hover)] text-[var(--text-muted)]',
+  varies: 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]',
+  not_speed: 'bg-[var(--bg-hover)] text-[var(--text-secondary)]',
 };
 
 /** Что предлагают другие «ускорители» и почему этого здесь нет. */
@@ -42,8 +51,14 @@ const NOT_DONE: [string, string, string, string][] = [
   ['Удалять встроенные приложения пачкой и ставить драйверы самим', 'Трудно вернуть; неверный драйвер даёт синий экран.', 'Mass-removing built-in apps or installing drivers automatically', 'Hard to undo; a wrong driver means a blue screen.'],
 ];
 
-const show = (testId: string) =>
-  document.querySelector(`[data-testid="${testId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+const show = (testId: string, onOpenSection?: (testId: string) => void) => {
+  if (onOpenSection) onOpenSection(testId);
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() =>
+      document.querySelector(`[data-testid="${testId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    ),
+  );
+};
 
 interface Props {
   lang: Lang;
@@ -52,16 +67,32 @@ interface Props {
   busy: boolean;
   onReload: (refresh?: boolean) => void;
   onPreviewSet: () => void;
+  /** Переключение вкладки внутри «Мой ПК» перед прокруткой к блоку. */
+  onOpenSection?: (testId: string) => void;
+  /** Не дублировать плашку «только показ», если её уже вывел родитель `PcPanel`. */
+  hideViewOnlyNotice?: boolean;
+  /** Компактный режим: паспорт уже показан в верхней сводке `PcPanel`. */
+  hidePassport?: boolean;
 }
 
-export const PcSets: React.FC<Props> = ({ lang, profile, busy, onReload, onPreviewSet }) => {
+export const PcSets: React.FC<Props> = ({
+  lang,
+  profile,
+  busy,
+  onReload,
+  onPreviewSet,
+  onOpenSection,
+  hideViewOnlyNotice = false,
+  hidePassport = false,
+}) => {
   const t: T = (ru, en) => (lang === 'en' ? en : ru);
   const loc = (o: Any, key: string): string => (lang === 'en' ? o?.[`${key}_en`] : o?.[key]) || '';
   const [saving, setSaving] = useState(false);
 
   if (!profile)
     return (
-      <section className="ms-card p-5 text-xs text-[var(--text-secondary)]" data-testid="pc-profile-loading" role="status">
+      <section className="ms-card p-4 text-xs text-[var(--text-secondary)] flex items-center gap-2" data-testid="pc-profile-loading" role="status">
+        <span className="inline-block w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" aria-hidden="true" />
         {t('Определяю, что это за компьютер…', 'Finding out what computer this is…')}
       </section>
     );
@@ -84,16 +115,21 @@ export const PcSets: React.FC<Props> = ({ lang, profile, busy, onReload, onPrevi
   };
 
   return (
-    <section className="ms-card p-5 space-y-3 text-xs min-w-0" data-testid="pc-sets">
+    <section className="ms-card p-4 sm:p-5 space-y-3 text-xs min-w-0" data-testid="pc-sets">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t('Этот компьютер', 'This computer')}</h2>
-        <button type="button" data-testid="pc-profile-refresh" className="ms-btn-secondary text-xs" onClick={() => onReload(true)}>
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t('Подбор настроек под компьютер', 'Settings tailored to this PC')}</h2>
+          {!hidePassport && (
+            <div className="text-[var(--text-secondary)] break-words mt-0.5" data-testid="pc-passport">
+              {loc(profile.passport, 'summary')}
+            </div>
+          )}
+        </div>
+        <button type="button" data-testid="pc-profile-refresh" className="ms-btn-secondary text-xs shrink-0" onClick={() => onReload(true)}>
           {t('Проверить заново', 'Check again')}
         </button>
       </div>
-      <div className="text-[var(--text-primary)] break-words" data-testid="pc-passport">
-        {loc(profile.passport, 'summary')}
-      </div>
+
       {profile.support?.text && (
         <SoftNotice kind={profile.support.expired ? 'warn' : 'info'} testId="pc-support">
           {loc(profile.support, 'text')}
@@ -101,90 +137,119 @@ export const PcSets: React.FC<Props> = ({ lang, profile, busy, onReload, onPrevi
       )}
 
       {viewOnly ? (
-        <SoftNotice kind="warn" testId="pc-org-view-only">
-          <b className="text-[var(--text-primary)]">{t('Только показ.', 'View only.')}</b> {loc(viewOnly, 'reason')}
-        </SoftNotice>
+        !hideViewOnlyNotice && (
+          <SoftNotice kind="warn" testId="pc-org-view-only">
+            <b className="text-[var(--text-primary)]">{t('Только показ.', 'View only.')}</b> {loc(viewOnly, 'reason')}
+          </SoftNotice>
+        )
       ) : (
         <>
-          <div className="space-y-1">
-            <div className="text-[var(--text-primary)] font-medium" id="pc-purpose-question">
-              {t('Для чего этот компьютер?', 'What is this computer used for?')}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-[var(--text-secondary)] font-medium" id="pc-purpose-question">
+                {t('Для чего этот компьютер?', 'What is this computer used for?')}
+              </div>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby="pc-purpose-question">
+                {PURPOSES.map(([id, ru, en]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`pc-purpose-${id}`}
+                    aria-pressed={profile.purpose === id}
+                    disabled={saving}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors border ${
+                      profile.purpose === id
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)] border-[var(--accent)]'
+                        : 'bg-[var(--bg-hover)] text-[var(--text-primary)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
+                    }`}
+                    onClick={() => choose(id)}
+                  >
+                    {t(ru, en)}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="flex flex-wrap gap-2" role="group" aria-labelledby="pc-purpose-question">
-              {PURPOSES.map(([id, ru, en]) => (
-                <button
-                  key={id}
-                  type="button"
-                  data-testid={`pc-purpose-${id}`}
-                  aria-pressed={profile.purpose === id}
-                  disabled={saving}
-                  className={profile.purpose === id ? 'ms-btn-primary' : 'ms-btn-secondary'}
-                  onClick={() => choose(id)}
-                >
-                  {t(ru, en)}
+
+            {tweakIds.length > 0 && (
+              <div className="flex flex-col sm:items-end gap-1">
+                <button type="button" data-testid="pc-set-preview" className="ms-btn-primary text-xs" disabled={busy} onClick={onPreviewSet}>
+                  {t('Предпросмотр набора', 'Preview the set')} ({tweakIds.length})
                 </button>
-              ))}
-            </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {t('Сначала предпросмотр → применить → можно откатить', 'Preview first → apply → roll back anytime')}
+                </div>
+              </div>
+            )}
           </div>
 
           {loc(profile, 'recommendation') && (
-            <div className="text-[var(--text-primary)] break-words" data-testid="pc-recommendation">
+            <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-[var(--text-primary)] break-words" data-testid="pc-recommendation">
               {loc(profile, 'recommendation')}
             </div>
           )}
 
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {groups.map((g) => (
-              <details key={g.id} data-testid={`pc-set-group-${g.id}`} className="rounded-lg border border-[var(--border-hairline)] p-3">
-                <summary className="cursor-pointer text-[var(--text-primary)] font-medium break-words">
-                  {loc(g, 'title')} ({g.items.length})
+              <details
+                key={g.id}
+                data-testid={`pc-set-group-${g.id}`}
+                className="ms-details rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]/60 overflow-hidden"
+              >
+                <summary className="flex items-center justify-between gap-2 px-3 py-2.5 text-[var(--text-primary)] font-medium hover:bg-[var(--bg-hover)] transition-colors">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <Icon name="chevron-right" className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)] transition-transform ms-details-chevron" />
+                    <span className="truncate">{loc(g, 'title')}</span>
+                  </span>
+                  <span className="shrink-0 rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                    {g.items.length}
+                  </span>
                 </summary>
-                <div className="text-[var(--text-muted)] pt-1">{loc(g, 'reason')}</div>
-                <ul className="space-y-2 pt-2">
-                  {g.items.map((i: Any) => (
-                    <li key={i.id} data-testid={`pc-set-item-${i.id}`} className="space-y-0.5 text-[var(--text-secondary)] break-words">
-                      <div>
-                        <b className="text-[var(--text-primary)]">{loc(i, 'title')}</b>
-                        {EFFECT[i.effect] && <span> · {t(...EFFECT[i.effect])}</span>}
-                      </div>
-                      <div>{loc(i, 'note')}</div>
-                      {i.kind === 'tweak' && <div className="text-[var(--text-muted)]">{t('Настройка: входит в предпросмотр набора.', 'A setting: part of the set preview.')}</div>}
-                      {i.kind === 'window' && (
-                        <OpenButton target={i.target}>{t('Открыть окно Windows', 'Open the Windows window')}</OpenButton>
-                      )}
-                      {i.kind === 'section' && (
-                        <button type="button" className="ms-btn-secondary text-xs" onClick={() => show(i.target)}>
-                          {t('Показать на этом экране', 'Show on this screen')}
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                <div className="px-3 pb-3 pt-1 space-y-2 border-t border-[var(--border-hairline)]">
+                  {loc(g, 'reason') && <div className="text-[var(--text-muted)]">{loc(g, 'reason')}</div>}
+                  <ul className="space-y-2">
+                    {g.items.map((i: Any) => (
+                      <li key={i.id} data-testid={`pc-set-item-${i.id}`} className="rounded-md bg-[var(--bg-subtle)]/70 p-2 space-y-1 text-[var(--text-secondary)] break-words">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <b className="text-[var(--text-primary)]">{loc(i, 'title')}</b>
+                          {EFFECT[i.effect] && (
+                            <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${EFFECT_TONE[i.effect] || ''}`}>
+                              {t(...EFFECT[i.effect])}
+                            </span>
+                          )}
+                        </div>
+                        {loc(i, 'note') && <div>{loc(i, 'note')}</div>}
+                        {i.kind === 'tweak' && (
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {t('Входит в предпросмотр набора.', 'Part of the set preview.')}
+                          </div>
+                        )}
+                        {i.kind === 'window' && (
+                          <OpenButton target={i.target}>{t('Открыть окно Windows', 'Open the Windows window')}</OpenButton>
+                        )}
+                        {i.kind === 'section' && (
+                          <button type="button" className="ms-btn-secondary text-xs" onClick={() => show(i.target, onOpenSection)}>
+                            {t('Показать на этом экране', 'Show on this screen')}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </details>
             ))}
           </div>
-
-          {tweakIds.length > 0 && (
-            <div className="space-y-1">
-              <button type="button" data-testid="pc-set-preview" className="ms-btn-primary" disabled={busy} onClick={onPreviewSet}>
-                {t('Посмотреть настройки набора', 'Preview the settings of the set')} ({tweakIds.length})
-              </button>
-              <div className="text-[var(--text-muted)]">
-                {t(
-                  'Сначала предпросмотр. Ничего не применяется, пока вы не нажмёте «Применить выбранное»; всё можно откатить.',
-                  'A preview comes first. Nothing is applied until you press Apply selected; everything can be rolled back.',
-                )}
-              </div>
-            </div>
-          )}
         </>
       )}
 
-      <details data-testid="pc-not-done">
-        <summary className="cursor-pointer text-[var(--text-primary)] font-medium">
-          {t('Почему мы этого не делаем', 'What we deliberately do not do')}
+      <details data-testid="pc-not-done" className="ms-details rounded-lg border border-[var(--border-hairline)]">
+        <summary className="flex items-center justify-between gap-2 px-3 py-2 text-[var(--text-secondary)] font-medium hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors">
+          <span className="flex items-center gap-1.5">
+            <Icon name="chevron-right" className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ms-details-chevron" />
+            {t('Почему мы этого не делаем', 'What we deliberately do not do')}
+          </span>
+          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">{NOT_DONE.length}</span>
         </summary>
-        <ul className="space-y-1 pt-2 text-[var(--text-secondary)]">
+        <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5 px-3 pb-3 pt-2 border-t border-[var(--border-hairline)] text-[var(--text-secondary)]">
           {NOT_DONE.map(([ru, ruWhy, en, enWhy]) => (
             <li key={ru} className="break-words">
               <b className="text-[var(--text-primary)]">{t(ru, en)}.</b> {t(ruWhy, enWhy)}

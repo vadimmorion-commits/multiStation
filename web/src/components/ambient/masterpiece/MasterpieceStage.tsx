@@ -5983,7 +5983,7 @@ export default function MasterpieceStage({
 
   return (
     <div ref={rootRef} className="contents ms-masterpiece" data-testid="ambient-masterpiece" data-scene={theme} data-mood={sceneMoods[theme]}>
-      <div className="fixed inset-0 overflow-hidden z-[-1] select-none" style={{ opacity: opacityScale }}>
+      <div data-ambient-layer="true" className="fixed inset-0 overflow-hidden z-[-1] select-none" style={{ opacity: opacityScale }}>
           {/* ===== STYLE 4: «Шедевр» (Halloween Samhain Nocturne / New Year Winter Solstice) ===== */}
           {isHalloweenMasterpiece && (
             <HalloweenMasterpieceBackdrop
@@ -6125,7 +6125,7 @@ export default function MasterpieceStage({
           {/* туман за карточками */}
           <canvas ref={bgCanvasRef} className="fixed inset-0 z-[-1]" />
           {/* летающее: на компьютере поверх карточек, на телефоне за ними */}
-          <canvas ref={canvasRef} className="fixed inset-0 z-[-1] lg:z-[21]" />
+          <canvas ref={canvasRef} className="fixed inset-0 z-[-1] lg:z-[21]" data-ambient-layer="true" />
         </>
       )}
 
@@ -6296,6 +6296,7 @@ export default function MasterpieceStage({
       )}
 
       <div
+        data-ambient-layer="true"
         className={`fixed right-3 sm:right-5 ${bottomOffsetClass} mb-9 sm:mb-10 z-[-1] lg:z-[22] select-none`}
         style={{ opacity: opacityScale }}
       >

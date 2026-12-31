@@ -126,9 +126,11 @@ test('плейлист по адресу: группы, поиск, избран
   await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(3);
   await expect(channel(page, 'Футбол')).toContainText('адресов: 2');
 
-  await panel(page).getByLabel('Группа').selectOption('g:Кино');
+  await panel(page).getByLabel('Группа').click();
+  await page.getByRole('option', { name: /Кино/ }).click();
   await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(2);
-  await panel(page).getByLabel('Группа').selectOption('all');
+  await panel(page).getByLabel('Группа').click();
+  await page.getByRole('option', { name: /Все группы/ }).click();
   await panel(page).getByLabel('Найти канал').fill('ФУТ');
   await expect(panel(page).getByTestId('iptv-channel')).toHaveCount(1);
   await panel(page).getByLabel('Найти канал').fill('');

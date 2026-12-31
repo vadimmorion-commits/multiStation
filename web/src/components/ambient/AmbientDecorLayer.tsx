@@ -1523,6 +1523,7 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
       {!isOff && (
         <div
           className="fixed inset-0 pointer-events-none overflow-hidden z-[-1] select-none transition-opacity duration-200"
+          data-ambient-layer="true"
           style={{ opacity: opacityScale }}
           aria-hidden="true"
           data-ambient-theme={theme}
@@ -1824,7 +1825,7 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
       {!isOff && !effectiveStatic && usesCanvasParticles && (
         <canvas
           ref={canvasRef}
-          className="fixed inset-0 pointer-events-none z-[18]"
+          className="fixed inset-0 pointer-events-none z-[18]" data-ambient-layer="true"
           aria-hidden="true"
         />
       )}
@@ -1864,6 +1865,7 @@ const AmbientDecorLayer: React.FC<AmbientDecorLayerProps> = ({
         <div
           ref={heroRef}
           className={`fixed right-3 sm:right-5 ${bottomOffsetClass} z-[22] pointer-events-none select-none transition-opacity duration-200`}
+          data-ambient-layer="true"
           style={{ opacity: opacityScale }}
         >
           {theme === 'christmas' ? (

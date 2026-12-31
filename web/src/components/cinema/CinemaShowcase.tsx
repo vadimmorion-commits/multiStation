@@ -20,15 +20,70 @@ const clock = (sec: number) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
 };
 
-/** Название для показа: без номера в списке и служебных приписок плейлиста. Само имя канала не меняется. */
-export const shownName = (name: string) => {
-  const clean = name.replace(/^\d+\.\s+/, '').replace(/\s+\d{4}-\d\d-\d\d\s[\s\S]*$/, '');
-  // «Название|2013|Жанр|Страна»: на карточке хватает названия (полное — в подсказке).
-  const first = clean.split('|')[0].trim();
-  return (/\p{L}{3}/u.test(first) ? first : clean) || name;
+export interface ParsedChannelMeta {
+  /** Очищенное название канала для отображения (без служебных тегов плейлиста). */
+  cleanName: string;
+  /** Короткие теги, вынесенные из скобок: регион, качество, жанры (до 3 штук). */
+  tags: string[];
+}
+
+/**
+ * Разбирает служебный «мусор» из имён каналов M3U/IPTV плейлистов:
+ *   «BCU TruMotion HD [RU] [ movies ]» → { cleanName: 'BCU TruMotion HD', tags: ['RU', 'movies'] }
+ *   «Россия-24 (1080p) Ⓢ» → { cleanName: 'Россия-24', tags: ['1080p'] }
+ *   «Название|2013|Жанр|Страна» → { cleanName: 'Название', tags: ['2013', 'Жанр'] }
+ * Исходное поле `c.name` НЕ меняется и сохраняется в `title` / `aria-label`.
+ */
+export const parseChannelMeta = (raw: string): ParsedChannelMeta => {
+  const tags: string[] = [];
+  const pushTag = (v: string) => {
+    const t = v.trim();
+    if (!t || t.length > 22) return;
+    if (!tags.some((x) => x.toLowerCase() === t.toLowerCase())) tags.push(t);
+  };
+
+  let s = raw
+    .replace(/^\d+\.\s+/, '')
+    .replace(/\s+\d{4}-\d\d-\d\d\s[\s\S]*$/, '')
+    .replace(/[ⓈⓊⒽⒹ]+/gu, ' ')
+    .trim();
+
+  // «Название|2013|Жанр|Страна»
+  if (s.includes('|')) {
+    const parts = s.split('|').map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 1 && /\p{L}{2}/u.test(parts[0])) {
+      s = parts[0];
+      parts.slice(1, 3).forEach(pushTag);
+    }
+  }
+
+  // Квадратные теги: [RU], [ movies; sport ], [Geo-blocked]
+  s = s.replace(/\[([^\]]{1,48})\]/g, (_m, inner: string) => {
+    inner.split(/[;,/|]/).forEach(pushTag);
+    return ' ';
+  });
+
+  // Скобки с качеством / регионом / меткой потока: (1080p), (720p), (HD), (RU), (4K)
+  s = s.replace(/\(([^)]{1,24})\)/g, (full, inner: string) => {
+    const trimmed = inner.trim();
+    if (/^(?:\d{3,4}p|4k|8k|hd|fhd|uhd|sd|hevc|h\.?26[45]|ru|en|ua|kz|by|geo[- ]?blocked|not 24\/7|adaptive|backup|alt)$/i.test(trimmed)) {
+      pushTag(trimmed);
+      return ' ';
+    }
+    return full;
+  });
+
+  // Чистим оборванные хвосты вида «[ movies» и двойные пробелы
+  s = s.replace(/\s*\[[^\]]*$/g, '').replace(/\s{2,}/g, ' ').trim();
+
+  const cleanName = (/\p{L}{2}|\p{N}{2}/u.test(s) ? s : raw).trim();
+  return { cleanName, tags: tags.slice(0, 3) };
 };
 
-/** Обложка-заглушка: буквы названия на цвете, который зависит только от названия. */
+/** Название для показа: без номера в списке и служебных приписок плейлиста. Само имя канала не меняется. */
+export const shownName = (name: string) => parseChannelMeta(name).cleanName;
+
+/** Обложка-заглушка: буквы названия на спокойном градиенте, зависящем только от названия. */
 export const LetterArt: React.FC<{ name: string; className?: string }> = ({ name, className = '' }) => {
   const words = name.replace(/[^\p{L}\p{N} ]+/gu, ' ').trim().split(/\s+/);
   const letters = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2)).toUpperCase();
@@ -37,10 +92,12 @@ export const LetterArt: React.FC<{ name: string; className?: string }> = ({ name
   return (
     <div
       aria-hidden="true"
-      className={`w-full h-full flex items-center justify-center text-white font-bold tracking-wide ${className}`}
-      style={{ background: `linear-gradient(135deg, hsl(${hue} 45% 34%), hsl(${(hue + 50) % 360} 50% 18%))` }}
+      className={`w-full h-full flex items-center justify-center text-white/95 font-bold tracking-wider select-none relative overflow-hidden ${className}`}
+      style={{
+        background: `radial-gradient(90% 80% at 25% 20%, hsl(${hue} 48% 36%), transparent 72%), linear-gradient(135deg, hsl(${hue} 40% 24%), hsl(${(hue + 48) % 360} 44% 14%))`,
+      }}
     >
-      {letters}
+      <span className="drop-shadow-sm">{letters}</span>
     </div>
   );
 };
@@ -122,13 +179,13 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, pos
   const meta = (v: VideoItem) => [v.durationSec ? clock(v.durationSec) : '', v.folder, v.codec.toUpperCase()].filter(Boolean).join(' · ');
 
   const videoCard = (v: VideoItem) => (
-    <li key={v.id} className="w-48 sm:w-64 shrink-0 snap-start">
+    <li key={v.id} className="w-48 sm:w-60 shrink-0 snap-start">
       <button
         type="button"
         data-cinema-card
         data-testid="cinema-video"
         onClick={() => setDetails(v)}
-        className="ms-card ms-interactive-card group w-full overflow-hidden text-left cursor-pointer"
+        className="ms-card ms-interactive-card group w-full overflow-hidden text-left cursor-pointer border border-[var(--border-hairline)] hover:border-[var(--border-strong)] transition-colors"
       >
         <span className="ms-poster-sheen relative block aspect-video bg-black overflow-hidden">
           <Poster video={v} />
@@ -141,7 +198,7 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, pos
             </span>
           )}
         </span>
-        <span className="block p-2">
+        <span className="block p-2.5">
           <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{v.title}</span>
           <span className="block h-4 mt-0.5 text-[11px] text-[var(--text-muted)] tabular-nums">{v.durationSec > 0 ? clock(v.durationSec) : ''}</span>
         </span>
@@ -149,41 +206,50 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, pos
     </li>
   );
 
-  const channelCard = (c: IptvChannel, forgettable = false) => (
-    <li key={c.id} className="relative w-36 sm:w-48 shrink-0 snap-start">
-      {forgettable && !child && (
+  const channelCard = (c: IptvChannel, forgettable = false) => {
+    const parsed = parseChannelMeta(c.name);
+    const subtitle = c.dead
+      ? t('не отвечает', 'not responding')
+      : [c.group, ...parsed.tags].filter(Boolean).join(' · ');
+    return (
+      <li key={c.id} className="relative w-40 sm:w-48 shrink-0 snap-start">
+        {forgettable && !child && (
+          <button
+            type="button"
+            onClick={() => setForgetting(c)}
+            className="absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center cursor-pointer hover:bg-black/90 transition-colors"
+            aria-label={`${t('Забыть', 'Forget')}: ${c.name}`}
+            title={t('Убрать из «Продолжить смотреть»', 'Remove from “Continue watching”')}
+            data-testid="cinema-forget"
+          >
+            <Icon name="x" size={13} />
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => setForgetting(c)}
-          className="absolute top-1 right-1 z-10 w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center cursor-pointer hover:bg-black/90"
-          aria-label={`${t('Забыть', 'Forget')}: ${c.name}`}
-          title={t('Убрать из «Продолжить смотреть»', 'Remove from “Continue watching”')}
-          data-testid="cinema-forget"
+          data-cinema-card
+          data-testid="cinema-channel"
+          onClick={() => tv.play(iptvItem(c))}
+          aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
+          aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
+          className="ms-card ms-interactive-card w-full overflow-hidden text-left cursor-pointer border border-[var(--border-hairline)] hover:border-[var(--border-strong)] transition-colors"
+          title={c.name}
         >
-          <Icon name="x" size={13} />
+          <span className={`ms-poster-sheen relative block aspect-video overflow-hidden ${c.dead ? 'opacity-50 grayscale' : ''}`}>
+            <LetterArt name={parsed.cleanName} className="text-2xl" />
+            <span className="absolute left-1.5 bottom-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-medium">
+              {t('ТВ', 'TV')}
+            </span>
+          </span>
+          {/* Точка будущего подключения телепрограммы (EPG): строка под названием пока показывает группу/теги */}
+          <span className="block p-2.5">
+            <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{parsed.cleanName}</span>
+            <span className="block h-4 mt-0.5 text-[11px] text-[var(--text-muted)] truncate">{subtitle || ' '}</span>
+          </span>
         </button>
-      )}
-      <button
-        type="button"
-        data-cinema-card
-        data-testid="cinema-channel"
-        onClick={() => tv.play(iptvItem(c))}
-        aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
-        aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
-        className="ms-card ms-interactive-card w-full overflow-hidden text-left cursor-pointer"
-        title={c.name}
-      >
-        <span className="ms-poster-sheen relative block aspect-video overflow-hidden">
-          <LetterArt name={shownName(c.name)} className="text-2xl" />
-          <span className="absolute left-1.5 bottom-1.5 px-1.5 py-0.5 rounded-md bg-black/60 text-white text-[10px]">{t('ТВ', 'TV')}</span>
-        </span>
-        <span className="block p-2">
-          <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{shownName(c.name)}</span>
-          <span className="block h-4 text-[11px] text-[var(--text-muted)] truncate">{c.dead ? t('не отвечает', 'not responding') : c.group || ' '}</span>
-        </span>
-      </button>
-    </li>
-  );
+      </li>
+    );
+  };
 
   // Крупный баннер: что продолжить, иначе что смотрели, иначе самое новое.
   const hero: { video?: VideoItem; channel?: IptvChannel } | null = continued[0]
@@ -196,30 +262,58 @@ export const CinemaShowcase: React.FC<Props> = ({ lang, part, child, videos, pos
           ? { video: newest[0] }
           : null;
 
+  const heroMeta = hero?.channel ? parseChannelMeta(hero.channel.name) : null;
+
   return (
     <div className="space-y-5 empty:hidden" data-testid="cinema-showcase">
       {hero && !tv.item && (
-        <section className="ms-card overflow-hidden relative" data-testid="cinema-hero" aria-label={t('Сейчас', 'Featured')}>
-          <div className="relative h-44 sm:h-60 lg:h-72 bg-black">
-            {hero.video ? <Poster video={hero.video} /> : <LetterArt name={hero.channel!.name} className="text-6xl opacity-90" />}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
-            <div className="absolute inset-x-0 bottom-0 p-3 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-4 text-white">
-              <div className="min-w-0">
-                <div className="text-[11px] uppercase tracking-wider text-white/75">
-                  {hero.video
-                    ? started(hero.video)
-                      ? t('Продолжить просмотр', 'Continue watching')
-                      : t('Новое в медиатеке', 'New in your library')
-                    : seen[0]
-                      ? t('Вы смотрели', 'Recently watched')
-                      : t('Избранный канал', 'Favourite channel')}
+        <section
+          className="ms-card overflow-hidden relative border border-[var(--border-hairline)]"
+          data-testid="cinema-hero"
+          aria-label={t('Сейчас', 'Featured')}
+        >
+          <div className="relative h-40 sm:h-52 lg:h-60 bg-black">
+            {hero.video ? (
+              <Poster video={hero.video} />
+            ) : (
+              <LetterArt name={heroMeta!.cleanName} className="text-7xl sm:text-8xl opacity-90" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/10" />
+            <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-3 text-white">
+              <div className="min-w-0 space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-white/80">
+                  <span>
+                    {hero.video
+                      ? started(hero.video)
+                        ? t('Продолжить просмотр', 'Continue watching')
+                        : t('Новое в медиатеке', 'New in your library')
+                      : seen[0]
+                        ? t('Вы смотрели', 'Recently watched')
+                        : t('Избранный канал', 'Favourite channel')}
+                  </span>
                 </div>
-                <h2 className="text-lg sm:text-2xl font-semibold leading-tight line-clamp-2 break-words">{hero.video?.title ?? hero.channel!.name}</h2>
-                <div className="text-xs text-white/75 truncate tabular-nums">
-                  {hero.video ? meta(hero.video) : hero.channel!.group}
+                <h2
+                  className="text-lg sm:text-2xl font-bold leading-tight line-clamp-2 break-words"
+                  title={hero.video?.title ?? hero.channel!.name}
+                >
+                  {hero.video?.title ?? heroMeta!.cleanName}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-white/80">
+                  {hero.video ? (
+                    <span className="tabular-nums">{meta(hero.video)}</span>
+                  ) : (
+                    <>
+                      {hero.channel!.group && <span>{hero.channel!.group}</span>}
+                      {heroMeta!.tags.map((tag) => (
+                        <span key={tag} className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-medium">
+                          {tag}
+                        </span>
+                      ))}
+                    </>
+                  )}
                 </div>
               </div>
-              <div className="flex gap-2 shrink-0">
+              <div className="flex flex-wrap gap-2 shrink-0">
                 <button
                   type="button"
                   data-cinema-card
@@ -328,7 +422,8 @@ const Shelf: React.FC<{ lang: Lang; title: string; testId: string; action?: Reac
   const [can, setCan] = useState({ back: false, forward: false });
   const drag = useRef<{ x: number; left: number; moved: boolean } | null>(null);
   const measure = () => {
-    const el = track.current!;
+    const el = track.current;
+    if (!el) return;
     const back = el.scrollLeft > 4;
     const forward = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
     setCan((now) => (now.back === back && now.forward === forward ? now : { back, forward }));
@@ -353,7 +448,7 @@ const Shelf: React.FC<{ lang: Lang; title: string; testId: string; action?: Reac
     };
   }, [children]);
   const scroll = (dir: number) => track.current!.scrollBy({ left: dir * track.current!.clientWidth * 0.8, behavior: 'smooth' });
-  const arrow = 'hidden sm:flex absolute top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full bg-black/75 text-white items-center justify-center shadow-xl cursor-pointer hover:bg-black';
+  const arrow = 'hidden sm:flex absolute top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/75 border border-white/15 text-white items-center justify-center shadow-xl cursor-pointer hover:bg-black transition-colors';
   return (
     <section className="space-y-2" data-testid={testId}>
       <div className="flex items-center justify-between gap-2 min-h-8">
@@ -397,13 +492,13 @@ const Shelf: React.FC<{ lang: Lang; title: string; testId: string; action?: Reac
           {children}
         </ul>
         {can.back && (
-          <button type="button" onClick={() => scroll(-1)} className={`${arrow} left-0`} aria-label={lang === 'ru' ? `Назад по полке «${title}»` : `Scroll “${title}” back`}>
-            <Icon name="chevron-left" size={22} />
+          <button type="button" onClick={() => scroll(-1)} className={`${arrow} left-1`} aria-label={lang === 'ru' ? `Назад по полке «${title}»` : `Scroll “${title}” back`}>
+            <Icon name="chevron-left" size={20} />
           </button>
         )}
         {can.forward && (
-          <button type="button" onClick={() => scroll(1)} className={`${arrow} right-0`} aria-label={lang === 'ru' ? `Дальше по полке «${title}»` : `Scroll “${title}” forward`}>
-            <Icon name="chevron-right" size={22} />
+          <button type="button" onClick={() => scroll(1)} className={`${arrow} right-1`} aria-label={lang === 'ru' ? `Дальше по полке «${title}»` : `Scroll “${title}” forward`}>
+            <Icon name="chevron-right" size={20} />
           </button>
         )}
       </div>

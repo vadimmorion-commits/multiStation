@@ -5,6 +5,7 @@ import { errorText } from '../lib/humanError';
 import { Lang } from '../types';
 import { Icon } from './Icons';
 import { SoftNotice } from './SoftNotice';
+import { StyledSelect } from './StyledSelect';
 
 interface VideoSource {
   id: number;
@@ -162,20 +163,47 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
   result?.skipped.forEach((s) => skippedByReason.set(s.reason, [...(skippedByReason.get(s.reason) ?? []), s.n]));
 
   const header = (
-    <div className="space-y-1">
-      <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Источники видео', 'Video sources')}</h2>
-      <p className="text-xs text-[var(--text-secondary)]">
-        {t(
-          'Свои адреса (видео, плейлисты, потоки) для раздела «Кинотеатр». Хранятся только на этом устройстве, готовых ссылок нет; по адресу обращаются, только когда вы его открываете.',
-          'Your own addresses (videos, playlists, streams) for the Cinema section. Stored on this device only, none are bundled; an address is contacted only when you open it.',
-        )}
-      </p>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="space-y-0.5 min-w-0 flex-1">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Источники видео', 'Video sources')}</h2>
+        <p className="text-xs text-[var(--text-secondary)]">
+          {t(
+            'Свои адреса (видео, порталы, потоки) для «Кинотеатра». Хранятся только на этом устройстве.',
+            'Your own addresses (videos, portals, streams) for Cinema. Stored on this device only.',
+          )}
+        </p>
+      </div>
+      {!child && !refused && data && (
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <button type="button" onClick={() => openForm()} className="ms-btn-primary text-xs" aria-label={t('Добавить источник', 'Add source')}>
+            <Icon name="plus" size={14} />
+            <span>{t('Добавить', 'Add')}</span>
+          </button>
+          <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="ms-btn-secondary text-xs disabled:opacity-50">
+            <Icon name="upload" size={14} />
+            <span>{t('Импорт', 'Import')}</span>
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,.txt,application/json,text/plain"
+            className="hidden"
+            data-testid="video-sources-file"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              // Сброс, чтобы тот же файл можно было выбрать ещё раз.
+              e.target.value = '';
+              if (file) void importFile(file);
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 
   if (child || refused) {
     return (
-      <section className="ms-card p-5 sm:p-6 space-y-4" data-testid="video-sources">
+      <section className="ms-card p-4 sm:p-5 space-y-3" data-testid="video-sources">
         {header}
         <SoftNotice kind="info" testId="child-notice-video-sources">
           {t('Это детский профиль. Источники видео настраивает взрослый.', 'This is a child profile. Video sources are set up by an adult.')}
@@ -185,7 +213,7 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
   }
 
   return (
-    <section className="ms-card p-5 sm:p-6 space-y-4" data-testid="video-sources">
+    <section className="ms-card p-4 sm:p-5 space-y-3 border border-[var(--border-hairline)]" data-testid="video-sources">
       {header}
 
       {loadError && (
@@ -201,57 +229,32 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
       {data && (
         <>
           {data.sources.length > 0 && (
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">{t('Активный источник', 'Active source')}</span>
-              <select
-                className="ms-input text-sm"
-                value={data.active_id ?? ''}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs font-medium text-[var(--text-secondary)] shrink-0">
+                {t('Активный источник', 'Active source')}:
+              </span>
+              <StyledSelect
+                compact
                 disabled={busy}
-                onChange={(e) =>
-                  send('/api/video-sources/active', 'PUT', { id: e.target.value ? Number(e.target.value) : null }, (err) =>
+                ariaLabel={t('Активный источник', 'Active source')}
+                value={data.active_id === null ? '' : String(data.active_id)}
+                onChange={(v) =>
+                  send('/api/video-sources/active', 'PUT', { id: v ? Number(v) : null }, (err) =>
                     setError(explain(err, 'save')),
                   )
                 }
-              >
-                <option value="">{t('— не выбран —', '— none —')}</option>
-                {data.sources.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={[
+                  { value: '', label: t('— не выбран —', '— none —') },
+                  ...data.sources.map((s) => ({
+                    value: String(s.id),
+                    label: s.name,
+                    sublabel: s.url,
+                  })),
+                ]}
+                className="min-w-[200px] max-w-full sm:max-w-[340px]"
+              />
+            </div>
           )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => openForm()} className="ms-btn-primary text-xs">
-              <Icon name="plus" size={14} />
-              <span>{t('Добавить источник', 'Add source')}</span>
-            </button>
-            <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="ms-btn-secondary text-xs disabled:opacity-50">
-              <Icon name="upload" size={14} />
-              <span>{t('Импорт из файла', 'Import from file')}</span>
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".json,.txt,application/json,text/plain"
-              className="hidden"
-              data-testid="video-sources-file"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                // Сброс, чтобы тот же файл можно было выбрать ещё раз.
-                e.target.value = '';
-                if (file) void importFile(file);
-              }}
-            />
-          </div>
-          <p className="text-[11px] text-[var(--text-muted)] break-words">
-            {t(
-              'Файл — JSON-массив вида [{"name": "…", "url": "…"}] или текст: по одному адресу на строку, можно «название | адрес». До 256 КБ, в списке до 200 источников.',
-              'The file is a JSON array like [{"name": "…", "url": "…"}] or plain text with one address per line, optionally "name | address". Up to 256 KB, 200 sources in the list.',
-            )}
-          </p>
 
           {error && <SoftNotice>{error}</SoftNotice>}
           {result && (
@@ -274,31 +277,39 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
               onSubmit={save}
               noValidate
               aria-label={editing ? t('Изменение источника', 'Edit source') : t('Новый источник', 'New source')}
-              className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-elevated)] p-4 space-y-3"
+              className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-subtle)]/50 p-4 space-y-3"
             >
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">{t('Название', 'Name')}</span>
-                <input type="text" value={name} maxLength={100} autoFocus onChange={(e) => setName(e.target.value)} className="ms-input text-sm" />
-              </label>
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">{t('Адрес', 'Address')}</span>
-                <input
-                  type="text"
-                  inputMode="url"
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  className="ms-input text-sm font-mono"
-                />
-              </label>
-              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]" data-testid="msx-howto">
-                {t(
-                  'Портал Media Station X: впишите тот же адрес, что вводите на телевизоре (например, http://example.com/portal), сохраните и нажмите «Смотреть» в «Кинотеатре». Откроется отдельное окно со сторонней веб-версией портала; программа не отвечает за то, что он показывает.',
-                  'Media Station X portal: type the same address you enter on the TV (for example, http://example.com/portal), save it and press Play in Cinema. A separate window opens with the third-party web version of the portal; the app is not responsible for what the portal shows.',
-                )}
-              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">{t('Название', 'Name')}</span>
+                  <input type="text" value={name} maxLength={100} autoFocus onChange={(e) => setName(e.target.value)} className="ms-input text-sm w-full" />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">{t('Адрес', 'Address')}</span>
+                  <input
+                    type="text"
+                    inputMode="url"
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    className="ms-input text-sm font-mono w-full"
+                  />
+                </label>
+              </div>
+              <details className="ms-details">
+                <summary className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                  <Icon name="chevron-right" className="w-3 h-3 transition-transform ms-details-chevron" />
+                  <span>{t('Как подключить портал Media Station X', 'How to add a Media Station X portal')}</span>
+                </summary>
+                <p className="pt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]" data-testid="msx-howto">
+                  {t(
+                    'Портал Media Station X: впишите тот же адрес, что вводите на телевизоре (например, http://example.com/portal), сохраните и нажмите «Смотреть» в «Кинотеатре». Откроется отдельное окно со сторонней веб-версией портала; программа не отвечает за то, что он показывает.',
+                    'Media Station X portal: type the same address you enter on the TV (for example, http://example.com/portal), save it and press Play in Cinema. A separate window opens with the third-party web version of the portal; the app is not responsible for what the portal shows.',
+                  )}
+                </p>
+              </details>
               {formError && <SoftNotice>{formError}</SoftNotice>}
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={closeForm} className="ms-btn-ghost text-xs py-2 px-3">
@@ -313,18 +324,25 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
           )}
 
           {data.sources.length === 0 ? (
-            <div className="py-8 px-4 text-center rounded-xl border border-dashed border-[var(--border-strong)] text-sm text-[var(--text-muted)]">
+            <div className="py-6 px-4 text-center rounded-xl border border-dashed border-[var(--border-strong)] text-xs text-[var(--text-muted)]">
               {t('Список источников пуст', 'No video sources yet')}
             </div>
           ) : (
             <ul className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-xl overflow-hidden">
               {data.sources.map((s) => (
-                <li key={s.id} className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="text-sm font-semibold text-[var(--text-primary)] truncate">{s.name}</div>
+                <li key={s.id} className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[var(--bg-subtle)]/30">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-semibold text-[var(--text-primary)] truncate">{s.name}</span>
+                      {data.active_id === s.id && (
+                        <span className="rounded-md bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 text-[10px] font-medium">
+                          {t('активный', 'active')}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-[var(--text-secondary)] truncate font-mono">{s.url}</div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <div className="flex items-center gap-1 shrink-0 flex-wrap">
                     <button type="button" onClick={() => openForm(s)} className="ms-btn-ghost text-xs py-1.5 px-2.5">
                       <Icon name="pencil" size={13} />
                       <span>{t('Изменить', 'Edit')}</span>
@@ -359,6 +377,19 @@ export const VideoSourcesPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
               ))}
             </ul>
           )}
+
+          <details className="ms-details">
+            <summary className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+              <Icon name="chevron-right" className="w-3 h-3 transition-transform ms-details-chevron" />
+              <span>{t('Формат файла импорта (JSON / TXT)', 'Import file format (JSON / TXT)')}</span>
+            </summary>
+            <p className="pt-1.5 text-[11px] text-[var(--text-muted)] break-words">
+              {t(
+                'Файл — JSON-массив вида [{"name": "…", "url": "…"}] или текст: по одному адресу на строку, можно «название | адрес». До 256 КБ, в списке до 200 источников.',
+                'The file is a JSON array like [{"name": "…", "url": "…"}] or plain text with one address per line, optionally "name | address". Up to 256 KB, 200 sources in the list.',
+              )}
+            </p>
+          </details>
         </>
       )}
     </section>

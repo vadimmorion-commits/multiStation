@@ -58,6 +58,8 @@ test('«Да, удалить»: ход, крупный итог, он переж
     await page.keyboard.type('Положение и мой ПК');
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: 'Мой ПК', exact: true }).click();
+    await page.getByTestId('pc-tab-cleanup').click();
+    await page.getByTestId('pc-tab-cleanup').click();
     await expect(page.getByTestId('pc-cleanup')).toBeVisible({ timeout: 20_000 });
   };
   await page.goto(url);
@@ -67,6 +69,7 @@ test('«Да, удалить»: ход, крупный итог, он переж
   test.skip(!!viewOnly, 'компьютер организации: очистка здесь только показывается');
   await openMyPc();
 
+  await page.getByTestId('pc-tab-cleanup').click();
   await page.getByTestId('pc-cleanup-scan').click();
   const item = page.getByTestId('pc-cleanup-item-crash_dumps');
   // Прежде чем что-то удалять: узел действительно смотрит во временную папку.
@@ -87,5 +90,6 @@ test('«Да, удалить»: ход, крупный итог, он переж
   await page.reload();
   await page.waitForLoadState('networkidle');
   await openMyPc();
+  await page.getByTestId('pc-tab-cleanup').click();
   await expect(page.getByTestId('pc-cleanup-result')).toContainText(`Удалено файлов: ${FILES}`);
 });

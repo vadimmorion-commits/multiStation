@@ -788,6 +788,7 @@ export const ChristmasPerimeterGarland: React.FC<{
     <>
       <div
         className="fixed inset-x-0 top-0 pointer-events-none z-[31] select-none transition-opacity duration-300 overflow-hidden"
+        data-ambient-layer="true"
         style={{ opacity: trimOpacity, height: `${svgH + 14}px` }}
         data-garland-mode={mode}
         data-garland-variant={trim.isCompact ? 'micro-phone' : 'fairy-top'}

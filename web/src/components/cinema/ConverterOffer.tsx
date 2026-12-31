@@ -46,6 +46,7 @@ export const ConverterOffer: React.FC<{ lang: Lang; manage?: boolean; onInstalle
 
   if (!state?.supported || (!manage && state.installed && !started)) return null;
   const mb = Math.round(state.size / 1_000_000);
+  const pct = state.size > 0 ? Math.min(100, Math.round((state.received / state.size) * 100)) : 0;
   const problems = {
     network: t('Не удалось скачать. Проверьте интернет и попробуйте снова.', 'Download failed. Check the internet and try again.'),
     disk: t('Не удалось записать файл: проверьте место на диске.', 'Could not write the file: check the free disk space.'),
@@ -53,28 +54,72 @@ export const ConverterOffer: React.FC<{ lang: Lang; manage?: boolean; onInstalle
     unpack: t('Не удалось распаковать. Возможно, файл остановил антивирус.', 'Could not unpack. An antivirus may have stopped the file.'),
   };
 
+  if (manage) {
+    return (
+      <section className="ms-card p-4 sm:p-5 space-y-2.5 text-xs border border-[var(--border-hairline)]" data-testid="converter">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Конвертер видео', 'Video converter')}</h2>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                  state.installed
+                    ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                }`}
+              >
+                {state.installing ? `${pct}%` : state.installed ? t('установлен', 'installed') : t('не установлен', 'not installed')}
+              </span>
+            </div>
+            <p className="text-[var(--text-secondary)]">
+              {t(
+                `Отдельная программа FFmpeg (GPL), ${mb} МБ с GitHub. Нужна для каналов с форматом, который окно не разбирает (нагружает ПК во время показа).`,
+                `Separate FFmpeg program (GPL), ${mb} MB from GitHub. Needed for channels this window cannot decode (uses CPU while playing).`,
+              )}
+            </p>
+          </div>
+          <div className="shrink-0">
+            {state.installing ? null : state.installed ? (
+              <button type="button" className="ms-btn-secondary text-xs" onClick={() => act('DELETE')}>
+                {t('Удалить', 'Remove')}
+              </button>
+            ) : (
+              <button type="button" className="ms-btn-secondary text-xs" onClick={() => act('POST')}>
+                {t(`Скачать (${mb} МБ)`, `Download (${mb} MB)`)}
+              </button>
+            )}
+          </div>
+        </div>
+        {state.installing && (
+          <div className="space-y-1" role="status">
+            <progress className="block w-full accent-[var(--accent)]" max={100} value={pct} />
+            <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              {t(`Скачиваю: ${Math.round(state.received / 1_000_000)} из ${mb} МБ`, `Downloading: ${Math.round(state.received / 1_000_000)} of ${mb} MB`)}
+            </p>
+          </div>
+        )}
+        {(error || state.problem) && <p role="alert" className="text-[var(--status-warn)]">{error || problems[state.problem!]}</p>}
+      </section>
+    );
+  }
+
   return (
-    <div className={`space-y-2 text-xs ${manage ? 'ms-card p-4' : 'max-w-md text-white'}`} data-testid="converter">
-      {manage && <div className="text-sm font-medium text-[var(--text-primary)]">{t('Конвертер видео', 'Video converter')}</div>}
-      <p className={manage ? 'text-[var(--text-secondary)]' : ''}>
+    <div className="space-y-2 text-xs max-w-md text-white rounded-xl bg-white/10 border border-white/15 p-3" data-testid="converter">
+      <p>
         {t(
           `Нужен для каналов, картинку которых окно не разбирает. Это отдельная программа FFmpeg (GPL), скачивается с GitHub: ${mb} МБ. Пока идёт такой канал, она нагружает компьютер.`,
           `Needed for channels whose picture this window cannot decode. A separate program, FFmpeg (GPL), downloaded from GitHub: ${mb} MB. It loads the computer while such a channel plays.`,
         )}
       </p>
       {state.installing ? (
-        <p role="status">{t(`Скачиваю: ${Math.round(state.received / 1_000_000)} из ${mb} МБ`, `Downloading: ${Math.round(state.received / 1_000_000)} of ${mb} MB`)}</p>
-      ) : state.installed ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span>{t('Установлен.', 'Installed.')}</span>
-          {manage && (
-            <button type="button" className="ms-btn-secondary text-xs" onClick={() => act('DELETE')}>
-              {t('Удалить', 'Remove')}
-            </button>
-          )}
+        <div className="space-y-1" role="status">
+          <progress className="block w-full accent-[var(--accent)]" max={100} value={pct} />
+          <p className="tabular-nums">{t(`Скачиваю: ${Math.round(state.received / 1_000_000)} из ${mb} МБ`, `Downloading: ${Math.round(state.received / 1_000_000)} of ${mb} MB`)}</p>
         </div>
+      ) : state.installed ? (
+        <span>{t('Установлен.', 'Installed.')}</span>
       ) : (
-        <button type="button" className={`${manage ? 'ms-btn-secondary' : 'ms-btn-primary'} text-xs`} onClick={() => act('POST')}>
+        <button type="button" className="ms-btn-primary text-xs" onClick={() => act('POST')}>
           {t(`Скачать конвертер (${mb} МБ)`, `Download the converter (${mb} MB)`)}
         </button>
       )}

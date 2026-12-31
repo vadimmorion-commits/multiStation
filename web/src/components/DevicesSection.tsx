@@ -1,4 +1,5 @@
-import { PcDisk, PcDrivers } from './PcScan';
+import { PcDisk, PcDrivers } from './PcScan';
+import { themeColors } from '../lib/themeColors';
 import { PcCleanup, PcHealth, PcStartup } from './PcCare';
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppSettings } from '../types';
@@ -8,6 +9,7 @@ import { errorText, ErrorContext } from '../lib/humanError';
 import { SoftNotice } from './SoftNotice';
 import { notifyError } from '../lib/notify';
 import { ElevatedStrip, PcCareTweaks } from './PcCareTweaks';
+import { StyledSelect } from './StyledSelect';
 
 interface Props {
   settings: AppSettings;
@@ -67,7 +69,7 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
         onNotify(
           enabled
             ? ru ? 'Передача положения включена' : 'Location sharing turned on'
-            : ru ? 'Передача положения выключена' : 'Location sharing turned off'
+            : ru ? 'Передача положения выключена' : 'Location sharing turned off',
         );
         load();
       })
@@ -91,7 +93,7 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
         onNotify(
           ru
             ? 'Не получилось определить положение. Разрешите доступ к геолокации в браузере'
-            : 'Could not determine the location. Allow location access in the browser'
+            : 'Could not determine the location. Allow location access in the browser',
         ),
     );
   };
@@ -118,10 +120,10 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
       .catch((e) => notifyError(e, 'save'));
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {error && <SoftNotice>{error}</SoftNotice>}
       {share && (
-        <section className="ms-card p-5 space-y-3">
+        <section className="ms-card p-4 sm:p-5 space-y-3">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Это устройство' : 'This device'}</h2>
           <p className="text-xs text-[var(--text-secondary)]">
             {ru ? 'Передача положения: ' : 'Location sharing: '}
@@ -130,7 +132,7 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
             {share.tls_enabled ? (ru ? ' (включён)' : ' (enabled)') : ru ? ' (сейчас выключен)' : ' (currently off)'}.
           </p>
           <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
-            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+            <input type="checkbox" className="accent-[var(--accent)]" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             {share.role === 'child'
               ? ru ? 'Согласие родителя на передачу положения' : 'Parent consent to share the location'
               : ru ? 'Я согласен(на) делиться положением' : 'I agree to share my location'}
@@ -148,7 +150,7 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
         </section>
       )}
 
-      <section className="ms-card p-5 space-y-3">
+      <section className="ms-card p-4 sm:p-5 space-y-3">
         <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Устройства семьи' : 'Family devices'}</h2>
         {items.length === 0 && (
           <p className="text-xs text-[var(--text-secondary)]">{ru ? 'Пока никто не делится положением.' : 'Nobody is sharing a location yet.'}</p>
@@ -201,17 +203,23 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
       </section>
 
       {cfg && (
-        <section className="ms-card p-5 space-y-3">
+        <section className="ms-card p-4 sm:p-5 space-y-3">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'История маршрутов' : 'Route history'}</h2>
           <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-primary)]">
-            <label className="flex items-center gap-2">
-              {ru ? 'Хранить' : 'Keep'}
-              <select className="ms-input" value={cfg.history} onChange={(e) => saveCfg({ history: e.target.value })}>
-                <option value="off">{ru ? 'не хранить' : 'do not keep'}</option>
-                <option value="week">{ru ? 'неделю' : 'a week'}</option>
-                <option value="month">{ru ? 'месяц' : 'a month'}</option>
-              </select>
-            </label>
+            <div className="flex items-center gap-2">
+              <span>{ru ? 'Хранить' : 'Keep'}</span>
+              <StyledSelect
+                compact
+                ariaLabel={ru ? 'Хранить историю маршрутов' : 'Keep route history'}
+                value={cfg.history}
+                onChange={(v) => saveCfg({ history: v })}
+                options={[
+                  { value: 'off', label: ru ? 'не хранить' : 'do not keep' },
+                  { value: 'week', label: ru ? 'неделю' : 'a week' },
+                  { value: 'month', label: ru ? 'месяц' : 'a month' },
+                ]}
+              />
+            </div>
             <label className="flex items-center gap-2">
               {ru ? 'Точки не дольше (часов)' : 'Keep points for (hours)'}
               <input
@@ -237,19 +245,38 @@ const LocationPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = (
 
 // ------------------------------------------------------------------ Мой ПК
 
+type PcTab = 'tweaks' | 'health' | 'startup' | 'cleanup' | 'disk' | 'drivers';
+
+const TESTID_TO_TAB: Record<string, PcTab> = {
+  'pc-sets': 'tweaks',
+  'pc-tweaks': 'tweaks',
+  'pc-history': 'tweaks',
+  'pc-health': 'health',
+  'pc-startup': 'startup',
+  'pc-cleanup': 'cleanup',
+  'pc-disk': 'disk',
+  'pc-drivers': 'drivers',
+};
+
 const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNotify, lang }) => {
   const ru = lang !== 'en';
   // На телефоне вместо разбора дисков Windows — экран Android «Рекомендации по месту».
-  const advisorBridge = (window as unknown as { __dppMedia?: { openStorageAdvisor?: () => void } }).__dppMedia;
-  const advisor = advisorBridge?.openStorageAdvisor ? () => advisorBridge.openStorageAdvisor!() : null;
+  const advisorBridge = (window as unknown as { __dppMedia?: { openStorageAdvisor?: (theme: string) => void } }).__dppMedia;
+  const advisor = advisorBridge?.openStorageAdvisor ? () => advisorBridge.openStorageAdvisor!(themeColors()) : null;
   const [status, setStatus] = useState<any>(null);
   const [catalog, setCatalog] = useState<any>(null);
   const [journal, setJournal] = useState<any[]>([]);
   const [profile, setProfile] = useState<any>(null);
   const [reverted, setReverted] = useState<any[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [drives, setDrives] = useState<any[]>([]);
   const [error, setError] = useState('');
   const [adultOnly, setAdultOnly] = useState(false);
+
+  const [pcTab, setPcTab] = useState<PcTab>('tweaks');
+  const [healthSummary, setHealthSummary] = useState<{ findings: number; bad: number; totalEvents: number } | null>(null);
+  const [cleanupSummary, setCleanupSummary] = useState<{ bytes: number; items: number } | null>(null);
+  const [startupSummary, setStartupSummary] = useState<{ total: number; canDisable: number } | null>(null);
+  const [driversSummary, setDriversSummary] = useState<{ updates: number; problems: number } | null>(null);
 
   const load = useCallback(() => {
     nodeApi('/api/syshelp/status')
@@ -266,8 +293,14 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
     nodeApi('/api/syshelp/journal').then((j) => setJournal(j.items || [])).catch(() => {});
     // Только чтение: не вернула ли Windows что-то из применённого.
     nodeApi('/api/syshelp/recheck').then((r) => setReverted(r?.reverted || [])).catch(() => {});
-  }, []);
+    if (!advisor) {
+      nodeApi('/api/pc/drives')
+        .then((d: any) => setDrives(Array.isArray(d) ? d : []))
+        .catch(() => {});
+    }
+  }, [advisor]);
   useEffect(load, [load]);
+
   // Паспорт читается несколько секунд, поэтому отдельно от остального: экран его не ждёт.
   const loadProfile = useCallback((refresh?: boolean) => {
     if (refresh) setProfile(null);
@@ -277,7 +310,12 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
   }, []);
   useEffect(() => loadProfile(), [loadProfile]);
 
-  /** Снимок размеров; если компьютер на батарее, спрашиваем подтверждение внутри приложения. */
+  const showTweaks = Boolean(catalog && catalog.system_changes_available);
+  useEffect(() => {
+    if (catalog && !catalog.system_changes_available && !advisor && pcTab === 'tweaks') {
+      setPcTab('health');
+    }
+  }, [catalog, advisor, pcTab]);
 
   if (adultOnly)
     return (
@@ -291,8 +329,7 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
       </section>
     );
 
-  // Первая загрузка не удалась: показываем только сообщение. Если панель уже была на экране, единичный сбой
-  // обновления не должен её размонтировать (иначе пропадают результаты твиков и «Откатить всю сессию»).
+  // Первая загрузка не удалась: показываем только сообщение.
   if (error && !status)
     return (
       <section className="ms-card p-5 space-y-2">
@@ -304,10 +341,72 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
     );
 
   const p = status?.power;
-  const showTweaks = catalog && catalog.system_changes_available;
   const viewOnly: string = (ru ? profile?.view_only?.reason : profile?.view_only?.reason_en) || '';
+  const passportText: string = (ru ? profile?.passport?.summary : profile?.passport?.summary_en) || '';
+  const totalFree = drives.reduce((n, d) => n + (Number(d.free) || 0), 0);
+  const totalDisk = drives.reduce((n, d) => n + (Number(d.total) || 0), 0);
+  const usedPct = totalDisk > 0 ? Math.min(100, Math.round(((totalDisk - totalFree) / totalDisk) * 100)) : 0;
+
+  const openSection = (testId: string) => {
+    const target = TESTID_TO_TAB[testId];
+    if (target) setPcTab(target);
+  };
+
+  const allTabs: { id: PcTab; label: string; badge?: string; warn?: boolean; show: boolean }[] = [
+    {
+      id: 'tweaks',
+      label: ru ? 'Оптимизация Windows' : 'Windows tuning',
+      badge: reverted.length > 0 ? String(reverted.length) : status?.tweaks_applied > 0 ? String(status.tweaks_applied) : undefined,
+      warn: reverted.length > 0,
+      show: showTweaks,
+    },
+    {
+      id: 'health',
+      label: ru ? 'Здоровье системы' : 'System health',
+      badge: healthSummary && healthSummary.findings > 0 ? String(healthSummary.findings) : undefined,
+      warn: Boolean(healthSummary && healthSummary.bad > 0),
+      show: !advisor,
+    },
+    {
+      id: 'startup',
+      label: ru ? 'Автозагрузка и службы' : 'Startup & services',
+      badge: startupSummary ? String(startupSummary.total) : undefined,
+      show: !advisor,
+    },
+    {
+      id: 'cleanup',
+      label: ru ? 'Безопасная очистка' : 'Safe cleanup',
+      badge: cleanupSummary && cleanupSummary.bytes > 0 ? fmtSize(cleanupSummary.bytes, ru) : undefined,
+      show: !advisor,
+    },
+    {
+      id: 'disk',
+      label: ru ? 'Анализ диска' : 'Disk analysis',
+      badge: drives.length > 0 ? `${usedPct}%` : undefined,
+      warn: usedPct >= 90,
+      show: !advisor,
+    },
+    {
+      id: 'drivers',
+      label: ru ? 'Драйверы' : 'Drivers',
+      badge:
+        driversSummary && (driversSummary.updates + driversSummary.problems > 0)
+          ? String(driversSummary.updates + driversSummary.problems)
+          : undefined,
+      warn: Boolean(driversSummary && driversSummary.problems > 0),
+      show: !advisor,
+    },
+  ];
+  const tabItems = allTabs.filter((t) => t.show);
+
+  const hasAttention =
+    reverted.length > 0 ||
+    (healthSummary && healthSummary.findings > 0) ||
+    (cleanupSummary && cleanupSummary.bytes > 0) ||
+    (driversSummary && (driversSummary.updates > 0 || driversSummary.problems > 0));
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {error && status && (
         <div className="flex flex-wrap items-start gap-2" data-testid="pc-refresh-error">
           <SoftNotice className="flex-1 min-w-0">{error}</SoftNotice>
@@ -316,75 +415,247 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
           </button>
         </div>
       )}
-      {showTweaks && (
-        <ElevatedStrip
-          elevated={catalog?.elevated ?? status?.elevated}
-          helper={status?.helper}
-          canStart={status?.helper_can_start}
-          viewOnly={!!profile?.view_only}
-          lang={lang}
-          onChanged={load}
-        />
+
+      {/* Единое сообщение «только показ» для компьютера организации (не дублируется в дочерних блоках) */}
+      {viewOnly && (
+        <SoftNotice kind="warn" testId="pc-org-view-only">
+          <b className="text-[var(--text-primary)]">{ru ? 'Только показ.' : 'View only.'}</b> {viewOnly}
+        </SoftNotice>
       )}
-      {status && (
-        <section className="ms-card p-5 space-y-1 text-xs text-[var(--text-secondary)]">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Состояние компьютера' : 'Computer status'}</h2>
-          <div>
-            {ru ? 'Питание:' : 'Power:'}{' '}
+
+      {/* На телефоне (Android) показываем отдельный лаконичный макет без блоков и терминов Windows */}
+      {advisor ? (
+        <section className="ms-card p-4 sm:p-5 space-y-2" data-testid="phone-status">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Состояние телефона' : 'Phone status'}</h2>
+          <div className="text-xs text-[var(--text-secondary)]">
+            {ru ? 'Питание' : 'Power'}:{' '}
             {p?.source === 'battery'
               ? ru ? `батарея ${p.percent ?? '?'}%` : `battery ${p.percent ?? '?'}%`
               : p?.source === 'ac'
-                ? ru ? 'от сети' : 'on AC power'
+                ? ru ? 'заряжается' : 'charging'
                 : ru ? 'неизвестно' : 'unknown'}
-            {p?.health_percent != null &&
-              (ru ? ` · износ: ёмкость ${Math.round(p.health_percent)}% от новой` : ` · wear: capacity is ${Math.round(p.health_percent)}% of new`)}
+            {p?.health_percent != null && ` · ${ru ? 'ёмкость' : 'capacity'} ${Math.round(p.health_percent)}%`}
             {p?.worn && (ru ? ' · батарея изношена' : ' · battery is worn')}
-            {p?.own_estimate_min != null &&
-              (ru ? ` · по замеру хватит ~${Math.round(p.own_estimate_min)} мин` : ` · measured to last ~${Math.round(p.own_estimate_min)} min`)}
-          </div>
-          <div>
-            {ru ? 'Применено твиков' : 'Tweaks applied'}: {status.tweaks_applied}
-            {!status.system_changes_available && (ru ? ' · изменения системы доступны только в Windows' : ' · system changes are available on Windows only')}
+            {p?.own_estimate_min != null && ` · ~${Math.round(p.own_estimate_min)} ${ru ? 'мин' : 'min'}`}
           </div>
         </section>
-      )}
+      ) : (
+      /* Верхняя сводка: паспорт, диски, что требует внимания — строго по реальным данным */
+      <section className="ms-card p-4 sm:p-5 space-y-3" data-testid="pc-summary">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Карточка 1: Компьютер и питание */}
+          <div className="rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] p-3 space-y-1 min-w-0">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+              {ru ? 'Компьютер' : 'Computer'}
+            </div>
+            <div className="text-xs font-semibold text-[var(--text-primary)] break-words" data-testid="pc-passport">
+              {passportText || (profile === null ? (ru ? 'Определяю…' : 'Detecting…') : ru ? 'Данные Windows' : 'Windows PC')}
+            </div>
+            {status && (
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                {ru ? 'Питание' : 'Power'}:{' '}
+                {p?.source === 'battery'
+                  ? ru ? `батарея ${p.percent ?? '?'}%` : `battery ${p.percent ?? '?'}%`
+                  : p?.source === 'ac'
+                    ? ru ? 'от сети' : 'AC power'
+                    : ru ? 'неизвестно' : 'unknown'}
+                {p?.health_percent != null && ` · ${ru ? 'ёмкость' : 'capacity'} ${Math.round(p.health_percent)}%`}
+                {p?.worn && (ru ? ' · батарея изношена' : ' · battery is worn')}
+                {p?.own_estimate_min != null && ` · ~${Math.round(p.own_estimate_min)} ${ru ? 'мин' : 'min'}`}
+                {!status.system_changes_available && (ru ? ' · изменения только на Windows' : ' · changes on Windows only')}
+              </div>
+            )}
+          </div>
 
-      {showTweaks && (
-        <PcCareTweaks
-          lang={lang}
-          catalog={catalog}
-          status={status}
-          journal={journal}
-          reload={load}
-          onNotify={onNotify}
-          profile={profile}
-          reverted={reverted}
-          reloadProfile={loadProfile}
-        />
+          {/* Карточка 2: Место на диске */}
+          <div className="rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] p-3 space-y-1.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                {ru ? 'Место на диске' : 'Disk space'}
+              </span>
+              {drives.length > 0 && (
+                <span className="text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">{usedPct}%</span>
+              )}
+            </div>
+            {drives.length > 0 ? (
+              <>
+                <div className="h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${usedPct >= 90 ? 'bg-[var(--status-warn)]' : 'bg-[var(--accent)]'}`}
+                    style={{ width: `${usedPct}%` }}
+                  />
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                  {ru ? 'Свободно' : 'Free'}: <b className="text-[var(--text-primary)]">{fmtSize(totalFree, ru)}</b> {ru ? 'из' : 'of'} {fmtSize(totalDisk, ru)}
+                  {drives.length > 1 && ` · ${drives.length} ${ru ? 'диска' : 'drives'}`}
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-[var(--text-secondary)]">
+                {advisor
+                  ? ru ? 'Управляется в настройках памяти Android' : 'Managed in Android storage advice'
+                  : ru ? 'Откройте «Анализ диска» для проверки' : 'Open Disk analysis to inspect'}
+              </div>
+            )}
+          </div>
+
+          {/* Карточка 3: Требует внимания */}
+          <div className="rounded-lg bg-[var(--bg-subtle)]/60 border border-[var(--border-hairline)] p-3 space-y-1.5 min-w-0">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+              {ru ? 'Требует внимания' : 'Needs attention'}
+            </div>
+            {hasAttention ? (
+              <div className="flex flex-wrap gap-1.5">
+                {reverted.length > 0 && (
+                  <button type="button" onClick={() => setPcTab('tweaks')} className="rounded-md bg-[var(--status-warn-soft)] text-[var(--status-warn)] px-2 py-0.5 text-[11px] font-medium">
+                    {ru ? `Вернулось: ${reverted.length}` : `Turned back: ${reverted.length}`}
+                  </button>
+                )}
+                {healthSummary && healthSummary.findings > 0 && (
+                  <button type="button" onClick={() => setPcTab('health')} className="rounded-md bg-[var(--status-warn-soft)] text-[var(--status-warn)] px-2 py-0.5 text-[11px] font-medium">
+                    {ru ? `Событий: ${healthSummary.totalEvents}` : `Events: ${healthSummary.totalEvents}`}
+                  </button>
+                )}
+                {cleanupSummary && cleanupSummary.bytes > 0 && (
+                  <button type="button" onClick={() => setPcTab('cleanup')} className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-primary)] px-2 py-0.5 text-[11px] font-medium tabular-nums">
+                    {ru ? `Можно очистить: ${fmtSize(cleanupSummary.bytes, ru)}` : `Cleanup: ${fmtSize(cleanupSummary.bytes, ru)}`}
+                  </button>
+                )}
+                {driversSummary && (driversSummary.updates > 0 || driversSummary.problems > 0) && (
+                  <button type="button" onClick={() => setPcTab('drivers')} className="rounded-md bg-[var(--status-warn-soft)] text-[var(--status-warn)] px-2 py-0.5 text-[11px] font-medium">
+                    {ru
+                      ? `Драйверы: ${driversSummary.updates + driversSummary.problems}`
+                      : `Drivers: ${driversSummary.updates + driversSummary.problems}`}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="text-xs text-[var(--text-secondary)]">
+                {status
+                  ? ru
+                    ? `Применено твиков: ${status.tweaks_applied}. Проверки запускаются по кнопке внутри вкладок.`
+                    : `Tweaks applied: ${status.tweaks_applied}. Checks run on demand inside tabs.`
+                  : '—'}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {showTweaks && (
+          <ElevatedStrip
+            elevated={catalog?.elevated ?? status?.elevated}
+            helper={status?.helper}
+            canStart={status?.helper_can_start}
+            viewOnly={!!profile?.view_only}
+            lang={lang}
+            onChanged={load}
+          />
+        )}
+      </section>
       )}
 
       {advisor ? (
-        <section className="ms-card p-5 space-y-2 text-xs" data-testid="phone-storage">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Память телефона' : 'Phone storage'}</h2>
-          <p className="text-[var(--text-secondary)]">
+        <section className="ms-card p-4 sm:p-5 space-y-2.5 text-xs" data-testid="phone-storage">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{ru ? 'Память и место' : 'Storage & space'}</h2>
+          <p className="text-[var(--text-secondary)] leading-relaxed">
             {ru
-              ? 'Что занимает место, давно не открывавшиеся приложения и дубли — с советами, что сделать, и переходом к приложению в настройках. Сама программа ничего не удаляет.'
-              : 'What takes up space, unused apps and duplicates, with advice and a jump to the app in system settings. Nothing is deleted by itself.'}
+              ? 'Отчёт о занятом месте, давно не открывавшиеся приложения и дубли — с советами, что сделать, и переходом к приложению в настройках. Сама программа ничего не удаляет.'
+              : 'Storage report, unused apps and duplicates, with advice and a jump to the app in system settings. Nothing is deleted by itself.'}
           </p>
-          <button type="button" className="ms-btn-primary" onClick={() => advisor()}>
+          <button type="button" className="ms-btn-primary w-full sm:w-auto" onClick={() => advisor()}>
             {ru ? 'Открыть рекомендации по месту' : 'Open storage advice'}
           </button>
         </section>
       ) : (
         <>
-          <PcHealth lang={lang} />
-          <PcStartup lang={lang} journal={journal} reload={load} viewOnly={viewOnly} />
-          <PcCleanup lang={lang} />
-          <PcDisk ru={ru} onError={(e) => notifyError(e as any, 'scan')} />
-          <PcDrivers ru={ru} onError={(e) => notifyError(e as any, 'load')} />
+          {/* Навигация по подразделам «Мой ПК» */}
+          <div
+            role="tablist"
+            aria-label={ru ? 'Разделы обслуживания ПК' : 'PC maintenance sections'}
+            className="ms-pc-tabs ms-scroll-wrap flex items-center gap-1.5 overflow-x-auto pb-1"
+          >
+            {tabItems.map((t) => {
+              const active = pcTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`pc-tab-${t.id}`}
+                  onClick={() => setPcTab(t.id)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors border ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)] border-[var(--accent)]'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <span className="whitespace-nowrap">{t.label}</span>
+                  {t.badge && (
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                        active
+                          ? 'bg-black/15 text-current'
+                          : t.warn
+                            ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {t.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {showTweaks && (
+          <div hidden={pcTab !== 'tweaks'}>
+            <PcCareTweaks
+              lang={lang}
+              catalog={catalog}
+              status={status}
+              journal={journal}
+              reload={load}
+              onNotify={onNotify}
+              profile={profile}
+              reverted={reverted}
+              reloadProfile={loadProfile}
+              onOpenSection={openSection}
+              hideViewOnlyNotice={Boolean(viewOnly)}
+              hidePassport
+            />
+          </div>
+          )}
+          <div hidden={pcTab !== 'health'}>
+            <PcHealth lang={lang} onSummary={setHealthSummary} />
+          </div>
+          <div hidden={pcTab !== 'startup'}>
+            <PcStartup
+              lang={lang}
+              journal={journal}
+              reload={load}
+              viewOnly={viewOnly}
+              hideViewOnlyNotice={Boolean(viewOnly)}
+              onSummary={setStartupSummary}
+            />
+          </div>
+          <div hidden={pcTab !== 'cleanup'}>
+            <PcCleanup
+              lang={lang}
+              viewOnly={viewOnly}
+              hideViewOnlyNotice={Boolean(viewOnly)}
+              onSummary={setCleanupSummary}
+            />
+          </div>
+          <div hidden={pcTab !== 'disk'}>
+            <PcDisk ru={ru} onError={(e) => notifyError(e as any, 'scan')} onDrivesLoaded={setDrives} />
+          </div>
+          <div hidden={pcTab !== 'drivers'}>
+            <PcDrivers ru={ru} onError={(e) => notifyError(e as any, 'load')} onSummary={setDriversSummary} />
+          </div>
         </>
       )}
-
     </div>
   );
 };
@@ -392,21 +663,46 @@ const PcPanel: React.FC<{ onNotify: (m: string) => void; lang: Lang }> = ({ onNo
 export const DevicesSection: React.FC<Props> = ({ settings, onNotify }) => {
   const ru = settings.lang !== 'en';
   const [tab, setTab] = useState<'location' | 'pc'>('location');
+  const isPhone = typeof window !== 'undefined' && typeof (window as unknown as { __dppMedia?: { openStorageAdvisor?: () => void } }).__dppMedia?.openStorageAdvisor === 'function';
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-semibold text-[var(--text-primary)]">{ru ? 'Положение и мой ПК' : 'Location and my PC'}</h1>
-        <p className="text-sm text-[var(--text-secondary)]">
-          {ru ? 'Где устройства семьи и помощь с компьютером на Windows.' : 'Where your family devices are, and help with a Windows computer.'}
-        </p>
-      </div>
-      <div className="flex gap-2">
-        <button type="button" className={tab === 'location' ? 'ms-btn-primary' : 'ms-btn-secondary'} onClick={() => setTab('location')}>
-          {ru ? 'Положение' : 'Location'}
-        </button>
-        <button type="button" className={tab === 'pc' ? 'ms-btn-primary' : 'ms-btn-secondary'} onClick={() => setTab('pc')}>
-          {ru ? 'Мой ПК' : 'My PC'}
-        </button>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-[var(--text-primary)]">
+            {isPhone
+              ? ru ? 'Положение и телефон' : 'Location and phone'
+              : ru ? 'Положение и мой ПК' : 'Location and my PC'}
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            {isPhone
+              ? ru ? 'Устройства семьи, заряд и место на телефоне.' : 'Family devices, battery and phone storage.'
+              : ru ? 'Где устройства семьи и помощь с компьютером на Windows.' : 'Where your family devices are, and help with a Windows computer.'}
+          </p>
+        </div>
+        <div className="inline-flex rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1">
+          <button
+            type="button"
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              tab === 'location'
+                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            onClick={() => setTab('location')}
+          >
+            {ru ? 'Положение' : 'Location'}
+          </button>
+          <button
+            type="button"
+            className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              tab === 'pc'
+                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            onClick={() => setTab('pc')}
+          >
+            {isPhone ? (ru ? 'Телефон' : 'Phone') : ru ? 'Мой ПК' : 'My PC'}
+          </button>
+        </div>
       </div>
       {tab === 'location' ? <LocationPanel onNotify={onNotify} lang={settings.lang} /> : <PcPanel onNotify={onNotify} lang={settings.lang} />}
     </div>

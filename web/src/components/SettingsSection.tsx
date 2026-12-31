@@ -26,7 +26,7 @@ import {
   UiDensityMode,
   WorkspaceWidthMode,
   ThemeId,
-  ThemeTone,
+  GlassMode, ThemeTone,
   UiDepthMode,
   UiShell,
 } from '../types';
@@ -131,6 +131,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
   const lightThemes = THEMES.filter((t) => t.mode === 'light');
   const darkThemes = THEMES.filter((t) => t.mode === 'dark');
   const isDarkMode = darkThemes.some((t) => t.id === settings.theme);
+  const glassMode: GlassMode = settings.glassMode ?? (settings.cardBlur ? 'frosted' : 'solid');
+  const glassBlocked = resolveUiScalePercent(settings.uiScale, settings.scale) >= 150;
   // Выбор тем открывается на группе текущей темы.
   const [themeGroup, setThemeGroup] = useState<'light' | 'dark'>(isDarkMode ? 'dark' : 'light');
   useEffect(() => setThemeGroup(isDarkMode ? 'dark' : 'light'), [isDarkMode]);
@@ -591,23 +593,69 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </div>
             </div>
 
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] cursor-pointer">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">{lang === 'ru' ? 'Матовое стекло карточек' : 'Frosted glass cards'}</div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  {lang === 'ru'
-                    ? 'Размытие декора под карточками. Видно на широком экране при включённом декоре; на слабом компьютере может тормозить.'
-                    : 'Blurs the decor behind cards. Visible on wide screens with decor on; may slow down a weak computer.'}
+            <div className="p-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] space-y-2.5 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">{lang === 'ru' ? 'Стекло и прозрачность' : 'Glass & translucency'}</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {lang === 'ru' ? 'Полупрозрачные карточки и панели с размытием. На слабом компьютере может тормозить.' : 'Translucent, blurred cards and panels. May slow down a weak computer.'}
+                  </div>
+                </div>
+                <div className="inline-flex flex-wrap self-start sm:self-auto p-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] max-w-full">
+                  {(
+                    [
+                      { id: 'solid', ru: 'Плотный', en: 'Solid' },
+                      { id: 'frosted', ru: 'Матовое', en: 'Frosted' },
+                      { id: 'liquid', ru: 'Жидкое стекло', en: 'Liquid glass' },
+                    ] as { id: GlassMode; ru: string; en: string }[]
+                  ).map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      data-testid={`glass-preset-${g.id}`}
+                      aria-pressed={glassMode === g.id}
+                      disabled={glassBlocked && g.id !== 'solid'}
+                      onClick={() => onUpdate({ glassMode: g.id, cardBlur: false })}
+                      className={`${segment(glassMode === g.id)} disabled:opacity-40 disabled:cursor-not-allowed`}
+                    >
+                      {lang === 'ru' ? g.ru : g.en}
+                    </button>
+                  ))}
                 </div>
               </div>
-              <input
-                type="checkbox"
-                data-testid="card-blur"
-                checked={Boolean(settings.cardBlur)}
-                onChange={(e) => onUpdate({ cardBlur: e.target.checked })}
-                className="accent-[var(--accent)] w-4 h-4 shrink-0"
-              />
-            </label>
+              {glassBlocked ? (
+                <div data-testid="glass-scale-notice" className="text-[11px] text-[var(--status-warn)]">
+                  {lang === 'ru' ? 'При масштабе 150% и крупнее стекло выключается само, чтобы текст оставался чётким.' : 'At 150% scale and above glass is turned off to keep text crisp.'}
+                </div>
+              ) : (
+                glassMode !== 'solid' && (
+                  <label className="flex items-center gap-3 text-xs text-[var(--text-secondary)]">
+                    <span className="shrink-0">{lang === 'ru' ? 'Сила эффекта' : 'Effect strength'}</span>
+                    <input
+                      type="range"
+                      data-testid="glass-intensity-slider"
+                      min={20}
+                      max={100}
+                      step={5}
+                      value={settings.glassIntensity ?? 65}
+                      onChange={(e) => onUpdate({ glassIntensity: Number(e.target.value) })}
+                      className="flex-1 min-w-0 accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span className="w-9 text-right tabular-nums font-semibold text-[var(--text-primary)]">{settings.glassIntensity ?? 65}%</span>
+                  </label>
+                )
+              )}
+              <div className="ms-glass-preview-canvas rounded-xl p-3 border border-[var(--border-hairline)]" data-testid="depth-tone-preview">
+                <div className="ms-card p-3 space-y-2 max-w-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">{lang === 'ru' ? 'Пример карточки' : 'Sample card'}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">{lang === 'ru' ? 'Активно' : 'Active'}</span>
+                  </div>
+                  <div className="ms-input !py-1.5 !text-[11px]">{lang === 'ru' ? 'Поле ввода…' : 'Input field…'}</div>
+                  <span className="ms-btn-primary text-[11px]">{lang === 'ru' ? 'Кнопка' : 'Button'}</span>
+                </div>
+              </div>
+            </div>
           </section>
 
           {/* Выбор темы: светлые и тёмные на одном месте */}

@@ -114,9 +114,11 @@ export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
   };
 
   return (
-    <section className="space-y-2" data-testid="torrent-tv">
-      <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Торрент-ТВ', 'Torrent TV')}</h2>
-      <div className="ms-card p-3 sm:p-4 space-y-3">
+    <section className="space-y-3" data-testid="torrent-tv">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Торрент-ТВ', 'Torrent TV')}</h2>
+      </div>
+      <div className="ms-card p-4 space-y-3 border border-[var(--border-hairline)]">
         <form onSubmit={open} className="flex flex-col sm:flex-row gap-2">
           <input
             value={link}
@@ -127,7 +129,7 @@ export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
             spellCheck={false}
             className="ms-input text-sm flex-1 min-w-0 font-mono"
           />
-          <button type="submit" disabled={busy || !link.trim()} className="ms-btn-primary text-xs disabled:opacity-50">
+          <button type="submit" disabled={busy || !link.trim()} className="ms-btn-primary text-xs shrink-0 disabled:opacity-50">
             {busy ? t('Открываю…', 'Opening…') : t('Открыть', 'Open')}
           </button>
         </form>
@@ -139,7 +141,7 @@ export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
         </p>
         {error && <SoftNotice testId="torrent-error">{error}</SoftNotice>}
         {session && (
-          <div className="space-y-2" data-testid="torrent-session">
+          <div className="rounded-lg bg-[var(--bg-subtle)]/50 border border-[var(--border-hairline)] p-3 space-y-2" data-testid="torrent-session">
             <div className="flex items-center justify-between gap-2">
               <div className="text-sm font-semibold text-[var(--text-primary)] min-w-0 break-words">{session.title || (session.kind === 'acestream' ? 'Ace Stream' : 'TorrServer')}</div>
               <button type="button" onClick={close} className="ms-btn-ghost text-xs shrink-0">
@@ -147,7 +149,8 @@ export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
               </button>
             </div>
             {!session.ready && (
-              <p className="text-xs text-[var(--text-secondary)]" role="status">
+              <p className="text-xs text-[var(--text-secondary)] flex items-center gap-2" role="status">
+                {!gaveUp && <span className="inline-block w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" aria-hidden="true" />}
                 {gaveUp
                   ? t('Движок так и не получил список файлов: возможно, никто не раздаёт.', 'The engine did not get the file list: possibly nobody is sharing it.')
                   : t('Движок получает список файлов…', 'The engine is getting the file list…')}
@@ -156,7 +159,13 @@ export const TorrentPanel: React.FC<{ lang: Lang }> = ({ lang }) => {
             <ul className="divide-y divide-[var(--border-hairline)]">
               {session.files.map((f) => (
                 <li key={f.id} className="py-1">
-                  <button type="button" data-cinema-card data-testid="torrent-file" onClick={() => play(session, f)} className="w-full flex items-center gap-2.5 py-1 text-left cursor-pointer rounded-lg">
+                  <button
+                    type="button"
+                    data-cinema-card
+                    data-testid="torrent-file"
+                    onClick={() => play(session, f)}
+                    className="w-full flex items-center gap-2.5 py-1.5 px-1 text-left cursor-pointer rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                  >
                     <span className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0" aria-hidden="true">
                       <Icon name="play" size={14} />
                     </span>

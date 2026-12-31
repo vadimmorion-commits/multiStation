@@ -441,10 +441,17 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
   };
 
   return (
-    <div ref={boxRef} className={`ms-card overflow-hidden ${mini ? 'shadow-2xl' : 'ms-tv-glow'}`} data-testid="iptv-player" data-player data-status={status} data-mini={mini}>
+    <div
+      ref={boxRef}
+      className={`ms-card ms-player-root overflow-hidden relative z-[60] bg-[var(--bg-surface)] border border-[var(--border-hairline)] ${mini ? 'shadow-2xl' : 'ms-tv-glow'}`}
+      data-testid="iptv-player"
+      data-player
+      data-status={status}
+      data-mini={mini}
+    >
       <div
         data-tv-drag={mini ? '' : undefined}
-        className={`flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] ${mini ? 'px-2 py-1 cursor-move touch-none select-none' : 'p-3'}`}
+        className={`flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] ${mini ? 'px-2.5 py-1.5 cursor-move touch-none select-none' : 'px-4 py-3'}`}
       >
         <div className="min-w-0">
           <div className={`font-semibold text-[var(--text-primary)] ${mini ? 'text-xs truncate' : 'text-sm break-words'}`}>{item.title}</div>
@@ -478,7 +485,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
         </div>
       </div>
       {resumed > 0 && !mini && status !== 'failed' && (
-        <div className="px-3 py-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]" data-testid="tv-resumed">
+        <div className="px-4 py-2 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] border-b border-[var(--border-hairline)]" data-testid="tv-resumed">
           <span className="tabular-nums">{t(`Продолжаю с ${clock(resumed)}`, `Resuming at ${clock(resumed)}`)}</span>
           <button
             type="button"
@@ -493,42 +500,42 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
           </button>
         </div>
       )}
-      <div className="relative">
-      <video
-        ref={videoRef}
-        controls
-        playsInline
-        onPlay={(e) => document.querySelectorAll('audio,video').forEach((m) => m !== e.currentTarget && (m as HTMLMediaElement).pause())}
-        className="block w-full max-h-[70vh] aspect-video bg-black"
-      />
-      {/* Причина — прямо на окне видео: под большим окном её не видно. */}
-      {status === 'failed' && (
-        <div className={`absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-black text-center ${mini ? 'p-2' : 'p-4'}`} data-testid={mini ? 'iptv-failed-mini' : 'iptv-failed'}>
-          <p className={`max-w-md text-white ${mini ? 'text-xs' : 'text-sm'}`}>
-            {problem
-              ? problem
-              : broke
-              ? t('Передача оборвалась: сервер канала перестал отдавать поток. Попробуйте ещё раз через минуту.', 'The stream broke off: the channel server stopped sending it. Try again in a minute.')
-              : answered
-              ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3 или чересстрочная картинка).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio or interlaced picture).')
-              : t('Не играет: сервер этого канала не отвечает.', 'It does not play: the server of this channel does not answer.')}
-          </p>
-          {undecoded && !mini && channel !== null && <ConverterOffer lang={lang} onInstalled={() => setRun((v) => v + 1)} />}
-          <div className="flex flex-wrap justify-center gap-2">
-            <button type="button" onClick={() => setRun((v) => v + 1)} className="ms-btn-secondary text-xs">
-              {t('Попробовать ещё раз', 'Try again')}
-            </button>
-            {answered && onOpenElsewhere && !mini && (
-              <button type="button" onClick={onOpenElsewhere} className="ms-btn-primary text-xs">
-                {t('Открыть в другой программе', 'Open in another app')}
+      <div className="relative bg-black">
+        <video
+          ref={videoRef}
+          controls
+          playsInline
+          onPlay={(e) => document.querySelectorAll('audio,video').forEach((m) => m !== e.currentTarget && (m as HTMLMediaElement).pause())}
+          className="block w-full max-h-[70vh] aspect-video bg-black"
+        />
+        {/* Причина — прямо на окне видео: под большим окном её не видно. */}
+        {status === 'failed' && (
+          <div className={`absolute inset-0 flex flex-col items-center justify-center gap-3 overflow-y-auto bg-black text-center ${mini ? 'p-2' : 'p-4'}`} data-testid={mini ? 'iptv-failed-mini' : 'iptv-failed'}>
+            <p className={`max-w-md text-white ${mini ? 'text-xs' : 'text-sm'}`}>
+              {problem
+                ? problem
+                : broke
+                  ? t('Передача оборвалась: сервер канала перестал отдавать поток. Попробуйте ещё раз через минуту.', 'The stream broke off: the channel server stopped sending it. Try again in a minute.')
+                  : answered
+                    ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3 или чересстрочная картинка).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio or interlaced picture).')
+                    : t('Не играет: сервер этого канала не отвечает.', 'It does not play: the server of this channel does not answer.')}
+            </p>
+            {undecoded && !mini && channel !== null && <ConverterOffer lang={lang} onInstalled={() => setRun((v) => v + 1)} />}
+            <div className="flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => setRun((v) => v + 1)} className="ms-btn-secondary text-xs">
+                {t('Попробовать ещё раз', 'Try again')}
               </button>
-            )}
+              {answered && onOpenElsewhere && !mini && (
+                <button type="button" onClick={onOpenElsewhere} className="ms-btn-primary text-xs">
+                  {t('Открыть в другой программе', 'Open in another app')}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
       </div>
       {stutters >= STUTTERS_HINT && status !== 'failed' && !mini && (
-        <p className="px-3 py-2 text-[11px] text-[var(--text-secondary)]" data-testid="tv-stutter-hint">
+        <p className="px-4 py-2 text-[11px] text-[var(--text-secondary)] border-t border-[var(--border-hairline)]" data-testid="tv-stutter-hint">
           {t(
             'Картинка часто останавливается. Проверьте Wi‑Fi и интернет или выберите другой адрес канала.',
             'The picture stops often. Check Wi‑Fi and the internet, or pick another address for the channel.',

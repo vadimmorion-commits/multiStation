@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { nodeApi } from '../../api';
 import { useDeviceRole } from '../../lib/deviceRole';
 import { Lang } from '../../types';
+import { Icon } from '../Icons';
 import { SoftNotice } from '../SoftNotice';
 import { engineError, type EngineConfig } from './engine';
 import { EngineAddon } from './EngineAddon';
@@ -76,22 +77,22 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
   };
 
   const changed = !!saved && !!draft && ENGINES.some((e) => saved[e.field] !== draft[e.field]);
+  const configuredCount = saved ? ENGINES.filter((e) => !!saved[e.field]?.trim()).length : 0;
 
   return (
-    <section className="ms-card p-5 sm:p-6 space-y-4" data-testid="engine-settings">
-      <div className="space-y-1">
-        <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Торрент-ТВ: внешний движок', 'Torrent TV: external engine')}</h2>
-        <p className="text-xs text-[var(--text-secondary)]">
-          {t(
-            'Необязательный модуль. В программе нет торрент-движка, поиска и готовых ссылок: TorrServer можно поставить кнопкой ниже, Ace Stream ставится отдельно; вы вставляете свои ссылки в «Кинотеатре».',
-            'An optional module. The app has no torrent engine, search or ready links: TorrServer can be installed with the button below, Ace Stream separately; you paste your own links in Cinema.',
-          )}
-        </p>
-      </div>
-      {error && <SoftNotice>{error}</SoftNotice>}
-      {draft && saved && (
-        <>
-          <label className="flex items-center gap-3 cursor-pointer text-sm text-[var(--text-primary)]">
+    <section className="ms-card p-4 sm:p-5 space-y-3 border border-[var(--border-hairline)]" data-testid="engine-settings">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-0.5 min-w-0 flex-1">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Торрент-ТВ: внешний движок', 'Torrent TV: external engine')}</h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {t(
+              'Необязательный модуль без встроенного поиска и готовых ссылок. TorrServer ставится кнопкой, Ace Stream — отдельно.',
+              'Optional module without built-in search or bundled links. TorrServer installs with a button; Ace Stream separately.',
+            )}
+          </p>
+        </div>
+        {saved && (
+          <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-3 py-1.5 cursor-pointer text-xs font-medium text-[var(--text-primary)] shrink-0">
             <input
               type="checkbox"
               checked={saved.enabled}
@@ -100,22 +101,41 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
               className="accent-[var(--accent)] w-4 h-4"
               data-testid="engine-enabled"
             />
-            <span>{t('Включить модуль', 'Turn the module on')}</span>
+            <span>{saved.enabled ? t('Включён', 'Enabled') : t('Выключен', 'Disabled')}</span>
           </label>
-          {saved.enabled && (
-            <EngineAddon
-              lang={lang}
-              onChanged={() => {
-                nodeApi('/api/engine').then((c: EngineConfig) => {
-                  setSaved(c);
-                  setDraft(c);
-                });
-              }}
-            />
-          )}
-          {saved.enabled && (
+        )}
+      </div>
+
+      {error && <SoftNotice>{error}</SoftNotice>}
+
+      {draft && saved && saved.enabled && (
+        <div className="space-y-3 pt-1">
+          <EngineAddon
+            lang={lang}
+            onChanged={() => {
+              nodeApi('/api/engine').then((c: EngineConfig) => {
+                setSaved(c);
+                setDraft(c);
+              });
+            }}
+          />
+
+          {/* Редко нужное — адреса движков и поиск в домашней сети — свёрнуты по умолчанию */}
+          <details className="ms-details rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 overflow-hidden">
+            <summary className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors">
+              <span className="flex items-center gap-1.5">
+                <Icon name="chevron-right" className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ms-details-chevron" />
+                <span>{t('Адреса движков и поиск в домашней сети', 'Engine addresses & home network discovery')}</span>
+              </span>
+              <span className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-hairline)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--text-secondary)] tabular-nums">
+                {configuredCount > 0
+                  ? t(`задано: ${configuredCount}`, `configured: ${configuredCount}`)
+                  : t('не заданы', 'not set')}
+              </span>
+            </summary>
+
             <form
-              className="space-y-4"
+              className="p-3.5 border-t border-[var(--border-hairline)] space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
                 void store(draft);
@@ -146,41 +166,47 @@ export const EngineSettings: React.FC<{ lang: Lang }> = ({ lang }) => {
                   </div>
                 ))}
               </div>
-              {ENGINES.map((engine) => (
-                <div key={engine.kind} className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[var(--text-secondary)]" htmlFor={`engine-${engine.kind}`}>
-                    {t(`Адрес ${engine.name} (ссылки ${engine.links})`, `${engine.name} address (${engine.links} links)`)}
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      id={`engine-${engine.kind}`}
-                      value={draft[engine.field]}
-                      onChange={(e) => setDraft({ ...draft, [engine.field]: e.target.value })}
-                      placeholder={t('не используется', 'not used')}
-                      autoComplete="off"
-                      spellCheck={false}
-                      className="ms-input text-sm font-mono flex-1 min-w-0"
-                    />
-                    <button type="button" onClick={() => check(engine.kind, draft[engine.field])} disabled={!draft[engine.field].trim()} className="ms-btn-secondary text-xs disabled:opacity-50">
-                      {t('Проверить', 'Check')}
-                    </button>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {ENGINES.map((engine) => (
+                  <div key={engine.kind} className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--text-secondary)]" htmlFor={`engine-${engine.kind}`}>
+                      {t(`Адрес ${engine.name} (ссылки ${engine.links})`, `${engine.name} address (${engine.links} links)`)}
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id={`engine-${engine.kind}`}
+                        value={draft[engine.field]}
+                        onChange={(e) => setDraft({ ...draft, [engine.field]: e.target.value })}
+                        placeholder={t('не используется', 'not used')}
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="ms-input text-xs font-mono flex-1 min-w-0"
+                      />
+                      <button type="button" onClick={() => check(engine.kind, draft[engine.field])} disabled={!draft[engine.field].trim()} className="ms-btn-secondary text-xs shrink-0 disabled:opacity-50">
+                        {t('Проверить', 'Check')}
+                      </button>
+                    </div>
+                    {checks[engine.kind] && (
+                      <p className={`text-[11px] ${checks[engine.kind]!.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-warn)]'}`} role="status" data-testid={`engine-check-${engine.kind}`}>
+                        {checks[engine.kind]!.text}
+                      </p>
+                    )}
                   </div>
-                  {checks[engine.kind] && (
-                    <p className={`text-[11px] ${checks[engine.kind]!.ok ? 'text-[var(--status-ok)]' : 'text-[var(--status-warn)]'}`} role="status" data-testid={`engine-check-${engine.kind}`}>
-                      {checks[engine.kind]!.text}
-                    </p>
-                  )}
-                </div>
-              ))}
-              <button type="submit" disabled={busy || !changed} className="ms-btn-primary text-xs disabled:opacity-50">
-                {t('Сохранить адреса', 'Save addresses')}
-              </button>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {t('Адрес — только этот компьютер или домашняя сеть. Пустое поле — движок не используется.', 'Only this computer or the home network. An empty field means the engine is not used.')}
-              </p>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {t('Только этот компьютер или домашняя сеть. Пустое поле — движок не используется.', 'Only this computer or home network. Empty field means not used.')}
+                </p>
+                <button type="submit" disabled={busy || !changed} className="ms-btn-primary text-xs shrink-0 disabled:opacity-50">
+                  {t('Сохранить адреса', 'Save addresses')}
+                </button>
+              </div>
             </form>
-          )}
-        </>
+          </details>
+        </div>
       )}
     </section>
   );

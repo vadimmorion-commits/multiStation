@@ -40,7 +40,7 @@ export const HelpSection: React.FC<HelpSectionProps> = ({ settings }) => {
                 }`}
               >
                 <span className="text-xs font-mono tabular-nums opacity-60">
-                  0{idx + 1}
+                  {String(idx + 1).padStart(2, '0')}
                 </span>
                 <span className="truncate">
                   {lang === 'ru' ? ch.titleRu : ch.titleEn}
@@ -56,7 +56,11 @@ export const HelpSection: React.FC<HelpSectionProps> = ({ settings }) => {
           </h2>
           <div className="space-y-3 text-sm text-[var(--text-secondary)] leading-relaxed">
             {(lang === 'ru' ? current.bodyRu : current.bodyEn).map((para) => (
-              <p key={para}>{para}</p>
+              para.startsWith('## ') ? (
+                <h3 key={para} className="pt-2 text-sm font-semibold text-[var(--text-primary)]">{para.slice(3)}</h3>
+              ) : (
+                <p key={para}>{para}</p>
+              )
             ))}
           </div>
         </article>

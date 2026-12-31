@@ -112,6 +112,7 @@ export interface AudioDeviceOption {
 export type UiDepthMode = 'flat' | 'elevated' | 'expressive';
 /** Тон и контраст гаммы темы. */
 export type ThemeTone = 'soft' | 'balanced' | 'rich';
+export type GlassMode = 'solid' | 'frosted' | 'liquid';
 
 export interface AppSettings {
   lang: Lang;
@@ -131,6 +132,9 @@ export interface AppSettings {
   themeTone?: ThemeTone;
   /** Матовое стекло карточек поверх декора; не задано — выключено. */
   cardBlur?: boolean;
+  glassMode?: GlassMode;
+  /** Сила стекла, 20..100. */
+  glassIntensity?: number;
   workspaceWidth?: WorkspaceWidthMode;
   /** Боковое меню свёрнуто в полосу значков (оболочка «Классика»). */
   sidebarCollapsed?: boolean;

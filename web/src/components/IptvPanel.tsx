@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { nodeApi } from '../api';
 import { errorText } from '../lib/humanError';
 import { Lang } from '../types';
@@ -7,7 +7,8 @@ import { Icon } from './Icons';
 import { iptvItem, useTv } from './cinema/tvPlayer';
 import { SoftNotice } from './SoftNotice';
 import { FilePick } from './FilePick';
-import { LetterArt, shownName } from './cinema/CinemaShowcase';
+import { LetterArt, parseChannelMeta } from './cinema/CinemaShowcase';
+import { StyledSelect, type StyledSelectOption } from './StyledSelect';
 
 interface Playlist {
   id: number;
@@ -221,15 +222,60 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
     if (d) setPage((p) => p && { ...p, channels: p.channels.map((x) => (x.id === d.channel ? { ...x, dead: d.dead } : x)) });
   }, [tv.dead]);
 
+  // Аккуратные подписи плейлистов с нумерацией дублирующихся имён (например, два «raw.githubusercontent.com»)
+  const playlistOptions: StyledSelectOption[] = useMemo(() => {
+    const list = playlists ?? [];
+    const counts = new Map<string, number>();
+    list.forEach((p) => counts.set(p.name, (counts.get(p.name) ?? 0) + 1));
+    const seen = new Map<string, number>();
+    const opts: StyledSelectOption[] = [
+      { value: '', label: t('Все плейлисты', 'All playlists') },
+    ];
+    list.forEach((p) => {
+      const dup = (counts.get(p.name) ?? 0) > 1;
+      const idx = (seen.get(p.name) ?? 0) + 1;
+      seen.set(p.name, idx);
+      const isHostOnly = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(p.name.trim());
+      opts.push({
+        value: String(p.id),
+        label: dup ? `${p.name} #${idx}` : p.name,
+        sublabel: isHostOnly
+          ? t(p.from_url ? 'Список по ссылке' : 'Из файла', p.from_url ? 'Remote playlist' : 'Local file')
+          : undefined,
+        badge: String(p.channels),
+      });
+    });
+    return opts;
+  }, [playlists, ru]);
+
+  const groupOptions: StyledSelectOption[] = useMemo(
+    () => [
+      { value: 'all', label: t('Все группы', 'All groups') },
+      ...groups.map((g) => ({
+        value: `g:${g.name}`,
+        label: g.name || t('Без группы', 'No group'),
+        badge: String(g.count),
+      })),
+    ],
+    [groups, ru],
+  );
+
   const hasPlaylists = child || !!playlists?.length;
   const nothingForChild = child && page !== null && page.total === 0 && !search && group === null && !onlyFavorite;
   if (nothingForChild) return <>{emptyForChild}</>;
   const selected = playlists?.find((p) => p.id === playlist) ?? null;
 
   return (
-    <section className="space-y-3 scroll-mt-20" data-testid="iptv">
+    <section className="space-y-4 scroll-mt-20" data-testid="iptv">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Телеканалы', 'TV channels')}</h2>
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">{t('Все каналы', 'All channels')}</h2>
+          {page && (
+            <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
+              {page.total}
+            </span>
+          )}
+        </div>
         {!child && (
           <button type="button" onClick={() => setAdding((v) => !v)} className="ms-btn-secondary text-xs" data-testid="iptv-add-open">
             <Icon name="plus" size={14} />
@@ -239,7 +285,7 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
       </div>
 
       {adding && !child && (
-        <form onSubmit={add} className="ms-card p-4 space-y-3" data-testid="iptv-add">
+        <form onSubmit={add} className="ms-card p-4 space-y-3 border border-[var(--accent)]/35" data-testid="iptv-add">
           <p className="text-xs text-[var(--text-secondary)]">
             {t('Свой плейлист M3U или M3U8: адрес или файл.', 'Your own M3U or M3U8 playlist: an address or a file.')}
           </p>
@@ -277,32 +323,66 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
       )}
 
       {playlists && !playlists.length && !child && !adding && (
-        <p className="text-xs text-[var(--text-muted)]" data-testid="iptv-empty">
-          {t('Плейлистов пока нет. Программа не добавляет свои каналы.', 'No playlists yet. The app adds no channels of its own.')}
-        </p>
+        <div className="ms-card p-6 text-center space-y-2 border border-dashed border-[var(--border-strong)]" data-testid="iptv-empty">
+          <p className="text-xs text-[var(--text-secondary)]">
+            {t('Плейлистов пока нет. Программа не добавляет свои каналы.', 'No playlists yet. The app adds no channels of its own.')}
+          </p>
+        </div>
       )}
 
       {hasPlaylists && (
         <>
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Единая панель фильтров со стилизованными списками StyledSelect вместо системных <select> */}
+          <div className="ms-card p-3 flex flex-wrap items-center gap-2 border border-[var(--border-hairline)]">
             {!child && playlists!.length > 0 && (
-              <select
-                aria-label={t('Плейлист', 'Playlist')}
-                value={playlist ?? ''}
-                onChange={(e) => {
-                  setPlaylist(e.target.value ? Number(e.target.value) : null);
+              <StyledSelect
+                compact
+                ariaLabel={t('Плейлист', 'Playlist')}
+                value={playlist === null ? '' : String(playlist)}
+                onChange={(v) => {
+                  setPlaylist(v ? Number(v) : null);
                   setGroup(null);
                 }}
-                className="ms-select text-xs max-w-[14rem]"
-              >
-                <option value="">{t('Все плейлисты', 'All playlists')}</option>
-                {playlists!.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.channels})
-                  </option>
-                ))}
-              </select>
+                options={playlistOptions}
+                className="min-w-[170px] max-w-full sm:max-w-[240px]"
+              />
             )}
+            <StyledSelect
+              compact
+              ariaLabel={t('Группа', 'Group')}
+              value={group === null ? 'all' : `g:${group}`}
+              onChange={(v) => setGroup(v === 'all' ? null : v.slice(2))}
+              options={groupOptions}
+              searchable={groups.length > 8}
+              searchPlaceholder={t('Поиск группы…', 'Find group…')}
+              className="min-w-[155px] max-w-full sm:max-w-[220px]"
+            />
+            <div className="relative flex-1 min-w-[180px] sm:max-w-[260px]">
+              <Icon name="search" className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t('Найти канал…', 'Find a channel…')}
+                aria-label={t('Найти канал', 'Find a channel')}
+                className="ms-input text-xs w-full pl-8 min-h-[34px]"
+              />
+            </div>
+            <label
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors min-h-[34px] ${
+                onlyFavorite
+                  ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={onlyFavorite}
+                onChange={(e) => setOnlyFavorite(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>{t('Только избранные', 'Favourites only')}</span>
+            </label>
             {selected?.from_url && (
               <button type="button" disabled={busy} onClick={() => refresh(selected)} className="ms-btn-ghost text-xs" data-testid="iptv-refresh">
                 <Icon name="sync" size={14} />
@@ -315,80 +395,81 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
                 <span>{t('Удалить плейлист', 'Delete playlist')}</span>
               </button>
             )}
-            <select
-              aria-label={t('Группа', 'Group')}
-              value={group === null ? 'all' : `g:${group}`}
-              onChange={(e) => setGroup(e.target.value === 'all' ? null : e.target.value.slice(2))}
-              className="ms-select text-xs max-w-[14rem]"
-            >
-              <option value="all">{t('Все группы', 'All groups')}</option>
-              {groups.map((g) => (
-                <option key={g.name} value={`g:${g.name}`}>
-                  {g.name || t('Без группы', 'No group')} ({g.count})
-                </option>
-              ))}
-            </select>
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('Найти канал…', 'Find a channel…')}
-              aria-label={t('Найти канал', 'Find a channel')}
-              className="ms-input text-sm max-w-[16rem]"
-            />
-            <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-              <input type="checkbox" checked={onlyFavorite} onChange={(e) => setOnlyFavorite(e.target.checked)} className="accent-[var(--accent)]" />
-              <span>{t('Только избранные', 'Favourites only')}</span>
-            </label>
           </div>
 
-          {page && page.total === 0 && <p className="text-xs text-[var(--text-muted)]">{t('Ничего не найдено', 'Nothing found')}</p>}
+          {page && page.total === 0 && (
+            <div className="ms-card p-6 text-center text-xs text-[var(--text-muted)]">
+              {t('Ничего не найдено', 'Nothing found')}
+            </div>
+          )}
+
           <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-3">
-            {page?.channels.map((c) => (
-              <li key={c.id} data-testid="iptv-channel" className="ms-card ms-interactive-card overflow-hidden flex flex-col min-w-0">
-                <button
-                  type="button"
-                  data-cinema-card
-                  onClick={() => tv.play(iptvItem(c))}
-                  className="group block w-full text-left cursor-pointer"
-                  aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
-                  aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
-                  title={c.name}
+            {page?.channels.map((c) => {
+              const parsed = parseChannelMeta(c.name);
+              const sub = c.dead
+                ? t('не отвечает', 'not responding')
+                : [c.group, c.addresses > 1 ? t(`адресов: ${c.addresses}`, `addresses: ${c.addresses}`) : '']
+                    .filter(Boolean)
+                    .join(' · ');
+              return (
+                <li
+                  key={c.id}
+                  data-testid="iptv-channel"
+                  className="ms-card ms-interactive-card overflow-hidden flex flex-col min-w-0 border border-[var(--border-hairline)] hover:border-[var(--border-strong)] transition-colors"
                 >
-                  <span className={`ms-poster-sheen relative block aspect-video overflow-hidden ${c.dead ? 'opacity-50 grayscale' : ''}`}>
-                    <LetterArt name={shownName(c.name)} className="text-3xl" />
-                    <span className="absolute right-1.5 bottom-1.5 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center" aria-hidden="true">
-                      <Icon name="play" size={14} />
+                  <button
+                    type="button"
+                    data-cinema-card
+                    onClick={() => tv.play(iptvItem(c))}
+                    className="group block w-full text-left cursor-pointer"
+                    aria-label={`${t('Смотреть', 'Watch')}: ${c.name}`}
+                    aria-current={tv.item?.key === `iptv:${c.id}` ? 'true' : undefined}
+                    title={c.name}
+                  >
+                    <span className={`ms-poster-sheen relative block aspect-video overflow-hidden ${c.dead ? 'opacity-50 grayscale' : ''}`}>
+                      <LetterArt name={parsed.cleanName} className="text-2xl sm:text-3xl" />
+                      {parsed.tags.length > 0 && (
+                        <span className="absolute left-1.5 top-1.5 flex flex-wrap gap-1 max-w-[calc(100%-12px)]">
+                          {parsed.tags.slice(0, 2).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white/90 truncate max-w-[84px]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                      <span className="absolute right-1.5 bottom-1.5 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-ink)] transition-colors" aria-hidden="true">
+                        <Icon name="play" size={14} />
+                      </span>
                     </span>
-                  </span>
-                  <span className="block px-2 pt-2">
-                    <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{shownName(c.name)}</span>
-                    <span className="block h-4 text-[11px] text-[var(--text-muted)] truncate">
-                      {c.dead ? t('не отвечает', 'not responding') : c.group}
-                      {c.addresses > 1 ? t(` · адресов: ${c.addresses}`, ` · addresses: ${c.addresses}`) : ''}
+                    <span className="block px-2.5 pt-2.5 pb-1">
+                      <span className="text-xs font-semibold text-[var(--text-primary)] line-clamp-2 leading-4 break-words h-8">{parsed.cleanName}</span>
+                      <span className="block h-4 mt-0.5 text-[11px] text-[var(--text-muted)] truncate">{sub || ' '}</span>
                     </span>
-                  </span>
-                </button>
-                {!child && (
-                  <div className="mt-auto flex items-center justify-between gap-1 px-2 pb-1.5">
-                    <button
-                      type="button"
-                      onClick={() => mark(c, { favorite: !c.favorite })}
-                      aria-pressed={c.favorite}
-                      title={t('Избранный', 'Favourite')}
-                      aria-label={`${t('Избранный', 'Favourite')}: ${c.name}`}
-                      className={`ms-btn-ghost p-1.5 shrink-0 ${c.favorite ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}
-                    >
-                      <Icon name="star" size={15} />
-                    </button>
-                    <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] shrink-0 cursor-pointer" title={t('Показывать этот канал в детском профиле', 'Show this channel in the child profile')}>
-                      <input type="checkbox" checked={c.child_allowed} onChange={(e) => mark(c, { child_allowed: e.target.checked })} className="accent-[var(--accent)]" />
-                      <span>{t('детям', 'kids')}</span>
-                    </label>
-                  </div>
-                )}
-              </li>
-            ))}
+                  </button>
+                  {!child && (
+                    <div className="mt-auto flex items-center justify-between gap-1 px-2 pb-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => mark(c, { favorite: !c.favorite })}
+                        aria-pressed={c.favorite}
+                        title={t('Избранный', 'Favourite')}
+                        aria-label={`${t('Избранный', 'Favourite')}: ${c.name}`}
+                        className={`ms-btn-ghost p-1.5 shrink-0 ${c.favorite ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}
+                      >
+                        <Icon name="star" size={15} />
+                      </button>
+                      <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] shrink-0 cursor-pointer" title={t('Показывать этот канал в детском профиле', 'Show this channel in the child profile')}>
+                        <input type="checkbox" checked={c.child_allowed} onChange={(e) => mark(c, { child_allowed: e.target.checked })} className="accent-[var(--accent)]" />
+                        <span>{t('детям', 'kids')}</span>
+                      </label>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {page && page.channels.length < page.total && (
             <button type="button" onClick={more} className="ms-btn-secondary text-xs" data-testid="iptv-more">

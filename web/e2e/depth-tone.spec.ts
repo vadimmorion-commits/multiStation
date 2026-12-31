@@ -7,25 +7,25 @@ async function openAppearance(page: Page) {
   await page.locator('main [data-scroll-tabs] button', { hasText: 'Вид и темы' }).first().click();
 }
 
-test('объём «приподнято», средний тон и без размытия по умолчанию; выбор применяется и сохраняется', async ({ page }) => {
+test('объём «приподнято», средний тон и без стекла по умолчанию; выбор применяется и сохраняется', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(process.env.DPP_URL!);
   const html = page.locator('html');
   await expect(html).toHaveAttribute('data-depth', 'elevated');
   await expect(html).toHaveAttribute('data-tone', 'balanced');
-  await expect(html).toHaveAttribute('data-card-blur', 'false');
+  await expect(html).toHaveAttribute('data-glass', 'solid');
 
   await openAppearance(page);
   await page.locator('[data-depth-option="expressive"]').click();
   await page.locator('[data-tone-option="rich"]').click();
-  await page.getByTestId('card-blur').check();
+  await page.getByTestId('glass-preset-frosted').click();
   await page.reload();
   await expect(html).toHaveAttribute('data-depth', 'expressive');
   await expect(html).toHaveAttribute('data-tone', 'rich');
-  await expect(html).toHaveAttribute('data-card-blur', 'true');
+  await expect(html).toHaveAttribute('data-glass', 'frosted');
 });
 
-test('матовое стекло: только карточки страницы поверх декора, не окна и не карточка с открытым внутри окном', async ({ page }) => {
+test('матовое стекло: только карточки, не окна и не карточка с открытым внутри окном', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(process.env.DPP_URL!);
   await expect(page.locator('main')).toBeVisible();
@@ -45,8 +45,7 @@ test('матовое стекло: только карточки страниц�
     });
   expect(await probe()).toEqual({ card: 'none', dialog: 'none', holder: 'none' });
   await page.evaluate(() => {
-    document.documentElement.setAttribute('data-ambient-active', 'true');
-    document.documentElement.setAttribute('data-card-blur', 'true');
+    document.documentElement.setAttribute('data-glass', 'frosted');
   });
   const on = await probe();
   expect(on.card).toContain('blur');

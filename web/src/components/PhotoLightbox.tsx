@@ -383,7 +383,7 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
         <button
           type="button"
           onClick={() => onChangeIndex((index - 1 + photos.length) % photos.length)}
-          className="absolute left-2 sm:left-6 z-10 w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
+          className="absolute left-2 sm:left-6 z-10 [@media(pointer:coarse)]:!hidden w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
           aria-label={tr(lang, 'photoPrev')}
         >
           <Icon name="chevron-left" size={20} />
@@ -405,7 +405,7 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
         <button
           type="button"
           onClick={() => onChangeIndex((index + 1) % photos.length)}
-          className="absolute right-2 sm:right-6 z-10 w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
+          className="absolute right-2 sm:right-6 z-10 [@media(pointer:coarse)]:!hidden w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-black/60 hover:bg-black/80 text-white flex items-center justify-center border border-white/15 cursor-pointer"
           aria-label={tr(lang, 'photoNext')}
         >
           <Icon name="chevron-right" size={20} />

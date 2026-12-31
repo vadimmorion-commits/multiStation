@@ -630,7 +630,11 @@ export default function App() {
     html.setAttribute('data-density', settings.uiDensity ?? 'normal');
     html.setAttribute('data-depth', settings.uiDepth ?? 'elevated');
     html.setAttribute('data-tone', settings.themeTone ?? 'balanced');
-    html.setAttribute('data-card-blur', String(Boolean(settings.cardBlur)));
+    // Прежний переключатель «Матовое стекло карточек» считается выбором «Матовое».
+    const glassMode = settings.glassMode ?? (settings.cardBlur ? 'frosted' : 'solid');
+    // С 150% стекло выключается само: важнее чёткий текст.
+    html.setAttribute('data-glass', uiScale < 150 ? glassMode : 'solid');
+    html.style.setProperty('--glass-strength', String(Math.min(100, Math.max(20, settings.glassIntensity ?? 65)) / 100));
     const decor = ambientConfig(settings);
     html.setAttribute('data-ambient-active', String(decor.style !== 'off'));
     if (decor.style !== 'off' && settings.accentFromDecor) html.setAttribute('data-decor-accent', decor.theme);
@@ -2203,7 +2207,7 @@ export default function App() {
       {/* Desktop Sidebar. z-20: снег и листья декора (z-18) летят над страницей, но не над меню */}
       {sidebar && (
         <aside
-          className={`hidden lg:block ${settings.sidebarCollapsed ? 'w-[68px]' : 'w-64'} shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-screen z-20`}
+          className={`ms-app-sidebar hidden lg:block ${settings.sidebarCollapsed ? 'w-[68px]' : 'w-64'} shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-screen z-20`}
         >
           {renderSidebarContent(false, Boolean(settings.sidebarCollapsed), true)}
         </aside>

@@ -54,6 +54,7 @@ export const EngineAddon: React.FC<{ lang: Lang; onChanged: () => void }> = ({ l
 
   if (!addon?.supported) return null;
   const mb = (bytes: number) => Math.round(bytes / 1_000_000);
+  const pct = addon.size > 0 ? Math.min(100, Math.round((addon.received / addon.size) * 100)) : 0;
   const problems = {
     network: t('Не удалось скачать. Проверьте интернет и попробуйте снова.', 'Download failed. Check the internet and try again.'),
     disk: t('Не удалось записать файл: проверьте место на диске.', 'Could not write the file: check the free disk space.'),
@@ -62,29 +63,47 @@ export const EngineAddon: React.FC<{ lang: Lang; onChanged: () => void }> = ({ l
   };
 
   return (
-    <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] p-3" data-testid="engine-addon">
+    <div className="space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 p-3.5" data-testid="engine-addon">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-medium text-[var(--text-primary)]">{t('TorrServer из программы', 'TorrServer from the app')}</div>
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="text-sm font-medium text-[var(--text-primary)]">{t('TorrServer из программы', 'TorrServer from the app')}</span>
+          <span
+            className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+              addon.installed
+                ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
+                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-hairline)]'
+            }`}
+          >
+            {addon.installing
+              ? `${pct}%`
+              : addon.installed
+                ? t(`установлен · ${addon.version}`, `installed · ${addon.version}`)
+                : t('не установлен', 'not installed')}
+          </span>
+        </div>
         {addon.installed ? (
-          <button type="button" onClick={() => act('DELETE')} className="ms-btn-secondary text-xs" data-testid="addon-remove">
+          <button type="button" onClick={() => act('DELETE')} className="ms-btn-secondary text-xs shrink-0" data-testid="addon-remove">
             {t('Удалить', 'Remove')}
           </button>
         ) : (
-          <button type="button" onClick={() => setAsking(true)} disabled={addon.installing || asking} className="ms-btn-secondary text-xs disabled:opacity-50" data-testid="addon-open">
+          <button type="button" onClick={() => setAsking(true)} disabled={addon.installing || asking} className="ms-btn-secondary text-xs shrink-0 disabled:opacity-50" data-testid="addon-open">
             {t('Установить…', 'Install…')}
           </button>
         )}
       </div>
-      <p className="text-[11px] text-[var(--text-muted)]" role="status">
-        {addon.installing
-          ? t(`Скачиваю: ${mb(addon.received)} из ${mb(addon.size)} МБ`, `Downloading: ${mb(addon.received)} of ${mb(addon.size)} MB`)
-          : addon.installed
-            ? t(`Установлен, версия ${addon.version}. Запускается сам, когда вы открываете ссылку.`, `Installed, version ${addon.version}. Starts by itself when you open a link.`)
-            : t('Не установлен.', 'Not installed.')}
-      </p>
-      {addon.installed && (
-        <div className="space-y-1">
-          <label className="flex items-center gap-3 cursor-pointer text-xs text-[var(--text-primary)]">
+
+      {addon.installing && (
+        <div className="space-y-1" role="status">
+          <progress className="block w-full accent-[var(--accent)]" max={100} value={pct} />
+          <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+            {t(`Скачиваю: ${mb(addon.received)} из ${mb(addon.size)} МБ`, `Downloading: ${mb(addon.received)} of ${mb(addon.size)} MB`)}
+          </p>
+        </div>
+      )}
+
+      {!addon.installing && addon.installed && (
+        <div className="space-y-1.5 pt-0.5">
+          <label className="flex items-center gap-2.5 cursor-pointer text-xs text-[var(--text-primary)]">
             <input
               type="checkbox"
               checked={addon.lan}
@@ -101,18 +120,19 @@ export const EngineAddon: React.FC<{ lang: Lang; onChanged: () => void }> = ({ l
             />
             <span>{t('Давать движок всем в локальной сети', 'Share the engine with everyone in the local network')}</span>
           </label>
-          <p className="text-[11px] text-[var(--text-muted)]">
+          <p className="text-[11px] text-[var(--text-muted)] pl-6">
             {addon.lan
               ? t(
                   `Адрес для других устройств: ${addon.lan_address ?? 'сеть не найдена'}. Пароля нет: пользоваться сможет любой в этой сети. Если Windows спросит про доступ, разрешите только частные сети.`,
                   `Address for other devices: ${addon.lan_address ?? 'no network'}. There is no password: anyone on this network can use it. If Windows asks, allow private networks only.`,
                 )
-              : t('Сейчас движок отвечает только этому компьютеру.', 'Right now the engine answers this computer only.')}
+              : t('Сейчас движок отвечает только этому компьютеру. Запускается сам при открытии ссылки.', 'Answers this computer only. Starts automatically when you open a link.')}
           </p>
         </div>
       )}
+
       {asking && !addon.installed && (
-        <div className="space-y-2" data-testid="addon-confirm">
+        <div className="space-y-2 rounded-lg border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] p-3" data-testid="addon-confirm">
           <p className="text-xs text-[var(--text-secondary)]">
             {t(
               `Будет скачано ${mb(addon.size)} МБ: TorrServer ${addon.version} с github.com/YouROK/TorrServer (сторонняя программа, GPL-3.0). Сначала он отвечает только этому компьютеру и закрывается вместе с программой.`,
@@ -135,6 +155,7 @@ export const EngineAddon: React.FC<{ lang: Lang; onChanged: () => void }> = ({ l
           </div>
         </div>
       )}
+
       {addon.problem && !addon.installing && <SoftNotice>{problems[addon.problem]}</SoftNotice>}
       {error && <SoftNotice>{error}</SoftNotice>}
     </div>

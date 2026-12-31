@@ -1254,9 +1254,9 @@ class MainActivity : Activity() {
 
         /** Экран «Рекомендации по месту» (поиск крупного, дубли, переход к приложениям). Сам ничего не удаляет. */
         @JavascriptInterface
-        fun openStorageAdvisor() {
+        fun openStorageAdvisor(theme: String?) {
             runOnUiThread {
-                if (fromNodePage()) startActivity(Intent(this@MainActivity, StorageAdvisorActivity::class.java))
+                if (fromNodePage()) startActivity(storageAdvisorIntent(theme))
             }
         }
 
@@ -1676,6 +1676,28 @@ internal fun applySystemBarInsets(root: android.view.View, isFullscreen: () -> B
         v.setPadding(left, top, right, bottom)
         insets
     }
+}
+
+/** «Рекомендации по месту» в цветах темы страницы; без них экран берёт тёмное/светлое из системы. */
+private fun android.content.Context.storageAdvisorIntent(theme: String?): Intent = try {
+    val t = JSONObject(theme.orEmpty())
+    fun color(name: String) = Color.parseColor(t.getString(name))
+    StorageAdvisorActivity.createIntent(
+        this,
+        bg = color("bg"),
+        surface = color("surface"),
+        subtle = color("subtle"),
+        text = color("text"),
+        muted = color("muted"),
+        border = color("border"),
+        accent = color("accent"),
+        accentText = color("accentText"),
+        isLight = t.getBoolean("isLight"),
+        warn = color("warn"),
+        danger = color("danger"),
+    )
+} catch (_: Exception) {
+    Intent(this, StorageAdvisorActivity::class.java)
 }
 
 /**

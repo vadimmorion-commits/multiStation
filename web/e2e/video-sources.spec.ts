@@ -53,15 +53,16 @@ test('пустой список, добавление, ошибки, измен�
   await fill(page, 'Второй', 'https://example.com/b');
   await expect(rows(page)).toHaveCount(2);
 
-  await expect(active(page)).toHaveValue('');
-  await active(page).selectOption({ label: 'Второй' });
+  await expect(active(page)).not.toContainText('Второй');
+  await active(page).click();
+  await page.getByRole('option', { name: 'Второй' }).click();
   await rows(page).nth(1).getByRole('button', { name: 'Изменить' }).click();
   await fill(page, 'Второй новый', 'https://example.com/b2', 'Сохранить');
   await expect(rows(page).nth(1)).toContainText('https://example.com/b2');
 
   await page.reload();
   await open(page);
-  await expect(active(page).locator('option:checked')).toHaveText('Второй новый');
+  await expect(active(page)).toContainText('Второй новый');
 
   await panel(page).getByRole('button', { name: 'Удалить Второй новый' }).click();
   await panel(page).getByRole('button', { name: 'Нет' }).click();
@@ -69,7 +70,7 @@ test('пустой список, добавление, ошибки, измен�
   await panel(page).getByRole('button', { name: 'Удалить Второй новый' }).click();
   await panel(page).getByRole('button', { name: 'Точно удалить' }).click();
   await expect(rows(page)).toHaveCount(1);
-  await expect(active(page)).toHaveValue('');
+  await expect(active(page)).not.toContainText('Второй');
   await clear(page);
 });
 

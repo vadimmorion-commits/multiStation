@@ -4,6 +4,7 @@ import { techDetailsOn } from '../lib/humanError';
 import { notifyError } from '../lib/notify';
 import { tr } from '../i18n';
 import type { Lang } from '../types';
+import { Icon } from './Icons';
 import { SoftNotice } from './SoftNotice';
 import { dynamicTitle } from './PcCare';
 import { PcSets } from './PcSets';
@@ -46,7 +47,10 @@ const riskLabel = (risk: string, lang: Lang) => {
   return (lang === 'en' ? en : ru)[risk] || risk;
 };
 
-const Pill: React.FC<{ tone?: 'ok' | 'warn' | 'muted'; children: React.ReactNode; testId?: string }> = ({
+const riskTone = (risk: string): 'ok' | 'warn' | 'bad' =>
+  risk === 'low' ? 'ok' : risk === 'high' ? 'bad' : 'warn';
+
+const Pill: React.FC<{ tone?: 'ok' | 'warn' | 'bad' | 'muted'; children: React.ReactNode; testId?: string }> = ({
   tone = 'muted',
   children,
   testId,
@@ -54,11 +58,13 @@ const Pill: React.FC<{ tone?: 'ok' | 'warn' | 'muted'; children: React.ReactNode
   const cls =
     tone === 'ok'
       ? 'bg-[var(--status-ok-soft)] text-[var(--status-ok)]'
-      : tone === 'warn'
-        ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
-        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
+      : tone === 'bad'
+        ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+        : tone === 'warn'
+          ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+          : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
   return (
-    <span data-testid={testId} className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] ${cls}`}>
+    <span data-testid={testId} className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${cls}`}>
       {children}
     </span>
   );
@@ -89,7 +95,8 @@ export const ElevatedStrip: React.FC<{
   if (elevated === undefined) return null;
   if (elevated)
     return (
-      <div data-testid="pc-elevated-ok" className="text-xs text-[var(--text-secondary)]">
+      <div data-testid="pc-elevated-ok" className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-ok-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--status-ok)]">
+        <Icon name="check" className="w-3.5 h-3.5" />
         {pick(lang, 'Права администратора: доступны все настройки.', 'Administrator rights: all settings are available.')}
       </div>
     );
@@ -126,27 +133,32 @@ export const ElevatedStrip: React.FC<{
   if (viewOnly) return null;
   return (
     <div className="space-y-2">
-      <SoftNotice kind="warn" testId="pc-elevated-strip">
-        <b className="text-[var(--text-primary)]">
-          {pick(lang, 'Обычные права: часть настроек недоступна.', 'Standard rights: some settings are unavailable.')}
-        </b>{' '}
-        {canStart === false
-          ? pick(
-              lang,
-              'Разрешить изменения отсюда нельзя: это работает, когда программа установлена для всех пользователей в Program Files. Остальное работает как обычно.',
-              'Changes cannot be allowed from here: that works when the program is installed for all users in Program Files. Everything else works as usual.',
-            )
-          : pick(
-              lang,
-              'Нажмите «Разрешить изменения»: Windows один раз спросит разрешение. Оно действует не дольше часа и только для настроек из списка ниже.',
-              'Press “Allow changes”: Windows asks once. The permission lasts an hour at most and covers only the settings listed below.',
-            )}{' '}
+      <div
+        data-testid="pc-elevated-strip"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+      >
+        <div className="min-w-0 flex-1">
+          <b className="text-[var(--text-primary)]">
+            {pick(lang, 'Обычные права: часть настроек недоступна.', 'Standard rights: some settings are unavailable.')}
+          </b>{' '}
+          {canStart === false
+            ? pick(
+                lang,
+                'Разрешить изменения отсюда нельзя (нужна установка в Program Files для всех пользователей).',
+                'Changes cannot be allowed from here (requires an all-users install in Program Files).',
+              )
+            : pick(
+                lang,
+                'Разрешение действует не дольше часа и только для настроек из списка.',
+                'Permission lasts up to an hour and covers only listed settings.',
+              )}
+        </div>
         {canStart !== false && (
-          <button type="button" data-testid="pc-helper-start" className="ms-btn-primary text-xs" disabled={waiting} onClick={() => call('/api/syshelp/helper/start')}>
+          <button type="button" data-testid="pc-helper-start" className="ms-btn-primary text-xs shrink-0" disabled={waiting} onClick={() => call('/api/syshelp/helper/start')}>
             {pick(lang, 'Разрешить изменения', 'Allow changes')}
           </button>
         )}
-      </SoftNotice>
+      </div>
       {waiting && (
         <div role="status" className="text-xs text-[var(--text-primary)]">
           {pick(lang, 'Ответьте в окне Windows…', 'Answer the Windows prompt…')}
@@ -196,16 +208,16 @@ export const BatteryConfirm: React.FC<{
 const canApplyPreview = (p: Any) => !!p && p.can_apply === true && p.would_change === true && !p.already_applied;
 
 const BeforeAfter: React.FC<{ p: Any; lang: Lang }> = ({ p, lang }) => (
-  <div className="grid grid-cols-2 gap-2 text-xs">
+  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
     <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 min-w-0">
       <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Было', 'Now')}</div>
-      <div className="text-[var(--text-primary)] break-words">
+      <div className="text-[var(--text-primary)] break-words font-mono text-[11px]">
         {p.before ?? (p.before_missing ? pick(lang, 'значения нет', 'no value') : '—')}
       </div>
     </div>
     <div className="rounded-lg bg-[var(--bg-subtle)] px-3 py-2 min-w-0">
       <div className="text-[11px] text-[var(--text-muted)]">{pick(lang, 'Станет', 'Will become')}</div>
-      <div className="text-[var(--text-primary)] break-words">{p.after ?? '—'}</div>
+      <div className="text-[var(--text-primary)] break-words font-mono text-[11px]">{p.after ?? '—'}</div>
     </div>
   </div>
 );
@@ -237,13 +249,13 @@ const PreviewDetails: React.FC<{
     <div
       data-testid={`pc-preview-${p.tweak_id}`}
       data-status={p.status}
-      className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2"
+      className="rounded-lg border border-[var(--accent)]/35 bg-[var(--bg-surface)]/80 p-3 space-y-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-[var(--text-primary)] font-medium">
           {pick(lang, 'Предпросмотр: пока ничего не изменено', 'Preview: nothing has been changed yet')}
         </div>
-        <button type="button" className="ms-btn-secondary" onClick={onClose}>
+        <button type="button" className="ms-btn-secondary text-xs" onClick={onClose}>
           {pick(lang, 'Скрыть', 'Hide')}
         </button>
       </div>
@@ -269,8 +281,8 @@ const PreviewDetails: React.FC<{
           {pick(lang, 'Значение уже такое, менять нечего.', 'The value is already like this, nothing to change.')}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-        <Pill tone={p.risk === 'low' ? 'ok' : 'warn'}>
+      <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+        <Pill tone={riskTone(p.risk)}>
           {pick(lang, 'риск', 'risk')}: {riskLabel(p.risk, lang)}
         </Pill>
         {p.needs_admin && <Pill>{pick(lang, 'нужны права администратора', 'needs administrator')}</Pill>}
@@ -306,6 +318,9 @@ interface Props {
   /** Применённое, что Windows или человек вернули обратно. */
   reverted: Any[];
   reloadProfile: (refresh?: boolean) => void;
+  onOpenSection?: (testId: string) => void;
+  hideViewOnlyNotice?: boolean;
+  hidePassport?: boolean;
 }
 
 interface Notice {
@@ -313,7 +328,20 @@ interface Notice {
   text: string;
 }
 
-export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, reload, onNotify, profile, reverted, reloadProfile }) => {
+export const PcCareTweaks: React.FC<Props> = ({
+  lang,
+  catalog,
+  status,
+  journal,
+  reload,
+  onNotify,
+  profile,
+  reverted,
+  reloadProfile,
+  onOpenSection,
+  hideViewOnlyNotice = false,
+  hidePassport = false,
+}) => {
   const [previews, setPreviews] = useState<Record<string, Any>>({});
   const [pkgPreview, setPkgPreview] = useState<Any>(null);
   /** Чей предпросмотр на экране: набора под компьютер или пакета. */
@@ -325,6 +353,8 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [battery, setBattery] = useState<((confirm: boolean) => Promise<void>) | null>(null);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const [riskFilter, setRiskFilter] = useState<'all' | 'low' | 'medium' | 'high' | 'applied'>('all');
   /** Где сервер отказал как «системная настройка Windows»: id твика, 'package' или 'session'. */
   const [protectedAt, setProtectedAt] = useState<Record<string, boolean>>({});
   const protectedNote = (key: string) =>
@@ -357,6 +387,19 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
     () => new Set(journal.filter((j) => j.action === 'apply' && !j.rolled_back).map((j) => j.tweak_id as string)),
     [journal],
   );
+
+  const visibleTweaks = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tweaks.filter((t) => {
+      if (q) {
+        const hay = `${loc(t, 'title', lang)} ${loc(t, 'description', lang)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (riskFilter === 'applied') return applied.has(t.id);
+      if (riskFilter !== 'all') return t.risk === riskFilter;
+      return true;
+    });
+  }, [tweaks, query, riskFilter, applied, lang]);
 
   /** Выполнить действие; на просьбу подтвердить батарею спрашиваем внутри приложения, а не через window.confirm. */
   const guard = async (fn: (confirmBattery: boolean) => Promise<void>, confirmBattery = false, key = 'session') => {
@@ -548,36 +591,49 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
           : pick(lang, 'Откат не удался, всё осталось как было', 'Rollback did not work, everything stays as it was');
 
   return (
-    <>
-      <PcSets lang={lang} profile={profile} busy={busy} onReload={reloadProfile} onPreviewSet={() => void previewPackage(true)} />
+    <div className="space-y-4">
+      <PcSets
+        lang={lang}
+        profile={profile}
+        busy={busy}
+        onReload={reloadProfile}
+        onPreviewSet={() => void previewPackage(true)}
+        onOpenSection={onOpenSection}
+        hideViewOnlyNotice={hideViewOnlyNotice}
+        hidePassport={hidePassport}
+      />
 
-      <section className="ms-card p-5 space-y-3" data-testid="pc-tweaks">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{pick(lang, 'Оптимизация Windows', 'Windows tuning')}</h2>
+      <section className="ms-card p-4 sm:p-5 space-y-3" data-testid="pc-tweaks">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">{pick(lang, 'Оптимизация Windows', 'Windows tuning')}</h2>
+              <span data-testid="pc-view-only">
+                {applied.size === 0 && (pkgResult?.applied || []).length === 0 ? (
+                  <Pill tone="ok">{pick(lang, 'сначала предпросмотр', 'preview first')}</Pill>
+                ) : (
+                  <Pill tone="muted">{pick(lang, 'предпросмотр обязателен', 'preview required')}</Pill>
+                )}
+              </span>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {pick(
+                lang,
+                'Порядок: сначала предпросмотр «было → станет», потом применить. Каждое изменение можно откатить.',
+                'Order: preview “now → will become” first, then apply. Every change can be rolled back.',
+              )}
+            </p>
+          </div>
           <button
             type="button"
             data-testid="pc-package-preview"
-            className="ms-btn-secondary"
+            className="ms-btn-secondary text-xs shrink-0"
             disabled={busy}
             onClick={() => void previewPackage()}
           >
             {pick(lang, 'Меньше рекламы и сбора данных', 'Fewer ads and less data collection')}
           </button>
         </div>
-        <div data-testid="pc-view-only">
-          {applied.size === 0 && (pkgResult?.applied || []).length === 0 ? (
-            <Pill tone="ok">{pick(lang, 'Режим «только показать»', 'View-only mode')}</Pill>
-          ) : (
-            <Pill tone="muted">{pick(lang, 'Предпросмотр обязателен', 'Preview is required')}</Pill>
-          )}
-        </div>
-        <p className="text-xs text-[var(--text-secondary)]">
-          {pick(
-            lang,
-            'Сначала смотрим предпросмотр «было → станет»: после него у пункта становится доступна кнопка «Применить». В системе ничего не меняется, пока вы сами её не нажмёте. Файлы этот блок не удаляет (кроме файла гибернации, если вы отключите гибернацию). Каждое изменение можно откатить.',
-            'First look at the preview "now → will become": then the Apply button of that item becomes available. Nothing in the system changes until you press it. No files are deleted here (except the hibernation file if you turn hibernation off). Every change can be rolled back.',
-          )}
-        </p>
 
         {busy && (
           <div role="status" data-testid="pc-tweaks-working" className="sticky top-2 z-10 rounded-lg bg-[var(--status-warn-soft)] px-3 py-2 text-xs text-[var(--text-primary)]">
@@ -614,14 +670,14 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
         )}
 
         {pkgPreview && (
-          <div ref={pkgRef} data-testid="pc-package-preview-card" data-set={pkgIsSet} className="rounded-lg border border-[var(--border-hairline)] p-3 space-y-2">
+          <div ref={pkgRef} data-testid="pc-package-preview-card" data-set={pkgIsSet} className="rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-subtle)]/50 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-[var(--text-primary)] font-medium">
+              <div className="text-xs text-[var(--text-primary)] font-semibold">
                 {pkgIsSet
                   ? pick(lang, 'Предпросмотр набора: пока ничего не изменено', 'Set preview: nothing has been changed yet')
                   : pick(lang, 'Предпросмотр пакета: пока ничего не изменено', 'Package preview: nothing has been changed yet')}
               </div>
-              <button type="button" className="ms-btn-secondary" onClick={() => setPkgPreview(null)}>
+              <button type="button" className="ms-btn-secondary text-xs" onClick={() => setPkgPreview(null)}>
                 {pick(lang, 'Скрыть', 'Hide')}
               </button>
             </div>
@@ -636,53 +692,55 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                 {pick(lang, 'Сразу отмечены только изменения с низким риском.', 'Only low-risk changes are ticked to begin with.')}
               </span>
             </div>
-            <ul className="space-y-2">
+            <ul className="space-y-1.5">
               {pkgItems.map((it) => {
                 const cav = loc(it, 'caveat', lang);
                 const tone = canApplyPreview(it) ? 'ok' : 'muted';
                 return (
-                  <li key={it.tweak_id} className="text-xs space-y-0.5" data-status={it.status}>
-                    <label className="flex flex-wrap items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        data-testid={`pc-package-pick-${it.tweak_id}`}
-                        className="accent-[var(--accent)]"
-                        disabled={!canApplyPreview(it)}
-                        checked={chosen.includes(it.tweak_id)}
-                        onChange={(e) => setPicked({ ...picked, [it.tweak_id]: e.target.checked })}
-                      />
-                      <span className="text-[var(--text-primary)] font-medium min-w-0 break-words">{loc(it, 'title', lang)}</span>
-                      <Pill tone={tone}>
-                        {it.already_applied
-                          ? pick(lang, 'уже применено', 'already applied')
-                          : it.status === 'view_only'
-                            ? pick(lang, 'только показ', 'view only')
-                            : it.status === 'not_suitable'
-                              ? pick(lang, 'не для этого компьютера', 'not for this computer')
-                          : it.status === 'needs_admin'
-                            ? pick(lang, 'нужны права администратора', 'needs administrator')
-                            : it.status === 'unreadable'
-                              ? pick(lang, 'не прочитать, пропустим', 'unreadable, will skip')
-                              : it.would_change
-                                ? pick(lang, 'будет применено', 'will be applied')
-                                : pick(lang, 'менять нечего', 'nothing to change')}
-                      </Pill>
-                    </label>
+                  <li key={it.tweak_id} className="rounded-lg bg-[var(--bg-surface)]/70 border border-[var(--border-hairline)] p-2.5 text-xs space-y-1" data-status={it.status}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          data-testid={`pc-package-pick-${it.tweak_id}`}
+                          className="accent-[var(--accent)] shrink-0"
+                          disabled={!canApplyPreview(it)}
+                          checked={chosen.includes(it.tweak_id)}
+                          onChange={(e) => setPicked({ ...picked, [it.tweak_id]: e.target.checked })}
+                        />
+                        <span className="text-[var(--text-primary)] font-medium min-w-0 break-words">{loc(it, 'title', lang)}</span>
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <Pill tone={riskTone(it.risk)}>{riskLabel(it.risk, lang)}</Pill>
+                        <Pill tone={tone}>
+                          {it.already_applied
+                            ? pick(lang, 'уже применено', 'already applied')
+                            : it.status === 'view_only'
+                              ? pick(lang, 'только показ', 'view only')
+                              : it.status === 'not_suitable'
+                                ? pick(lang, 'не для этого ПК', 'not for this PC')
+                                : it.status === 'needs_admin'
+                                  ? pick(lang, 'нужны права', 'needs admin')
+                                  : it.status === 'unreadable'
+                                    ? pick(lang, 'не прочитать', 'unreadable')
+                                    : it.would_change
+                                      ? pick(lang, 'будет применено', 'will apply')
+                                      : pick(lang, 'менять нечего', 'no change')}
+                        </Pill>
+                      </div>
+                    </div>
                     {!it.already_applied && it.status !== 'unreadable' && (
-                      <div className="text-[var(--text-secondary)] break-words">
-                        {it.before ?? (it.before_missing ? pick(lang, 'значения нет', 'no value') : '—')} → {it.after ?? '—'} ·{' '}
-                        {pick(lang, 'риск', 'risk')}: {riskLabel(it.risk, lang)}
+                      <div className="text-[11px] font-mono text-[var(--text-secondary)] break-words pl-6">
+                        {it.before ?? (it.before_missing ? pick(lang, 'значения нет', 'no value') : '—')} → {it.after ?? '—'}
                       </div>
                     )}
-                    {cav && <div className="text-[var(--text-secondary)]">{cav}</div>}
-                    {it.status === 'not_suitable' && <div className="text-[var(--text-secondary)]">{loc(it, 'message', lang)}</div>}
+                    {cav && <div className="text-[11px] text-[var(--text-secondary)] pl-6">{cav}</div>}
+                    {it.status === 'not_suitable' && <div className="text-[11px] text-[var(--text-secondary)] pl-6">{loc(it, 'message', lang)}</div>}
                   </li>
                 );
               })}
             </ul>
-            {pkgPreview.needs_admin && (
-              <NeedsAdminNote lang={lang} testId="pc-package-needs-admin" />
-            )}
+            {pkgPreview.needs_admin && <NeedsAdminNote lang={lang} testId="pc-package-needs-admin" />}
             {pkgPreview.needs_admin && pkgApplicable > 0 && (
               <div className="text-xs text-[var(--text-secondary)]">
                 {pick(
@@ -701,18 +759,18 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                 )}
               </div>
             )}
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 items-center">
               <button
                 type="button"
                 data-testid="pc-package-apply"
-                className="ms-btn-primary"
+                className="ms-btn-primary text-xs"
                 disabled={busy || chosen.length === 0}
                 onClick={applyPackage}
               >
                 {pick(lang, `Применить выбранное (${chosen.length})`, `Apply selected (${chosen.length})`)}
               </button>
               {pkgApplicable === 0 && (
-                <span className="text-xs text-[var(--text-secondary)] self-center">
+                <span className="text-xs text-[var(--text-secondary)]">
                   {pick(lang, 'Сейчас применять нечего', 'Nothing to apply right now')}
                 </span>
               )}
@@ -721,11 +779,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
         )}
 
         {pkgResult && (
-          <div
-            data-testid="pc-package-result"
-            data-status={pkgResult.status}
-            className="rounded-lg bg-[var(--bg-subtle)] p-3 space-y-2"
-          >
+          <div data-testid="pc-package-result" data-status={pkgResult.status} className="rounded-lg bg-[var(--bg-subtle)] p-3 space-y-2">
             <div className="text-xs text-[var(--text-primary)] font-medium">{pkgHeadline(pkgResult.status)}</div>
             {(pkgResult.applied || []).length > 0 && (
               <div className="space-y-1" data-testid="pc-package-applied">
@@ -779,7 +833,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
               <button
                 type="button"
                 data-testid="pc-session-rollback"
-                className="ms-btn-secondary"
+                className="ms-btn-secondary text-xs"
                 disabled={busy}
                 onClick={() => rollbackSession(pkgResult.session_id)}
               >
@@ -790,11 +844,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
         )}
 
         {rbResult && (
-          <div
-            data-testid="pc-rollback-result"
-            data-status={rbResult.status}
-            className="rounded-lg bg-[var(--bg-subtle)] p-3 space-y-2"
-          >
+          <div data-testid="pc-rollback-result" data-status={rbResult.status} className="rounded-lg bg-[var(--bg-subtle)] p-3 space-y-2">
             <div className="text-xs text-[var(--text-primary)] font-medium">{rbHeadline(rbResult.status)}</div>
             {(rbResult.rolled_back || []).length > 0 && (
               <ul className="space-y-0.5">
@@ -812,47 +862,93 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
           </div>
         )}
 
-        <ul className="space-y-3">
-          {tweaks.map((t) => {
+        {/* Фильтр по риску и поиск по списку твиков */}
+        {tweaks.length > 4 && (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+            <div className="relative flex-1 min-w-0">
+              <Icon name="search" className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={pick(lang, 'Поиск настройки…', 'Search setting…')}
+                className="ms-input w-full pl-8 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['all', 'Все', 'All'],
+                  ['low', 'Низкий риск', 'Low risk'],
+                  ['medium', 'Средний', 'Medium'],
+                  ['high', 'Высокий', 'High'],
+                  ['applied', 'Применено', 'Applied'],
+                ] as const
+              ).map(([id, ru, en]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={riskFilter === id}
+                  onClick={() => setRiskFilter(id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors border ${
+                    riskFilter === id
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)] border-[var(--accent)]'
+                      : 'bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {pick(lang, ru, en)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Компактные строки твиков: риск и кнопки видны сразу, описание свёрнуто под «Подробнее» */}
+        <ul className="space-y-1.5">
+          {visibleTweaks.map((t) => {
             const pv = previews[t.id];
             const isApplied = applied.has(t.id);
             const turnedBack = isApplied && revertedIds.has(t.id);
             const unfit = !isApplied ? unsuitable[t.id] : null;
             const adminLocked = t.needs_admin && !elevated && !(helperUp && t.helper_allowed);
             return (
-              <li key={t.id} className={`text-xs space-y-1 ${unfit ? 'opacity-60' : ''}`} data-testid={`pc-tweak-${t.id}`}>
+              <li
+                key={t.id}
+                data-testid={`pc-tweak-${t.id}`}
+                className={`rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 p-3 text-xs space-y-2 ${unfit ? 'opacity-65' : ''}`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[var(--text-primary)] font-medium min-w-0 break-words">
-                    {loc(t, 'title', lang)}{' '}
-                    <span className="text-[var(--text-secondary)]">
-                      · {pick(lang, 'риск', 'risk')}: {riskLabel(t.risk, lang)}
-                    </span>
+                  <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                    <span className="text-[var(--text-primary)] font-medium break-words">{loc(t, 'title', lang)}</span>
+                    <Pill tone={riskTone(t.risk)}>
+                      {pick(lang, 'риск', 'risk')}: {riskLabel(t.risk, lang)}
+                    </Pill>
+                    {adminLocked && !isApplied && !unfit && !viewOnly && (
+                      <Pill testId={`pc-admin-tag-${t.id}`}>{pick(lang, 'нужны права', 'needs admin')}</Pill>
+                    )}
+                    {isApplied && (turnedBack
+                      ? <Pill tone="warn">{pick(lang, 'вернулось как было', 'turned back')}</Pill>
+                      : <Pill tone="ok">{pick(lang, 'применено', 'applied')}</Pill>
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     {isApplied && (
-                      <>
-                        {turnedBack ? (
-                          <Pill tone="warn">{pick(lang, 'вернулось как было', 'turned back')}</Pill>
-                        ) : (
-                          <Pill tone="ok">{pick(lang, 'применено', 'applied')}</Pill>
-                        )}
-                        <button
-                          type="button"
-                          data-testid={`pc-rollback-${t.id}`}
-                          className="ms-btn-secondary"
-                          disabled={busy}
-                          onClick={() => rollbackOne(t.id)}
-                        >
-                          {pick(lang, 'Откатить', 'Roll back')}
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        data-testid={`pc-rollback-${t.id}`}
+                        className="ms-btn-secondary text-xs"
+                        disabled={busy}
+                        onClick={() => rollbackOne(t.id)}
+                      >
+                        {pick(lang, 'Откатить', 'Roll back')}
+                      </button>
                     )}
                     {(!isApplied || turnedBack) && !unfit && (
                       <>
                         <button
                           type="button"
                           data-testid={`pc-preview-btn-${t.id}`}
-                          className="ms-btn-secondary"
+                          className="ms-btn-secondary text-xs"
                           disabled={busy}
                           onClick={() => previewOne(t.id)}
                         >
@@ -862,7 +958,7 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                           <button
                             type="button"
                             data-testid={`pc-apply-${t.id}`}
-                            className="ms-btn-primary"
+                            className="ms-btn-primary text-xs"
                             disabled={busy || !canApplyPreview(pv)}
                             title={pv ? undefined : pick(lang, 'Сначала посмотрите предпросмотр', 'Look at the preview first')}
                             onClick={() => applyOne(t.id)}
@@ -874,15 +970,25 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
                     )}
                   </div>
                 </div>
-                <div className="text-[var(--text-secondary)]">{loc(t, 'description', lang)}</div>
-                {unfit && (
-                  <div className="text-[var(--text-primary)]" data-testid={`pc-unfit-${t.id}`}>
-                    {loc(unfit, 'reason', lang)}
+
+                <details className="ms-details">
+                  <summary className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                    <Icon name="chevron-right" className="w-3 h-3 transition-transform ms-details-chevron" />
+                    <span>{pick(lang, 'Подробнее о настройке', 'Setting details')}</span>
+                  </summary>
+                  <div className="pt-1.5 space-y-1 text-[var(--text-secondary)]">
+                    <div>{loc(t, 'description', lang)}</div>
+                    {unfit && (
+                      <div className="text-[var(--text-primary)]" data-testid={`pc-unfit-${t.id}`}>
+                        {loc(unfit, 'reason', lang)}
+                      </div>
+                    )}
                   </div>
-                )}
-                {adminLocked && !isApplied && !unfit && !viewOnly && (
-                  <div className="text-[var(--text-secondary)]" data-testid={`pc-admin-tag-${t.id}`}>
-                    {pick(lang, 'Нужны права администратора', 'Needs administrator rights')}
+                </details>
+
+                {unfit && (
+                  <div className="text-[11px] text-[var(--text-primary)]" data-testid={`pc-unfit-note-${t.id}`}>
+                    {loc(unfit, 'reason', lang)}
                   </div>
                 )}
                 {protectedNote(t.id)}
@@ -896,41 +1002,49 @@ export const PcCareTweaks: React.FC<Props> = ({ lang, catalog, status, journal, 
       </section>
 
       {sessions.length > 0 && (
-        <section className="ms-card p-5 space-y-2" data-testid="pc-history">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{pick(lang, 'Журнал изменений', 'Change history')}</h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            {pick(lang, 'Изменения сгруппированы по сессиям. Сессию можно откатить целиком.', 'Changes are grouped by session. A session can be rolled back as a whole.')}
-          </p>
-          <ul className="space-y-3">
-            {sessions.slice(0, 8).map((s) => (
-              <li key={s.id} data-testid={`pc-history-session-${s.id}`} className="text-xs space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[var(--text-primary)]">
-                    {fmtDate(s.at, lang)} · {pick(lang, 'изменений', 'changes')}: {s.items.length}
-                    {s.rolled > 0 && ` · ${pick(lang, 'откачено', 'rolled back')}: ${s.rolled}`}
+        <details className="ms-details ms-card overflow-hidden" data-testid="pc-history">
+          <summary className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 text-sm font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+            <span className="flex items-center gap-2">
+              <Icon name="chevron-right" className="w-4 h-4 text-[var(--text-muted)] transition-transform ms-details-chevron" />
+              <span>{pick(lang, 'Журнал изменений', 'Change history')}</span>
+            </span>
+            <span className="text-xs font-normal text-[var(--text-muted)] tabular-nums">{sessions.length}</span>
+          </summary>
+          <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-[var(--border-hairline)] space-y-3">
+            <p className="text-xs text-[var(--text-secondary)]">
+              {pick(lang, 'Изменения сгруппированы по сессиям. Сессию можно откатить целиком.', 'Changes are grouped by session. A session can be rolled back as a whole.')}
+            </p>
+            <ul className="space-y-2">
+              {sessions.slice(0, 8).map((s) => (
+                <li key={s.id} data-testid={`pc-history-session-${s.id}`} className="rounded-lg bg-[var(--bg-subtle)]/50 p-3 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[var(--text-primary)] font-medium tabular-nums">
+                      {fmtDate(s.at, lang)} · {pick(lang, 'изменений', 'changes')}: {s.items.length}
+                      {s.rolled > 0 && ` · ${pick(lang, 'откачено', 'rolled back')}: ${s.rolled}`}
+                    </div>
+                    {s.active > 0 ? (
+                      <button
+                        type="button"
+                        data-testid={`pc-history-rollback-${s.id}`}
+                        className="ms-btn-secondary text-xs"
+                        disabled={busy}
+                        onClick={() => rollbackSession(s.id)}
+                      >
+                        {pick(lang, 'Откатить сессию', 'Roll back session')}
+                      </button>
+                    ) : (
+                      <Pill>{pick(lang, 'всё откачено', 'all rolled back')}</Pill>
+                    )}
                   </div>
-                  {s.active > 0 ? (
-                    <button
-                      type="button"
-                      data-testid={`pc-history-rollback-${s.id}`}
-                      className="ms-btn-secondary"
-                      disabled={busy}
-                      onClick={() => rollbackSession(s.id)}
-                    >
-                      {pick(lang, 'Откатить сессию', 'Roll back session')}
-                    </button>
-                  ) : (
-                    <Pill>{pick(lang, 'всё откачено', 'all rolled back')}</Pill>
-                  )}
-                </div>
-                <div className="text-[var(--text-secondary)] break-words">
-                  {s.items.map((j) => titleOf(j.tweak_id)).join(', ')}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
+                  <div className="text-[var(--text-secondary)] break-words">
+                    {s.items.map((j) => titleOf(j.tweak_id)).join(', ')}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
       )}
-    </>
+    </div>
   );
 };

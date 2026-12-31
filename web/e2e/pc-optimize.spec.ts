@@ -145,7 +145,7 @@ async function openMyPc(page: Page) {
     .poll(() => page.evaluate(() => document.querySelector('[aria-current="page"]')?.textContent?.trim() || ''))
     .toBe('Положение и мой ПК');
   await page.getByRole('button', { name: 'Мой ПК', exact: true }).click();
-  await expect(page.getByText('Оптимизация Windows')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('pc-tab-tweaks')).toBeVisible({ timeout: 20_000 });
 }
 
 test('паспорт, вопрос о назначении, набор с предпросмотром и применением', async ({ page }) => {
@@ -163,7 +163,7 @@ test('паспорт, вопрос о назначении, набор с пре
 
   const base = page.getByTestId('pc-set-group-base');
   await base.locator('summary').click();
-  await expect(base).toContainText('польза: заметно');
+  await expect(base).toContainText('заметная польза');
   await expect(base.getByRole('button', { name: 'Открыть окно Windows' })).toBeVisible();
   await expect(base.getByRole('button', { name: 'Показать на этом экране' })).toBeVisible();
 

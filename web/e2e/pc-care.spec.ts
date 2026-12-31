@@ -200,7 +200,7 @@ async function openMyPc(page: Page) {
     .poll(() => page.evaluate(() => document.querySelector('[aria-current="page"]')?.textContent?.trim() || ''))
     .toBe('Положение и мой ПК');
   await page.getByRole('button', { name: 'Мой ПК', exact: true }).click();
-  await expect(page.getByText('Оптимизация Windows')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('pc-tab-tweaks')).toBeVisible({ timeout: 20_000 });
 }
 
 test('предпросмотр: «Применить» недоступно до предпросмотра, без него ничего не применяется', async ({ page }) => {
@@ -278,6 +278,7 @@ test('история сессий: откат сессии из журнала',
   });
   await openMyPc(page);
   await expect(page.getByTestId('pc-history')).toBeVisible();
+  await page.getByTestId('pc-history').locator('summary').first().click();
   await page.getByTestId('pc-history-rollback-old-1').click();
   await expect(page.getByTestId('pc-rollback-result')).toBeVisible();
   expect(m.calls.some((c) => c.path.endsWith('/tweaks/session/rollback') && c.body.session_id === 'old-1')).toBe(true);
@@ -415,11 +416,13 @@ test('диск и драйверы: папки, типы мест, истори�
     }),
   );
   await openMyPc(page);
+  await page.getByTestId('pc-tab-disk').click();
   const disk = page.getByTestId('pc-disk');
   await expect(disk).toContainText('Кэш и временные файлы');
   await expect(disk).toContainText('Users');
   await expect(disk).not.toContainText('Истории пока мало');
+  await page.getByTestId('pc-tab-drivers').click();
   const drivers = page.getByTestId('pc-drivers');
-  await expect(drivers).toContainText('неизвестно');
+  await expect(drivers).toContainText('Не удалось спросить Windows Update');
   await expect(drivers).toContainText('нет драйвера');
 });

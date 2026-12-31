@@ -42,8 +42,8 @@ test('экран «Положение и мой ПК»: обе вкладки о
   await expect(page.getByRole('heading', { name: 'Положение и мой ПК' })).toBeVisible();
   await expect(page.getByText('Это устройство')).toBeVisible();
   await page.getByRole('button', { name: 'Мой ПК', exact: true }).click();
-  await expect(page.getByText('Состояние компьютера')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText('Оптимизация Windows')).toBeVisible();
+  await expect(page.getByTestId('pc-summary')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('pc-tab-health')).toBeVisible();
 });
 
 test('аналитика в настройках: переключатель меняет состояние на сервере', async ({ page }) => {

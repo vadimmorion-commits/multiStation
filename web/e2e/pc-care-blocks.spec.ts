@@ -77,12 +77,13 @@ async function openMyPc(page: Page) {
   await page.keyboard.type('Положение и мой ПК');
   await page.keyboard.press('Enter');
   await page.getByRole('button', { name: 'Мой ПК', exact: true }).click();
-  await expect(page.getByTestId('pc-startup')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('pc-tab-startup')).toBeVisible({ timeout: 20_000 });
 }
 
 test('здоровье и очистка: ничего не отмечено, удаление только после подтверждения', async ({ page }) => {
   const m = await mock(page);
   await openMyPc(page);
+  await page.getByTestId('pc-tab-health').click();
   await page.getByTestId('pc-health-check').click();
   await expect(page.getByTestId('pc-health-disk_errors')).toContainText('Скопируйте важные файлы');
 
@@ -93,6 +94,7 @@ test('здоровье и очистка: ничего не отмечено, у
   await expect.poll(() => m.posts.map((p) => p.body)).toEqual([{ target: 'dump', id: '010125-1.dmp' }]);
   m.posts.length = 0;
 
+  await page.getByTestId('pc-tab-cleanup').click();
   await page.getByTestId('pc-cleanup-scan').click();
   const box = page.getByTestId('pc-cleanup');
   await expect(box).toContainText('Не трогается: Документы и фото.');
@@ -112,6 +114,7 @@ test('здоровье и очистка: ничего не отмечено, у
 test('автозагрузка: выбор, подтверждение, возврат; системное и без прав не отметить', async ({ page }) => {
   const m = await mock(page);
   await openMyPc(page);
+  await page.getByTestId('pc-tab-startup').click();
   await page.getByTestId('pc-startup-load').click();
   const box = page.getByTestId('pc-startup');
   await box.getByText('Службы с автозапуском').click();
@@ -142,15 +145,17 @@ test('включённое обратно вне программы можно �
     r.fulfill({ json: { results: [{ id: 'crash_dumps', title: 'Дампы сбоев программ', title_en: 'Crash dumps', deleted: 1, bytes: 10, skipped: 0, truncated: true }] } }),
   );
   await openMyPc(page);
+  await page.getByTestId('pc-tab-startup').click();
   await page.getByTestId('pc-startup-load').click();
   const item = page.getByTestId('pc-startup-item-startup.hkcu_run.Chat');
-  await expect(item).toContainText('снова включено вне программы');
+  await expect(item).toContainText('включено вне программы');
   await expect(item).not.toContainText('отключено здесь');
   await item.locator('input').check();
   await page.getByTestId('pc-startup-disable').click();
   await page.getByTestId('pc-startup-yes').click();
   await expect.poll(() => m.posts.filter((p) => p.path.endsWith('/tweaks/apply')).map((p) => p.body.id)).toEqual(['startup.hkcu_run.Chat']);
 
+  await page.getByTestId('pc-tab-cleanup').click();
   await page.getByTestId('pc-cleanup-scan').click();
   await page.getByTestId('pc-cleanup-item-crash_dumps').locator('input').check();
   await page.getByTestId('pc-cleanup-delete').click();
@@ -162,10 +167,15 @@ test('ширина 420 и английский: без горизонтальн�
   await page.setViewportSize({ width: 420, height: 800 });
   await mock(page);
   await openMyPc(page);
+  await page.getByTestId('pc-tab-health').click();
   await page.getByTestId('pc-health-check').click();
+  await page.getByTestId('pc-tab-cleanup').click();
   await page.getByTestId('pc-cleanup-scan').click();
+  await page.getByTestId('pc-tab-startup').click();
   await page.getByTestId('pc-startup-load').click();
+  await page.getByTestId('pc-tab-cleanup').click();
   await expect(page.getByTestId('pc-cleanup-item-user_temp')).toBeVisible();
+  await page.getByTestId('pc-tab-startup').click();
   await expect(page.getByTestId('pc-startup-item-startup.hkcu_run.Chat')).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
@@ -199,18 +209,22 @@ test('анализ диска: прирост по датам файлов, чт
     r.fulfill({ json: { checking: false, result: { checked_at: 1700000000, updates: [{ title: 'Vendor Display', date: '' }], drivers: [], errors: [], problems: [] } } }),
   );
   await openMyPc(page);
+  await page.getByTestId('pc-tab-disk').click();
   const disk = page.getByTestId('pc-disk');
   await expect(disk.getByRole('button', { name: 'Анализ диска' })).toBeVisible();
-  await expect(disk).toContainText('сам ничего не удаляет');
+  await expect(disk).toContainText('ничего не удаляет');
   await expect(page.getByTestId('pc-disk-category-system')).toContainText('вручную не трогайте');
   const growth = page.getByTestId('pc-disk-growth');
-  await expect(growth).toContainText('28 МБ (2), в среднем в сутки 2 МБ');
+  await expect(growth).toContainText('28 МБ (2), ~2 МБ/сут');
+  await growth.locator('summary').first().click();
   await growth.getByRole('button', { name: '7 дней' }).click();
-  await expect(growth).toContainText('7 МБ (2), в среднем в сутки 1 МБ');
+  await expect(growth).toContainText('7 МБ (2), ~1 МБ/сут');
+  await growth.getByText('Крупные новые файлы').click();
   await growth.getByRole('button', { name: 'Показать в папке' }).last().click();
   await expect.poll(() => m.posts.map((p) => p.body)).toEqual([{ target: 'scan_item', id: file }]);
   m.posts.length = 0;
 
+  await page.getByTestId('pc-tab-drivers').click();
   const drivers = page.getByTestId('pc-drivers');
   await drivers.getByRole('button', { name: 'Открыть необязательные обновления' }).click();
   await drivers.getByRole('button', { name: 'Открыть Диспетчер устройств' }).click();
@@ -234,12 +248,13 @@ test('очистка: пока идёт — ход и без повторных 
     await r.fulfill({ status: 409, json: { error: 'cleanup is already running' } });
   });
   await openMyPc(page);
+  await page.getByTestId('pc-tab-cleanup').click();
   await page.getByTestId('pc-cleanup-scan').click();
   await page.getByTestId('pc-cleanup-item-crash_dumps').locator('input').check();
   await page.getByTestId('pc-cleanup-delete').click();
   await page.getByTestId('pc-cleanup-yes').click();
   const progress = page.getByTestId('pc-cleanup-progress');
-  await expect(progress.getByRole('button', { name: 'Удаляю…' })).toBeDisabled();
+  await expect(progress).toContainText('Удаляю…');
   await expect(progress).toContainText('удалено файлов 2 из примерно 4');
   await expect(page.getByTestId('pc-cleanup-scan')).toBeDisabled();
   await expect(page.getByTestId('pc-cleanup-yes')).toHaveCount(0);

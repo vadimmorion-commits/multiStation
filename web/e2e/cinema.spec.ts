@@ -215,6 +215,7 @@ test('внешний движок: выключен, пока не включа�
   await page.locator('main [data-scroll-tabs]').getByRole('button', { name: 'Видео', exact: true }).click();
   const settings = page.getByTestId('engine-settings');
   await settings.getByTestId('engine-enabled').click();
+  await settings.getByText('Адреса движков и поиск в домашней сети').click();
   await settings.getByLabel(/Адрес TorrServer/).fill(base);
   await settings.getByLabel(/Адрес Ace Stream/).fill(base);
   await settings.getByRole('button', { name: 'Проверить' }).first().click();

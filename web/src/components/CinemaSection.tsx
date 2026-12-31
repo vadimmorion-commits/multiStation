@@ -227,32 +227,44 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
         </div>
       </div>
 
-      <TvSlot />
-
-      <div role="tablist" aria-label={t('Разделы кинотеатра', 'Cinema tabs')} className="flex gap-1.5 overflow-x-auto pb-1">
-        {tabs.map(([id, name]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => {
-              setChosen(id);
-              localStorage.setItem(TAB_KEY, id);
-            }}
-            className={`${tab === id ? 'ms-btn-primary' : 'ms-btn-secondary'} text-xs shrink-0`}
-            data-testid={id === 'tv' ? 'cinema-tv' : `cinema-tab-${id}`}
-          >
-            {name}
-          </button>
-        ))}
+      {/* Единый сегментированный переключатель вкладок (в стиле «Положение и мой ПК») */}
+      <div
+        role="tablist"
+        aria-label={t('Разделы кинотеатра', 'Cinema tabs')}
+        className="ms-scroll-wrap inline-flex max-w-full overflow-x-auto no-scrollbar rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1 gap-1"
+      >
+        {tabs.map(([id, name]) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setChosen(id);
+                localStorage.setItem(TAB_KEY, id);
+              }}
+              className={`rounded-lg px-3.5 py-2 text-xs font-medium shrink-0 transition-colors ${
+                active
+                  ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              data-testid={id === 'tv' ? 'cinema-tv' : `cinema-tab-${id}`}
+            >
+              {name}
+            </button>
+          );
+        })}
       </div>
+
+      <TvSlot />
 
       {(tab === 'video' || tab === 'tv') && showcase(tab)}
       {tab === 'video' && videos.length === 0 && (
-        <p className="text-xs text-[var(--text-muted)]" data-testid="cinema-no-videos">
+        <div className="ms-card p-6 text-center text-xs text-[var(--text-muted)] border border-dashed border-[var(--border-strong)]" data-testid="cinema-no-videos">
           {t('Здесь появятся видео из вашей медиатеки.', 'Videos from your media library appear here.')}
-        </p>
+        </div>
       )}
       {/* Вкладки прячутся, а не снимаются: набранная ссылка, поиск и открытый торрент не теряются. */}
       {torrent && (
@@ -263,148 +275,150 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
       <div hidden={tab !== 'tv'}>
         <IptvPanel key="adult" lang={lang} child={false} onNotify={onNotify} emptyForChild={null} onChanged={changed} />
       </div>
-      <div hidden={tab !== 'sources'} className="space-y-5">
+      <div hidden={tab !== 'sources'} className="space-y-4">
+        {playing && (
+          <div ref={playerRef} className="ms-card ms-player-root overflow-hidden relative z-[60] bg-[var(--bg-surface)]" data-testid="cinema-player" data-player>
+            <div className="p-3 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
+              <div className="text-sm font-semibold text-[var(--text-primary)] min-w-0 break-words">{playing.name}</div>
+              <button type="button" onClick={() => setPlayingId(null)} className="ms-btn-ghost p-2 shrink-0" aria-label={t('Закрыть плеер', 'Close player')}>
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <video
+              key={playing.id}
+              src={playing.url}
+              controls
+              autoPlay
+              playsInline
+              onPlay={(e) => document.querySelectorAll('audio,video').forEach((m) => m !== e.currentTarget && (m as HTMLMediaElement).pause())}
+              onError={() => setFailed(true)}
+              className="w-full max-h-[70vh] bg-black"
+            />
+            {failed && (
+              <div className="p-3 space-y-2">
+                <SoftNotice testId="cinema-play-error">
+                  {t(
+                    'Не получилось воспроизвести здесь: сервер не отвечает или формат не поддерживается. Попробуйте открыть отдельно.',
+                    'Could not play it here: the server does not answer or the format is not supported. Try opening it separately.',
+                  )}
+                </SoftNotice>
+              </div>
+            )}
+          </div>
+        )}
 
-      {playing && (
-        <div ref={playerRef} className="ms-card overflow-hidden" data-testid="cinema-player" data-player>
-          <div className="p-3 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
-            <div className="text-sm font-semibold text-[var(--text-primary)] min-w-0 break-words">{playing.name}</div>
-            <button type="button" onClick={() => setPlayingId(null)} className="ms-btn-ghost p-2 shrink-0" aria-label={t('Закрыть плеер', 'Close player')}>
-              <Icon name="x" size={16} />
+        {loadError && (
+          <SoftNotice>
+            {loadError}{' '}
+            <button type="button" onClick={load} className="underline cursor-pointer">
+              {t('Повторить', 'Retry')}
+            </button>
+          </SoftNotice>
+        )}
+        {!data && !loadError && <p className="text-xs text-[var(--text-muted)]">{t('Загрузка…', 'Loading…')}</p>}
+
+        {data && data.sources.length === 0 && (
+          <div className="ms-card p-6 sm:p-10 text-center space-y-4 max-w-xl mx-auto" data-testid="cinema-empty">
+            <span className="mx-auto w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center" aria-hidden="true">
+              <Icon name="tv" size={26} />
+            </span>
+            <div className="space-y-1">
+              <h2 className="text-lg font-semibold text-[var(--text-primary)]">{t('Источников пока нет', 'No sources yet')}</h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                {t('Добавьте свой адрес видео, потока или плейлиста.', 'Add your own video, stream or playlist address.')}
+              </p>
+            </div>
+            <button type="button" onClick={onOpenSources} className="ms-btn-primary text-xs mx-auto">
+              <Icon name="plus" size={14} />
+              <span>{t('Добавить источник', 'Add source')}</span>
             </button>
           </div>
-          <video
-            key={playing.id}
-            src={playing.url}
-            controls
-            autoPlay
-            playsInline
-            onPlay={(e) => document.querySelectorAll('audio,video').forEach((m) => m !== e.currentTarget && (m as HTMLMediaElement).pause())}
-            onError={() => setFailed(true)}
-            className="w-full max-h-[70vh] bg-black"
-          />
-          {failed && (
-            <div className="p-3 space-y-2">
-              <SoftNotice testId="cinema-play-error">
-                {t(
-                  'Не получилось воспроизвести здесь: сервер не отвечает или формат не поддерживается. Попробуйте открыть отдельно.',
-                  'Could not play it here: the server does not answer or the format is not supported. Try opening it separately.',
-                )}
-              </SoftNotice>
-            </div>
-          )}
-        </div>
-      )}
+        )}
 
-      {loadError && (
-        <SoftNotice>
-          {loadError}{' '}
-          <button type="button" onClick={load} className="underline cursor-pointer">
-            {t('Повторить', 'Retry')}
-          </button>
-        </SoftNotice>
-      )}
-      {!data && !loadError && <p className="text-xs text-[var(--text-muted)]">{t('Загрузка…', 'Loading…')}</p>}
-
-      {data && data.sources.length === 0 && (
-        <div className="ms-card p-6 sm:p-10 text-center space-y-4 max-w-xl mx-auto" data-testid="cinema-empty">
-          <span className="mx-auto w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center" aria-hidden="true">
-            <Icon name="tv" size={26} />
-          </span>
-          <div className="space-y-1">
-            <h2 className="text-lg font-semibold text-[var(--text-primary)]">{t('Источников пока нет', 'No sources yet')}</h2>
-            <p className="text-sm text-[var(--text-secondary)]">
-              {t('Добавьте свой адрес видео, потока или плейлиста.', 'Add your own video, stream or playlist address.')}
-            </p>
-          </div>
-          <button type="button" onClick={onOpenSources} className="ms-btn-primary text-xs mx-auto">
-            <Icon name="plus" size={14} />
-            <span>{t('Добавить источник', 'Add source')}</span>
-          </button>
-        </div>
-      )}
-
-      {data && data.sources.length > 0 && (
-        <>
-          {data.sources.length > 6 && (
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('Найти источник…', 'Find a source…')}
-              className="ms-input text-sm max-w-sm"
-            />
-          )}
-          {list.length === 0 && <p className="text-xs text-[var(--text-muted)]">{t('Ничего не найдено', 'Nothing found')}</p>}
-          <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {list.map((s) => {
-              const direct = isDirectMedia(s.url);
-              const isPortal = !direct && isPortalAddress(s.url);
-              return (
-                <li key={s.id} data-testid="cinema-source" className="ms-card p-4 flex flex-col gap-3 min-w-0">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0" aria-hidden="true">
-                      <Icon name={direct ? 'film' : 'tv'} size={19} />
-                    </span>
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-sm font-semibold text-[var(--text-primary)] break-words">{s.name}</div>
-                      <div className="text-xs text-[var(--text-muted)] break-all">{hostOf(s.url)}</div>
-                      <div className="text-[11px] text-[var(--text-secondary)]">
-                        {direct
-                          ? t('Видео или звук по прямой ссылке', 'Direct video or audio link')
-                          : isPortal
-                            ? t('Портал Media Station X', 'Media Station X portal')
-                            : t('Открывается в другой программе', 'Opens in another app')}
-                        {s.id === data.active_id ? t(' · выбран', ' · selected') : ''}
+        {data && data.sources.length > 0 && (
+          <>
+            {data.sources.length > 6 && (
+              <div className="relative max-w-sm">
+                <Icon name="search" className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t('Найти источник…', 'Find a source…')}
+                  className="ms-input text-sm w-full pl-9"
+                />
+              </div>
+            )}
+            {list.length === 0 && <p className="text-xs text-[var(--text-muted)]">{t('Ничего не найдено', 'Nothing found')}</p>}
+            <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {list.map((s) => {
+                const direct = isDirectMedia(s.url);
+                const isPortal = !direct && isPortalAddress(s.url);
+                return (
+                  <li key={s.id} data-testid="cinema-source" className="ms-card p-4 flex flex-col gap-3 min-w-0 border border-[var(--border-hairline)]">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <span className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0" aria-hidden="true">
+                        <Icon name={direct ? 'film' : 'tv'} size={19} />
+                      </span>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm font-semibold text-[var(--text-primary)] break-words">{s.name}</div>
+                        <div className="text-xs text-[var(--text-muted)] break-all">{hostOf(s.url)}</div>
+                        <div className="text-[11px] text-[var(--text-secondary)]">
+                          {direct
+                            ? t('Видео или звук по прямой ссылке', 'Direct video or audio link')
+                            : isPortal
+                              ? t('Портал Media Station X', 'Media Station X portal')
+                              : t('Открывается в другой программе', 'Opens in another app')}
+                          {s.id === data.active_id ? t(' · выбран', ' · selected') : ''}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  {confirmId === s.id ? (
-                    <div className="mt-auto space-y-2" role="group" aria-label={t('Подтверждение', 'Confirmation')}>
-                      <p className="text-xs text-[var(--text-secondary)] break-words">
-                        {t(`Открыть адрес на ${hostOf(s.url)} вне этого окна?`, `Open the address at ${hostOf(s.url)} outside this window?`)}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => open(s)} className="ms-btn-primary text-xs">
-                          {t('Открыть', 'Open')}
-                        </button>
-                        <button type="button" onClick={() => setConfirmId(null)} className="ms-btn-ghost text-xs">
-                          {t('Отмена', 'Cancel')}
+                    {confirmId === s.id ? (
+                      <div className="mt-auto space-y-2" role="group" aria-label={t('Подтверждение', 'Confirmation')}>
+                        <p className="text-xs text-[var(--text-secondary)] break-words">
+                          {t(`Открыть адрес на ${hostOf(s.url)} вне этого окна?`, `Open the address at ${hostOf(s.url)} outside this window?`)}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" onClick={() => open(s)} className="ms-btn-primary text-xs">
+                            {t('Открыть', 'Open')}
+                          </button>
+                          <button type="button" onClick={() => setConfirmId(null)} className="ms-btn-ghost text-xs">
+                            {t('Отмена', 'Cancel')}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-auto flex flex-wrap gap-2">
+                        {direct && (
+                          <button type="button" onClick={() => play(s)} className="ms-btn-primary text-xs">
+                            <Icon name="play" size={14} />
+                            <span>{t('Смотреть', 'Play')}</span>
+                          </button>
+                        )}
+                        {isPortal && (
+                          <button type="button" disabled={launchingId !== null} onClick={() => launch(s)} className="ms-btn-primary text-xs disabled:opacity-50">
+                            <Icon name="play" size={14} />
+                            <span>{launchingId === s.id ? t('Открываю…', 'Opening…') : t('Смотреть', 'Play')}</span>
+                          </button>
+                        )}
+                        <button type="button" onClick={() => askOpen(s)} className="ms-btn-secondary text-xs">
+                          <Icon name="external-link" size={14} />
+                          <span>{t('Открыть отдельно', 'Open separately')}</span>
                         </button>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="mt-auto flex flex-wrap gap-2">
-                      {direct && (
-                        <button type="button" onClick={() => play(s)} className="ms-btn-primary text-xs">
-                          <Icon name="play" size={14} />
-                          <span>{t('Смотреть', 'Play')}</span>
-                        </button>
-                      )}
-                      {isPortal && (
-                        <button type="button" disabled={launchingId !== null} onClick={() => launch(s)} className="ms-btn-primary text-xs disabled:opacity-50">
-                          <Icon name="play" size={14} />
-                          <span>{launchingId === s.id ? t('Открываю…', 'Opening…') : t('Смотреть', 'Play')}</span>
-                        </button>
-                      )}
-                      <button type="button" onClick={() => askOpen(s)} className="ms-btn-secondary text-xs">
-                        <Icon name="external-link" size={14} />
-                        <span>{t('Открыть отдельно', 'Open separately')}</span>
-                      </button>
-                    </div>
-                  )}
-                  {portal?.id === s.id && portal.error && <SoftNotice testId="cinema-portal-error">{portal.error}</SoftNotice>}
-                  {portal?.id === s.id && portal.url && (
-                    <a href={portal.url} target="_blank" rel="noopener noreferrer" className="ms-btn-primary text-xs self-start" data-testid="cinema-portal-link" onClick={() => setPortal(null)}>
-                      {t('Открыть портал в новой вкладке', 'Open the portal in a new tab')}
-                    </a>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
+                    )}
+                    {portal?.id === s.id && portal.error && <SoftNotice testId="cinema-portal-error">{portal.error}</SoftNotice>}
+                    {portal?.id === s.id && portal.url && (
+                      <a href={portal.url} target="_blank" rel="noopener noreferrer" className="ms-btn-primary text-xs self-start" data-testid="cinema-portal-link" onClick={() => setPortal(null)}>
+                        {t('Открыть портал в новой вкладке', 'Open the portal in a new tab')}
+                      </a>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
       </div>
     </div>
   );

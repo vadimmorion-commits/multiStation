@@ -239,7 +239,7 @@ export const TvDock: React.FC<{ raised: boolean }> = ({ raised }) => {
       style={win.style}
       data-testid="tv-dock"
       hidden={!item || !away}
-      className={`fixed right-3 sm:right-4 z-40 w-[260px] sm:w-[360px] rounded-2xl shadow-2xl ${
+      className={`fixed right-3 sm:right-4 z-[60] w-[260px] sm:w-[360px] rounded-2xl shadow-2xl ${
         raised
           ? 'bottom-[calc(9.25rem+var(--safe-bottom))] lg:bottom-[calc(5.75rem+var(--safe-bottom)+var(--dock-space))]'
           : 'bottom-[calc(4.25rem+var(--safe-bottom))] lg:bottom-[calc(1rem+var(--safe-bottom)+var(--dock-space))]'

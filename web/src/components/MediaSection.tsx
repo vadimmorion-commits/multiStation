@@ -875,10 +875,10 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
   // Grid column sizing driven strictly by tileSize S/M/L
   const photoGridClass =
     currentSize === 'sm'
-      ? 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5'
+      ? 'grid-cols-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-0.5 sm:gap-2.5'
       : currentSize === 'lg'
         ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
-        : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3';
+        : 'grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-0.5 sm:gap-3';
 
   const videoGridClass =
     currentSize === 'sm'
@@ -1495,7 +1495,7 @@ export const MediaSection: React.FC<MediaSectionProps> = ({
             id: photo.id,
           });
         }}
-        className={`group relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-elevated)] border ms-interactive-card ms-poster-sheen transition-colors ${
+        className={`group relative aspect-square rounded-sm sm:rounded-xl overflow-hidden bg-[var(--bg-elevated)] border ms-interactive-card ms-poster-sheen transition-colors ${
           isSelected
             ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
             : 'border-[var(--border-hairline)]'

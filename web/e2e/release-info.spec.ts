@@ -63,7 +63,7 @@ test('дополнение «Торрент-ТВ»: сначала предуп�
   const addon = page.getByTestId('engine-addon');
   await addon.getByTestId('addon-open').click();
   await expect(addon.getByTestId('addon-confirm')).toContainText('раздаёт этот фильм другим');
-  await expect(addon).toContainText('Не установлен');
+  await expect(addon).toContainText('не установлен', { ignoreCase: true });
   await addon.getByRole('button', { name: 'Отмена' }).click();
   await expect(addon.getByTestId('addon-confirm')).toHaveCount(0);
   await set(false);
