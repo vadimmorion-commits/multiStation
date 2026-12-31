@@ -254,7 +254,7 @@ fn ace_link(address: &str) -> Option<String> {
 static ACE_SESSIONS: std::sync::Mutex<Vec<(i64, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Канал `acestream://` открывает движок (только взрослому и только при включённом модуле). `None` — обычный адрес.
-async fn play_ace(node: &Arc<Node>, id: i64) -> AppResult<Option<Value>> {
+async fn play_ace(node: &Arc<Node>, id: i64, convert: bool) -> AppResult<Option<Value>> {
     let link: Option<String> = {
         let child = child(node);
         let conn = node.db.lock().expect("db lock");
@@ -289,9 +289,12 @@ async fn play_ace(node: &Arc<Node>, id: i64) -> AppResult<Option<Value>> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((id, session.clone()));
-    Ok(Some(
-        json!({ "kind": "hls", "url": format!("/api/engine/stream/{session}?file=0") }),
-    ))
+    let converter = crate::converter::installed(&node.data_dir);
+    Ok(Some(if convert && converter {
+        json!({ "kind": "ts", "url": format!("/api/iptv/convert/{id}?session={session}"), "converter": true })
+    } else {
+        json!({ "kind": "hls", "url": format!("/api/engine/stream/{session}?file=0"), "converter": converter })
+    }))
 }
 
 /// Верхняя половина кодовой страницы 866 (консоль Windows с кириллицей), байты 0x80–0xFF.
@@ -1037,9 +1040,55 @@ async fn probe(url: Url, ask: &Ask) -> AppResult<&'static str> {
     kind_of(&url, &kind, &head).ok_or_else(unreachable_source)
 }
 
+#[derive(Deserialize)]
+pub struct Converted {
+    #[serde(default)]
+    convert: u8,
+    session: Option<String>,
+}
+
+/// GET /api/iptv/convert/{source} — тот же канал, преобразованный конвертером.
+pub async fn convert(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+    Query(query): Query<Converted>,
+) -> AppResult<Response> {
+    let input = match query.session {
+        Some(session) => {
+            visible_source(&node, id)?;
+            crate::converter::Input::Engine(crate::engine::ace_playback(&node, &session)?)
+        }
+        None => {
+            let (url, ask) = source(&node, id)?;
+            let (response, _) = open(url, &ask, None, allow_local()).await?;
+            crate::converter::Input::Feed(response)
+        }
+    };
+    crate::converter::convert(&node.data_dir, input).await
+}
+
+fn visible_source(node: &Node, id: i64) -> AppResult<()> {
+    let child = child(node);
+    let conn = node.db.lock().expect("db lock");
+    let channel: i64 = conn
+        .query_row(
+            "SELECT channel_id FROM iptv_urls WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("channel not found"))?;
+    visible(&conn, channel, child)
+}
+
 /// POST /api/iptv/play/{source} — проверяет адрес и говорит, чем его играть. Неотвечающий адрес помечается.
-pub async fn play(State(node): State<Arc<Node>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
-    if let Some(answer) = play_ace(&node, id).await? {
+pub async fn play(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<i64>,
+    Query(query): Query<Converted>,
+) -> AppResult<Json<Value>> {
+    let convert = query.convert == 1;
+    if let Some(answer) = play_ace(&node, id, convert).await? {
         mark_watched(&node, id);
         return Ok(Json(answer));
     }
@@ -1048,8 +1097,15 @@ pub async fn play(State(node): State<Arc<Node>>, Path(id): Path<i64>) -> AppResu
         Ok(kind) => {
             mark_dead(&node, id, false);
             mark_watched(&node, id);
+            // Конвертер берётся только за непрерывный MPEG-TS: плейлисты HLS он здесь не читает.
+            let converter = kind == "ts" && crate::converter::installed(&node.data_dir);
+            let url = if convert && converter {
+                format!("/api/iptv/convert/{id}")
+            } else {
+                format!("/api/iptv/stream/{id}")
+            };
             Ok(Json(
-                json!({ "kind": kind, "url": format!("/api/iptv/stream/{id}") }),
+                json!({ "kind": kind, "url": url, "converter": converter }),
             ))
         }
         Err(e) => {

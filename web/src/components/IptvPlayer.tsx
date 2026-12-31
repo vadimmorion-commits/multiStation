@@ -4,6 +4,7 @@ import { Lang } from '../types';
 import { Icon } from './Icons';
 import type { TvItem } from './cinema/tvPlayer';
 import { engineError } from './cinema/engine';
+import { ConverterOffer } from './cinema/ConverterOffer';
 
 /** Запас перед началом показа и предел ожидания этого запаса. */
 const START_BUFFER_SEC = 7;
@@ -22,6 +23,16 @@ const STUTTERS_HINT = 3;
 
 /** Место в фильмах: по названию (номера каналов меняются при обновлении списка). У прямого эфира места нет. */
 const PLACES_KEY = 'multistation_tv_places';
+/** Адреса, картинку которых окно не разбирает: с конвертером они сразу идут через него. */
+const CONVERT_KEY = 'multistation_tv_convert';
+const needConvert = (): number[] => {
+  try {
+    return JSON.parse(localStorage.getItem(CONVERT_KEY) || '[]');
+  } catch {
+    return [];
+  }
+};
+const keepConvert = (id: number) => localStorage.setItem(CONVERT_KEY, JSON.stringify([...needConvert().filter((x) => x !== id), id].slice(-500)));
 /** Короче — это не фильм, а кусок эфира или ролик: запоминать нечего. */
 const FILM_SEC = 600;
 const places = (): Record<string, number> => {
@@ -81,7 +92,7 @@ async function sourcesOf(item: TvItem): Promise<Source[]> {
   const bad = new Set(badSources());
   return [...d.sources]
     .sort((a, b) => Number(bad.has(a)) - Number(bad.has(b)))
-    .map((id) => ({ id, open: () => nodeApi(`/api/iptv/play/${id}`, 'POST') }));
+    .map((id) => ({ id, open: () => nodeApi(`/api/iptv/play/${id}${needConvert().includes(id) ? '?convert=1' : ''}`, 'POST') }));
 }
 
 /**
@@ -187,6 +198,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
   const [answered, setAnswered] = useState(false);
   /** Канал Ace Stream не открылся из-за движка: что именно. */
   const [problem, setProblem] = useState('');
+  /** Окно не разобрало картинку: тогда уместно предложить конвертер. */
+  const [undecoded, setUndecoded] = useState(false);
   /** С какого места продолжили фильм. */
   const [resumed, setResumed] = useState(0);
   /** Канал успел показаться: тогда это обрыв, а не формат. */
@@ -269,7 +282,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
       if (stopped) return;
       window.clearTimeout(timer);
       setAddress(index + 1);
-      let info: { kind: string; url: string };
+      let info: { kind: string; url: string; converter?: boolean };
       try {
         info = await sources[index].open();
       } catch (e: any) {
@@ -279,7 +292,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
         next();
         return;
       }
-      ace = (channel !== null && /^\/api\/engine\/stream\/([^?]+)/.exec(info.url)?.[1]) || '';
+      ace = (channel !== null && /(?:\/api\/engine\/stream\/|[?&]session=)([^?&]+)/.exec(info.url)?.[1]) || '';
       const drop = () => ace && nodeApi(`/api/engine/session/${ace}`, 'DELETE').catch(() => {});
       if (stopped) {
         drop();
@@ -297,7 +310,17 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
         failed = true;
         // Не разобрал картинку — тот же адрес не поможет: сразу следующий.
         if (!shown && (format || video.error)) {
-          markBad(sources[index].id, true);
+          const id = sources[index].id;
+          // Конвертер стоит, а этот адрес ещё шёл напрямую: пробуем его же через конвертер.
+          if (info.converter && !needConvert().includes(id)) {
+            keepConvert(id);
+            release();
+            setStatus('connecting');
+            timer = window.setTimeout(connect, 500);
+            return;
+          }
+          setUndecoded(true);
+          markBad(id, true);
           attempts = RETRIES;
         }
         if (file) setStatus('failed');
@@ -385,6 +408,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     setBroke(false);
     setResumed(0);
     setProblem('');
+    setUndecoded(false);
     sourcesOf(item)
       .then((list) => {
         sources = list;
@@ -489,6 +513,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
               ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3 или чересстрочная картинка).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio or interlaced picture).')
               : t('Не играет: сервер этого канала не отвечает.', 'It does not play: the server of this channel does not answer.')}
           </p>
+          {undecoded && !mini && channel !== null && <ConverterOffer lang={lang} onInstalled={() => setRun((v) => v + 1)} />}
           <div className="flex flex-wrap justify-center gap-2">
             <button type="button" onClick={() => setRun((v) => v + 1)} className="ms-btn-secondary text-xs">
               {t('Попробовать ещё раз', 'Try again')}

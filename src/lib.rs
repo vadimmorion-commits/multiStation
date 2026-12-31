@@ -16,6 +16,7 @@ pub mod child_mode;
 pub mod contact_enc;
 pub mod contact_route;
 pub mod contacts;
+pub mod converter;
 pub mod crypto;
 pub mod db;
 pub mod desktop;

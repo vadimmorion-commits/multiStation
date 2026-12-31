@@ -655,6 +655,16 @@ pub(crate) fn ace_address(node: &Node, link: &str) -> AppResult<String> {
     Ok(path(&origin, "/ace/getstream", &[(name, &id)]).to_string())
 }
 
+/// Поток открытого сеанса Ace Stream на движке — для конвертера на этом же компьютере.
+pub(crate) fn ace_playback(node: &Node, id: &str) -> AppResult<String> {
+    enabled(node)?;
+    let session = find(id)?;
+    if !matches!(session.kind, Kind::AceStream) {
+        return Err(AppError::not_found("file not found"));
+    }
+    session.file_url(0).map(|u| u.to_string())
+}
+
 /// Для канала из плейлиста: те же проверки, что и для вставленной вручную ссылки. Возвращает номер сеанса.
 pub(crate) async fn open_link(node: Arc<Node>, link: String) -> AppResult<String> {
     let Json(view) = open(State(node), Json(OpenBody { link })).await?;

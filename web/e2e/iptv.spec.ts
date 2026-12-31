@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, expect, Page } from '@playwright/test';
+import { STATE } from './global-setup';
 
 // IPTV по своему плейлисту: поток настоящий (ffmpeg готовит образец), сервер — локальный. Локальные адреса узел
 // пускает только в проверочной сборке с DPP_IPTV_ALLOW_LOCAL (см. global-setup). Нужны Edge (H.264) и ffmpeg.
@@ -24,6 +25,9 @@ test.beforeAll(async () => {
   execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'mpegts', path.join(dir, 'raw.ts')]);
   execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod',
     '-hls_segment_filename', path.join(dir, 'seg%d.ts'), path.join(dir, 'live.m3u8')]);
+  // Старое кодирование MPEG-2: браузер его картинку не разбирает.
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25', '-f', 'lavfi', '-i', 'sine', '-t', '40',
+    '-c:v', 'mpeg2video', '-c:a', 'mp2', '-f', 'mpegts', path.join(dir, 'old.ts')]);
   // «Фильм» на 11 минут: крошечная картинка, чтобы не тратить время.
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:size=64x48:rate=5', '-t', '660',
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', path.join(dir, 'film.mp4')]);
@@ -44,6 +48,11 @@ test.beforeAll(async () => {
     if (name === 'films.m3u') {
       res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
       res.end(['#EXTM3U', '#EXTINF:-1 group-title="Кино",Долгий фильм', `${base}/film.mp4`, ''].join('\n'));
+      return;
+    }
+    if (name === 'old.m3u') {
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      res.end(['#EXTM3U', '#EXTINF:-1,Старый формат', `${base}/old.ts`, ''].join('\n'));
       return;
     }
     const file = path.join(dir, name);
@@ -228,4 +237,26 @@ test('фильм продолжается с того же места, «С на
   await expect.poll(() => played(page)).toBeGreaterThanOrEqual(300);
   await page.getByTestId('tv-resumed').getByRole('button', { name: 'С начала' }).click();
   await expect.poll(() => played(page)).toBeLessThan(60);
+});
+
+test('картинку, которую окно не разбирает, показывает конвертер', async ({ page }) => {
+  // Вместо скачивания кладём свой FFmpeg туда же, куда встаёт скачанный.
+  const { dataDir } = JSON.parse(readFileSync(STATE, 'utf8'));
+  const folder = path.join(dataDir, 'addons', 'ffmpeg');
+  mkdirSync(folder, { recursive: true });
+  const found = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['ffmpeg']).toString().split(/\r?\n/)[0];
+  copyFileSync(found, path.join(folder, 'ffmpeg.exe'));
+  try {
+    await cinema(page);
+    await clear(page);
+    await page.getByTestId('iptv-add-open').click();
+    await page.getByTestId('iptv-add').getByLabel('Адрес плейлиста').fill(`${base}/old.m3u`);
+    await page.getByTestId('iptv-add').getByRole('button', { name: 'Добавить' }).click();
+    await channel(page, 'Старый формат').getByRole('button', { name: 'Смотреть: Старый формат' }).click();
+    await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 60_000 });
+    await expect.poll(() => played(page), { timeout: 30_000 }).toBeGreaterThan(1);
+    await expect.poll(() => player(page).locator('video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

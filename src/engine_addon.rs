@@ -80,9 +80,15 @@ fn view(data_dir: &Path) -> Value {
 }
 
 /// Скачивает файл в `target`: сначала во временный, на место он встаёт только с верными размером и суммой.
-async fn fetch(url: &str, size: u64, sha256: &str, target: &Path) -> Result<(), &'static str> {
+pub(crate) async fn fetch(
+    url: &str,
+    size: u64,
+    sha256: &str,
+    target: &Path,
+    received: &AtomicU64,
+) -> Result<(), &'static str> {
     let part = target.with_extension("part");
-    let result = receive(url, size, sha256, &part).await;
+    let result = receive(url, size, sha256, &part, received).await;
     if result.is_ok() {
         std::fs::rename(&part, target).map_err(|_| "disk")?;
     } else {
@@ -91,7 +97,13 @@ async fn fetch(url: &str, size: u64, sha256: &str, target: &Path) -> Result<(), 
     result
 }
 
-async fn receive(url: &str, size: u64, sha256: &str, part: &Path) -> Result<(), &'static str> {
+async fn receive(
+    url: &str,
+    size: u64,
+    sha256: &str,
+    part: &Path,
+    received: &AtomicU64,
+) -> Result<(), &'static str> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .build()
@@ -115,7 +127,7 @@ async fn receive(url: &str, size: u64, sha256: &str, part: &Path) -> Result<(), 
         }
         hash.update(&chunk);
         file.write_all(&chunk).map_err(|_| "disk")?;
-        RECEIVED.store(total, Ordering::SeqCst);
+        received.store(total, Ordering::SeqCst);
     }
     file.sync_all().map_err(|_| "disk")?;
     let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -127,8 +139,7 @@ async fn receive(url: &str, size: u64, sha256: &str, part: &Path) -> Result<(), 
 
 /// Движок должен закрываться вместе с программой, даже если она упала: задание Windows с «убить при закрытии».
 #[cfg(windows)]
-fn tie_to_this_process(process: &std::process::Child) {
-    use std::os::windows::io::AsRawHandle;
+pub(crate) fn tie_to_this_process(process: std::os::windows::io::RawHandle) {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -153,7 +164,7 @@ fn tie_to_this_process(process: &std::process::Child) {
             job as usize
         });
         if job != 0 {
-            AssignProcessToJobObject(job as _, process.as_raw_handle() as _);
+            AssignProcessToJobObject(job as _, process as _);
         }
     }
 }
@@ -176,7 +187,7 @@ fn spawn(data_dir: &Path) -> std::io::Result<std::process::Child> {
     }
     let process = command.spawn()?;
     #[cfg(windows)]
-    tie_to_this_process(&process);
+    tie_to_this_process(std::os::windows::io::AsRawHandle::as_raw_handle(&process));
     Ok(process)
 }
 
@@ -264,7 +275,14 @@ pub async fn install(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
         let fetched = if installed(&data_dir) {
             Ok(())
         } else {
-            fetch(FILE_URL, FILE_SIZE, FILE_SHA256, &program(&data_dir)).await
+            fetch(
+                FILE_URL,
+                FILE_SIZE,
+                FILE_SHA256,
+                &program(&data_dir),
+                &RECEIVED,
+            )
+            .await
         };
         match fetched {
             Ok(()) => {
@@ -317,10 +335,16 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         for (size, sha) in [(6, "0".repeat(64)), (5, sum.clone()), (7, sum.clone())] {
-            assert_eq!(fetch(&url, size, &sha, &target).await, Err("mismatch"));
+            assert_eq!(
+                fetch(&url, size, &sha, &target, &AtomicU64::new(0)).await,
+                Err("mismatch")
+            );
             assert!(!target.exists() && !target.with_extension("part").exists());
         }
-        assert_eq!(fetch(&url, 6, &sum, &target).await, Ok(()));
+        assert_eq!(
+            fetch(&url, 6, &sum, &target, &AtomicU64::new(0)).await,
+            Ok(())
+        );
         assert_eq!(std::fs::read(&target).unwrap(), b"engine");
     }
 }

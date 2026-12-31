@@ -44,6 +44,7 @@ import { SETTINGS_SEARCH_ENTRIES, type SettingsBlock, type SettingsSearchEntry, 
 import { getFontOption, resolveUiScalePercent } from '../data/fontCatalog';
 import { FontAndScaleControls } from './FontAndScaleControls';
 import { VideoSourcesPanel } from './VideoSourcesPanel';
+import { ConverterOffer } from './cinema/ConverterOffer';
 import { EngineSettings } from './cinema/EngineSettings';
 import { applyUpdate, checkUpdate, UpdateInfo } from '../api';
 
@@ -910,6 +911,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         <div className="space-y-4">
           <VideoSourcesPanel lang={lang} />
           <EngineSettings lang={lang} />
+          <ConverterOffer lang={lang} manage />
         </div>
       )}
 
