@@ -11,6 +11,28 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: '0.3.1',
+    date: '31.12.2026',
+    titleRu: 'Новый вид разделов и подробная справка',
+    titleEn: 'A new look and detailed help',
+    itemsRu: [
+      '«Мой ПК» разложен по вкладкам, подробности раскрываются по нажатию.',
+      'Обновлены «Кинотеатр», телеканалы и выбор источников.',
+      'Три вида стекла карточек на выбор и уточнённые цвета тем.',
+      'На телефоне экран «Рекомендации по месту» открывается в цветах вашей темы.',
+      'В «Справке» — пошаговые инструкции: телеканалы и Торрент-ТВ, проводник и пароли, «Мой ПК».',
+      'Программа запускается на чистой Windows: отдельная библиотека Visual C++ больше не нужна.',
+    ],
+    itemsEn: [
+      '“My PC” is split into tabs; details open on demand.',
+      'Updated Cinema, TV channels and source selection.',
+      'Three card glass styles to choose from and refined theme colours.',
+      'On the phone, the storage advice screen follows your theme.',
+      'Help now has step-by-step guides: TV channels and Torrent TV, explorer and passwords, “My PC”.',
+      'The program runs on a clean Windows: no separate Visual C++ library is needed.',
+    ],
+  },
+  {
     version: '0.3.0',
     date: '30.12.2026',
     titleRu: 'Управление экраном, доступ из интернета, кинотеатр',

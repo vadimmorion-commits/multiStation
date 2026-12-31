@@ -226,6 +226,7 @@ test('анализ диска: прирост по датам файлов, чт
 
   await page.getByTestId('pc-tab-drivers').click();
   const drivers = page.getByTestId('pc-drivers');
+  await page.getByTestId('pc-drivers-howto').locator('summary').click();
   await drivers.getByRole('button', { name: 'Открыть необязательные обновления' }).click();
   await drivers.getByRole('button', { name: 'Открыть Диспетчер устройств' }).click();
   await expect.poll(() => m.posts.map((p) => p.body.target)).toEqual(['optional_updates', 'devices']);
