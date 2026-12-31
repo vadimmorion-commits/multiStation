@@ -319,7 +319,8 @@ export async function hydrate(): Promise<Hydrated> {
   out.networkName = status?.network ? status.network[1] : null;
   out.demo = Boolean(status?.node?.demo);
   out.version = status?.node?.version ?? null;
-  out.devices = (status?.devices || []).map((d: any) => mapDevice(d, out.myDeviceId || ''));
+  // Отключённые от семьи в список не входят: они раздували «на связи 3 из 3» на домашнем экране.
+  out.devices = (status?.devices || []).filter((d: any) => d.status !== 'revoked').map((d: any) => mapDevice(d, out.myDeviceId || ''));
   // Этот компьютер показывается на карте сети всегда, даже пока семейная сеть не создана и список устройств пуст.
   if (out.myDeviceId && !out.devices.some((d: any) => d.id === out.myDeviceId)) {
     out.devices.unshift(
