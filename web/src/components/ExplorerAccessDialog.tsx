@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import * as ex from '../lib/explorer';
 import { useModal } from '../lib/useModal';
 import { askProof } from './ProofDialog';
+import { Icon } from './Icons';
 
 interface Props {
   ru: boolean;
@@ -89,14 +90,27 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
   const others = devices?.filter((d) => !d.child) ?? [];
 
   return (
-    <div {...modal} data-testid="explorer-access" className="fixed inset-0 z-50 bg-black/65 flex items-end sm:items-center justify-center p-2 sm:p-4 outline-none">
-      <div className="ms-card w-full max-w-xl max-h-[92dvh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
+    <div {...modal} data-testid="explorer-access" className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 sm:p-4 outline-none">
+      <div className="ms-card ms-card-rise w-full max-w-xl max-h-[92dvh] overflow-y-auto p-4 sm:p-5 space-y-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base sm:text-lg font-semibold text-[var(--text-primary)]">{title}</h3>
+            <p className="text-[13px] text-[var(--text-secondary)]">
+              {t('По умолчанию открывайте только выбранные папки — полный доступ нужен только вашим устройствам.', 'Share selected folders by default — full access is only for your own devices.')}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label={t('Закрыть окно', 'Close window')} className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0">
+            <Icon name="x" size={18} />
+          </button>
+        </div>
         {!devices && !error && <p className="text-xs text-[var(--text-muted)]">{t('Загрузка…', 'Loading…')}</p>}
         {devices && (
           <>
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Только выбранные папки', 'Selected folders only')}</h4>
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-semibold text-[var(--text-primary)]">{t('Только выбранные папки', 'Selected folders only')}</h4>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent)]">{t('Рекомендуется', 'Recommended')}</span>
+              </div>
               <p className="text-[11px] text-[var(--text-muted)]">
                 {t(
                   'Устройства без полного доступа видят только эти папки. Заменять и удалять в них они не могут.',
@@ -105,25 +119,28 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
               </p>
               {shares.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Ничего не открыто.', 'Nothing is opened.')}</p>}
               {shares.map((s) => (
-                <div key={s.key} data-testid="explorer-share" className="rounded-[var(--radius-sm)] border border-[var(--border-hairline)] p-2.5 space-y-1.5">
+                <div key={s.key} data-testid="explorer-share" className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[var(--text-primary)] break-words">{s.label}</div>
+                      <div className="text-sm font-semibold text-[var(--text-primary)] break-words flex items-center gap-2">
+                        <Icon name="folder" size={16} className="text-[var(--status-warn)] shrink-0" />
+                        <span>{s.label}</span>
+                      </div>
                       <div className="text-[11px] text-[var(--text-muted)] break-all">{s.path}</div>
                       {!s.available && <div className="text-[11px] text-[var(--status-warn)]">{t('Папки больше нет или она закрыта', 'The folder is gone or closed')}</div>}
                     </div>
-                    <button type="button" className="ms-btn-secondary text-[11px] shrink-0" onClick={() => setShares((list) => list.filter((x) => x.key !== s.key))}>
-                      {t('Закрыть', 'Close')}
+                    <button type="button" className="ms-btn-secondary min-h-[40px] sm:min-h-[34px] text-xs shrink-0 !text-[var(--status-danger)]" onClick={() => setShares((list) => list.filter((x) => x.key !== s.key))}>
+                      {t('Отозвать', 'Revoke')}
                     </button>
                   </div>
-                  <label className="flex items-center gap-2 text-xs">
+                  <label className="flex items-center gap-2.5 text-[13px] min-h-[36px] cursor-pointer">
                     <input type="checkbox" data-testid="explorer-share-everyone" checked={s.everyone} onChange={(e) => change(s.key, { everyone: e.target.checked })} />
                     {t('Всем взрослым устройствам семьи', 'All adult family devices')}
                   </label>
                   {!s.everyone && (
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
                       {others.map((d) => (
-                        <label key={d.device_id} className="flex items-center gap-1.5 text-xs">
+                        <label key={d.device_id} className={`min-h-[40px] px-3 rounded-xl border text-[13px] font-medium cursor-pointer inline-flex items-center gap-2 ${s.devices.includes(d.device_id) ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--border-hairline)] text-[var(--text-secondary)]'}`}>
                           <input
                             type="checkbox"
                             checked={s.devices.includes(d.device_id)}
@@ -138,7 +155,7 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
                       ))}
                     </div>
                   )}
-                  <label className="flex items-center gap-2 text-xs">
+                  <label className="flex items-center gap-2.5 text-[13px] min-h-[36px] cursor-pointer">
                     <input type="checkbox" data-testid="explorer-share-write" checked={s.write} onChange={(e) => change(s.key, { write: e.target.checked })} />
                     {t('Можно добавлять сюда файлы', 'They may add files here')}
                   </label>
@@ -155,7 +172,7 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
             </section>
 
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('Весь компьютер — только своим устройствам', 'The whole computer — your own devices only')}</h4>
+              <h4 className="text-sm font-semibold text-[var(--text-primary)] pt-3 border-t border-[var(--border-hairline)]">{t('Весь компьютер — только своим устройствам', 'The whole computer — your own devices only')}</h4>
               <p className="text-[11px] text-[var(--text-muted)]">
                 {t(
                   'Отмеченное устройство видит все диски этого устройства, кроме системных папок (на телефоне — только «Фото», «Камера», «Документы», «Загрузки»), и может добавлять, заменять и удалять в корзину. Отмечайте только свои.',
@@ -165,7 +182,7 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
               {devices.length === 0 && <p className="text-xs text-[var(--text-secondary)]">{t('Других устройств в семье пока нет.', 'No other devices in the family yet.')}</p>}
               {devices.map((d) => (
                 <React.Fragment key={d.device_id}>
-                <label className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+                <label className="flex items-center gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 min-h-[48px] text-sm text-[var(--text-primary)] cursor-pointer">
                   <input
                     type="checkbox"
                     data-testid={`explorer-own-${d.device_id}`}
@@ -181,7 +198,7 @@ export const ExplorerAccessDialog: React.FC<Props> = ({ ru, folder, onClose, onN
                   {d.child && <span className="text-[11px] text-[var(--text-muted)]">{t('детское — доступа нет', 'child device — no access')}</span>}
                 </label>
                 {asking === d.device_id && (
-                  <div data-testid="explorer-own-ask" className="rounded-[var(--radius-sm)] border border-[var(--status-warn)] p-2.5 space-y-2 text-xs">
+                  <div data-testid="explorer-own-ask" className="rounded-xl border border-[var(--status-warn)] bg-[var(--status-warn)]/10 p-3.5 space-y-3 text-[13px]">
                     <p>{t(`«${d.name}» получит весь этот компьютер: все диски, с правом добавлять, заменять и удалять в корзину. Нужна только одна папка — нажмите «Нет» и откройте её в разделе выше.`, `“${d.name}” will get this whole computer: all drives, with adding, replacing and deleting. If you need one folder only, choose “No” and open it above.`)}</p>
                     <div className="flex gap-2">
                       <button type="button" data-testid="explorer-own-confirm" className="ms-btn-secondary text-xs" onClick={() => { setDevices(devices.map((x) => (x.device_id === d.device_id ? { ...x, own: true } : x))); setAsking(''); }}>

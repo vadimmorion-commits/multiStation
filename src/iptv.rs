@@ -1,5 +1,5 @@
 //! IPTV по своим плейлистам: пользователь сам добавляет M3U/M3U8 (файлом или по адресу), своих списков и адресов в
-//! программе нет. Плейлисты и отметки хранятся только в базе этого узла и на другие устройства не уходят.
+//! программе нет. Плейлисты и отметки хранятся в базе этого узла; другим устройствам семьи уходят только по кнопке (`iptv_share.rs`).
 //!
 //! Страница не ходит к чужим серверам сама: поток идёт через узел. Узел соединяется только с публичными адресами
 //! (проверка повторяется после каждой переадресации и для каждой вложенной ссылки плейлиста), а ссылки, которые он
@@ -13,7 +13,7 @@
 use crate::db::Node;
 use crate::error::{AppError, AppResult};
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
@@ -484,6 +484,85 @@ async fn download_playlist(address: &str) -> AppResult<String> {
     let (mut resp, _) = open(url, &Ask::default(), None, allow_local()).await?;
     let body = read_all(&mut resp, Vec::new(), MAX_PLAYLIST_BYTES).await?;
     Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Плейлисты, полученные от своего устройства (`iptv_share.rs`): тот же разбор, что и у введённых руками.
+/// Уже имеющийся получает новый список каналов, отметки складываются. Возвращает (плейлистов, каналов, отклонено).
+pub(crate) fn take_shared(
+    conn: &Connection,
+    lists: &[crate::iptv_share::SharedPlaylist],
+) -> AppResult<(usize, usize, usize)> {
+    let (mut taken, mut channels, mut refused) = (0, 0, 0);
+    for list in lists.iter().take(MAX_PLAYLISTS as usize) {
+        let mut entries = Vec::new();
+        for channel in &list.channels {
+            for (address, user_agent, referer) in &channel.addresses {
+                if entries.len() >= MAX_ENTRIES {
+                    break;
+                }
+                let url = match ace_link(address) {
+                    Some(link) => link,
+                    None if check_url(address).is_some() => address.clone(),
+                    None => continue,
+                };
+                entries.push(Entry {
+                    name: clean(&channel.name),
+                    group: clean(&channel.group),
+                    url,
+                    user_agent: header_value(user_agent),
+                    referer: header_value(referer),
+                });
+            }
+        }
+        let mut name = clean(&list.name);
+        if name.is_empty() {
+            name = "IPTV".to_string();
+        }
+        let url = list.url.as_deref().filter(|u| check_url(u).is_some());
+        if entries.is_empty() {
+            refused += 1;
+            continue;
+        }
+        let id = match crate::iptv_share::same_playlist(conn, &name, url)? {
+            Some(id) => id,
+            None => {
+                let count: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM iptv_playlists", [], |r| r.get(0))?;
+                if count >= MAX_PLAYLISTS {
+                    refused += 1;
+                    continue;
+                }
+                conn.execute(
+                    "INSERT INTO iptv_playlists(name, url, updated_at) VALUES(?1, ?2, 0)",
+                    params![name, url],
+                )?;
+                conn.last_insert_rowid()
+            }
+        };
+        channels += store(conn, id, &entries)?;
+        taken += 1;
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut mark = tx.prepare(
+                "UPDATE iptv_channels SET favorite=MAX(favorite, ?1), child_allowed=MAX(child_allowed, ?2)
+                 WHERE playlist_id=?3 AND name_key=?4",
+            )?;
+            for channel in list
+                .channels
+                .iter()
+                .filter(|c| c.favorite || c.child_allowed)
+            {
+                mark.execute(params![
+                    channel.favorite,
+                    channel.child_allowed,
+                    id,
+                    name_key(&clean(&channel.name))
+                ])?;
+            }
+        }
+        tx.commit()?;
+    }
+    Ok((taken, channels, refused))
 }
 
 // ---------------------------------------------------------------- Плейлисты
@@ -1007,11 +1086,15 @@ fn content_type(resp: &reqwest::Response) -> String {
         .to_ascii_lowercase()
 }
 
-/// Что это: `hls`, `ts` (непрерывный MPEG-TS) или `file` (обычное видео).
+/// Что это: `hls`, `dash`, `ts` (непрерывный MPEG-TS) или `file` (обычное видео).
 fn kind_of(url: &Url, content_type: &str, head: &[u8]) -> Option<&'static str> {
     let path = url.path().to_ascii_lowercase();
     if head.starts_with(b"#EXTM3U") || head.starts_with(b"\xef\xbb\xbf#EXTM3U") {
         return Some("hls");
+    }
+    // Список частей MPEG-DASH — не поток: иначе он считался бы MPEG-TS.
+    if content_type.contains("dash+xml") || path.ends_with(".mpd") && head.first() != Some(&0x47) {
+        return Some("dash");
     }
     if content_type.starts_with("text/") || content_type.contains("json") {
         // Страница с ошибкой вместо потока.
@@ -1130,6 +1213,19 @@ async fn relay(source_id: i64, url: Url, ask: Ask, headers: &HeaderMap) -> AppRe
             .body(Body::from(text))
             .map_err(|_| AppError::internal("iptv response"));
     }
+    if kind_of(&url, &kind, &first) == Some("dash") {
+        let body = read_all(&mut resp, first.to_vec(), MAX_MANIFEST_BYTES).await?;
+        let text = String::from_utf8_lossy(&body);
+        let text =
+            crate::iptv_dash::rewrite(&url, text.trim_start_matches('\u{feff}'), &|folder| {
+                dash_link(source_id, folder)
+            })
+            .ok_or_else(unreachable_source)?;
+        return builder
+            .header(header::CONTENT_TYPE, "application/dash+xml")
+            .body(Body::from(text))
+            .map_err(|_| AppError::internal("iptv response"));
+    }
     // Тип берём только «медийный»: чужая страница не должна открыться от имени узла.
     let kind = if kind.starts_with("video/") || kind.starts_with("audio/") {
         kind
@@ -1203,6 +1299,50 @@ pub async fn hop(
     relay(id, url, ask, &headers).await
 }
 
+/// Начало ссылки узла для папки DASH-списка. Подпись отличается от подписи ссылок HLS.
+fn dash_link(source: i64, folder: &str) -> String {
+    format!(
+        "/api/iptv/dash/{source}/{}/{}/",
+        crate::crypto::b64url_encode(folder.as_bytes()),
+        sign(source, &format!("dash\n{folder}"))
+    )
+}
+
+/// GET /api/iptv/dash/{source}/{folder}/{signature}/{*rest} — часть DASH-канала из подписанной папки.
+pub async fn dash(
+    State(node): State<Arc<Node>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let raw = uri.path_and_query().map(|p| p.as_str()).unwrap_or_default();
+    let mut parts = raw.splitn(8, '/').skip(4);
+    let (id, folder, signature, rest) = (|| {
+        Some((
+            parts.next()?.parse::<i64>().ok()?,
+            parts.next()?,
+            parts.next()?,
+            parts.next()?,
+        ))
+    })()
+    .ok_or_else(|| AppError::bad_request("bad link"))?;
+    let folder = String::from_utf8(crate::crypto::b64url_decode(folder)?)
+        .map_err(|_| AppError::bad_request("bad link"))?;
+    if !verified(id, &format!("dash\n{folder}"), signature) {
+        return Err(AppError::forbidden(
+            "the link was not issued by this device",
+        ));
+    }
+    let (_, ask) = source(&node, id)?;
+    // `./` не даёт имени с двоеточием стать отдельным адресом; выход из папки отсекается проверкой начала.
+    let address = Url::parse(&folder)
+        .ok()
+        .and_then(|base| base.join(&format!("./{rest}")).ok())
+        .filter(|url| url.as_str().starts_with(&folder))
+        .ok_or_else(bad_address)?;
+    let url = check_url(address.as_str()).ok_or_else(bad_address)?;
+    relay(id, url, ask, &headers).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1215,6 +1355,28 @@ mod tests {
         http://example.com/b.m3u8|User-Agent=Box&Referer=http://example.com/\n\
         #EXTINF:-1,Радио\n\
         udp://@239.0.0.1:1234\n";
+
+    #[test]
+    fn a_dash_folder_link_keeps_its_signature_when_a_name_is_added() {
+        let folder = dash_link(7, "http://example.test/live/");
+        assert!(
+            folder.starts_with("/api/iptv/dash/7/") && folder.ends_with('/'),
+            "{folder}"
+        );
+    }
+
+    #[test]
+    fn a_dash_list_is_not_taken_for_a_stream() {
+        let url = Url::parse("http://example.test/live/manifest.mpd").unwrap();
+        for kind in [
+            "application/dash+xml",
+            "text/xml",
+            "application/octet-stream",
+        ] {
+            assert_eq!(kind_of(&url, kind, b"<?xml"), Some("dash"), "{kind}");
+        }
+        assert_eq!(kind_of(&url, "video/mp2t", b"\x47"), Some("ts"));
+    }
 
     #[test]
     fn names_saved_through_the_console_are_repaired() {

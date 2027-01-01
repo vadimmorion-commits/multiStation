@@ -591,7 +591,11 @@ async fn a_new_password_stops_a_copy_and_the_old_one_is_no_good() {
     let (a, b) = pair().await;
     configure(&b, &[&a], Vec::new());
     online(&a, &b).await;
-    b.write("big.bin", &pattern(16 * 1024 * 1024));
+    // Файл заведомо не успевает скопироваться, пока считается новый пароль (на быстрой машине 16 МБ успевали).
+    // Пустой заданной длины: не занимает память и создаётся сразу.
+    let big = std::fs::File::create(b.files.join("big.bin")).unwrap();
+    big.set_len(512 * 1024 * 1024).unwrap();
+    drop(big);
     let id = start(&a, place(&b.id(), ""), "big.bin", place("local", "")).await;
     until(&a, &id, "первые куски", |j| j.bytes_done > 0).await;
     let owner = b.node.clone();

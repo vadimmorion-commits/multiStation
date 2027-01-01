@@ -238,7 +238,7 @@ for (const size of SIZES) {
       await page.locator(`main img[alt^="layout-"]`).first().click({ timeout: 15_000 });
       const viewer = page.getByRole('dialog');
       await expect(viewer).toBeVisible();
-      for (const name of ['Уменьшить', 'Увеличить', 'Повернуть', ...(SHOW_PHOTO_FAMILY_ACCESS ? ['Поделиться'] : []), 'Скачать', 'Закрыть', 'Предыдущее фото', 'Следующее фото']) {
+      for (const name of [...(size.width < 640 ? ['Увеличить'] : ['Уменьшить', 'Увеличить']), 'Повернуть', ...(SHOW_PHOTO_FAMILY_ACCESS ? ['Поделиться'] : []), 'Скачать', 'Закрыть', 'Предыдущее фото', 'Следующее фото']) {
         const button = viewer.getByRole('button', { name, exact: true });
         const b = (await button.boundingBox())!;
         expect(b.x, name).toBeGreaterThanOrEqual(0);

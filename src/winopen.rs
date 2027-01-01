@@ -25,6 +25,20 @@ pub async fn get_settings(State(node): State<Arc<Node>>) -> Json<Value> {
     Json(json!({ "supported": cfg!(windows), "minimized": minimized(&node) }))
 }
 
+#[derive(serde::Deserialize)]
+pub struct ThemeBody {
+    dark: bool,
+}
+
+/// PUT /api/app/window-theme — светлая или тёмная тема сейчас: такой будет полоса заголовка окна.
+pub async fn set_theme(
+    State(node): State<Arc<Node>>,
+    Json(body): Json<ThemeBody>,
+) -> crate::error::AppResult<Json<Value>> {
+    crate::desktop::remember_window_theme(&node.data_dir, body.dark)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// PUT /api/app/window-open `{ "minimized": bool }`
 pub async fn set_settings(
     State(node): State<Arc<Node>>,

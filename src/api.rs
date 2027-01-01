@@ -671,6 +671,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/app/window-open",
             get(crate::winopen::get_settings).put(crate::winopen::set_settings),
         )
+        .route(
+            "/api/app/window-theme",
+            axum::routing::put(crate::winopen::set_theme),
+        )
         .route("/api/pc/drives", get(pc_drives))
         .route("/api/pc/scan", get(pc_scan_status).post(pc_scan_start))
         .route("/api/pc/scan/cancel", post(pc_scan_cancel))
@@ -744,6 +748,19 @@ pub fn local_router(node: Arc<Node>) -> Router {
             "/api/iptv/playlists/{id}/refresh",
             post(crate::iptv::playlist_refresh),
         )
+        // Списки ТВ своим устройствам (`iptv_share.rs`).
+        .route(
+            "/api/iptv/share",
+            get(crate::iptv_share::status).put(crate::iptv_share::set),
+        )
+        .route("/api/iptv/share/find", post(crate::iptv_share::find))
+        .route("/api/iptv/share/load", post(crate::iptv_share::load))
+        .route("/api/iptv/export", get(crate::iptv_share::export))
+        .route(
+            "/api/iptv/import",
+            post(crate::iptv_share::import)
+                .layer(DefaultBodyLimit::max(2 * crate::iptv::IMPORT_BODY_LIMIT)),
+        )
         // Необязательный модуль внешнего торрент-движка (`engine.rs`), по умолчанию выключен.
         .route(
             "/api/engine",
@@ -796,6 +813,10 @@ pub fn local_router(node: Arc<Node>) -> Router {
         .route("/api/iptv/play/{id}", post(crate::iptv::play))
         .route("/api/iptv/stream/{id}", get(crate::iptv::stream))
         .route("/api/iptv/hop/{id}", get(crate::iptv::hop))
+        .route(
+            "/api/iptv/dash/{id}/{folder}/{signature}/{*rest}",
+            get(crate::iptv::dash),
+        )
         .route(
             "/api/video-sources/{id}",
             axum::routing::put(crate::video_sources::update).delete(crate::video_sources::remove),
@@ -1140,6 +1161,11 @@ pub fn peer_router(node: Arc<Node>) -> Router {
             axum::routing::any(crate::tunnel::forward),
         )
         .route("/api/peer/keys", post(peer_keys))
+        .route("/api/peer/iptv/offer", post(crate::iptv_share::peer_offer))
+        .route(
+            "/api/peer/iptv/bundle",
+            post(crate::iptv_share::peer_bundle),
+        )
         .route("/api/peer/sync/pull", post(peer_pull))
         .route("/api/peer/sync/push", post(peer_push))
         .route("/api/peer/files/{id}/chunks/{idx}", get(peer_file_chunk))
@@ -5514,7 +5540,7 @@ async fn peer_keys(
 
 /// Пришёл ли запрос peer API по TLS.
 #[derive(Clone, Copy)]
-struct PeerTls(bool);
+pub(crate) struct PeerTls(pub(crate) bool);
 
 /// Устройству, уже работавшему по TLS, простой HTTP запрещён; успешный запрос семьи по TLS ставит эту метку.
 async fn peer_tls_guard(
@@ -5531,6 +5557,7 @@ async fn peer_tls_guard(
     let family = path.starts_with("/api/peer/sync/")
         || path.starts_with("/api/peer/files/")
         || path.starts_with("/api/peer/attachments/")
+        || path.starts_with("/api/peer/iptv/")
         || path.starts_with(crate::remote::PEER_PREFIX)
         || path.starts_with(crate::screen_share::PEER_PREFIX)
         || path.starts_with(crate::explorer::PEER_PREFIX)

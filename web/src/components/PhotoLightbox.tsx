@@ -45,6 +45,15 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const zoomRef = useRef(1);
+  // Телефон: действия внизу крупными кнопками, касание прячет и возвращает панели (макет 31.12).
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 639px)').matches);
+  const [chrome, setChrome] = useState(true);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 639px)');
+    const update = () => setNarrow(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
   const panRef = useRef({ x: 0, y: 0 });
   zoomRef.current = zoom;
   panRef.current = pan;
@@ -155,6 +164,69 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
     return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
   };
 
+  const download = () => {
+    // Оригинал отдаёт существующий маршрут узла GET /api/photos/raw?path=...
+    const link = document.createElement('a');
+    link.href = photo.src;
+    link.download = photo.title || 'photo';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+  const ru = lang === 'ru';
+  const button = narrow
+    ? 'min-h-[52px] flex-1 rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] text-white/90 active:bg-white/15 cursor-pointer'
+    : 'p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer';
+  const size = narrow ? 20 : 16;
+  const label = (text: string) => narrow && <span>{text}</span>;
+  const barsHidden = narrow && !chrome ? 'opacity-0 pointer-events-none' : '';
+  const actions = (
+    <>
+      {narrow ? (
+        <button type="button" onClick={() => changeZoom((z) => (z > 1 ? 1 : 2))} className={button} aria-label={tr(lang, zoom > 1 ? 'photoZoomOut' : 'photoZoomIn')}>
+          <Icon name={zoom > 1 ? 'zoom-out' : 'zoom-in'} size={size} />
+          <span data-testid="photo-zoom" className="tabular-nums">{Math.round(zoom * 100)}%</span>
+        </button>
+      ) : (
+        <>
+          <button type="button" onClick={() => changeZoom((z) => z - 0.5)} className={button} title={`${tr(lang, 'photoZoomOut')} (-)`} aria-label={tr(lang, 'photoZoomOut')}>
+            <Icon name="zoom-out" size={size} />
+          </button>
+          <span data-testid="photo-zoom" className="px-1.5 min-w-[42px] text-center text-xs tabular-nums text-slate-200">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button type="button" onClick={() => changeZoom((z) => z + 0.5)} className={button} title={`${tr(lang, 'photoZoomIn')} (+)`} aria-label={tr(lang, 'photoZoomIn')}>
+            <Icon name="zoom-in" size={size} />
+          </button>
+        </>
+      )}
+      <button type="button" onClick={() => setRotation((r) => (r + 90) % 360)} className={button} title={tr(lang, 'photoRotate')} aria-label={tr(lang, 'photoRotate')}>
+        <Icon name="rotate" size={size} />
+        {label(ru ? 'Повернуть' : 'Rotate')}
+      </button>
+      {SHOW_PHOTO_FAMILY_ACCESS && (
+        <button type="button" onClick={() => onToggleShare(photo.id)} className={button} title={tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')} aria-label={tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}>
+          <Icon name="share" size={size} />
+          {label(tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare'))}
+        </button>
+      )}
+      <button type="button" data-testid="lightbox-share" onClick={() => onShare(photo.id)} className={button} title={ru ? 'Поделиться' : 'Share'} aria-label={ru ? 'Поделиться' : 'Share'}>
+        <Icon name="share" size={size} />
+        {label(ru ? 'Поделиться' : 'Share')}
+      </button>
+      <button type="button" onClick={download} className={button} title={tr(lang, 'download')} aria-label={tr(lang, 'download')}>
+        <Icon name="download" size={size} />
+        {label(ru ? 'Сохранить' : 'Save')}
+      </button>
+      {trash && (
+        <button type="button" data-testid="lightbox-trash" onClick={trash} className={button} title={ru ? 'В корзину' : 'Move to trash'} aria-label={ru ? 'В корзину' : 'Move to trash'}>
+          <Icon name="trash" size={size} />
+          {label(ru ? 'В корзину' : 'Trash')}
+        </button>
+      )}
+    </>
+  );
+
   const onStageTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
       pinch.current = { dist: Math.max(1, touchDistance(e.touches)), zoom: zoomRef.current };
@@ -231,6 +303,8 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       const now = Date.now();
       if (now - lastTap.current < 300) changeZoomRef.current((z) => (z === 1 ? 2.5 : 1));
       lastTap.current = now;
+      // Второе касание двойного возвращает панели на место.
+      setChrome((v) => !v);
     }
   };
 
@@ -260,8 +334,8 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       className="fixed inset-0 z-50 bg-black/92 backdrop-blur-sm flex flex-col"
     >
       {/* Top Bar */}
-      <div className="px-3.5 sm:px-5 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-white">
-        <div className="min-w-0 flex-1 basis-48">
+      <div className={`absolute sm:relative inset-x-0 top-0 z-20 px-3.5 sm:px-5 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-3 pb-3 bg-gradient-to-b from-black/90 to-transparent sm:bg-none sm:border-b sm:border-white/10 flex items-center justify-between gap-2.5 text-white transition-opacity ${barsHidden}`}>
+        <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold truncate">{photo.title}</div>
           <div className="text-xs text-slate-300 tabular-nums truncate">
             {[`${index + 1} / ${photos.length}`, photo.album, photo.date, photo.dimensions, photo.size]
@@ -270,100 +344,16 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => changeZoom((z) => z - 0.5)}
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title={`${tr(lang, 'photoZoomOut')} (-)`}
-            aria-label={tr(lang, 'photoZoomOut')}
-          >
-            <Icon name="zoom-out" size={16} />
-          </button>
-          <span data-testid="photo-zoom" className="px-1.5 min-w-[42px] text-center text-xs tabular-nums text-slate-200">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => changeZoom((z) => z + 0.5)}
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title={`${tr(lang, 'photoZoomIn')} (+)`}
-            aria-label={tr(lang, 'photoZoomIn')}
-          >
-            <Icon name="zoom-in" size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setRotation((r) => (r + 90) % 360)}
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title={tr(lang, 'photoRotate')}
-            aria-label={tr(lang, 'photoRotate')}
-          >
-            <Icon name="rotate" size={16} />
-          </button>
-          {SHOW_PHOTO_FAMILY_ACCESS && (
-          <button
-            type="button"
-            onClick={() => onToggleShare(photo.id)}
-            className="px-2.5 sm:px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs inline-flex items-center gap-1.5 cursor-pointer"
-            title={tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
-            aria-label={tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
-          >
-            <Icon name="share" size={15} />
-            <span className="hidden sm:inline">
-              {tr(lang, photo.sharedWithFamily ? 'photoShared' : 'photoShare')}
-            </span>
-          </button>
-          )}
-          {trash && (
-            <button
-              type="button"
-              data-testid="lightbox-trash"
-              onClick={trash}
-              className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-              title={lang === 'ru' ? 'В корзину' : 'Move to trash'}
-              aria-label={lang === 'ru' ? 'В корзину' : 'Move to trash'}
-            >
-              <Icon name="trash" size={16} />
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="lightbox-share"
-            onClick={() => onShare(photo.id)}
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title={lang === 'ru' ? 'Поделиться' : 'Share'}
-            aria-label={lang === 'ru' ? 'Поделиться' : 'Share'}
-          >
-            <Icon name="share" size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              // Оригинал отдаёт существующий маршрут узла GET /api/photos/raw?path=...
-              const link = document.createElement('a');
-              link.href = photo.src;
-              link.download = photo.title || 'photo';
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
-            }}
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
-            title={tr(lang, 'download')}
-            aria-label={tr(lang, 'download')}
-          >
-            <Icon name="download" size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer ml-1"
-            aria-label={tr(lang, 'close')}
-            title={`${tr(lang, 'close')} (Esc)`}
-          >
-            <Icon name="x" size={16} />
-          </button>
-        </div>
+        {!narrow && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-2 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
+          aria-label={tr(lang, 'close')}
+          title={`${tr(lang, 'close')} (Esc)`}
+        >
+          <Icon name="x" size={16} />
+        </button>
       </div>
 
       {/* Center Image Stage */}
@@ -413,7 +403,8 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
       </div>
 
       {/* Bottom Thumbnail Filmstrip */}
-      <div className="px-3.5 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] border-t border-white/10 flex items-center justify-between gap-3 text-xs text-slate-300">
+      <div className={`absolute sm:relative inset-x-0 bottom-0 z-20 px-3.5 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] bg-gradient-to-t from-black/90 to-transparent sm:bg-none sm:border-t sm:border-white/10 transition-opacity ${barsHidden}`}>
+      <div className="flex items-center justify-between gap-3 text-xs text-slate-300">
         <span className="hidden sm:inline truncate">{photo.camera}</span>
         <div ref={stripRef} data-testid="photo-strip" className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar ml-auto">
           {/* Только соседние кадры и миниатюры: тысячи оригиналов разом телефон не выдержит. */}
@@ -426,7 +417,7 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
               onClick={() => onChangeIndex(i)}
               aria-label={p.title}
               aria-current={i === index ? 'true' : undefined}
-              className={`w-12 h-9 shrink-0 rounded-md overflow-hidden border-2 cursor-pointer transition-opacity ${
+              className={`w-11 h-11 sm:w-12 sm:h-9 shrink-0 rounded-md overflow-hidden border-2 cursor-pointer transition-opacity ${
                 i === index
                   ? 'border-[var(--accent)] opacity-100'
                   : 'border-transparent opacity-50 hover:opacity-85'
@@ -442,6 +433,8 @@ export const PhotoLightbox: React.FC<PhotoLightboxProps> = ({
             );
           })}
         </div>
+      </div>
+        {narrow && <div className="flex gap-1 pt-2">{actions}</div>}
       </div>
     </div>
   );

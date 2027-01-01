@@ -155,6 +155,21 @@ async function attach(
         hls.destroy();
       };
     }
+  } else if (kind === 'dash') {
+    const { MediaPlayer } = await import('dashjs');
+    const player = MediaPlayer().create();
+    // Часы по сторонним серверам не сверяем: программа никуда лишнего не обращается.
+    player.updateSettings({ streaming: { utcSynchronization: { enabled: false }, buffer: { bufferTimeDefault: 20, bufferToKeep: 30 } } });
+    player.on('error', () => onError(false));
+    player.on('playbackError', () => onError(true));
+    player.on('streamInitialized', () => {
+      video.dataset.vod = player.isDynamic() ? '' : '1';
+    });
+    player.initialize(video, new URL(url, window.location.href).href, false);
+    return () => {
+      delete video.dataset.vod;
+      player.destroy();
+    };
   } else if (kind === 'ts') {
     const { default: mpegts } = await import('mpegts.js');
     if (mpegts.isSupported()) {
@@ -231,7 +246,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
     /** `hls` или `file` с конечной длиной — фильм: его можно продолжить. */
     let kind = '';
     const film = () =>
-      Number.isFinite(video.duration) && video.duration > FILM_SEC && (kind === 'hls' ? video.dataset.vod === '1' : kind === 'file');
+      Number.isFinite(video.duration) && video.duration > FILM_SEC && (kind === 'hls' || kind === 'dash' ? video.dataset.vod === '1' : kind === 'file');
     /** Пока не вернулись на сохранённое место, нынешнее (начало) не записываем. */
     let placed = false;
     let saved = 0;
@@ -319,7 +334,8 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
             timer = window.setTimeout(connect, 500);
             return;
           }
-          setUndecoded(true);
+          // Конвертер берётся только за MPEG-TS: для остального скачивать его незачем.
+          if (info.kind === 'ts') setUndecoded(true);
           markBad(id, true);
           attempts = RETRIES;
         }
@@ -517,7 +533,7 @@ export const IptvPlayer: React.FC<Props> = ({ lang, item, mini, onClose, onExpan
                 : broke
                   ? t('Передача оборвалась: сервер канала перестал отдавать поток. Попробуйте ещё раз через минуту.', 'The stream broke off: the channel server stopped sending it. Try again in a minute.')
                   : answered
-                    ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3 или чересстрочная картинка).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio or interlaced picture).')
+                    ? t('Канал отвечает, но здесь не показывается: такой формат не поддерживается (например, HEVC, звук AC3, чересстрочная картинка или защита канала от копирования).', 'The channel answers but does not play here: unsupported format (for example HEVC, AC3 audio, interlaced picture or copy protection).')
                     : t('Не играет: сервер этого канала не отвечает.', 'It does not play: the server of this channel does not answer.')}
             </p>
             {undecoded && !mini && channel !== null && <ConverterOffer lang={lang} onInstalled={() => setRun((v) => v + 1)} />}

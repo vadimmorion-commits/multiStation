@@ -144,6 +144,7 @@ import {
   removePlugin,
   PluginCatalogItem,
   cleanupLocalMedia,
+  nodeApi,
 } from './api';
 import { loadShortcutFolders } from './lib/shortcutFolders';
 import { phoneTrashable, trashInfo, trashOnPhone } from './lib/phoneTrash';
@@ -623,6 +624,8 @@ export default function App() {
     const themeMeta = THEMES.find((t) => t.id === settings.theme) ?? THEMES[0];
     html.setAttribute('data-theme', settings.theme);
     html.setAttribute('data-mode', themeMeta.mode);
+    // Полоса заголовка окна на компьютере повторяет тему (применится при следующем открытии окна).
+    nodeApi('/api/app/window-theme', 'PUT', { dark: themeMeta.mode !== 'light' }).catch(() => {});
     html.setAttribute('data-font', normalizeFontFamily(settings.fontFamily));
     html.setAttribute('data-scale', settings.scale);
     html.setAttribute('data-ui-scale', String(uiScale));

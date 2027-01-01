@@ -88,9 +88,19 @@ export const CinemaSection: React.FC<CinemaSectionProps> = ({ lang, onOpenSource
   /** Пока вкладку не выбирали: свои видео, если они есть, иначе каналы. */
   const [chosen, setChosen] = useState(() => localStorage.getItem(TAB_KEY) as Tab | null);
   const [torrent, setTorrent] = useState(false);
+  const readEngine = () => {
+    if (!child) nodeApi('/api/engine').then((c: { enabled: boolean }) => setTorrent(c.enabled), () => {});
+  };
   useEffect(() => {
     setTorrent(false);
-    if (!child) nodeApi('/api/engine').then((c: { enabled: boolean }) => setTorrent(c.enabled), () => {});
+    readEngine();
+    // Списки с другого устройства или из файла приносят настройки движка и свои ресурсы (IptvShare).
+    const loaded = () => {
+      readEngine();
+      if (!child) load();
+    };
+    window.addEventListener('tv-lists-loaded', loaded);
+    return () => window.removeEventListener('tv-lists-loaded', loaded);
   }, [child]);
   const playerRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);

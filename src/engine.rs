@@ -427,7 +427,7 @@ async fn torrserver_status(origin: &Url, hash: &str) -> AppResult<Value> {
 
 // ---------------------------------------------------------------- Обработчики
 
-fn config(node: &Node) -> AppResult<Config> {
+pub(crate) fn config(node: &Node) -> AppResult<Config> {
     let conn = node.db.lock().expect("db lock");
     let text: Option<String> = conn
         .query_row(
@@ -454,7 +454,7 @@ fn enabled(node: &Node) -> AppResult<Config> {
     Ok(config)
 }
 
-fn save(node: &Node, next: &Config) -> AppResult<()> {
+pub(crate) fn save(node: &Node, next: &Config) -> AppResult<()> {
     let text = serde_json::to_string(next).map_err(|_| AppError::internal("engine config"))?;
     node.db.lock().expect("db lock").execute(
         "INSERT INTO settings(key, value) VALUES(?1, ?2)
@@ -478,7 +478,7 @@ pub async fn config_get(State(node): State<Arc<Node>>) -> AppResult<Json<Config>
 }
 
 /// Приводит адрес движка к виду `http://сервер:порт` и проверяет, что он домашний. Пустой остаётся пустым.
-async fn checked_address(text: &str) -> AppResult<String> {
+pub(crate) async fn checked_address(text: &str) -> AppResult<String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(String::new());

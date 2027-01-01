@@ -697,7 +697,7 @@ pub struct NodeConfig {
     pub advertise_url: Option<String>,
 }
 
-/// Плейлисты IPTV этого устройства (`iptv.rs`): не события журнала, не синхронизируются.
+/// Плейлисты IPTV этого устройства (`iptv.rs`): не события журнала, не синхронизируются (передача — `iptv_share.rs`).
 pub(crate) const IPTV_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS iptv_playlists (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

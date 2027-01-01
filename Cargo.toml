@@ -6,6 +6,8 @@ license = "GPL-3.0-only"
 description = "Distributed Personal Platform — MVP1 node (Rust + SQLite)"
 
 [dependencies]
+# Разбор списков MPEG-DASH (ТВ).
+quick-xml = "0.43"
 axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }

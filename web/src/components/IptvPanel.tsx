@@ -7,6 +7,7 @@ import { Icon } from './Icons';
 import { iptvItem, useTv } from './cinema/tvPlayer';
 import { SoftNotice } from './SoftNotice';
 import { FilePick } from './FilePick';
+import { IptvShare } from './IptvShare';
 import { LetterArt, parseChannelMeta } from './cinema/CinemaShowcase';
 import { StyledSelect, type StyledSelectOption } from './StyledSelect';
 
@@ -311,6 +312,19 @@ export const IptvPanel: React.FC<IptvPanelProps> = ({ lang, child, onNotify, emp
             </button>
           </div>
         </form>
+      )}
+
+      {!child && (
+        <IptvShare
+          lang={lang}
+          version={version}
+          onNotify={onNotify}
+          onLoaded={() => {
+            setPlaylist(null);
+            setGroup(null);
+            reload();
+          }}
+        />
       )}
 
       {error && (

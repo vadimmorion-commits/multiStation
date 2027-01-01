@@ -789,6 +789,7 @@ dependencies = [
  "futures-util",
  "iroh",
  "n0-error",
+ "quick-xml",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "ring",

@@ -89,6 +89,11 @@ pub const RULES: &[(&str, &str, Gate)] = &[
     ("PUT", "/api/video-sources/*", Gate::Adult),
     ("DELETE", "/api/video-sources/*", Gate::Adult),
     // IPTV: плейлисты и отметки каналов — только взрослому; список и поток ребёнку фильтрует `iptv.rs`.
+    ("GET", "/api/iptv/share", Gate::Adult),
+    ("PUT", "/api/iptv/share", Gate::Adult),
+    ("POST", "/api/iptv/share/*", Gate::Adult),
+    ("GET", "/api/iptv/export", Gate::Adult),
+    ("POST", "/api/iptv/import", Gate::Adult),
     ("GET", "/api/iptv/playlists", Gate::Adult),
     ("POST", "/api/iptv/playlists", Gate::Adult),
     ("POST", "/api/iptv/playlists/*/refresh", Gate::Adult),

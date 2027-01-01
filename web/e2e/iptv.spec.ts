@@ -25,6 +25,8 @@ test.beforeAll(async () => {
   execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'mpegts', path.join(dir, 'raw.ts')]);
   execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod',
     '-hls_segment_filename', path.join(dir, 'seg%d.ts'), path.join(dir, 'live.m3u8')]);
+  // DASH: список частей и сами части рядом, имена частей составляются по шаблону.
+  execFileSync('ffmpeg', ['-v', 'error', ...source, '-f', 'dash', '-seg_duration', '2', 'dash.mpd'], { cwd: dir });
   // Старое кодирование MPEG-2: браузер его картинку не разбирает.
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25', '-f', 'lavfi', '-i', 'sine', '-t', '40',
     '-c:v', 'mpeg2video', '-c:a', 'mp2', '-f', 'mpegts', path.join(dir, 'old.ts')]);
@@ -45,6 +47,11 @@ test.beforeAll(async () => {
       ].join('\n'));
       return;
     }
+    if (name === 'dash.m3u') {
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      res.end(['#EXTM3U', '#EXTINF:-1,Канал DASH', `${base}/dash.mpd`, ''].join('\n'));
+      return;
+    }
     if (name === 'films.m3u') {
       res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
       res.end(['#EXTM3U', '#EXTINF:-1 group-title="Кино",Долгий фильм', `${base}/film.mp4`, ''].join('\n'));
@@ -56,7 +63,7 @@ test.beforeAll(async () => {
       return;
     }
     const file = path.join(dir, name);
-    if (!/^[\w.]+$/.test(name) || !existsSync(file)) {
+    if (!/^[\w.-]+$/.test(name) || !existsSync(file)) {
       res.writeHead(404);
       res.end();
       return;
@@ -71,7 +78,7 @@ test.beforeAll(async () => {
       res.end(body.subarray(from, to + 1));
       return;
     }
-    res.writeHead(200, { 'content-type': name.endsWith('.ts') ? 'video/mp2t' : name.endsWith('.mp4') ? 'video/mp4' : 'application/vnd.apple.mpegurl' });
+    res.writeHead(200, { 'content-type': name.endsWith('.ts') ? 'video/mp2t' : name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : name.endsWith('.mpd') ? 'application/dash+xml' : 'application/vnd.apple.mpegurl' });
     res.end(readFileSync(file));
   });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
@@ -244,6 +251,21 @@ test('фильм продолжается с того же места, «С на
   await expect.poll(() => played(page)).toBeLessThan(60);
 });
 
+test('канал в формате DASH играет: все части идут через узел', async ({ page }) => {
+  const outside: string[] = [];
+  const own = new URL(process.env.DPP_URL!).origin;
+  page.on('request', (r) => /^https?:/.test(r.url()) && !r.url().startsWith(own) && outside.push(r.url()));
+  await cinema(page);
+  await clear(page);
+  await page.getByTestId('iptv-add-open').click();
+  await page.getByTestId('iptv-add').getByLabel('Адрес плейлиста').fill(`${base}/dash.m3u`);
+  await page.getByTestId('iptv-add').getByRole('button', { name: 'Добавить' }).click();
+  await channel(page, 'Канал DASH').getByRole('button', { name: 'Смотреть: Канал DASH' }).click();
+  await expect(player(page)).toHaveAttribute('data-status', 'playing', { timeout: 30_000 });
+  await expect.poll(() => played(page), { timeout: 30_000 }).toBeGreaterThan(3);
+  expect(outside).toEqual([]);
+});
+
 test('картинку, которую окно не разбирает, показывает конвертер', async ({ page }) => {
   test.setTimeout(150_000);
   // Вместо скачивания кладём свой FFmpeg туда же, куда встаёт скачанный.
@@ -270,4 +292,26 @@ test('картинку, которую окно не разбирает, пок�
     // Пока FFmpeg жив, узел удалить его не может.
     await expect.poll(() => page.evaluate(async () => (await fetch('/api/converter', { method: 'DELETE' })).status), { timeout: 20_000 }).toBe(200);
   }
+});
+
+test('списки выгружаются в файл и загружаются из файла', async ({ page }) => {
+  await cinema(page);
+  await clear(page);
+  await api(page, '/api/iptv/playlists', 'POST', { name: 'Дом', content: `#EXTM3U\n#EXTINF:-1,Первый\n${base}/live.m3u8\n` });
+  await page.reload();
+  await cinema(page);
+  const [download] = await Promise.all([page.waitForEvent('download'), panel(page).getByTestId('iptv-export-iptv').click()]);
+  expect(download.suggestedFilename()).toBe('multistation-iptv.json');
+  const file = path.join(dir, 'export.json');
+  await download.saveAs(file);
+  await clear(page);
+  await panel(page).getByTestId('iptv-import-file').setInputFiles(file);
+  await expect(channel(page, 'Первый')).toBeVisible();
+  // Обычный M3U сюда не годится: программа говорит, куда его нести.
+  await panel(page).getByTestId('iptv-import-file').setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('#EXTM3U') });
+  await expect(panel(page).getByTestId('iptv-share-note')).toContainText('Добавить плейлист');
+  await page.setViewportSize({ width: 390, height: 780 });
+  await panel(page).getByTestId('iptv-share').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: process.env.SHARE_SHOT ?? path.join(dir, 'share.png') });
+  await clear(page);
 });

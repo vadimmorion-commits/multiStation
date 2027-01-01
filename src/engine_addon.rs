@@ -58,7 +58,7 @@ fn program(data_dir: &Path) -> PathBuf {
     folder(data_dir).join("TorrServer.exe")
 }
 
-fn installed(data_dir: &Path) -> bool {
+pub(crate) fn installed(data_dir: &Path) -> bool {
     std::fs::metadata(program(data_dir)).is_ok_and(|m| m.len() == FILE_SIZE)
 }
 
@@ -184,6 +184,14 @@ fn listen_on() -> &'static str {
     } else {
         "127.0.0.1"
     }
+}
+
+/// Порт своего TorrServer, если он открыт домашней сети.
+pub(crate) fn lan_port(node: &Node) -> Option<u16> {
+    if !LAN.load(Ordering::SeqCst) || !crate::engine::shares_torrserver(node, &address()) {
+        return None;
+    }
+    address().rsplit(':').next()?.parse().ok()
 }
 
 fn read_lan(node: &Node) -> bool {

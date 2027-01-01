@@ -38,6 +38,8 @@ mod firewall_elevate;
 pub mod install_mode;
 pub mod integrations;
 pub mod iptv;
+pub mod iptv_dash;
+pub mod iptv_share;
 pub mod knocks;
 pub mod location;
 pub mod media_actions;

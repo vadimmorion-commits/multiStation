@@ -149,7 +149,7 @@ test('проводник: доступ, копирование, занятые �
 
     // Копирование папки с другого устройства (клавиша F5 из правой панели).
     await row(page, 'right', 'Отпуск').getByRole('checkbox').check();
-    await expect(page.getByTestId('explorer-copy')).toContainText('← Копировать');
+    await expect(page.getByTestId('explorer-copy')).toHaveAttribute('aria-label', 'Копировать на Ноутбук');
     await page.keyboard.press('F5');
     const confirm = page.getByTestId('explorer-confirm');
     await expect(confirm).toContainText('Домашний ПК');
@@ -176,7 +176,7 @@ test('проводник: доступ, копирование, занятые �
 
     // Новая папка на другом устройстве и перенос в неё.
     await right.getByTestId('explorer-device-right').focus();
-    await page.getByTestId('explorer-mkdir').click();
+    await page.getByTestId('explorer-mkdir-right').click();
     await page.getByTestId('explorer-folder-name').fill('Архив');
     await page.getByTestId('explorer-folder-ok').click();
     await row(page, 'right', 'Архив').getByTestId('explorer-name').dblclick();
@@ -213,30 +213,43 @@ test('проводник: доступ, копирование, занятые �
     const left = page.getByTestId('explorer-panel-left');
     await left.getByRole('button', { name: 'Обновить' }).click();
     await right.getByRole('button', { name: 'Обновить' }).click();
-    await left.getByTestId('explorer-view-left').selectOption('medium');
-    await right.getByTestId('explorer-view-right').selectOption('small');
+    await left.getByTestId('explorer-view-left-medium').click();
+    await right.getByTestId('explorer-view-right-small').click();
     await expect(row(page, 'left', 'своя.png').getByTestId('explorer-thumb')).toBeVisible();
     await expect(row(page, 'right', 'чужая.png').getByTestId('explorer-thumb')).toBeVisible();
     await row(page, 'left', 'своя.png').getByRole('checkbox').check();
     await expect(page.getByTestId('explorer-copy')).toBeEnabled();
     await shot(page, 'icons.png');
-    await left.getByTestId('explorer-view-left').selectOption('list');
+    await left.getByTestId('explorer-view-left-list').click();
     await expect(row(page, 'left', 'своя.png')).toBeVisible();
     await shot(page, 'list.png');
-    await left.getByTestId('explorer-view-left').selectOption('table');
-    await right.getByTestId('explorer-view-right').selectOption('table');
+    await left.getByTestId('explorer-view-left-table').click();
+    await right.getByTestId('explorer-view-right-table').click();
 
-    // Узкий экран: одна панель и переключатель, без прокрутки вбок.
+    // Перетаскивание из правой панели в левую: то же подтверждение, что и у кнопки.
+    await right.getByTestId('explorer-up').click();
+    await row(page, 'right', 'личное.txt').dragTo(left);
+    await expect(confirm).toContainText('личное.txt');
+    await confirm.getByTestId('chat-confirm-go').click();
+    await expect(row(page, 'left', 'личное.txt')).toBeVisible();
+    await page.getByTestId('explorer-swap').click();
+    await expect(page.getByTestId('explorer-panel-left').getByTestId('explorer-device-left')).toHaveValue(/.{20,}/);
+    await page.getByTestId('explorer-swap').click();
+
+    // Узкий экран: одна панель, копирование через окно «Куда скопировать?», без прокрутки вбок.
     await page.setViewportSize({ width: 390, height: 800 });
-    await page.getByTestId('explorer-tab-left').click();
-    await expect(page.getByTestId('explorer-panel-left')).toBeVisible();
-    await expect(page.getByTestId('explorer-panel-right')).toBeHidden();
-    await shot(page, 'phone-left.png');
-    await page.getByTestId('explorer-tab-right').click();
-    await expect(page.getByTestId('explorer-panel-right')).toBeVisible();
-    await expect(page.getByTestId('explorer-panel-left')).toBeHidden();
-    await expect(page.getByTestId('explorer-tab-right')).toContainText('Домашний ПК');
-    await shot(page, 'phone-right.png');
+    await expect(page.getByTestId('explorer-swap')).toHaveCount(0);
+    const shownPanel = page.locator('[data-testid^="explorer-panel-"]:visible');
+    await expect(shownPanel).toHaveCount(1);
+    await shot(page, 'phone.png');
+    await shownPanel.getByRole('checkbox', { name: 'Выбрать личное.txt' }).check();
+    await page.getByTestId('explorer-bar-copy').click();
+    const sheet = page.getByTestId('explorer-target-sheet');
+    await sheet.getByTestId('explorer-target-device').filter({ hasText: 'Ноутбук' }).click();
+    await shot(page, 'sheet.png');
+    await sheet.getByTestId('explorer-target-confirm').click();
+    await expect(confirm).toContainText('Домашний ПК');
+    await confirm.getByTestId('chat-confirm-cancel').click();
     expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
   } finally {
     for (const c of contexts) await c.close();

@@ -195,6 +195,29 @@ fn insert(conn: &Connection, source: &Checked) -> AppResult<()> {
     Ok(())
 }
 
+/// Свои ресурсы для передачи другому устройству семьи: (название, адрес).
+pub(crate) fn export(conn: &Connection) -> AppResult<Vec<(String, String)>> {
+    Ok(rows(conn)?.into_iter().map(|s| (s.1, s.2)).collect())
+}
+
+/// Добавляет полученные ресурсы, которых здесь ещё нет; возвращает, сколько добавлено.
+pub(crate) fn add_missing(conn: &Connection, list: &[(String, String)]) -> AppResult<usize> {
+    let mut keys: std::collections::HashSet<String> =
+        rows(conn)?.into_iter().map(|s| s.3).collect();
+    let mut added = 0;
+    for (name, url) in list.iter().take(MAX_IMPORT_ENTRIES) {
+        let Ok(source) = check(Some(name), url) else {
+            continue;
+        };
+        if keys.len() < MAX_SOURCES && !keys.contains(&source.key) {
+            insert(conn, &source)?;
+            keys.insert(source.key);
+            added += 1;
+        }
+    }
+    Ok(added)
+}
+
 pub async fn list(State(node): State<Arc<Node>>) -> AppResult<Json<Value>> {
     let conn = node.db.lock().expect("db lock");
     Ok(Json(state(&conn)?))

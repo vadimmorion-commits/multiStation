@@ -26,21 +26,52 @@ export function useExplorerView(side: string): [View, (v: View) => void] {
   ];
 }
 
+/** Четыре значка вместо выпадающего списка (макет 31.12). */
 export const ViewSwitch: React.FC<{ ru: boolean; side: string; view: View; onChange: (v: View) => void }> = ({ ru, side, view, onChange }) => (
-  <select
-    data-testid={`explorer-view-${side}`}
-    aria-label={ru ? 'Вид списка' : 'View'}
-    value={view}
-    onChange={(e) => onChange(e.target.value as View)}
-    className="ms-select !w-auto text-[11px] py-1"
-  >
+  <div role="group" aria-label={ru ? 'Вид списка' : 'View'} className="inline-flex items-center p-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45 shrink-0">
     {VIEWS.map(([id, r, e]) => (
-      <option key={id} value={id}>
-        {ru ? r : e}
-      </option>
+      <button
+        key={id}
+        type="button"
+        data-testid={`explorer-view-${side}-${id}`}
+        title={ru ? r : e}
+        aria-label={ru ? r : e}
+        aria-pressed={view === id}
+        onClick={() => onChange(id)}
+        className={`w-8 h-8 md:w-[26px] md:h-[26px] rounded-md flex items-center justify-center cursor-pointer ${view === id ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+      >
+        <ViewGlyph view={id} />
+      </button>
     ))}
-  </select>
+  </div>
 );
+
+const ViewGlyph: React.FC<{ view: View }> = ({ view }) => {
+  if (view === 'list') return <Icon name="list" size={15} />;
+  if (view === 'table') return <Icon name="table" size={15} />;
+  if (view === 'medium') return <Icon name="grid" size={15} />;
+  return (
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+      {[3, 9.75, 16.5].flatMap((x) => [3, 9.75, 16.5].map((y) => <rect key={`${x}-${y}`} x={x} y={y} width="4.5" height="4.5" rx="1" />))}
+    </svg>
+  );
+};
+
+export type SortKey = 'name' | 'size' | 'mtime';
+export interface Sort {
+  key: SortKey;
+  dir: 1 | -1;
+}
+
+/** Папки всегда первыми; внутри — по выбранному столбцу. */
+export function sortEntries(entries: ex.Entry[], sort: Sort): ex.Entry[] {
+  const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  return [...entries].sort(
+    (a, b) =>
+      Number(b.dir) - Number(a.dir) ||
+      sort.dir * ((sort.key === 'name' ? 0 : a[sort.key] - b[sort.key]) || names.compare(a.name, b.name)),
+  );
+}
 
 interface Props {
   ru: boolean;
@@ -54,9 +85,13 @@ interface Props {
   onToggle: (name: string) => void;
   onPick: (name: string, dir: boolean, event: React.MouseEvent) => void;
   onDoubleClick: (entry: ex.Entry) => void;
+  sort: Sort;
+  onSort: (key: SortKey) => void;
+  /** Перетаскивание мышью в другую панель. */
+  onDrag: (name: string | null) => void;
 }
 
-export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selected, all, onAll, onUp, onToggle, onPick, onDoubleClick }) => {
+export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selected, all, onAll, onUp, onToggle, onPick, onDoubleClick, sort, onSort, onDrag }) => {
   const t = (r: string, e: string) => (ru ? r : e);
   const nameProps = (e: ex.Entry) => ({
     type: 'button' as const,
@@ -74,14 +109,28 @@ export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selecte
   const check = (e: ex.Entry) => (
     <input type="checkbox" aria-label={t(`Выбрать ${e.name}`, `Select ${e.name}`)} checked={selected.includes(e.name)} onChange={() => onToggle(e.name)} />
   );
+  const drag = (e: ex.Entry) => ({
+    draggable: true,
+    onDragStart: () => onDrag(e.name),
+    onDragEnd: () => onDrag(null),
+  });
+  const kind = (e: ex.Entry) =>
+    e.dir ? 'folder' : IMAGE.test(e.name) ? 'photo' : VIDEO.test(e.name) ? 'film' : AUDIO.test(e.name) ? 'music' : 'files';
   const icon = (e: ex.Entry, size: number) => (
-    <Icon name={e.dir ? 'folder' : 'files'} size={size} className={`shrink-0 ${e.dir ? 'text-[var(--status-warn)]' : 'text-[var(--text-muted)]'}`} />
+    <Icon name={kind(e)} size={size} className={`shrink-0 ${e.dir ? 'text-[var(--status-warn)]' : 'text-[var(--text-muted)]'}`} />
   );
   const link = (e: ex.Entry) => e.link && <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{t('ссылка', 'link')}</span>;
   const marked = (e: ex.Entry) => (selected.includes(e.name) ? 'bg-[var(--accent-soft)]' : '');
   const up = onUp && (
     <button type="button" data-testid="explorer-up" className="w-full text-left py-1.5 px-2 text-xs" onClick={onUp}>
       .. {t('(наверх)', '(up)')}
+    </button>
+  );
+
+  const head = (key: SortKey, label: string) => (
+    <button type="button" data-testid={`explorer-sort-${key}`} onClick={() => onSort(key)} className="inline-flex items-center gap-1 uppercase tracking-wider font-semibold cursor-pointer hover:text-[var(--text-primary)]">
+      {label}
+      {sort.key === key && <Icon name={sort.dir === 1 ? 'arrow-up' : 'arrow-down'} size={11} />}
     </button>
   );
 
@@ -93,9 +142,9 @@ export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selecte
             <th className="w-8 py-1">
               <input type="checkbox" aria-label={t('Выбрать всё', 'Select all')} checked={all} onChange={onAll} />
             </th>
-            <th className="text-left font-normal">{t('Имя', 'Name')}</th>
-            <th className="text-right font-normal w-20">{t('Размер', 'Size')}</th>
-            <th className="text-right font-normal w-24 pr-2 hidden sm:table-cell">{t('Изменён', 'Changed')}</th>
+            <th className="text-left">{head('name', t('Имя', 'Name'))}</th>
+            <th className="text-right w-20">{head('size', t('Размер', 'Size'))}</th>
+            <th className="text-right w-24 pr-2 hidden sm:table-cell">{head('mtime', t('Изменён', 'Changed'))}</th>
           </tr>
         </thead>
         <tbody>
@@ -106,7 +155,7 @@ export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selecte
             </tr>
           )}
           {entries.map((e) => (
-            <tr key={e.name} data-testid="explorer-row" data-name={e.name} className={`border-t border-[var(--border-hairline)] ${marked(e)}`}>
+            <tr key={e.name} {...drag(e)} data-testid="explorer-row" data-name={e.name} className={`cursor-pointer hover:bg-[var(--bg-hover)] border-t border-[var(--border-hairline)] ${marked(e)}`}>
               <td className="text-center">{check(e)}</td>
               <td className="min-w-0">
                 <button {...nameProps(e)} className="flex w-full items-center gap-1.5 py-1.5 text-left min-w-0">
@@ -141,16 +190,17 @@ export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selecte
       <ul className={`grid px-1 pb-1 ${layout}`}>
         {entries.map((e) =>
           view === 'list' ? (
-            <li key={e.name} data-testid="explorer-row" data-name={e.name} className={`flex items-center gap-1.5 px-1 min-w-0 rounded-[var(--radius-sm)] ${marked(e)}`}>
+            <li key={e.name} {...drag(e)} data-testid="explorer-row" data-name={e.name} className={`flex items-center gap-1.5 px-1 min-w-0 rounded-[var(--radius-sm)] ${marked(e)}`}>
               {check(e)}
               <button {...nameProps(e)} className="flex flex-1 items-center gap-1.5 py-1.5 text-left min-w-0">
                 {icon(e, 14)}
                 <span className={`truncate ${e.dir ? 'font-semibold' : ''}`}>{e.name}</span>
                 {link(e)}
               </button>
+              {e.dir && <Icon name="chevron-right" size={14} className="shrink-0 text-[var(--text-muted)]" />}
             </li>
           ) : (
-            <li key={e.name} data-testid="explorer-row" data-name={e.name} className={`relative min-w-0 rounded-[var(--radius-sm)] ${marked(e)}`}>
+            <li key={e.name} {...drag(e)} data-testid="explorer-row" data-name={e.name} className={`relative min-w-0 rounded-[var(--radius-sm)] ${marked(e)}`}>
               {/* Область галочки крупнее самой галочки: иначе пальцем открывается файл. */}
               <label className="absolute left-0 top-0 z-[1] p-1.5">{check(e)}</label>
               <button {...nameProps(e)} className="flex w-full flex-col items-center gap-1 p-1.5 pt-2 min-w-0">
@@ -173,6 +223,8 @@ export const EntriesView: React.FC<Props> = ({ ru, view, place, entries, selecte
 };
 
 const IMAGE = /\.(jpe?g|png|gif|bmp|webp|heic)$/i;
+const VIDEO = /\.(mp4|mkv|avi|mov|webm|ts|m4v)$/i;
+const AUDIO = /\.(mp3|flac|wav|ogg|m4a|aac|opus)$/i;
 
 /** Уменьшенные копии: в памяти окна только маленькие, не больше этого числа. */
 const CACHE_LIMIT = 400;

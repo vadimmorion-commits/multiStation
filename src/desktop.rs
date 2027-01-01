@@ -479,9 +479,64 @@ fn remember_window(window: windows_sys::Win32::Foundation::HWND, dpi: u32, profi
     }
 }
 
+/// Какой полосу заголовка сделать при следующем открытии окна: «light» или «dark» (пишет интерфейс по своей теме).
+const WINDOW_THEME: &str = "window-theme";
+
+/// Запоминает вид темы для заголовка окна. Открытое окно не меняется: браузер читает настройку при запуске.
+pub fn remember_window_theme(data_dir: &Path, dark: bool) -> std::io::Result<()> {
+    let profile = data_dir.join("ui-profile");
+    std::fs::create_dir_all(&profile)?;
+    std::fs::write(
+        profile.join(WINDOW_THEME),
+        if dark { "dark" } else { "light" },
+    )
+}
+
+/// Заголовок окна рисует сам браузер и по умолчанию берёт цвет Windows. Тема задаётся в настройках нашего профиля,
+/// пока браузер с ним не запущен. Нечитаемые настройки не трогаем.
+fn apply_window_theme(profile_dir: &Path) {
+    let scheme = match std::fs::read_to_string(profile_dir.join(WINDOW_THEME)).as_deref() {
+        Ok("light") => 1,
+        Ok("dark") => 2,
+        _ => return,
+    };
+    let folder = profile_dir.join("Default");
+    let file = folder.join("Preferences");
+    let mut prefs: serde_json::Value = match std::fs::read(&file) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => return,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(_) => return,
+    };
+    let Some(theme) = prefs
+        .as_object_mut()
+        .map(|all| {
+            all.entry("browser")
+                .or_insert_with(|| serde_json::json!({}))
+        })
+        .and_then(|browser| browser.as_object_mut())
+        .map(|browser| {
+            browser
+                .entry("theme")
+                .or_insert_with(|| serde_json::json!({}))
+        })
+        .and_then(|theme| theme.as_object_mut())
+    else {
+        return;
+    };
+    theme.insert("color_scheme".into(), scheme.into());
+    theme.insert("color_scheme2".into(), scheme.into());
+    if std::fs::create_dir_all(&folder).is_ok() {
+        let _ = std::fs::write(file, prefs.to_string());
+    }
+}
+
 /// Запускает окно приложения и возвращает процесс браузера (если запустился).
 fn spawn_window(url: &str, profile_dir: &Path) -> Option<std::process::Child> {
     let _ = std::fs::create_dir_all(profile_dir);
+    apply_window_theme(profile_dir);
     if let Some(browser) = find_app_browser() {
         let child = std::process::Command::new(browser)
             .arg(format!("--app={url}"))
@@ -1074,6 +1129,24 @@ mod tests {
         assert_eq!(run(0), Some((60, false)));
         assert_eq!(run(1), Some((2, true)));
         assert_eq!(run(5), Some((2, true)));
+    }
+
+    #[test]
+    fn window_title_bar_follows_the_saved_theme() {
+        let data = tempfile::tempdir().unwrap();
+        let profile = data.path().join("ui-profile");
+        let prefs = profile.join("Default").join("Preferences");
+        super::remember_window_theme(data.path(), false).unwrap();
+        super::apply_window_theme(&profile);
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap()
+        };
+        assert_eq!(read()["browser"]["theme"]["color_scheme2"], 1);
+        std::fs::write(&prefs, r#"{"browser":{"kept":true}}"#).unwrap();
+        super::remember_window_theme(data.path(), true).unwrap();
+        super::apply_window_theme(&profile);
+        assert_eq!(read()["browser"]["theme"]["color_scheme"], 2);
+        assert_eq!(read()["browser"]["kept"], true);
     }
 
     #[test]
