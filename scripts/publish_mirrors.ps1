@@ -118,15 +118,38 @@ if ($cfg.pages) {
   $site = Join-Path $stage 'dpp'
   New-Item -ItemType Directory -Force $site | Out-Null
   try {
-    # Cloudflare Workers не принимает статические файлы больше 25 МиБ: крупные (APK) там не размещаются, их отдают Codeberg и GitHub.
+    # Cloudflare Workers не принимает статические файлы больше 25 МиБ: такие режутся на части,
+    # а scripts/mirror-worker.js отдаёт их одним файлом по прежнему адресу.
+    $partSize = 20MB
+    $split = [ordered]@{}
     foreach ($n in $names) {
       $f = Join-Path $dist $n
-      if ((Get-Item $f).Length -gt 25MB) { Write-Host "Cloudflare: $n больше 25 МиБ, пропущен"; continue }
-      Copy-Item $f $site
+      $size = (Get-Item $f).Length
+      if ($size -le 25MB) { Copy-Item $f $site; continue }
+      $source = [System.IO.File]::OpenRead($f)
+      try {
+        $buffer = New-Object byte[] $partSize
+        $count = 0
+        while (($read = $source.ReadAtLeast($buffer, $buffer.Length, $false)) -gt 0) {
+          $part = [System.IO.File]::Create((Join-Path $site "$n.part$count"))
+          try { $part.Write($buffer, 0, $read) } finally { $part.Dispose() }
+          $count++
+        }
+      } finally { $source.Dispose() }
+      $split[$n] = [ordered]@{ size = $size; parts = $count }
+      Write-Host "Cloudflare: $n больше 25 МиБ, разрезан на части: $count"
     }
-    # Запускаем из пустого каталога: wrangler.jsonc из репозитория иначе подхватился бы и выложил бы админку.
+    Copy-Item (Join-Path $PSScriptRoot 'mirror-worker.js') $work
+    Set-Content (Join-Path $work 'split.js') "export default $($split | ConvertTo-Json -Depth 3);" -Encoding utf8NoBOM
+    [ordered]@{
+      name = $cfg.pages.project
+      main = 'mirror-worker.js'
+      compatibility_date = '2026-12-16'
+      assets = [ordered]@{ directory = 'site'; binding = 'ASSETS' }
+    } | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $work 'wrangler.json') -Encoding utf8NoBOM
+    # Запускаем из временного каталога со своими настройками: wrangler.jsonc из репозитория иначе выложил бы админку.
     Push-Location $work
-    npx wrangler deploy --assets $stage --name $cfg.pages.project --compatibility-date 2026-12-16
+    npx --yes wrangler deploy --config (Join-Path $work 'wrangler.json')
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) { throw 'wrangler deploy failed' }
@@ -153,7 +176,6 @@ if ($cfg.vps) {
 $bad = 0
 foreach ($base in $verify) {
   foreach ($n in $names) {
-    if ($cfg.pages -and $base -eq $cfg.pages.url.TrimEnd('/') -and (Get-Item (Join-Path $dist $n)).Length -gt 25MB) { continue }
     $tmpFile = Join-Path $env:TEMP "dpp-verify-$([guid]::NewGuid().ToString('N'))"
     try {
       Invoke-WebRequest "$base/$n" -OutFile $tmpFile -UseBasicParsing -MaximumRedirection 5
